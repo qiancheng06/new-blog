@@ -9,6 +9,7 @@ Governance 是协作、约束和质量守门域。
 - 编码标准
 - 调试手册
 - 历史文档使用规则
+- 分支与发版约定
 
 ## 本域不负责
 
@@ -24,6 +25,7 @@ Governance 是协作、约束和质量守门域。
 - [coding-standards.md](coding-standards.md)
 - [debug-playbook.md](debug-playbook.md)
 - [principles.md](principles.md)
+- [branching-and-release.md](branching-and-release.md) — 分支模型、合入路径与发版/CD 边界
 
 ## 相关代码位置
 
@@ -35,6 +37,7 @@ Governance 是协作、约束和质量守门域。
 - 不根据 archive 文档直接改当前实现
 - 不为未闭环 MVP 引入复杂能力
 - 不越权修改用户未要求的文件
+- 开分支前遵守 [branching-and-release.md](branching-and-release.md)（feat → develop → PR master）
 
 ## 跨域协作规则
 
