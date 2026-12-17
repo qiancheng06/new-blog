@@ -1,10 +1,18 @@
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "../../shared/api/personaApi"
+import { createWorkspaceUuid } from "../chat/conversationId"
 import { toLocalDateKey } from "../workspace/dateUtils"
 
 export type CaptureType = "note" | "idea" | "journal"
 export type CaptureSource = "telegram" | "web"
 
 export const MAX_CAPTURE_TEXT_LENGTH = 16_000
+export const CAPTURES_CHANGED_EVENT = "persona-captures-change"
+
+export interface QuickCaptureRequest {
+  type: CaptureType
+  text: string
+  requestId: string
+}
 
 export interface CaptureRecord {
   id: string
@@ -45,8 +53,76 @@ export function captureTypeLabel(type: CaptureType): string {
   return "随记"
 }
 
-export function captureSourceLabel(source: CaptureSource): string {
+export function captureSourceLabel(source: CaptureSource, verbose = false): string {
+  if (verbose) return source === "telegram" ? "Telegram" : "Web"
   return source === "telegram" ? "TG" : "网页"
+}
+
+export function notifyCapturesChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(CAPTURES_CHANGED_EVENT))
+  }
+}
+
+/**
+ * Generates an idempotent capture request payload.
+ * Retrying the same text and capture type after a failure reuses the exact
+ * same `requestId`; changing the draft or starting fresh after success yields
+ * a new UUID.
+ */
+export function createCaptureRequest(
+  text: string,
+  type: CaptureType,
+  retry: QuickCaptureRequest | null,
+): QuickCaptureRequest {
+  const trimmed = text.trim()
+  const normalizedType: CaptureType = isCaptureType(type) ? type : "note"
+  if (retry && retry.text === trimmed && retry.type === normalizedType && retry.requestId.trim()) {
+    return retry
+  }
+  return {
+    type: normalizedType,
+    text: trimmed,
+    requestId: createWorkspaceUuid(),
+  }
+}
+
+export interface ShortcutTargetLike {
+  tagName?: string
+  isContentEditable?: boolean
+  closest?: (selector: string) => unknown
+}
+
+export interface ShortcutEventLike {
+  key: string
+  altKey: boolean
+  ctrlKey: boolean
+  metaKey: boolean
+  shiftKey: boolean
+  target: ShortcutTargetLike | EventTarget | null
+}
+
+export function isEditableEventTarget(target: ShortcutTargetLike | EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false
+  const node = target as ShortcutTargetLike
+  if (node.isContentEditable) return true
+  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : ""
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true
+  if (typeof node.closest === "function" && node.closest('[contenteditable="true"], [contenteditable=""]')) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Alt+N opens global Quick Capture without colliding with browser shortcuts
+ * and never misfires while focus is inside an input, textarea, select, or
+ * contentEditable field.
+ */
+export function shouldTriggerQuickCaptureShortcut(event: ShortcutEventLike): boolean {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
+  if (event.key.toLowerCase() !== "n") return false
+  return !isEditableEventTarget(event.target)
 }
 
 /**
@@ -67,7 +143,8 @@ export function normalizeCaptureItems(payload: unknown): CaptureRecord[] {
     if (!id || !text) continue
 
     const type: CaptureType = isCaptureType(record.type) ? record.type : "note"
-    const source: CaptureSource = isCaptureSource(record.source) ? record.source : "web"
+    const rawSource = record.source ?? record.channel
+    const source: CaptureSource = isCaptureSource(rawSource) ? rawSource : "web"
     const timestamp = typeof record.timestamp === "string" ? record.timestamp : ""
     const createdAt = typeof record.createdAt === "string"
       ? record.createdAt
@@ -138,9 +215,12 @@ export async function createQuickCapture(input: {
 }): Promise<CaptureCreateResponse> {
   const text = input.text.trim()
   const type: CaptureType = input.type && isCaptureType(input.type) ? input.type : "note"
-  return postPersonaJson<CaptureCreateResponse>("/api/captures", {
+  const requestId = input.requestId?.trim() || createWorkspaceUuid()
+  const response = await postPersonaJson<CaptureCreateResponse>("/api/captures", {
     type,
     text,
-    ...(input.requestId ? { requestId: input.requestId } : {}),
+    requestId,
   })
+  notifyCapturesChanged()
+  return response
 }
