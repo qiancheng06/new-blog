@@ -2,7 +2,14 @@ import { createServer, IncomingMessage, ServerResponse, type Server } from "http
 import { timingSafeEqual } from "node:crypto"
 import { config } from "../../infra/config/index.js"
 import { createWorkspaceEvent } from "../../domain/event/types.js"
+import { getDailyReview } from "../../application/daily-review.js"
 import { EventIdentityConflictError } from "../../domain/event/store.js"
+import {
+  ChatActionConflictError,
+  ChatActionNotFoundError,
+  confirmChatAction,
+  listChatActions,
+} from "../../application/chat-actions.js"
 import {
   CONVERSATION_FALLBACK_REPLY,
   countConversationEventsToday,
@@ -239,6 +246,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
       duplicate: result.duplicate,
       conversationJobId: result.job?.id,
       conversationJobStatus: result.job?.status,
+      ...(!mobileDeviceId && result.replyEvent ? { actions: listChatActions(result.event, result.replyEvent) } : {}),
     })
   } catch (err) {
     if (err instanceof EventIdentityConflictError) {
@@ -255,6 +263,23 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
     }
     console.error("[web error] chat failed")
     return json(res, 500, { reply: CONVERSATION_FALLBACK_REPLY, error: "processing failed" })
+  }
+}
+
+async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse, actionId: string) {
+  const body = await readJsonObject(req, res)
+  if (!body) return
+  try {
+    if (Object.keys(body).length !== 1 || typeof body.requestId !== "string" || !body.requestId ||
+        resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
+      return json(res, 400, { error: "only requestId is required" })
+    }
+    json(res, 200, confirmChatAction(actionId, body.requestId))
+  } catch (err) {
+    if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
+    if (err instanceof ChatActionNotFoundError) return json(res, 404, { error: "chat action not found" })
+    if (err instanceof ChatActionConflictError) return json(res, 409, { error: "chat action conflict" })
+    throw err
   }
 }
 
@@ -1106,8 +1131,15 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 
   try {
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl)
-    if (url === "/api/chat" && req.method === "POST") {
-      return await handleChat(req, res)
+    const confirm = /^\/api\/chat\/actions\/([^/]+)\/confirm$/.exec(url)
+    const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
+    if (dailyReview || ((url === "/api/chat" || confirm) && req.method === "POST")) {
+      res.setHeader("Cache-Control", "no-store")
+      if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
+        return json(res, 403, { error: "origin not allowed" })
+      }
+      if (dailyReview) return handleDailyReview(requestUrl, res)
+      return confirm ? await handleChatActionConfirm(req, res, confirm[1]) : await handleChat(req, res)
     }
     if (url === "/api/ai/test" && req.method === "POST") {
       return await handleAiConnectionTest(req, res)
@@ -1577,6 +1609,19 @@ function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   if (origin && config.allowedOrigins.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin)
     res.setHeader("Vary", "Origin")
+  }
+}
+
+function handleDailyReview(url: URL, res: ServerResponse) {
+  try {
+    json(res, 200, getDailyReview({
+      date: url.searchParams.get("date") ?? undefined,
+      limit: readNumber(url, "limit"),
+      captureOffset: readNumber(url, "captureOffset"),
+      proposalOffset: readNumber(url, "proposalOffset"),
+    }))
+  } catch (err) {
+    handleDailySummaryError(err, res)
   }
 }
 

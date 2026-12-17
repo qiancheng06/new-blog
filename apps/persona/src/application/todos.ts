@@ -93,10 +93,15 @@ export function backfillTodoProjections(eventIds?: string[]): TodoBackfillResult
   return { scanned: candidates.length, created, skipped }
 }
 
-export function createTodo(input: { title: unknown; dueDate?: unknown; projectId?: unknown }): TodoCreateResult {
+export function validateTodoCreation(input: { title: unknown; dueDate?: unknown; projectId?: unknown }) {
   const normalized = normalizeInput(input)
+  if (normalized.projectId) assertProjectAcceptsUnresolvedTodos(readProject(normalized.projectId))
+  return normalized
+}
+
+export function createTodo(input: { title: unknown; dueDate?: unknown; projectId?: unknown }): TodoCreateResult {
   return withTransaction(() => {
-    if (normalized.projectId) assertProjectAcceptsUnresolvedTodos(readProject(normalized.projectId))
+    const normalized = validateTodoCreation(input)
     const event = insertEvent(createWebTodoEvent({
       text: normalized.title,
       ...(normalized.dueDate ? { due_date: normalized.dueDate } : {}),

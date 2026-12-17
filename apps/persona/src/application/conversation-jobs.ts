@@ -23,6 +23,7 @@ import {
 } from "../domain/event/types.js"
 import { withTransaction } from "../infra/db/pool.js"
 import { enqueueMemoryAnalysis } from "./background-tasks.js"
+import { saveChatActions } from "./chat-actions.js"
 import { rememberHermesConversationSession } from "../domain/conversation-job/hermes-session-store.js"
 import { config } from "../infra/config/index.js"
 
@@ -110,7 +111,9 @@ export function executeConversationJob(
               eventId: sourceEvent.id,
             })
           }
-          if (!dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
+          if (processed.actions.length) {
+            saveChatActions(sourceEvent, replyEvent, processed.actions)
+          } else if (!dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
             enqueueMemoryAnalysis({
               sourceEventId: sourceEvent.id,
               historyEventIds: processed.historyEventIds,

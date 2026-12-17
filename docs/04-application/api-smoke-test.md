@@ -61,7 +61,8 @@
   replyEventId: string,
   duplicate: boolean,
   conversationJobId: string,
-  conversationJobStatus: "succeeded"
+  conversationJobStatus: "succeeded",
+  actions?: Array<{ actionId: string, sourceEventId: string, kind: "todo" | "calendar" | "memoryProposal", draft: object }>
 }
 ```
 
@@ -78,6 +79,43 @@
   conversationJobId: string
 } // 500, retryable with the same request key or job retry API
 ```
+
+### `POST /api/chat/actions/:actionId/confirm`
+
+用 `LLM_PROVIDER=mock` 给 `POST /api/chat` 发送 `{"text":"加待办：提交周报 @2027-03-01"}`。
+`reply` 仍是 Companion 正文。`actions[0]` 的 `kind` 是 `todo`，`sourceEventId` 等于输入 `eventId`，
+`draft` 为 `{"title":"提交周报","dueDate":"2027-03-01"}`。另可发送
+`安排日程：2027-03-02 项目复盘` 或 `记住偏好：回复简短`。闲聊返回 `actions: []`。
+建议关联本次回复，有效期 24 小时。聊天重放仅返回仍可确认的建议，不生成新 ID。
+
+逐项确认时把真实 `actionId` 放入路径，只提交 `{"requestId":"confirm-weekly-01"}`。
+首次成功返回 `200` 和 `{"eventId":"确认事件 ID","kind":"todo","targetId":"待办 ID","duplicate":false}`。
+同一动作同键或新键重试返回原结果，`duplicate` 为 `true`。并发仅一次写入。已绑定另一动作的首次成功键、
+过期、版本或业务状态冲突返回 `409`。未知或不可访问的动作返回 `404`。缺键或传入草稿等额外字段返回 `400`。
+记忆类的 `targetId` 指向 pending 提案，仍须通过 [人工审核](#post-apimemoryproposalsidreview) 并提供原因。
+
+对话与确认要求 `application/json`，上限 64 KiB。对话、确认和复盘均沿用工作台网关，若有 `Origin`
+必须在允许列表中。详见 [Sprint 2 字段、错误与隐私约束](sprint-2-api-draft.md)。
+
+### `GET /api/reviews/daily`
+
+例如 `GET /api/reviews/daily?date=2027-03-02&limit=20&captureOffset=0&proposalOffset=0`。
+默认取 `PERSONA_TIME_ZONE` 今天的半开自然日，非法日期返回 `400`。两个列表独立分页，
+`limit` 默认 20、最大 100。示例为空日的 `200` 响应。
+
+```json
+{
+  "date": "2027-03-02",
+  "timeZone": "Asia/Shanghai",
+  "captures": { "items": [], "total": 0, "limit": 20, "offset": 0 },
+  "dailySummary": null,
+  "pendingProposals": { "items": [], "total": 0, "limit": 20, "offset": 0 }
+}
+```
+
+随手记复用 `POST /api/captures` 与 Telegram 命令。提案按来源输入日和当前 pending 状态筛选。
+两组总数均在可见性过滤后计算。仅返回可安全展示的已有摘要，读取不生成、不归档。
+`npm.cmd run contract:api` 通过隔离数据库、本地 HTTP、模拟厂商和事务故障注入验收这两个端点。
 
 ### Event Feed API
 

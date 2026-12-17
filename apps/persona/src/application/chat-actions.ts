@@ -1,0 +1,187 @@
+import { randomUUID } from "node:crypto"
+import { z } from "zod"
+import { suggestActions } from "../ai-runtime/operators/suggest-actions.js"
+import { getConversationJobBySourceEventId } from "../domain/conversation-job/store.js"
+import { isUserReadable, parseObject } from "../domain/event/feed.js"
+import { getEventById, insertEvent, isWebConversationId, type EventRow } from "../domain/event/store.js"
+import { createChatActionConfirmedEvent } from "../domain/event/types.js"
+import { createCoolingProfileProposals } from "../domain/memory-proposal/store.js"
+import { isTodoDueDate, MAX_TODO_TITLE_LENGTH } from "../domain/todo/validation.js"
+import { query, queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
+import type { CompanionCompletionOptions } from "../infra/llm/deepseek.js"
+import { createCalendarEvent, listCalendarTags, validateCalendarCreation } from "./calendar.js"
+import { getCurrentDailySummaryDate } from "./daily-summary.js"
+import { createTodo, validateTodoCreation } from "./todos.js"
+import { isReviewableText } from "./visible-content.js"
+
+const ACTION_VERSION = 1
+const ACTION_TTL_MS = 24 * 60 * 60 * 1000
+const text = (max: number) => z.string().trim().min(1).max(max)
+  .regex(/[\p{L}\p{N}]/u).regex(/^[^\p{Cc}\p{Cf}\p{Cs}{}<>]+$/u).refine(isReviewableText)
+const date = z.string().refine(isTodoDueDate)
+const timestamp = z.iso.datetime({ offset: true })
+const candidate = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("todo"), draft: z.strictObject({
+    title: text(MAX_TODO_TITLE_LENGTH), dueDate: date.optional(), projectId: z.uuid().optional(),
+  }) }),
+  z.strictObject({ kind: z.literal("calendar"), draft: z.strictObject({
+    title: text(80), tagId: z.string().max(64).regex(/^[\w-]+$/),
+    schedule: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("allDay"), startDate: date, endDate: date }),
+      z.strictObject({ kind: z.literal("timed"), startsAt: timestamp, endsAt: timestamp, timeZone: text(64) }),
+    ]),
+  }) }),
+  z.strictObject({ kind: z.literal("memoryProposal"), draft: z.strictObject({
+    key: text(64).regex(/^[\p{L}][\p{L}\p{N}_.-]*$/u), proposedValue: text(500),
+  }) }),
+])
+
+type Candidate = z.infer<typeof candidate>
+interface ActionRow {
+  id: string
+  source_event_id: string
+  reply_event_id: string
+  kind: Candidate["kind"]
+  draft_json: string
+  version: number
+  expires_at: string
+  status: "pending" | "confirmed"
+  confirmation_event_id: string | null
+  target_id: string | null
+}
+
+export class ChatActionConflictError extends Error {}
+export class ChatActionNotFoundError extends Error {}
+
+function workspaceInput(event: EventRow): string | null {
+  if (event.source !== "web" || event.type !== "message") return null
+  const metadata = parseObject(event.metadata)
+  const conversation = metadata?.conversation_id
+  if (!isUserReadable(metadata) || (conversation !== undefined &&
+    (typeof conversation !== "string" || !isWebConversationId(conversation) || !conversation.startsWith("workspace:")))) {
+    return null
+  }
+  const payload = parseObject(event.payload)
+  return payload?.page !== "android" && typeof payload?.text === "string" ? payload.text : null
+}
+
+// Display only excerpts of this input. Neither private history nor free-form
+// provider explanations can supply a title or preference.
+function validateCandidate(value: unknown, input: string): Candidate | null {
+  const result = candidate.safeParse(value)
+  if (!result.success) return null
+  const action = result.data
+  const excerpt = action.kind === "memoryProposal" ? action.draft.proposedValue : action.draft.title
+  if (!input.includes(excerpt) && !(action.kind === "todo" && input.replace(/\s+/g, " ").includes(excerpt))) return null
+  try {
+    if (action.kind === "todo") {
+      if (action.draft.projectId && !input.includes(action.draft.projectId)) return null
+      action.draft.title = validateTodoCreation(action.draft).title
+    }
+    if (action.kind === "calendar") validateCalendarCreation(action.draft)
+    return action
+  } catch {
+    return null
+  }
+}
+
+export function hasActionCue(input: string): boolean {
+  return /待办|日程|日历|提醒我|记住|偏好|\b(?:todo|schedule|remember)\b/i.test(input)
+}
+
+export async function proposeChatActions(source: EventRow, connection: CompanionCompletionOptions): Promise<Candidate[]> {
+  const input = workspaceInput(source)
+  if (!input || !hasActionCue(input)) return []
+  if (!isReviewableText(input) || (connection.apiKey && input.includes(connection.apiKey))) return []
+  try {
+    const tags = listCalendarTags()
+    const tagId = (tags.find(tag => tag.id === "personal") ?? tags[0])?.id ?? ""
+    const date = getCurrentDailySummaryDate(new Date(source.timestamp))
+    const raw = await suggestActions(input, date, tagId, connection)
+    const parsed = z.object({ actions: z.array(z.unknown()) }).safeParse(raw)
+    if (!parsed.success) return []
+    const valid = new Map<string, Candidate>()
+    for (const item of parsed.data.actions) {
+      const action = validateCandidate(item, input)
+      if (!action) continue
+      const key = JSON.stringify(action)
+      if (!connection.apiKey || !key.includes(connection.apiKey)) valid.set(key, action)
+      if (valid.size === 5) break
+    }
+    return [...valid.values()]
+  } catch {
+    // The separate structured completion may fail without failing Companion.
+    return []
+  }
+}
+
+export function saveChatActions(source: EventRow, reply: EventRow, actions: Candidate[]) {
+  const expiresAt = new Date(Date.parse(reply.timestamp) + ACTION_TTL_MS).toISOString()
+  for (const { kind, draft } of actions) {
+    run(`INSERT INTO chat_actions (id, source_event_id, reply_event_id, kind, draft_json, version, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [randomUUID(), source.id, reply.id, kind, JSON.stringify(draft), ACTION_VERSION, expiresAt])
+  }
+}
+
+function pendingDraft(row: ActionRow, input: string): Candidate | null {
+  if (row.status !== "pending" || row.version !== ACTION_VERSION || !(Date.parse(row.expires_at) > Date.now())) return null
+  return validateCandidate({ kind: row.kind, draft: parseObject(row.draft_json) }, input)
+}
+
+export function listChatActions(source: EventRow, reply: EventRow) {
+  const input = workspaceInput(source)
+  if (!input || !isUserReadable(parseObject(reply.metadata)) || parseObject(reply.payload)?.in_reply_to !== source.id) return []
+  const rows = query<ActionRow>(`SELECT * FROM chat_actions
+    WHERE source_event_id = ? AND reply_event_id = ? AND status = 'pending' ORDER BY rowid`, [source.id, reply.id])
+  return rows.flatMap(row => {
+    const action = pendingDraft(row, input)
+    return action ? [{ actionId: row.id, sourceEventId: source.id, ...action }] : []
+  })
+}
+
+export function confirmChatAction(actionId: string, requestId: string) {
+  return withImmediateTransaction(() => {
+    const row = queryOne<ActionRow>("SELECT * FROM chat_actions WHERE id = ?", [actionId])
+    if (!row) throw new ChatActionNotFoundError()
+    const source = getEventById(row.source_event_id)
+    const input = source && workspaceInput(source)
+    const reply = getEventById(row.reply_event_id)
+    const job = getConversationJobBySourceEventId(row.source_event_id)
+    if (!input || !reply || !isUserReadable(parseObject(reply.metadata))) throw new ChatActionNotFoundError()
+    if (job?.status !== "succeeded" || job.reply_event_id !== reply.id ||
+        reply.source !== "system" || reply.type !== "companion_reply" ||
+        parseObject(reply.payload)?.in_reply_to !== row.source_event_id ||
+        queryOne("SELECT 1 FROM chat_actions WHERE request_id = ? AND id <> ?", [requestId, actionId])) {
+      throw new ChatActionConflictError()
+    }
+    if (row.status === "confirmed") {
+      return { eventId: row.confirmation_event_id, kind: row.kind, targetId: row.target_id, duplicate: true }
+    }
+    const action = pendingDraft(row, input)
+    if (!action) throw new ChatActionConflictError()
+    const event = insertEvent(createChatActionConfirmedEvent({
+      action_id: row.id, source_event_id: row.source_event_id, reply_event_id: reply.id,
+      kind: action.kind, version: row.version,
+    }))
+    const targetId = createTarget(action, row.source_event_id)
+    const result = run(`UPDATE chat_actions SET status = 'confirmed', request_id = ?, confirmation_event_id = ?, target_id = ?
+      WHERE id = ? AND status = 'pending' AND version = ?`, [requestId, event.id, targetId, row.id, ACTION_VERSION])
+    if (result.changes !== 1) throw new ChatActionConflictError()
+    return { eventId: event.id, kind: action.kind, targetId, duplicate: false }
+  })
+}
+
+function createTarget(action: Candidate, sourceEventId: string): string {
+  switch (action.kind) {
+    case "todo": return createTodo(action.draft).todo.id
+    case "calendar": return createCalendarEvent(action.draft).id
+    case "memoryProposal": {
+      const [proposal] = createCoolingProfileProposals([{
+        key: action.draft.key, value: action.draft.proposedValue, cooling_required: true, confidence: 0.5,
+      }], sourceEventId)
+      if (proposal?.status !== "pending") throw new ChatActionConflictError()
+      return proposal.id
+    }
+  }
+}

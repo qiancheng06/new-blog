@@ -123,13 +123,13 @@ function readBoundedLabel(value: unknown): string | null {
     : null
 }
 
-function isUserReadable(metadata: Record<string, unknown> | null): boolean {
+export function isUserReadable(metadata: Record<string, unknown> | null): boolean {
   if (!metadata) return false
   if (!("visibility" in metadata)) return true
   return metadata.visibility === "user"
 }
 
-function parseObject(value: string): Record<string, unknown> | null {
+export function parseObject(value: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(value) as unknown
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)

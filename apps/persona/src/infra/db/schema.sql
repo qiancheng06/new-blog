@@ -36,6 +36,27 @@ CREATE TABLE IF NOT EXISTS conversation_jobs (
 CREATE INDEX IF NOT EXISTS idx_conversation_jobs_status_updated
   ON conversation_jobs(status, updated_at DESC);
 
+-- Also installed on existing databases by initializeDb(). No actions are
+-- inferred from old replies. A pending row has no business effect.
+CREATE TABLE IF NOT EXISTS chat_actions (
+  id TEXT PRIMARY KEY NOT NULL,
+  source_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  reply_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('todo', 'calendar', 'memoryProposal')),
+  draft_json TEXT NOT NULL CHECK (json_valid(draft_json) AND json_type(draft_json) = 'object'),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed')),
+  request_id TEXT UNIQUE,
+  confirmation_event_id TEXT UNIQUE REFERENCES events(id),
+  target_id TEXT,
+  UNIQUE (reply_event_id, kind, draft_json),
+  CHECK (
+    (status = 'pending' AND request_id IS NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
+    OR (status = 'confirmed' AND request_id IS NOT NULL AND confirmation_event_id IS NOT NULL AND target_id IS NOT NULL)
+  )
+);
+
 CREATE TABLE IF NOT EXISTS hermes_conversation_sessions (
   conversation_id TEXT PRIMARY KEY,
   hermes_session_id TEXT NOT NULL UNIQUE,

@@ -195,6 +195,22 @@ export function createCompanionReplyEvent(
   }
 }
 
+export function createChatActionConfirmedEvent(payload: {
+  action_id: string
+  source_event_id: string
+  reply_event_id: string
+  kind: "todo" | "calendar" | "memoryProposal"
+  version: number
+}): Event {
+  return {
+    source: "web",
+    type: "chat_action_confirmed",
+    payload,
+    timestamp: new Date().toISOString(),
+    metadata: { purpose: "chat_action", visibility: "user" },
+  }
+}
+
 export interface WorkspacePayload {
   text: string
   page?: string

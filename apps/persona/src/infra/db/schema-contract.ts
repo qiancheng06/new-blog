@@ -12,6 +12,7 @@ try {
   db.pragma("foreign_keys = ON")
   db.exec(schema)
   verifyOrcaSnapshotSchema(db)
+  verifyChatActions(db)
 
   db.prepare(
     `INSERT INTO events (id, source, type, payload, timestamp, metadata)
@@ -283,6 +284,33 @@ try {
   rmSync(databasePath, { force: true })
 }
 
+function verifyChatActions(database: Database.Database): void {
+  database.exec(`
+    INSERT INTO events (id, source, type, payload, timestamp) VALUES
+      ('action-source', 'web', 'message', '{}', datetime('now')),
+      ('action-reply', 'system', 'companion_reply', '{"in_reply_to":"action-source"}', datetime('now')),
+      ('action-confirm', 'web', 'chat_action_confirmed', '{}', datetime('now'));
+  `)
+  const insert = database.prepare(`INSERT INTO chat_actions
+    (id, source_event_id, reply_event_id, kind, draft_json, expires_at)
+    VALUES (?, 'action-source', ?, ?, ?, '2099-01-01T00:00:00.000Z')`)
+  insert.run("a1", "action-reply", "todo", '{"title":"report"}')
+  insert.run("a2", "action-reply", "calendar", '{}')
+  assertConstraintRejects(() => insert.run("a3", "missing", "todo", "{}"), "action requires a reply")
+  assertConstraintRejects(() => insert.run("a3", "action-reply", "profile", "{}"), "invalid action kind")
+  assertConstraintRejects(() => insert.run("a3", "action-reply", "todo", "[]"), "invalid action draft")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET status = 'confirmed'"), "incomplete confirmation")
+  database.exec(`UPDATE chat_actions SET status = 'confirmed', request_id = 'req',
+    confirmation_event_id = 'action-confirm', target_id = 'target' WHERE id = 'a1'`)
+  assertConstraintRejects(() => database.exec(`UPDATE chat_actions SET status = 'confirmed', request_id = 'req',
+    confirmation_event_id = 'action-reply', target_id = 'other' WHERE id = 'a2'`), "duplicate request key")
+  database.exec(schema)
+  assert(database.prepare("SELECT 1 FROM chat_actions WHERE id = 'a1' AND target_id = 'target'").get(),
+    "confirmed actions must survive initialization")
+  assert(database.prepare("SELECT 1 FROM chat_actions WHERE id = 'a2' AND status = 'pending'").get(),
+    "pending actions must survive initialization")
+}
+
 function verifyOrcaSnapshotSchema(database: Database.Database): void {
   assert(!database.prepare("SELECT 1 FROM orca_snapshot").get(), "Orca snapshot must start empty")
   const insert = database.prepare(
@@ -346,6 +374,7 @@ function verifyLegacyProjectTodoMigration(currentSchema: string): void {
     legacy.exec(currentSchema)
     migrateProjectTodoSchema(legacy)
     verifyOrcaSnapshotSchema(legacy)
+    verifyChatActions(legacy)
 
     const projectColumns = new Set(
       (legacy.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>).map((column) => column.name),

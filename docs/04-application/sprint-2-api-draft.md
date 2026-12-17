@@ -1,29 +1,103 @@
-# Sprint 2 接口草案（未实现）
+# Sprint 2 接口与示例
 
-生活侧在 Telegram 或手机上随手记，晚上按日回看。工作侧在电脑工作台管理今日任务、日程和项目，随时向 AI 提问。以下交互、新字段和新增路由均为提议，当前可调用的接口见 [HTTP 契约](api-smoke-test.md)。
+以下是已实现的 Persona 后端契约。工作台通过受保护的 Persona API 访问，沿用 Workspace `:5173`、私人内容站 `:5174`、公开 Blog `:5175`、Persona API `:3001` 的分层。本次不包含工作台 UI、移动端新路由或部署变更。完整入口见 [HTTP 契约](api-smoke-test.md)。
 
 ## 顶部全局 Quick Capture
 
-工作台各页面共用顶部输入框，手机上也可直接打开。默认记录笔记，可改选想法或日记。复用 `POST /api/captures`，提交 `{ type: "note" | "idea" | "journal", text, requestId }`。新请求按现有契约返回 `202` 和 `capture.id`，重试复用同一键和内容。保存成功后清空输入，分析在后台进行。Telegram 的 `/n`、`/i`、`/j` 进入同一 Capture 流程。
+复用 `POST /api/captures`，例如 `{"type":"note","text":"整理会议笔记","requestId":"capture-01"}`。`type` 可选 `note`、`idea` 或 `journal`，由客户端默认选笔记。新请求返回 `202` 和 `capture.id`。同键同内容重试返回 `200`，同键改类型或内容返回 `409`。保存成功后即可清空输入。Telegram 白名单用户的 `/n`、`/i`、`/j` 命令经去重后走同一 Capture 流程。两端都先保存不可变 Event，后台分析，不产生 Companion 回复。复盘的采集项 `id` 即来源 Event ID。
 
-## 对话建议与一键确认
+## 对话建议
 
-拟在 `POST /api/chat` 的 Companion 回复旁增加可选 `actions[]`。每项包含 `actionId`、`sourceEventId`、`kind` 和经校验的 `draft`，服务端绑定来源输入和本次回复。只展示可确认的业务字段，不展示内部分析。收到建议不会创建目标记录。
+以 `npm.cmd run dev:backend:mock` 启动本地模拟后端，向 `POST /api/chat` 提交下列任一 `text`。示例使用初始日历标签。
 
-| `kind` | 用户核对的 `draft` | 确认后写入 |
+| `text` | `kind` | `draft` |
 | --- | --- | --- |
-| `todo` | `title`、可选 `dueDate` 和 `projectId` | 开放 Todo |
-| `calendar` | `title`、`tagId`、全天或带时区的 `schedule` | Calendar 日程 |
-| `memoryProposal` | `key`、`proposedValue` | 待审核 Memory Proposal |
+| `加待办：提交周报 @2027-03-01` | `todo` | `{"title":"提交周报","dueDate":"2027-03-01"}` |
+| `安排日程：2027-03-02 项目复盘` | `calendar` | `{"title":"项目复盘","tagId":"personal","schedule":{"kind":"allDay","startDate":"2027-03-02","endDate":"2027-03-03"}}` |
+| `记住偏好：回复简短` | `memoryProposal` | `{"key":"preference","proposedValue":"回复简短"}` |
+| `今天过得怎么样` | 无 | `actions: []` |
 
-拟新增 `POST /api/chat/actions/:actionId/confirm`，用户逐条点击确认，只提交 `{ requestId }`。服务端核对访问范围、建议版本和当前业务约束，追加确认 Event，按现有用例在同一事务写入目标并返回 `{ eventId, kind, targetId, duplicate }`。同一建议重复确认返回原结果，过期或冲突返回 `409`。忽略建议不落库。记忆提案仍须通过 `POST /api/memory/proposals/:id/review` 单独审核并填写原因，遵守冷却与交叉验证要求，接受后才按来源渐进更新 Profile。
+请求示例
+
+```json
+{"text":"记住偏好：回复简短","requestId":"chat-pref-01"}
+```
+
+`200` 响应示例。使用实际返回的标识进行下一步。
+
+```json
+{
+  "reply": "[mock companion] 记住偏好：回复简短",
+  "eventId": "303ff991-690a-4d24-b8ba-253993b64115",
+  "replyEventId": "0837f4bb-8278-4efe-a160-b91f1eaa2bda",
+  "duplicate": false,
+  "conversationJobId": "b528e99e-c232-460f-a27d-3c82b9b5db23",
+  "conversationJobStatus": "succeeded",
+  "actions": [{
+    "actionId": "7d86a17b-6407-4d8f-b355-4638e71979ff",
+    "sourceEventId": "303ff991-690a-4d24-b8ba-253993b64115",
+    "kind": "memoryProposal",
+    "draft": {"key":"preference","proposedValue":"回复简短"}
+  }]
+}
+```
+
+客户端可忽略 `actions`。每项仅返回上例四个字段，`sourceEventId` 指向原输入。服务端保存建议，绑定原输入和本次成功的 `system/companion_reply`。同键同内容重放聊天时沿用原回复和仍可确认的动作 ID。忽略建议不会写入业务目标。
+
+- `todo` 要求 `title`，可选 `dueDate`（真实日期）和 `projectId`（输入中明确给出且项目仍接受待办）。确认后创建开放 Todo。
+- `calendar` 要求 `title`、有效 `tagId` 和 `schedule`。全天的 `endDate` 不含在内。定时示例为 `{"kind":"timed","startsAt":"2027-03-02T09:00:00+08:00","endsAt":"2027-03-02T10:00:00+08:00","timeZone":"Asia/Shanghai"}`。Mock 生成全天日程，可写今天、明天或具体日期，省略日期时取输入当天，优先使用 `personal`，不存在时选首个可用标签。
+- `memoryProposal` 要求 `key` 和非空文本 `proposedValue`。Mock 默认键为 `preference`，也可输入 `记住偏好：communication_style=先说结论`。确认仅创建 pending 提案。
+
+真实模式在有待办、日程、提醒或偏好等线索时并行执行[独立的结构化提取](../02-persona/prompt-pack.md)。逐项严格校验类型、字段、来源摘录和业务约束，去重后最多 5 项。无效结构、失败或超时不覆盖正常回复。Companion 正文不承载原始模型 JSON。带有效建议的输入跳过自动 Memory 分析，避免确认之前写入同一目标。普通无建议对话沿用原流程。
+
+## 逐条确认
+
+`POST /api/chat/actions/7d86a17b-6407-4d8f-b355-4638e71979ff/confirm` 仅接收以下 JSON 对象。
+
+```json
+{"requestId":"confirm-pref-01"}
+```
+
+首次成功返回 `200`。`eventId` 指本次追加的 `web/chat_action_confirmed`，`targetId` 指业务记录。
+
+```json
+{
+  "eventId": "e7157d2a-d2ac-4b67-b2fd-b145558cf497",
+  "kind": "memoryProposal",
+  "targetId": "589c28dd-bbae-4f81-9a45-16dc3f21e07e",
+  "duplicate": false
+}
+```
+
+- `requestId` 为 1–128 位，以 ASCII 字母或数字开头，后续允许字母、数字、点、下划线、冒号和短横线。`Idempotency-Key` 不能替代请求体，提供时须一致。多传草稿、来源、版本、目标等字段或键不合法返回 `400`。
+- 待确认建议的版本为 1，从回复时间起有效 24 小时。仅允许当前工作台范围内可见的 Web 对话，不接受 Telegram 或 Android 输入。未知或范围外返回 `404`。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
+- 确认使用 SQLite 立即事务串行核对并写入 Event、目标及结果，任一步失败全部回滚。复用 Todo 创建用例时还会产生其原有的 Todo Event。网络中断或服务失败后使用原键重试。
+- 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做。仅首次成功的键占用确认接口的键空间，已被其他动作占用的键返回 `409`。
+- 记忆提案的 `source_event_id` 指向原输入。确认不会写长期记忆或 Profile。审核人仍须按冷却和交叉验证要求核实，调用 `POST /api/memory/proposals/:id/review`，如 `{"decision":"reject","reason":"偏好仍需观察"}`。接受与拒绝都要求原因，缺失返回 `400`。只有另行接受后才按键渐进更新 Profile，审核 Event 保留来源关联。确认有效期不代替审核冷却规则。
 
 ## 晚间复盘
 
-拟新增只读 `GET /api/reviews/daily?date=YYYY-MM-DD`。按服务端时区从本地当日零点到次日零点（不含）聚合，返回 `{ date, timeZone, captures, dailySummary, pendingProposals }`。
+`GET /api/reviews/daily?date=2027-03-02&limit=20&captureOffset=0&proposalOffset=0` 按 `PERSONA_TIME_ZONE` 从本地当日零点到次日零点（不含）读取。省略 `date` 取当地今天，格式错误、空值和不存在的日期返回 `400`。两组列表共享 `limit`（默认 20，范围 1–100），各自 offset 从 0 开始。
 
-- `captures` 合并 Telegram 和 Web 的笔记、想法、日记，按 Event 时间、ID 升序，保留渠道与安全正文。
-- `dailySummary` 返回该日已有的 Daily Summary。尚未生成时为 `null`，读取复盘不触发生成或归档。
-- `pendingProposals` 返回来源 Event 属于当日且当前仍待审核的提案，按来源 ID 关联。两组列表分别使用 `{ items, total, limit, offset }`，支持 `captureOffset`、`proposalOffset` 和共用的 `limit`。
+```json
+{
+  "date": "2027-03-02",
+  "timeZone": "Asia/Shanghai",
+  "captures": {
+    "items": [{"id":"b5f2b1df-26d9-418a-b451-ea8721340935","source":"telegram","type":"idea","timestamp":"2027-03-02T01:10:00.000Z","text":"整理会议笔记"}],
+    "total": 1, "limit": 20, "offset": 0
+  },
+  "dailySummary": null,
+  "pendingProposals": {
+    "items": [{"id":"589c28dd-bbae-4f81-9a45-16dc3f21e07e","sourceEventId":"303ff991-690a-4d24-b8ba-253993b64115","key":"preference","proposedValue":"回复简短","createdAt":"2027-03-03 08:00:00"}],
+    "total": 1, "limit": 20, "offset": 0
+  }
+}
+```
 
-维持 Workspace `:5173`、私人内容站 `:5174`、公开 Blog `:5175` 与 Persona API `:3001` 分层。私人请求沿用工作台访问控制，Telegram 沿用白名单与去重。输入先成为不可变 Event，Companion 仍为默认输出。Hermes 继续由服务端接入，凭据、Telegram 标识、原始载荷和异常不进入上述响应。Obsidian 承担内容归档，待办和项目由 Persona 管理。
+- `captures` 仅合并 Web、Telegram 的笔记、想法和日记，按 Event 时间和 ID 升序。`pendingProposals` 按来源 Event 当天归属和当前 pending 状态筛选，按来源时间、来源 ID、提案 ID 升序。`proposedValue` 为解析后的 JSON 值。`total` 均为可见性过滤后、分页前的记录数。
+- `dailySummary` 只返回已有结果的 `id`、`date`、`summary`、`highlights`、`topicDistribution` 和 `sourceEventId`。缺失或无法安全展示时为 `null`。旧摘要可能含不可见输入、关联回复或 Timeline 的衍生内容，发现这类来源时整块隐藏。读取不生成、不定稿、不归档。
+- 沿用工作台网关访问控制。三个接口有 `Origin` 时必须命中 `PERSONA_ALLOWED_ORIGINS`，否则 `403`。写请求使用 `application/json`（否则 `415`），上限 64 KiB（超限 `413`）。来源检查不能替代网关鉴权。
+- 可见性要求 metadata 为对象且未指定 visibility 或明确为 `user`。响应不含 Telegram 私有标识、原始载荷、内部分析、服务端凭据或异常。复盘还检查派生值和摘要中的来源标识、私有原文及可识别凭据。规则不能识别所有自然语言隐私或编码后的秘密。
+
+`npm.cmd run contract:api` 通过隔离库和本地 HTTP 覆盖 mock、模拟真实模型、事务回滚及复盘读取。`npm.cmd run contract:db-schema` 检查新旧库自动建表、约束和重复初始化。两者均纳入 `npm.cmd run verify:local`。

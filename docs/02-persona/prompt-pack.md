@@ -18,6 +18,19 @@ Run `npm.cmd run fixture:persona` after changing this pack, `prompt-builder.ts`,
 
 ---
 
+## Web 动作建议（隐藏结构化提取）
+
+Web 输入出现待办、提醒、日程、记住或偏好等线索时，`chatActionsPrompt` 与 Companion 独立运行。
+提取只使用当前输入、本地日期、时区和可用默认标签，不携带历史、Memory、页面信息或 Hermes 对话会话。
+复用服务端结构化 JSON 请求，优先采用本次已验证的自定义连接，否则沿用 Analysis 连接与模型配置。
+仅返回 `{"actions":[{"kind":"todo","draft":{"title":"提交周报"}}]}` 一类候选，未指定动作时返回空数组。
+不执行工具，不输出回复。字段和 mock 触发方式见 [应用接口](../04-application/sprint-2-api-draft.md)。
+
+候选逐项经过严格 Zod、当前输入摘录和业务校验。不可用项丢弃，提取超时（6 秒）、失败或无效 JSON
+均不替换正常 Companion 回复。草稿仅以服务端业务投影交给界面。带有效建议时跳过该输入的自动
+Memory 提取，避免未确认的内容经 `memory_patch` 提前写入。普通 Analysis 协议不变。
+`npm.cmd run fixture:persona` 和 `npm.cmd run contract:api` 分别验证原双通道边界和动作提取。
+
 ## Analysis Prompt（隐藏通道）
 
 ```markdown
