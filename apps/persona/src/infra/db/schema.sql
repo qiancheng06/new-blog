@@ -377,6 +377,15 @@ CREATE TABLE IF NOT EXISTS persona_snapshot_runs (
 CREATE INDEX IF NOT EXISTS idx_persona_snapshot_runs_status_date
   ON persona_snapshot_runs(status, date ASC);
 
+-- Workspace display cache. No seed row, history, or Event/Memory hooks.
+CREATE TABLE IF NOT EXISTS orca_snapshot (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  payload_json TEXT NOT NULL CHECK (json_valid(payload_json) AND json_type(payload_json) = 'object'),
+  generated_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  source_host TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(
   entity_type UNINDEXED,
   entity_id UNINDEXED,

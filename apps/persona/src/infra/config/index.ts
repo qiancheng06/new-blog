@@ -18,6 +18,8 @@ export interface RuntimeConfig {
   apiPort: number
   apiHost: string
   allowedOrigins: string[]
+  orcaSyncToken: string
+  orcaSnapshotStaleSeconds: number
   timeZone: string
   obsidianVaultPath: string
   dailyNoteDirectory: string
@@ -64,6 +66,8 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
       "http://127.0.0.1:5173",
       "http://127.0.0.1:5174",
     ]),
+    orcaSyncToken: parseOrcaSyncToken(env.ORCA_SYNC_TOKEN),
+    orcaSnapshotStaleSeconds: parseOrcaStaleSeconds(env.ORCA_SNAPSHOT_STALE_SECONDS),
     timeZone: env.PERSONA_TIME_ZONE?.trim() || "Asia/Shanghai",
     obsidianVaultPath,
     dailyNoteDirectory: env.PERSONA_DAILY_NOTE_DIR?.trim() || "persona/daily-notes",
@@ -200,6 +204,17 @@ function isPlaceholderOrEmpty(value: string): boolean {
     normalized === "sk-your_deepseek_key_here" ||
     normalized === "your_key_here"
   )
+}
+
+function parseOrcaSyncToken(value = ""): string {
+  if (Buffer.byteLength(value, "utf8") < 16 || /[\s\p{Cc}]/u.test(value)) return ""
+  const placeholder = /placeholder|change[-_]?me|replace[-_]|(?:^|[-_])(?:your|example)[-_]|token[-_]here$|^<.*>$/i
+  return isPlaceholderOrEmpty(value) || placeholder.test(value) ? "" : value
+}
+
+function parseOrcaStaleSeconds(value = ""): number {
+  const seconds = Number(value)
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(seconds * 1000) ? seconds : 900
 }
 
 function parseNumberList(value: string | undefined): number[] {

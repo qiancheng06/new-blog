@@ -1,4 +1,5 @@
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
+import { timingSafeEqual } from "node:crypto"
 import { config } from "../../infra/config/index.js"
 import { createWorkspaceEvent } from "../../domain/event/types.js"
 import { EventIdentityConflictError } from "../../domain/event/store.js"
@@ -55,6 +56,7 @@ import {
   type CalendarTone,
 } from "../../application/calendar.js"
 import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
+import { getOrcaSnapshot, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
 import {
   AnalysisJobConflictError,
   AnalysisJobNotFoundError,
@@ -1056,6 +1058,38 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
   }
 }
 
+async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
+  res.setHeader("Cache-Control", "no-store")
+  const origin = req.headers.origin
+  if (req.method === "GET") {
+    if (origin !== undefined && !config.allowedOrigins.includes(origin)) {
+      return json(res, 403, { error: "origin not allowed" })
+    }
+    return json(res, 200, getOrcaSnapshot())
+  }
+
+  if (!isLoopbackAddress(req.socket.remoteAddress) || origin !== undefined ||
+      req.headers.forwarded !== undefined || req.headers["x-forwarded-for"] !== undefined) {
+    return json(res, 403, { error: "local script only" })
+  }
+  if (!config.orcaSyncToken) return json(res, 503, { error: "orca_sync_disabled" })
+
+  // Node exposes raw HTTP header bytes as Latin-1. Compare the original bytes.
+  const bearer = /^Bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]
+  const supplied = Buffer.from(bearer ?? "", "latin1")
+  const expected = Buffer.from(config.orcaSyncToken, "utf8")
+  if (req.headersDistinct.authorization?.length !== 1 ||
+      supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return json(res, 401, { error: "unauthorized" })
+  }
+
+  const input = await readJsonObject(req, res)
+  if (!input) return
+  const result = saveOrcaSnapshot(input)
+  if (!result) return json(res, 400, { error: "invalid_orca_snapshot" })
+  return json(res, 200, result)
+}
+
 async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void) {
   applyCorsHeaders(req, res)
 
@@ -1105,6 +1139,9 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     }
     if (url === "/api/status" && req.method === "GET") {
       return handleStatus(apiListening, res)
+    }
+    if (url === "/api/orca/snapshot" && (req.method === "GET" || req.method === "POST")) {
+      return await handleOrcaSnapshot(req, res)
     }
     if (url === "/api/calendar" && req.method === "GET") {
       return handleCalendar(requestUrl, res)

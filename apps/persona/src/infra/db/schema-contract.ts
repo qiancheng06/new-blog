@@ -11,6 +11,7 @@ const db = new Database(databasePath)
 try {
   db.pragma("foreign_keys = ON")
   db.exec(schema)
+  verifyOrcaSnapshotSchema(db)
 
   db.prepare(
     `INSERT INTO events (id, source, type, payload, timestamp, metadata)
@@ -282,6 +283,23 @@ try {
   rmSync(databasePath, { force: true })
 }
 
+function verifyOrcaSnapshotSchema(database: Database.Database): void {
+  assert(!database.prepare("SELECT 1 FROM orca_snapshot").get(), "Orca snapshot must start empty")
+  const insert = database.prepare(
+    `INSERT INTO orca_snapshot (id, payload_json, generated_at, received_at, source_host)
+     VALUES (?, ?, '2026-12-17T21:50:00.000Z', '2026-12-17T21:51:00.000Z', 'local-pc')`,
+  )
+  assertConstraintRejects(() => insert.run(1, "not-json"), "Orca snapshot must require valid JSON")
+  assertConstraintRejects(() => insert.run(1, "[]"), "Orca snapshot must require a JSON object")
+  insert.run(1, '{"schemaVersion":1}')
+  assertConstraintRejects(() => insert.run(2, "{}"), "Orca snapshot must remain a singleton")
+  database.exec(schema)
+  assert(
+    database.prepare("SELECT 1 FROM orca_snapshot WHERE id = 1 AND payload_json = ?").get('{"schemaVersion":1}'),
+    "Orca snapshot must survive repeated schema initialization",
+  )
+}
+
 function verifyLegacyProjectTodoMigration(currentSchema: string): void {
   const legacy = new Database(":memory:")
   try {
@@ -327,6 +345,7 @@ function verifyLegacyProjectTodoMigration(currentSchema: string): void {
 
     legacy.exec(currentSchema)
     migrateProjectTodoSchema(legacy)
+    verifyOrcaSnapshotSchema(legacy)
 
     const projectColumns = new Set(
       (legacy.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>).map((column) => column.name),
