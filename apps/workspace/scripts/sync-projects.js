@@ -96,7 +96,7 @@ function writeJsonIfAvailable(fileName, data, available) {
   if (!available) return false
   mkdirSync(PUBLIC_DATA_DIR, { recursive: true })
   const filePath = join(PUBLIC_DATA_DIR, fileName)
-  const nextContent = `${genJSON(data)}\n`
+  const nextContent = `${JSON.stringify(data, null, 2)}\n`
   const prevContent = existsSync(filePath) ? readFileSync(filePath, 'utf-8') : ''
   if (prevContent === nextContent) return false
   writeFileSync(filePath, nextContent, 'utf-8')
