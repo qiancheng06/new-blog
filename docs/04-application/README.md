@@ -22,6 +22,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 常读文档
 
+- [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计和只读系统状态。
+- [Sprint 2 接口草案](sprint-2-api-draft.md) 记录顶部随手记、对话动作确认和晚间复盘的拟议接口，尚未实现。
 - [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销与数据接口。
 
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
@@ -70,7 +72,7 @@ Telegram 文本到 Event 的纯转换逻辑位于
 配置触发真实模型调用。浏览器在请求体提交随机 UUID 格式的 `conversationId`，查询同一历史时使用 `GET /api/conversations?source=web&conversationId=workspace:<UUID>`。该参数仅筛选上下文，访问权限仍由工作台网关控制。
 
 Workspace 可观测面板如果需要展示后端在线状态、事件概览或运行摘要，应通过
-Application 的只读接口读取：`GET /health` 用于进程与计数健康检查，
+Application 的只读接口读取。`GET /health` 用于进程存活与计数检查，`GET /ready` 检查 SQLite 与 LLM 配置，
 `GET /api/events` 用于隐私安全的最近事件列表和筛选，`GET /api/events/:id`
 用于安全详情，`GET /api/conversations` 与 `GET /api/conversations/:id` 用于
 持久化对话回放，`GET /api/status` 用于状态摘要。Event Feed 和 Conversation
@@ -111,6 +113,7 @@ Analysis 执行状态本身持久化在 `analysis_jobs`。Workspace 可通过
 
 ```bash
 npm.cmd run contract:api
+npm.cmd run contract:runtime-health
 npm.cmd run smoke:api
 npm.cmd run verify:local
 ```

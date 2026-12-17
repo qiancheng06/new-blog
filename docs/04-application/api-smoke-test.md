@@ -242,13 +242,29 @@ Feed 永远不会返回原始 `payload` 或 `metadata`。Telegram 的 `chat_id`�
 
 ### `GET /api/status`
 
-响应 `200`:
+此只读接口保留原字段，增加五组运行信号。即使依赖未就绪，状态摘要仍返回 `200`。接入仍沿用原有网关和来源限制，存活检查使用 `/health`，就绪检查使用 `/ready`。
 
 ```ts
+type Scheduler = {
+  configuredEnabled: boolean | null
+  enabled: boolean
+  status: "disabled" | "idle" | "running" | "failed" | "stopped"
+  lastRun: { date: string, status: "running" | "succeeded" | "failed" } | null
+}
+type Queue = { pending: number | null, failed: number | null }
+
 {
   status: "ok" | "degraded" | "not_ready",
   ready: boolean,
   components: RuntimeComponents,
+  runtime: { apiListening: boolean, timeZone: string | null, sqliteConnected: boolean },
+  llm: { provider: "deepseek" | "hermes" | "mock" | "unsupported", model: string | null, ready: boolean },
+  telegram: {
+    configured: boolean, enabled: boolean, running: boolean,
+    status: "disabled" | "starting" | "running" | "failed" | "stopped"
+  },
+  schedulers: { dailySummary: Scheduler, personaSnapshot: Scheduler },
+  queues: { background: Queue, analysis: Queue, conversation: Queue },
   uptime: number,
   events_today: number,
   background_tasks: {
@@ -274,6 +290,7 @@ Feed 永远不会返回原始 `payload` 或 `metadata`。Telegram 的 `chat_id`�
   },
   todos: {
     open: number,
+    waiting: number,
     done: number,
     cancelled: number,
     overdue: number,
@@ -306,7 +323,17 @@ Feed 永远不会返回原始 `payload` 或 `metadata`。Telegram 的 `chat_id`�
 }
 ```
 
-`RuntimeComponents` 只包含有限的状态和计数：数据库、LLM provider/mode、Telegram 生命周期、Obsidian 可用性、Daily Summary 调度器状态、Persona Snapshot 调度器状态、Conversation/Analysis 任务计数，以及待处理的后台任务数。两个调度器组件只暴露状态、目标/完成日期、下次运行时间、失败次数和累计的持久化运行计数。它们从不包含配置的路径、令牌、提示词、消息内容、provider 输出或原始错误。可选组件失败会将整体状态改为 `degraded`，而不会改变 `ready`。
+| 字段 | 读数口径 |
+| --- | --- |
+| `runtime` | `apiListening` 取处理请求的 HTTP Server 的监听状态。`timeZone` 是服务端使用的规范化时区，无法解析时为 `null`。`sqliteConnected` 表示能查询 SQLite 系统表。缺少业务表时它仍可为真，此时 `components.database.status` 为 `failed`。 |
+| `llm` | 服务端默认 Companion 配置。DeepSeek 取 `LLM_MODEL`，Hermes 取 `HERMES_MODEL`，本地模拟返回 `mock`。未知 provider 归为 `unsupported`，无法安全展示的模型名为 `null`。`ready` 与 `components.llm.status === "ok"` 一致，只验证本地配置，不访问厂商或推断网络可用性。单次聊天覆盖和独立 Analysis 配置不参与。 |
+| `telegram` | `configured` 表示有效配置对象中存在 Token，不能证明认证成功。`enabled` 表示本轮已启用轮询，含启动中和启动失败，禁用或停止为假。`running` 仅在收到轮询启动回调且状态仍为 `running` 时为真。无远端心跳探测。 |
+| `schedulers.dailySummary`、`schedulers.personaSnapshot` | `configuredEnabled` 是配置开关，无法解析为 `null`。`enabled` 反映本进程启动选项，`disabled` 和 `stopped` 为假。`status` 来自运行中的调度器。`lastRun` 读取已开始的自动任务，按开始时间倒序，同秒按目标日倒序。`date` 是总结的本地日期或快照计划日，格式为 `YYYY-MM-DD`。无可识别记录或读取失败为 `null`。停止调度仍保留历史，手动执行不计入。 |
+| `queues.background`、`queues.analysis`、`queues.conversation` | 各自持久化任务中的当前行数。`pending` 对后台任务取 `queued`（含延迟重试），另两类取 `pending`，均排除运行中任务。`failed` 只统计当前失败行。读取失败时该队列两项为 `null`，正常空队列为零。旧 `background_tasks.pending` 仍合计排队、运行中和其他内存任务。 |
+
+`components` 保留原组件状态、调度日期、下次运行时间、失败次数和累计计数。可选组件失败可使整体状态变为 `degraded`，核心就绪仍由 SQLite 和 LLM 配置决定。旧计数保留数值回退，判断队列是否可读请使用 `queues`。
+
+状态摘要的 `recent_events[].preview` 保留字符串字段并固定为空，事件正文按原有权限从 Event Feed 读取。状态和探针响应均不回显密钥、Token、Telegram 标识、私有路径、厂商输出和原始异常。
 
 ### Capture API
 
@@ -400,7 +427,11 @@ Project 是用户管理的 Workspace 实体，在 Persona 内部由一个不可�
 { eventId: string, project: Project }
 ```
 
-`GET /api/projects` 返回 `{ items, limit, offset }`，接受 `status`、`topic`、`limit` 和 `offset`。`GET /api/projects/:id` 返回单个 Project。名称不区分大小写地唯一。
+`GET /api/projects` 与 `GET /api/todos` 均返回 `{ items, total, limit, offset }`。`items` 是当前页，`total` 是同时满足全部筛选条件的总条数，即使页为空也保留。原有调用可继续只读 `items`。默认 `limit=20`、`offset=0`，数值向下取整，页长限制在 1 到 100，偏移量从零开始且不小于零。未提供或非有限值使用默认值。省略状态或使用 `status=all` 查询全部状态。
+
+例如 `GET /api/projects?status=active&limit=100&offset=0` 返回 100 行且 `total=101` 时，保留筛选条件并使用 `offset=100` 取余下 1 行。每页的条目和总数在同一事务读取。跨请求遇到新增、删除或状态变化时，应从头刷新。
+
+项目支持 `status=active|paused|done|archived|all` 和 `topic`（SQLite NOCASE 整个标签匹配）。依次按上述四个状态、更新时间降序、名称升序、ID 升序排列。`GET /api/projects/:id` 返回单个 Project。名称不区分大小写地唯一。
 
 `POST /api/projects/:id/details` 更改名称、摘要或主题，并要求人工填写 reason。`POST /api/projects/:id/state` 接受 `active`、`paused`、`done` 或 `archived` 以及 reason。完成或归档带有未完成（open 或 waiting）关联 Todo 的 Project 返回 `409`；done/archived Project 只能回到 `active`。被接受的变更在与投影更新相同的事务中追加 `project_details_updated`、`project_paused`、`project_completed`、`project_archived` 或 `project_reactivated` Event。
 
@@ -422,7 +453,7 @@ Todo 是用户管理的 Workspace 实体，不是 Memory 投影。创建由一�
 { eventId: string, todo: Todo }
 ```
 
-`GET /api/todos` 返回 `{ items, limit, offset }`。可选查询参数为 `status=open|waiting|done|cancelled|all`、`projectId`、`dueBefore=YYYY-MM-DD`、`dueAfter=YYYY-MM-DD`、`limit` 和 `offset`。`GET /api/todos/:id` 返回单个 Todo 或 `404`。
+`GET /api/todos` 返回 `{ items, total, limit, offset }`，分页规则同项目。可选查询参数为 `status=open|waiting|done|cancelled|all`、`projectId`、`dueBefore=YYYY-MM-DD`、`dueAfter=YYYY-MM-DD`、`limit` 和 `offset`。日期筛选包含边界并排除无截止日的行动。依次按上述四个状态、截止日升序（空值排末尾）、创建时间降序、ID 升序排列。`GET /api/todos/:id` 返回单个 Todo 或 `404`。
 
 `POST /api/todos/:id/state` 应用必须提供 reason 的状态转换:
 
@@ -436,7 +467,9 @@ Todo 是用户管理的 Workspace 实体，不是 Memory 投影。创建由一�
 
 允许的转换为 `open -> waiting|done|cancelled`、`waiting -> open|done|cancelled` 和 `done|cancelled -> open`。等待状态不是终态；进入等待时必须提供等待对象/条件作为变更原因，恢复时同样需要原因。重复当前状态或非法转换返回 `409`。每个被接受的转换都会在更新投影之前，于同一事务中追加对应审计事件：`todo_waiting`、`todo_waiting_cleared`、`todo_completed`、`todo_cancelled` 或 `todo_reopened`。等待中行动不进入 Companion 的待办上下文，也会阻止其关联项目被完成或归档。
 
-Todo 响应中的 `state_reason` 保存最近一次状态变更原因；Workspace 等待队列以此呈现等待对象/条件。运行状态只属于 Persona API/SQLite，不会写入 Obsidian 同步 JSON。
+标题规范化后最多 500 个 UTF-16 代码单元，`reason` 去除首尾空白后须为 1 到 500 个代码单元。合法长标题在完成、取消、重新打开、恢复、关联或解除关联时完整保留。仅当超长原因精确匹配工作台根据当前标题及目标状态或项目生成的模板时，后端去掉重复标题并保存简短原因。例如完成操作可保存为“工作台将行动调整为已完成”。用户填写的等待原因始终按原规则校验，空值、超限原因或超限标题返回 `400`。
+
+状态和项目变更原因分别写入对应审计 Event 与投影的 `state_reason`、`project_reason`。更换项目不会覆盖等待原因。运行状态只属于 Persona API/SQLite，不会写入 Obsidian 同步 JSON。
 
 `POST /api/todos/:id/project` 用 `{ projectId: string | null, reason: string }` 分配或取消分配 Todo。开放的 Todo 只能属于 active 或 paused Project。在 done/archived Project 中重新打开 Todo，或在那里创建新的开放 Todo，都会返回 `409`。关联的 Todo Prompt 上下文使用 Project 名称，绝不使用其内部 id。
 
@@ -826,6 +859,7 @@ npm.cmd run smoke:api
 
 ```bash
 npm.cmd run contract:api
+npm.cmd run contract:runtime-health
 ```
 
 契约测试在 `127.0.0.1:3103` 启动 API，验证 `/health`、`/ready`、`/api/chat` 的成功/错误路径、隐私安全的 Event Feed 列表/详情、过滤、搜索和分页、持久化 Conversation History 列表/详情、失败状态和隐私边界、不可用与成功的受管 Obsidian Snapshot 行为、`/api/status`、只读的 `/api/memory*` 路由、Capture 读写、Working State 和 Project/Todo 生命周期路由、`OPTIONS` 和 `404`，然后删除其冒烟测试行并关闭服务器。

@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http"
+import { deepStrictEqual } from "node:assert/strict"
 import { format } from "util"
 
 const contractTag = `codex-api-contract-${Date.now()}`
@@ -40,6 +41,7 @@ try {
   await verifyOptions(port)
   await verifyHealth(port)
   await verifyReady(port)
+  await verifyStatusSignals(port)
   await verifyNotFound(port)
   await verifyInvalidChat(port)
   await verifyMockConnections(port, fakeProviderPort)
@@ -72,6 +74,8 @@ try {
   await verifyMemoryProposals(port)
   await verifyMemoryTimeline(port)
   await verifyMemorySources(port)
+  await verifyListPagination(port)
+  await verifyLongTodo(port)
   assert(Number(fakeProviderRequests.length) === 3, "mock background analysis must ignore the configured endpoint")
   assert(!leaked, "runtime logs must not contain chat, provider error, or memory contents")
   originalLog("api contract ok")
@@ -114,6 +118,7 @@ async function verifyHealth(portNumber: number): Promise<void> {
   }>(`http://127.0.0.1:${portNumber}/health`)
 
   assert(body.status === "ok", "health.status must be ok")
+  assert(!("runtime" in body) && !("queues" in body), "liveness must not expose the status read model")
   assert(typeof body.uptime === "number", "health.uptime must be number")
   assert(typeof body.events_today === "number", "health.events_today must be number")
   assert(typeof body.background_tasks?.pending === "number", "health.background_tasks.pending must be number")
@@ -132,6 +137,7 @@ async function verifyReady(portNumber: number): Promise<void> {
   }
 
   assert(body.status === "ready", "ready.status must be ready")
+  assert(!("llm" in body) && !("schedulers" in body), "readiness must not expose the status read model")
   verifyRuntimeComponents(body.components, "ready")
 }
 
@@ -747,10 +753,89 @@ async function verifyPersonaSnapshotUnavailable(portNumber: number): Promise<voi
   assert(after === before, "failed Persona Snapshot archive must not append an Event")
 }
 
+async function verifyStatusSignals(portNumber: number): Promise<void> {
+  const base = `http://127.0.0.1:${portNumber}`
+  const saved = { ...config }
+  const { insertEvent } = await import("../domain/event/store.js")
+  const { createTelegramEvent } = await import("../domain/event/types.js")
+  const sources: string[] = []
+  const chatId = -98261547901
+  const secret = `${contractTag}-private`
+  const read = async (path: string, expected: number) => {
+    const response = await fetch(base + path, { headers: { Origin: "https://untrusted.example" } })
+    assert(response.status === expected, `${path} unexpected HTTP status`)
+    assert(!response.headers.has("access-control-allow-origin"), "status probes must preserve origin policy")
+    const text = await response.text()
+    for (const marker of [contractTag, String(chatId), "chat_id", "last_error", "SQLITE_ERROR", "no such table"]) {
+      assert(!text.includes(marker), `${path} leaked private data or a raw error`)
+    }
+    return JSON.parse(text)
+  }
+  try {
+    for (const [index, status] of ["pending", "failed", "running", "pending"].entries()) {
+      const event = insertEvent(createTelegramEvent({
+        chat_id: chatId, user_id: 734234908, message_id: 872000 + index, text: secret,
+      }))
+      sources.push(event.id)
+      run("INSERT INTO analysis_jobs (id, source_event_id, status) VALUES (?, ?, ?)", [randomUUID(), event.id, status])
+      run("INSERT INTO conversation_jobs (id, source_event_id, status) VALUES (?, ?, ?)",
+        [randomUUID(), event.id, index === 3 ? "failed" : status])
+      if (index < 3) {
+        run(`INSERT INTO background_jobs (id, type, source_event_id, idempotency_key, status, available_at, last_error)
+             VALUES (?, 'memory_analysis', ?, ?, ?, '2099-01-01', ?)`,
+          [randomUUID(), event.id, randomUUID(), status === "pending" ? "queued" : status, secret])
+      }
+    }
+    Object.assign(config, {
+      llmProvider: "hermes", hermesModel: "hermes-contract", hermesApiKey: secret,
+      hermesApiEndpoint: "http://127.0.0.1:8642/v1/chat/completions",
+      openaiApiKey: secret, analysisApiKey: secret, telegramToken: secret, telegramAllowedChatIds: [chatId],
+    })
+    const body = await read("/api/status", 200)
+    assert(body.ready && body.status === "degraded", "failed jobs should degrade without blocking readiness")
+    deepStrictEqual(body.runtime, { apiListening: true, timeZone: "Asia/Shanghai", sqliteConnected: true })
+    deepStrictEqual(body.llm, { provider: "hermes", model: "hermes-contract", ready: true })
+    deepStrictEqual(body.telegram, { configured: true, enabled: false, status: "disabled", running: false })
+    deepStrictEqual(body.schedulers.dailySummary, { configuredEnabled: true, enabled: false, status: "disabled", lastRun: null })
+    deepStrictEqual(body.schedulers.personaSnapshot, { configuredEnabled: false, enabled: false, status: "disabled", lastRun: null })
+    deepStrictEqual(body.queues, {
+      background: { pending: 1, failed: 1 }, analysis: { pending: 2, failed: 1 }, conversation: { pending: 1, failed: 2 },
+    })
+    assert(body.background_tasks.pending === 2, "legacy background pending includes running work")
+    assert(body.recent_events.length === 4, "privacy fixture must reach status")
+    await read("/ready", 200)
+
+    config.hermesApiKey = ""
+    config.hermesModel = `C:\\${secret}\\model`
+    const failure = await read("/api/status", 200)
+    assert(!failure.ready && failure.status === "not_ready", "misconfigured LLM must block readiness")
+    deepStrictEqual(failure.llm, { provider: "hermes", model: null, ready: false })
+    await read("/ready", 503)
+    await read("/health", 200)
+
+    Object.assign(config, saved)
+    run("ALTER TABLE analysis_jobs RENAME TO unavailable_analysis_jobs")
+    try {
+      const partial = await read("/api/status", 200)
+      assert(partial.runtime.sqliteConnected && !partial.ready, "schema failure must differ from SQLite connectivity")
+      deepStrictEqual(partial.queues.analysis, { pending: null, failed: null })
+      deepStrictEqual(partial.queues.conversation, body.queues.conversation)
+      await read("/ready", 503)
+      await read("/health", 200)
+    } finally {
+      run("ALTER TABLE unavailable_analysis_jobs RENAME TO analysis_jobs")
+    }
+  } finally {
+    Object.assign(config, saved)
+    for (const id of sources) run("DELETE FROM events WHERE id = ?", [id])
+  }
+}
+
 async function verifyStatus(portNumber: number): Promise<void> {
   const body = await getJson<{
     status?: string
     ready?: boolean
+    llm?: { provider: string; model: string | null; ready: boolean }
     components?: RuntimeComponents
     uptime?: number
     events_today?: number
@@ -772,6 +857,8 @@ async function verifyStatus(portNumber: number): Promise<void> {
 
   assert(body.status === "ok" || body.status === "degraded", "status.status must be ok or degraded")
   assert(body.ready === true, "status.ready must be true")
+  deepStrictEqual(body.llm, { provider: "mock", model: "mock", ready: true })
+  assert(!JSON.stringify(body).includes(contractTag), "status must not echo private or visible event payloads")
   verifyRuntimeComponents(body.components, "status")
   assert(typeof body.uptime === "number", "status.uptime must be number")
   assert(typeof body.events_today === "number", "status.events_today must be number")
@@ -815,7 +902,7 @@ async function verifyStatus(portNumber: number): Promise<void> {
     assert(typeof event.source === "string", "recent event source must be string")
     assert(typeof event.type === "string", "recent event type must be string")
     assert(typeof event.timestamp === "string", "recent event timestamp must be string")
-    assert(typeof event.preview === "string", "recent event preview must be string")
+    assert(event.preview === "", "status must retain an empty preview for compatibility")
   }
 }
 
@@ -1358,10 +1445,105 @@ async function verifyTodos(portNumber: number): Promise<void> {
   assertTodoAuditEvent(cancelled.eventId, "todo_cancelled", `${contractTag} cancelled through API`)
 }
 
+async function verifyListPagination(portNumber: number): Promise<void> {
+  const { createProject, changeProjectStatus } = await import("./projects.js")
+  const { createTodo, changeTodoStatus } = await import("./todos.js")
+  const base = `http://127.0.0.1:${portNumber}/api`
+  type Page = { items: { id: string }[]; total: number; limit: number; offset: number }
+  const ids = (page: Page) => page.items.map(item => item.id)
+  const projects = ids(await getJson<Page>(`${base}/projects?limit=100`))
+  const todos = ids(await getJson<Page>(`${base}/todos?limit=100`))
+  const active: string[] = []
+  const open: string[] = []
+  const topic = `${contractTag}-Pages`
+  for (let i = 0; i < 108; i++) {
+    const { project } = createProject({ name: `${contractTag} page ${i}`, topics: i === 101 ? [] : [topic] })
+    projects.push(project.id)
+    if (i >= 102) {
+      changeProjectStatus({ id: project.id, status: i % 2 ? "paused" : "done", reason: contractTag })
+    } else if (i < 101) active.push(project.id)
+
+    const { todo } = createTodo({
+      title: `${contractTag} page ${i}`,
+      projectId: i === 101 ? null : active[0],
+      dueDate: i === 102 ? "2099-05-01" : i === 103 ? "2099-05-03" : "2099-05-02",
+    })
+    todos.push(todo.id)
+    if (i >= 104) {
+      changeTodoStatus({ id: todo.id, status: i % 2 ? "waiting" : "cancelled", reason: contractTag })
+    } else if (i < 101) open.push(todo.id)
+  }
+
+  async function checkPages(path: string, filter: string, expected: string[]) {
+    const url = `${base}/${path}${filter}`
+    const page = (limit: number, offset: number) =>
+      getJson<Page>(`${url}${filter ? "&" : "?"}limit=${limit}&offset=${offset}`)
+    const legacy = await getJson<Page>(url)
+    const first = await page(100, 0)
+    const tail = await page(100, 100)
+    const empty = await page(100, expected.length + 1)
+    assert(legacy.limit === 20 && legacy.offset === 0, `${path} default pagination changed`)
+    assert(first.items.length === 100 && tail.offset === 100 && !empty.items.length, `${path} page boundary`)
+    for (const result of [legacy, first, tail, empty]) {
+      assert(result.total === expected.length, `${path} total must include all filtered rows even on empty pages`)
+    }
+    const all = ids(first).concat(ids(tail))
+    deepStrictEqual(ids(legacy), all.slice(0, 20))
+    deepStrictEqual(ids(await page(10, 95)), all.slice(95, 105))
+    deepStrictEqual(all.sort(), [...expected].sort())
+  }
+  await checkPages("projects", "", projects)
+  await checkPages("todos", "", todos)
+  await checkPages("projects", `?status=active&topic=${topic.toUpperCase()}`, active)
+  await checkPages("todos", `?projectId=${active[0]}&status=open&dueAfter=2099-05-02&dueBefore=2099-05-02`, open)
+}
+
+async function verifyLongTodo(portNumber: number): Promise<void> {
+  const base = `http://127.0.0.1:${portNumber}/api`
+  const title = contractTag.padEnd(500, "行")
+  const name = contractTag.padEnd(200, "项")
+  const { project } = await postJson<{ project: ProjectContractRow }>(`${base}/projects`, { name })
+  type Change = { todo: TodoContractRow; eventId: string }
+  const created = await postJson<Change>(`${base}/todos`, { title })
+  const url = `${base}/todos/${created.todo.id}`
+  const prefix = `工作台将行动「${title}」`
+  for (const [path, body] of [
+    [`${base}/todos`, { title: title + "行" }],
+    [`${url}/state`, { status: "waiting", reason: "等".repeat(501) }],
+    [`${url}/state`, { status: "waiting", reason: prefix + "调整为等待中" }],
+    [`${url}/state`, { status: "done", reason: prefix + "调整为已取消" }],
+    [`${url}/project`, { projectId: project.id, reason: prefix + "关联到其他项目" }],
+  ] as const) {
+    const response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    })
+    assert(response.status === 400, "oversized title or user-supplied reason must be rejected")
+  }
+  const waitReason = "等".repeat(500)
+  const waiting = await postJson<Change>(`${url}/state`, { status: "waiting", reason: waitReason })
+  assert(waiting.todo.state_reason === waitReason, "waiting reason must be preserved")
+  assertTodoAuditEvent(waiting.eventId, "todo_waiting", waitReason)
+  for (const [projectId, label, type] of [
+    [project.id, name, "todo_project_assigned"], [null, "未关联项目", "todo_project_unassigned"],
+  ] as const) {
+    const result = await postJson<Change>(`${url}/project`, { projectId, reason: prefix + "关联到" + label })
+    assert(result.todo.project_id === projectId && result.todo.state_reason === waitReason, "assignment changed waiting reason")
+    assertTodoAuditEvent(result.eventId, type, `工作台将行动关联到${label}`)
+  }
+  for (const [status, label, type] of [
+    ["done", "已完成", "todo_completed"], ["open", "待处理", "todo_reopened"], ["cancelled", "已取消", "todo_cancelled"],
+  ] as const) {
+    const result = await postJson<Change>(`${url}/state`, { status, reason: prefix + "调整为" + label })
+    assert(result.todo.title === title && result.todo.status === status, "long Todo title or state mismatch")
+    assertTodoAuditEvent(result.eventId, type, `工作台将行动调整为${label}`)
+  }
+}
+
 interface TodoContractRow {
   id: string
   source_event_id: string
   project_id: string | null
+  state_reason: string
   title: string
   due_date: string | null
   status: "open" | "waiting" | "done" | "cancelled"

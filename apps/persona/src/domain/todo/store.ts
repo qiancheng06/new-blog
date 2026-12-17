@@ -65,7 +65,7 @@ export function getTodoBySourceEventId(sourceEventId: string): TodoRow | null {
   return queryOne<TodoRow>("SELECT * FROM todos WHERE source_event_id = ?", [sourceEventId])
 }
 
-export function listTodos(options: TodoListOptions = {}): TodoRow[] {
+function todoFilter(options: TodoListOptions) {
   const where: string[] = []
   const params: unknown[] = []
   if (options.status) {
@@ -84,15 +84,24 @@ export function listTodos(options: TodoListOptions = {}): TodoRow[] {
     where.push("due_date IS NOT NULL AND due_date >= ?")
     params.push(options.dueAfter)
   }
+  return { clause: where.length ? `WHERE ${where.join(" AND ")}` : "", params }
+}
+
+export function countTodos(options: TodoListOptions): number {
+  const { clause, params } = todoFilter(options)
+  return Number(queryOne<{ total: number }>(`SELECT COUNT(*) AS total FROM todos ${clause}`, params)?.total ?? 0)
+}
+
+export function listTodos(options: TodoListOptions = {}): TodoRow[] {
+  const { clause, params } = todoFilter(options)
   params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
 
   return query<TodoRow>(
-    `SELECT * FROM todos
-     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    `SELECT * FROM todos ${clause}
      ORDER BY
        CASE status WHEN 'open' THEN 0 WHEN 'waiting' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
        CASE WHEN due_date IS NULL THEN 1 ELSE 0 END,
-       due_date ASC, created_at DESC
+       due_date ASC, created_at DESC, id ASC
      LIMIT ? OFFSET ?`,
     params,
   )

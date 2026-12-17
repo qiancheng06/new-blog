@@ -54,7 +54,7 @@ import {
   type CalendarDeleteScope,
   type CalendarTone,
 } from "../../application/calendar.js"
-import { getRuntimeHealthSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
+import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
 import {
   AnalysisJobConflictError,
   AnalysisJobNotFoundError,
@@ -444,12 +444,12 @@ function handleConversationHistoryById(id: string, res: ServerResponse) {
   }
 }
 
-function handleStatus(_req: IncomingMessage, res: ServerResponse) {
-  let health = getRuntimeHealthSnapshot()
-  let backgroundTasks = getSafeHealthCounters().backgroundTasks
+function handleStatus(apiListening: boolean, res: ServerResponse) {
+  const snapshot = getRuntimeStatusSnapshot(apiListening)
+  let health = snapshot.health
   let eventsToday = 0
   let memory = { topics: 0, profile: 0, timelineEvents: 0, pendingProposals: 0 }
-  let todos = { open: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
+  let todos = { open: 0, waiting: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
   let projects = { active: 0, paused: 0, done: 0, archived: 0 }
   let captures = { notes: 0, ideas: 0, journals: 0 }
   let workingState: ReturnType<typeof getWorkingStateStatus> = {
@@ -469,7 +469,6 @@ function handleStatus(_req: IncomingMessage, res: ServerResponse) {
       captures = getCapturesStatus()
       workingState = getWorkingStateStatus()
       recentEvents = getRecentConversationEvents(5)
-      backgroundTasks = getBackgroundTaskStats()
     } catch {
       health = summarizeRuntimeHealth({
         ...health.components,
@@ -481,9 +480,14 @@ function handleStatus(_req: IncomingMessage, res: ServerResponse) {
     status: health.status,
     ready: health.ready,
     components: health.components,
+    runtime: snapshot.runtime,
+    llm: snapshot.llm,
+    telegram: snapshot.telegram,
+    schedulers: snapshot.schedulers,
+    queues: snapshot.queues,
     uptime: process.uptime(),
     events_today: eventsToday,
-    background_tasks: backgroundTasks,
+    background_tasks: snapshot.background ?? emptyBackgroundStats(),
     analysis_jobs: health.components.analysis.jobs,
     conversation_jobs: health.components.conversation.jobs,
     memory,
@@ -496,7 +500,8 @@ function handleStatus(_req: IncomingMessage, res: ServerResponse) {
       source: event.source,
       type: event.type,
       timestamp: event.timestamp,
-      preview: getEventPreview(event.payload),
+      // Keep the compatibility field without echoing arbitrary input or provider text.
+      preview: "",
     })),
   })
 }
@@ -1051,7 +1056,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
   }
 }
 
-async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequest?: () => void) {
+async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void) {
   applyCorsHeaders(req, res)
 
   if (req.method === "OPTIONS") {
@@ -1099,7 +1104,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequ
       return handleConversationHistoryById(conversationHistoryMatch[1], res)
     }
     if (url === "/api/status" && req.method === "GET") {
-      return handleStatus(req, res)
+      return handleStatus(apiListening, res)
     }
     if (url === "/api/calendar" && req.method === "GET") {
       return handleCalendar(requestUrl, res)
@@ -1528,16 +1533,6 @@ function isBackgroundJobStatus(value: string | undefined): value is BackgroundJo
   return value === "queued" || value === "running" || value === "succeeded" || value === "failed"
 }
 
-function getEventPreview(payloadText: string): string {
-  try {
-    const payload = JSON.parse(payloadText) as Record<string, unknown>
-    const text = payload.text
-    return typeof text === "string" ? text.slice(0, 80) : ""
-  } catch {
-    return ""
-  }
-}
-
 function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   for (const [name, value] of Object.entries(CORS_HEADERS)) {
     res.setHeader(name, value)
@@ -1597,6 +1592,10 @@ function resolveIdempotencyKey(req: IncomingMessage, bodyValue: unknown): string
   return key
 }
 
+function emptyBackgroundStats(): ReturnType<typeof getBackgroundTaskStats> {
+  return { queued: 0, running: 0, failed: 0, succeeded: 0, inMemory: 0, pending: 0 }
+}
+
 function getSafeHealthCounters(): {
   eventsToday: number
   analysisJobs: { pending: number; running: number; succeeded: number; failed: number }
@@ -1612,14 +1611,7 @@ function getSafeHealthCounters(): {
     return {
       eventsToday: 0,
       analysisJobs: { pending: 0, running: 0, succeeded: 0, failed: 0 },
-      backgroundTasks: {
-        queued: 0,
-        running: 0,
-        failed: 0,
-        succeeded: 0,
-        inMemory: 0,
-        pending: 0,
-      },
+      backgroundTasks: emptyBackgroundStats(),
     }
   }
 }
@@ -1755,7 +1747,8 @@ export interface ApiServerOptions {
 }
 
 export function createApiServer(options: Pick<ApiServerOptions, "onShutdownRequest"> = {}): Server {
-  return createServer((req, res) => handler(req, res, options.onShutdownRequest))
+  const server: Server = createServer((req, res) => handler(req, res, server.listening, options.onShutdownRequest))
+  return server
 }
 
 export function startApiServer(options: ApiServerOptions = {}): Server {

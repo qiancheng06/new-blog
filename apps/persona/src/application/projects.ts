@@ -7,6 +7,7 @@ import {
   createWebProjectEvent,
 } from "../domain/event/types.js"
 import {
+  countProjects,
   countUnresolvedTodosForProject,
   ensureProjectForEvent,
   getProjectById,
@@ -36,6 +37,7 @@ const MAX_LIMIT = 100
 
 export interface ProjectPage {
   items: ProjectRecord[]
+  total: number
   limit: number
   offset: number
 }
@@ -127,11 +129,13 @@ export function getProjects(options: ProjectListOptions = {}): ProjectPage {
   const offset = normalizeOffset(options.offset)
   const topic = options.topic?.trim()
   if (topic) normalizeProjectValue(() => normalizeProjectTopics([topic]))
-  return {
-    items: listProjects({ ...options, topic: topic || undefined, limit, offset }),
+  const filters = { ...options, topic: topic || undefined, limit, offset }
+  return withTransaction(() => ({
+    items: listProjects(filters),
+    total: countProjects(filters),
     limit,
     offset,
-  }
+  }))
 }
 
 export function getProject(idValue: string): ProjectRecord {

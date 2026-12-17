@@ -7,6 +7,7 @@ import {
   createWebTodoEvent,
 } from "../domain/event/types.js"
 import {
+  countTodos,
   ensureTodoForEvent,
   getTodoById,
   getTodoStats,
@@ -30,6 +31,7 @@ const MAX_LIMIT = 100
 
 export interface TodoPage {
   items: TodoRow[]
+  total: number
   limit: number
   offset: number
 }
@@ -109,18 +111,20 @@ export function createTodo(input: { title: unknown; dueDate?: unknown; projectId
 export function getTodos(options: TodoListOptions = {}): TodoPage {
   const limit = clampLimit(options.limit)
   const offset = normalizeOffset(options.offset)
-  return {
-    items: listTodos({
-      ...options,
-      projectId: normalizeOptionalProjectId(options.projectId),
-      dueBefore: normalizeOptionalDate(options.dueBefore),
-      dueAfter: normalizeOptionalDate(options.dueAfter),
-      limit,
-      offset,
-    }),
+  const filters = {
+    ...options,
+    projectId: normalizeOptionalProjectId(options.projectId),
+    dueBefore: normalizeOptionalDate(options.dueBefore),
+    dueAfter: normalizeOptionalDate(options.dueAfter),
     limit,
     offset,
   }
+  return withTransaction(() => ({
+    items: listTodos(filters),
+    total: countTodos(filters),
+    limit,
+    offset,
+  }))
 }
 
 export function getTodo(idValue: string): TodoRow {
@@ -141,7 +145,6 @@ export function changeTodoStatus(input: {
   reason: unknown
 }): TodoStateChangeResult {
   const id = input.id.trim()
-  const reason = normalizeReason(input.reason)
   if (!id) throw new TodoValidationError("todo id is required")
   if (!isTodoStatus(input.status)) throw new TodoValidationError("todo status is invalid")
   const status = input.status
@@ -149,6 +152,8 @@ export function changeTodoStatus(input: {
   return withTransaction(() => {
     const current = getTodoById(id)
     if (!current) throw new TodoNotFoundError("todo not found")
+    const label = { open: "待处理", done: "已完成", cancelled: "已取消", waiting: null }[status]
+    const reason = normalizeReason(input.reason, current.title, label ? [`调整为${label}`] : [])
     assertTransition(current.status, status)
     if ((status === "open" || status === "waiting") && current.project_id) {
       assertProjectAcceptsUnresolvedTodos(readProject(current.project_id))
@@ -179,16 +184,20 @@ export function assignTodoProject(input: {
 }): TodoStateChangeResult {
   const id = input.id.trim()
   const projectId = normalizeProjectId(input.projectId)
-  const reason = normalizeReason(input.reason)
   if (!id) throw new TodoValidationError("todo id is required")
 
   return withTransaction(() => {
     const current = getTodoById(id)
     if (!current) throw new TodoNotFoundError("todo not found")
+    const project = projectId ? readProject(projectId) : null
+    const reason = normalizeReason(
+      input.reason,
+      current.title,
+      project ? [`关联到${project.name}`, "关联到所选项目"] : ["关联到未关联项目"],
+    )
     if (current.project_id === projectId) throw new TodoConflictError("todo already has the requested project")
-    if (projectId) {
-      const project = readProject(projectId)
-      if (current.status === "open" || current.status === "waiting") assertProjectAcceptsUnresolvedTodos(project)
+    if (project && (current.status === "open" || current.status === "waiting")) {
+      assertProjectAcceptsUnresolvedTodos(project)
     }
 
     const event = insertEvent(createTodoProjectAssignmentEvent({
@@ -248,11 +257,16 @@ function normalizeProjectId(value: unknown): string | null {
   return value.trim() || null
 }
 
-function normalizeReason(value: unknown): string {
+function normalizeReason(value: unknown, title: string, generatedActions: string[]): string {
   const reason = typeof value === "string" ? value.trim() : ""
   if (!reason) throw new TodoValidationError("reason is required")
-  if (reason.length > 500) throw new TodoValidationError("reason is too long")
-  return reason
+  if (reason.length <= 500) return reason
+  // The existing Workspace client embeds the full title. Only compact an exact
+  // match against the stored Todo and target, never a free-form waiting reason.
+  for (const action of generatedActions) {
+    if (reason === `工作台将行动「${title}」${action}`) return `工作台将行动${action}`
+  }
+  throw new TodoValidationError("reason is too long")
 }
 
 function readProject(id: string): ProjectRecord {

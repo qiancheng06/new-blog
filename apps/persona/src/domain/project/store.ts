@@ -76,7 +76,7 @@ export function getProjectBySourceEventId(sourceEventId: string): ProjectRecord 
   return toProjectRecord(queryOne<ProjectRow>("SELECT * FROM projects WHERE source_event_id = ?", [sourceEventId]))
 }
 
-export function listProjects(options: ProjectListOptions = {}): ProjectRecord[] {
+function projectFilter(options: ProjectListOptions) {
   const where: string[] = []
   const params: unknown[] = []
   if (options.status) {
@@ -87,14 +87,23 @@ export function listProjects(options: ProjectListOptions = {}): ProjectRecord[] 
     where.push("EXISTS (SELECT 1 FROM json_each(p.topics) WHERE value = ? COLLATE NOCASE)")
     params.push(options.topic)
   }
+  return { clause: where.length ? `WHERE ${where.join(" AND ")}` : "", params }
+}
+
+export function countProjects(options: ProjectListOptions): number {
+  const { clause, params } = projectFilter(options)
+  return Number(queryOne<{ total: number }>(`SELECT COUNT(*) AS total FROM projects p ${clause}`, params)?.total ?? 0)
+}
+
+export function listProjects(options: ProjectListOptions = {}): ProjectRecord[] {
+  const { clause, params } = projectFilter(options)
   params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
 
   return query<ProjectRow>(
-    `SELECT p.* FROM projects p
-     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    `SELECT p.* FROM projects p ${clause}
      ORDER BY
        CASE p.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
-       p.updated_at DESC, p.name ASC
+       p.updated_at DESC, p.name ASC, p.id ASC
      LIMIT ? OFFSET ?`,
     params,
   ).map((row) => toProjectRecord(row) as ProjectRecord)
