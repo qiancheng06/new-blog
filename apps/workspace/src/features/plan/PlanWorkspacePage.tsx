@@ -59,36 +59,33 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
   return (
     <main className="utility-page workspace-data-page plan-workspace-page">
       <div className="page-heading compact-page-heading">
-        <div>
-          <p className="eyebrow">工作区 / 计划</p>
+        <div className="compact-heading-inline">
           <h1>计划</h1>
-          <p className="heading-subtitle">统一管理 Persona SQLite 运行项目、待办行动、等待队列与已完成记录。</p>
+          <div className="plan-tab-bar" role="tablist" aria-label="计划视图切换">
+            {PLAN_TABS.map(({ id, label, icon: Icon }) => {
+              const active = tab === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  id={`plan-tab-${id}`}
+                  aria-selected={active}
+                  aria-controls={`plan-panel-${id}`}
+                  className={`plan-tab-button ${active ? "active" : ""}`}
+                  onClick={() => selectTab(id)}
+                >
+                  <Icon size={13} />
+                  <span>{label}</span>
+                  {!runtimeLoading ? <small>{counts[id]}</small> : null}
+                </button>
+              )
+            })}
+          </div>
         </div>
         <div className="heading-actions">
-          <Link href="/focus" className="quiet-button"><Layers3 size={14} />当前专注上下文</Link>
+          <Link href="/focus" className="quiet-button"><Layers3 size={13} />专注上下文</Link>
         </div>
-      </div>
-
-      <div className="plan-tab-bar" role="tablist" aria-label="计划视图切换">
-        {PLAN_TABS.map(({ id, label, icon: Icon }) => {
-          const active = tab === id
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              id={`plan-tab-${id}`}
-              aria-selected={active}
-              aria-controls={`plan-panel-${id}`}
-              className={`plan-tab-button ${active ? "active" : ""}`}
-              onClick={() => selectTab(id)}
-            >
-              <Icon size={15} />
-              <span>{label}</span>
-              {!runtimeLoading ? <small>{counts[id]}</small> : null}
-            </button>
-          )
-        })}
       </div>
 
       <section
@@ -100,30 +97,24 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
         {tab === "projects" ? <RuntimeProjectsPanel searchQuery={searchQuery} /> : null}
         {tab === "actions" ? <RuntimeTodosPanel key="actions" initialFilter="open" searchQuery={searchQuery} /> : null}
         {tab === "waiting" ? (
-          <div className="plan-stack">
-            <RuntimeTodosPanel key="waiting" initialFilter="waiting" searchQuery={searchQuery} />
-            <p className="waiting-boundary-note">
-              <BellRing size={14} />等待队列来自 Persona SQLite 运行待办，状态变更自动写入审计事件。
-            </p>
-          </div>
+          <RuntimeTodosPanel key="waiting" initialFilter="waiting" searchQuery={searchQuery} />
         ) : null}
         {tab === "done" ? (
           <div className="plan-stack">
             <RuntimeTodosPanel key="done" initialFilter="done" searchQuery={searchQuery} />
             <section className="feature-panel plan-archived-projects">
               <header className="feature-heading">
-                <div>
-                  <p className="eyebrow">Persona API · SQLite</p>
-                  <h2>已结束运行项目</h2>
-                  <p>已完成或已归档的运行项目汇总，可切回「项目」标签重新打开。</p>
+                <div className="compact-section-title">
+                  <h2>已结束项目</h2>
+                  <span className="today-count-pill">{archivedProjects.length}</span>
                 </div>
               </header>
               {archivedProjects.length === 0 ? (
                 <div className="plan-archived-empty">
-                  <StateBlock title="暂无已结束项目" message="完成或归档运行项目后，会在此归类展示。" compact />
+                  <StateBlock title="暂无已结束项目" message="" compact />
                 </div>
               ) : (
-                <div className="runtime-record-list">
+                <div className="runtime-record-list runtime-projects-grid">
                   {archivedProjects.map(project => (
                     <article key={project.id} className="runtime-project-card">
                       <div className="runtime-card-heading">
@@ -131,7 +122,6 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
                           <span aria-hidden="true" />
                           {project.status === "done" ? "已完成" : "已归档"}
                         </span>
-                        <span className="runtime-card-meta">项目记录</span>
                       </div>
                       <h3>{project.name}</h3>
                       {project.summary ? <p className="runtime-summary">{project.summary}</p> : null}

@@ -370,33 +370,34 @@ export function CalendarWorkspace() {
 
   return (
     <main className="calendar-page demo-calendar-page">
-      <header className="page-heading compact-page-heading">
-        <div>
-          <p className="eyebrow">工作区 / 日历</p>
+      <header className="page-heading compact-page-heading calendar-compact-bar">
+        <div className="compact-heading-inline">
           <h1>日历</h1>
-          <p className="heading-subtitle">纯 Persona SQLite 日程，把重要的会议和工作段放在同一个节奏里。</p>
+          <div className="segmented-control" role="group" aria-label="日历视图">
+            {VIEW_OPTIONS.map((option) => (
+              <button key={option.value} type="button" className={view === option.value ? "active" : ""} aria-pressed={view === option.value} onClick={() => setView(option.value)}>{option.label}</button>
+            ))}
+          </div>
+          <button className="quiet-button" type="button" onClick={jumpToday}><CalendarDays size={13} />今天</button>
         </div>
-        <div className="heading-actions"><button className="quiet-button" type="button" onClick={jumpToday}><CalendarDays size={15} />今天</button><button className="primary-button page-action" type="button" disabled={!apiOnline} onClick={() => openCreate()}><Plus size={15} />新事件</button></div>
+        <div className="heading-actions">
+          <button type="button" className="outline-button" aria-expanded={filtersOpen} aria-controls="calendar-filter-panel" onClick={() => setFiltersOpen(current => !current)}><Filter size={13} />过滤{hiddenTagIds.size || query ? <span className="calendar-filter-count">已启用</span> : null}</button>
+          <button className="primary-button page-action" type="button" disabled={!apiOnline} onClick={() => openCreate()}><Plus size={13} />新事件</button>
+        </div>
       </header>
-
-      <div className="page-toolbar calendar-demo-toolbar">
-        <div className="segmented-control" role="group" aria-label="日历视图">
-          {VIEW_OPTIONS.map((option) => (
-            <button key={option.value} type="button" className={view === option.value ? "active" : ""} aria-pressed={view === option.value} onClick={() => setView(option.value)}>{option.label}</button>
-          ))}
-        </div>
-        <button type="button" className="outline-button" aria-expanded={filtersOpen} aria-controls="calendar-filter-panel" onClick={() => setFiltersOpen(current => !current)}><Filter size={14} />过滤{hiddenTagIds.size || query ? <span className="calendar-filter-count">已启用</span> : null}</button>
-      </div>
       {filtersOpen && <section id="calendar-filter-panel" className="module-card calendar-demo-filters" aria-label="日历过滤与标签管理">
-        <label className="inline-search"><Search size={15} /><input value={query} placeholder="搜索日程" aria-label="搜索日程" onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" type="button" aria-label="清空搜索" onClick={() => setQuery("")}><X size={14} /></button>}</label>
+        <label className="inline-search"><Search size={14} /><input value={query} placeholder="搜索日程" aria-label="搜索日程" onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" type="button" aria-label="清空搜索" onClick={() => setQuery("")}><X size={13} /></button>}</label>
         <TagManager tags={tags} events={allEvents} hiddenTagIds={hiddenTagIds} writable={apiOnline} onToggle={toggleTag} onAdd={addTag} onUpdate={updateTag} onDelete={deleteTag} />
       </section>}
-      {calendarError && <p className="calendar-demo-notice" role="status"><CircleAlert size={14} />{calendarError}</p>}
+      {calendarError && <p className="calendar-demo-notice" role="status"><CircleAlert size={13} />{calendarError}</p>}
       <div className="calendar-demo-layout"><div className="calendar-page-grid">
         <article className={`module-card calendar-large-card ${view !== "month" ? "calendar-schedule-card" : ""}`}>
-          <div className="module-title"><div><p className="eyebrow">{formatCursorTitle(cursor, view)}</p><h3>{view === "month" ? `${cursor.getMonth()+1}月日程` : view === "week" ? "本周日程" : "当天日程"}</h3></div><div className="calendar-navigation"><button className="icon-button" type="button" aria-label="上一时段" onClick={() => moveCursor(-1)}><ChevronLeft size={16} /></button><button className="icon-button" type="button" aria-label="下一时段" onClick={() => moveCursor(1)}><ChevronRight size={16} /></button></div></div>
+          <div className="module-title">
+            <h3>{formatCursorTitle(cursor, view)}</h3>
+            <div className="calendar-navigation"><button className="icon-button" type="button" aria-label="上一时段" onClick={() => moveCursor(-1)}><ChevronLeft size={15} /></button><button className="icon-button" type="button" aria-label="下一时段" onClick={() => moveCursor(1)}><ChevronRight size={15} /></button></div>
+          </div>
         <section className="calendar-demo-surface" aria-label={`${formatCursorTitle(cursor, view)}日历`}>
-          {!dataReady ? <div className="calendar-loading"><LoaderCircle className="spinning" size={18} />正在载入日历</div> : null}
+          {!dataReady ? <div className="calendar-loading"><LoaderCircle className="spinning" size={16} />加载中…</div> : null}
           {dataReady && view === "month" ? (
             <MonthView
               cursor={cursor}
@@ -414,12 +415,24 @@ export function CalendarWorkspace() {
           ) : null}
         </section>
         </article>
-        <article className="module-card agenda-card"><div className="module-title"><div><p className="eyebrow">{sameDay(selectedDate, today) ? "今天" : selectedDate.toLocaleDateString("zh-CN", {weekday:"long"})} · {selectedDate.getMonth()+1} 月 {selectedDate.getDate()} 日</p><h3>{agendaAll ? "全部日程" : sameDay(selectedDate,today) ? "接下来" : "当天日程"}</h3></div><button type="button" className="text-button" aria-pressed={agendaAll} onClick={() => setAgendaAll(current => !current)}>{agendaAll ? "选中日期" : "全部"}<ChevronRight size={14} /></button></div>
-          <div className="calendar-demo-agenda" aria-live="polite">{!dataReady ? <p className="heading-subtitle">正在读取日程…</p> : agendaEvents.length === 0 ? <div className="calendar-agenda-empty"><Clock3 size={20} /><p>{agendaAll ? "当前视图暂无日程" : "这一天还没有日程"}</p><span>留一点空间，给重要的事情。</span></div> : agendaEvents.map(event => <AgendaItem key={event.id} event={event} tags={tags} onOpen={openEvent} showDate={agendaAll} />)}</div>
-          <button className="module-link" type="button" disabled={!apiOnline} onClick={() => openCreate(selectedDate)}><Plus size={15} />添加日程</button>
+        <article className="module-card agenda-card">
+          <div className="module-title">
+            <h3>{agendaAll ? "全部日程" : `${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日${sameDay(selectedDate, today) ? " · 今天" : ""}`}</h3>
+            <button type="button" className="text-button" aria-pressed={agendaAll} onClick={() => setAgendaAll(current => !current)}>{agendaAll ? "选中日期" : "全部"}<ChevronRight size={13} /></button>
+          </div>
+          <div className="calendar-demo-agenda" aria-live="polite">{!dataReady ? <p className="today-empty">加载中…</p> : agendaEvents.length === 0 ? <div className="calendar-agenda-empty"><Clock3 size={16} /><p>{agendaAll ? "当前视图暂无日程" : "暂无日程"}</p></div> : agendaEvents.map(event => <AgendaItem key={event.id} event={event} tags={tags} onOpen={openEvent} showDate={agendaAll} />)}</div>
+          <button className="module-link" type="button" disabled={!apiOnline} onClick={() => openCreate(selectedDate)}><Plus size={13} />添加日程</button>
         </article>
       </div></div>
-      <article className="activity-module calendar-note"><div className="module-title"><div><p className="eyebrow">工作节奏 · 所选周</p><h3>{apiOnline ? rhythmTotal ? `已安排 ${Number((rhythmTotal / 60).toFixed(1))} 小时` : "本周暂无计时日程" : "本周日程概览"}</h3><p className="calendar-rhythm-copy">{monthCount} 项本月已加载日程 · {localEvents.length} 项已加载服务端日程 · 按开始日汇总，全天事项不计时长</p></div><span className="status-label"><span className={`status-dot ${apiOnline ? "blue" : ""}`} />{!dataReady ? "同步中" : apiOnline ? "已同步" : "服务未连接"}</span></div><div className="rhythm-bars" role="img" aria-label={rhythmMinutes.map((minutes,index)=>`星期${WEEKDAYS[index]} ${minutes} 分钟`).join("，")}>{rhythmMinutes.map((minutes,index)=><div key={dateKey(rhythmDates[index])} className="rhythm-column" title={`${dateKey(rhythmDates[index])} · ${minutes} 分钟`}><i className={minutes ? "" : "empty"} style={{height:`${minutes ? Math.max(4, minutes / rhythmMax * 64) : 2}px`}} /><span>{WEEKDAYS[index]}</span></div>)}</div></article>
+      <article className="activity-module calendar-note">
+        <div className="module-title">
+          <div>
+            <h3>{apiOnline ? rhythmTotal ? `本周已安排 ${Number((rhythmTotal / 60).toFixed(1))} 小时` : "本周暂无计时日程" : "本周日程"}</h3>
+            <p className="calendar-rhythm-copy">本月 {monthCount} 项 · {!dataReady ? "同步中" : apiOnline ? "已同步" : "离线"}</p>
+          </div>
+        </div>
+        <div className="rhythm-bars" role="img" aria-label={rhythmMinutes.map((minutes,index)=>`星期${WEEKDAYS[index]} ${minutes} 分钟`).join("，")}>{rhythmMinutes.map((minutes,index)=><div key={dateKey(rhythmDates[index])} className="rhythm-column" title={`${dateKey(rhythmDates[index])} · ${minutes} 分钟`}><i className={minutes ? "" : "empty"} style={{height:`${minutes ? Math.max(4, minutes / rhythmMax * 36) : 2}px`}} /><span>{WEEKDAYS[index]}</span></div>)}</div>
+      </article>
 
       {dialogOpen ? (
         <EventDialog

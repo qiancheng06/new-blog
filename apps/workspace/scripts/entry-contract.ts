@@ -488,6 +488,24 @@ assert(extendedSys.nodes.some((n) => n.id === "llm" && n.detail.includes("Hermes
 assert(extendedSys.queues.find((q) => q.id === "analysis")?.detail.includes("未上报"), "System status must gracefully fallback when a queue is null")
 assert(extendedSys.recentEvents[0]?.preview === "", "System status must accept privacy-redacted empty event preview without error")
 
+// Sprint 1 Round 2: Compact single-screen layout & concise copy checks
+assert(
+  overview.includes("today-core-grid") && overview.includes("today-bottom-grid") && overview.includes("DailySummaryPanel compact"),
+  "Today home must use the compact multi-column grid and compact daily summary layout",
+)
+assert(
+  !overview.includes("一步一步，完成计划") && !overview.includes("先把注意力留给这件事") && !overview.includes("PERSONA SQLITE 运行态"),
+  "Today home must not reintroduce removed filler slogans or verbose banners",
+)
+assert(
+  !workspaceSidebar.includes("个人工作区"),
+  "Workspace sidebar must not display redundant '个人工作区' heading",
+)
+assert(
+  compactStyles.includes(".demo-shell .today-core-grid") && compactStyles.includes("font-size: 19px"),
+  "Compact workspace stylesheet must define the tightened typography scale and Today multi-column grid",
+)
+
 console.log("workspace entry contract ok")
 
 function assert(condition: unknown, message: string): asserts condition {

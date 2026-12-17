@@ -85,7 +85,7 @@ export function RuntimeProjectsPanel({ searchQuery = "" }: { searchQuery?: strin
       })
       setCreateDraft({ name: "", summary: "", topics: "" })
       setCreateOpen(false)
-      setNotice("项目已创建并记录到 Persona SQLite 运行数据。")
+      setNotice("已创建项目")
       await load()
     } catch (cause) {
       setError(runtimeApiErrorMessage(cause, "项目创建失败，请检查服务连接后重试。"))
@@ -120,7 +120,7 @@ export function RuntimeProjectsPanel({ searchQuery = "" }: { searchQuery?: strin
       })
       setEditingId(null)
       setEditDraft(null)
-      setNotice("项目资料已更新并记录审计事件。")
+      setNotice("已更新项目")
       await load()
     } catch (cause) {
       setError(runtimeApiErrorMessage(cause, "项目更新失败，请检查服务连接后重试。"))
@@ -150,23 +150,21 @@ export function RuntimeProjectsPanel({ searchQuery = "" }: { searchQuery?: strin
 
   return <Panel
     id="runtime-projects"
-    eyebrow="Persona API · SQLite"
-    title="运行项目"
-    description="可创建、维护与归档；所有变更持久化到 SQLite 并写入审计事件。"
-    stats={<><span>共 {projectsTotal} 个项目{projectsTruncated ? "+" : ""}</span><span>{stats.active} 个进行中</span><span>{stats.paused} 个暂停</span><span>{stats.openTodos} 项待办</span></>}
-    actions={<div className="runtime-panel-actions"><button className="compact-button" type="button" onClick={() => void load()} disabled={loading || busyId !== null}><RefreshCw size={14} />刷新</button><button className="compact-button active" type="button" onClick={() => setCreateOpen(open => !open)} aria-expanded={createOpen}><Plus size={14} />新建项目</button></div>}
+    title="项目"
+    stats={<><span>共 {projectsTotal}{projectsTruncated ? "+" : ""}</span><span>进行中 {stats.active}</span><span>暂停 {stats.paused}</span><span>待办 {stats.openTodos}</span></>}
+    actions={<div className="runtime-panel-actions"><button className="compact-button" type="button" onClick={() => void load()} disabled={loading || busyId !== null}><RefreshCw size={13} />刷新</button><button className="compact-button active" type="button" onClick={() => setCreateOpen(open => !open)} aria-expanded={createOpen}><Plus size={13} />新建项目</button></div>}
   >
     {createOpen && <form className="runtime-create-form" onSubmit={event => void handleCreate(event)}>
       <label><span>项目名称</span><input required maxLength={100} value={createDraft.name} onChange={event => setCreateDraft({ ...createDraft, name: event.target.value })} /></label>
       <label><span>简要说明</span><textarea rows={2} maxLength={1000} value={createDraft.summary} onChange={event => setCreateDraft({ ...createDraft, summary: event.target.value })} /></label>
       <label><span>主题（逗号分隔）</span><input maxLength={500} value={createDraft.topics} onChange={event => setCreateDraft({ ...createDraft, topics: event.target.value })} /></label>
-      <div className="runtime-form-footer"><span>新增后可在「行动」标签将待办关联到此项目。</span><button className="compact-button active" type="submit" disabled={busyId !== null}>{busyId === "create" ? "创建中…" : "创建项目"}</button></div>
+      <div className="runtime-form-footer"><span /><button className="compact-button active" type="submit" disabled={busyId !== null}>{busyId === "create" ? "创建中…" : "创建项目"}</button></div>
     </form>}
-    {error && <StateBlock title="运行项目暂不可用" message={error} tone="error" />}
+    {error && <StateBlock title="项目暂不可用" message={error} tone="error" />}
     {notice && <p className="runtime-notice" role="status">{notice}</p>}
     {loading && projects.length === 0 ? <SkeletonRows rows={3} /> : null}
-    {!loading && !error && visibleProjects.length === 0 ? <StateBlock title={normalizedQuery ? "没有匹配的运行项目" : "还没有运行项目"} message={normalizedQuery ? `没有匹配「${searchQuery}」的运行项目。` : "新建项目后，可在「行动」中创建并关联运行待办。"} /> : null}
-    {!error && visibleProjects.length > 0 && <div className="runtime-record-list">{visibleProjects.map(project => {
+    {!loading && !error && visibleProjects.length === 0 ? <StateBlock title={normalizedQuery ? "无匹配项目" : "暂无项目"} message={normalizedQuery ? `未找到「${searchQuery}」` : ""} /> : null}
+    {!error && visibleProjects.length > 0 && <div className="runtime-record-list runtime-projects-grid">{visibleProjects.map(project => {
       const projectTodos = todos.filter(todo => todo.project_id === project.id)
       const openCount = projectTodos.filter(todo => todo.status === "open" || todo.status === "waiting").length
       const actions = availableTransitions(project.status)

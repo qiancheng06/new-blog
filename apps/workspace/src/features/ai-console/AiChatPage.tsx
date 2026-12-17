@@ -3,7 +3,7 @@
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import { FormEvent, useEffect, useRef, useState } from "react"
-import { Bot, Eraser, MessageSquareText, Send, SlidersHorizontal, Sparkles, UserRound, X } from "lucide-react"
+import { Bot, Eraser, Send, SlidersHorizontal, Sparkles, UserRound, X } from "lucide-react"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { useAiConsole } from "./AiConsoleShell"
 
@@ -44,51 +44,34 @@ export function AiChatPage() {
 
   return (
     <div className="ai-page ai-chat-page">
-      <header className="ai-page-header">
-        <div>
-          <span className="ai-page-kicker"><MessageSquareText size={14} />复盘与记忆 / 对话</span>
-          <h1>对话工作区</h1>
-        </div>
-        <div className="ai-page-header-actions">
-          <button
-            ref={paramsTriggerRef}
-            type="button"
-            className="ai-secondary-button"
-            aria-expanded={paramsOpen}
-            aria-controls="ai-chat-params-drawer"
-            onClick={() => setParamsOpen(true)}
-          >
-            <SlidersHorizontal size={15} />
-            对话参数
-          </button>
-          <div className="ai-page-header-status">
-            <span className={`ai-health-dot ${online ? "online" : "offline"}`} />
-            {online ? "已连接 Persona API" : "Persona API 离线"}
-          </div>
-        </div>
-      </header>
-
       <div className="ai-chat-layout ai-chat-layout-focused">
         <section className="ai-chat-surface" aria-label="AI 对话">
           <header>
             <div>
-              <Bot size={17} />
-              <strong>当前会话</strong>
+              <Bot size={15} />
+              <strong>对话</strong>
               <span>{settings.connectionMode === "custom" ? settings.model || "自定义模型" : "服务端模型"}</span>
+              <span className={`ai-inline-status ${online ? "online" : "offline"}`}>
+                <i className={`ai-health-dot ${online ? "online" : "offline"}`} />
+                {online ? "在线" : "离线"}
+              </span>
             </div>
             <div className="ai-chat-surface-actions">
               <button
+                ref={paramsTriggerRef}
                 type="button"
-                title="调整对话参数"
-                aria-label="调整对话参数"
+                className="ai-surface-text-btn"
+                title="对话参数"
+                aria-label="对话参数"
                 aria-expanded={paramsOpen}
                 aria-controls="ai-chat-params-drawer"
                 onClick={() => setParamsOpen(true)}
               >
-                <SlidersHorizontal size={15} />
+                <SlidersHorizontal size={13} />
+                <span>参数</span>
               </button>
               <button type="button" title="清空当前视图" aria-label="清空当前视图" disabled={loading} onClick={clearMessages}>
-                <Eraser size={16} />
+                <Eraser size={14} />
               </button>
             </div>
           </header>
@@ -189,7 +172,7 @@ export function AiChatPage() {
               <RangeControl label="采样范围" value={settings.topP} output={settings.topP.toFixed(2)} min={0.1} max={1} step={0.05} onChange={(topP) => setSettings({ ...settings, topP })} />
               <RangeControl label="最长回复" value={settings.maxTokens} output={`${settings.maxTokens}`} min={128} max={4096} step={128} onChange={(maxTokens) => setSettings({ ...settings, maxTokens })} />
               <RangeControl label="最近对话" value={settings.historyLimit} output={`${settings.historyLimit} 条`} min={0} max={10} step={1} onChange={(historyLimit) => setSettings({ ...settings, historyLimit })} />
-              <p className="ai-analysis-note">输入和回复各算一条。Hermes 只在首次导入 Persona 历史时应用此限制，不会因此截短已有会话。</p>
+              <p className="ai-analysis-note">输入与回复各计 1 条。</p>
               <div className="ai-inspector-divider" />
               <SwitchControl label="使用长期记忆" checked={settings.memoryEnabled} onChange={(memoryEnabled) => setSettings({ ...settings, memoryEnabled })} />
               <SwitchControl label="后台记忆分析" checked={settings.backgroundAnalysis} onChange={(backgroundAnalysis) => setSettings({ ...settings, backgroundAnalysis })} />

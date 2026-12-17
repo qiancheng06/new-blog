@@ -74,7 +74,7 @@ export function WorkspaceSidebar() {
     <aside className="sidebar left-sidebar workspace-sidebar" aria-label="主导航">
       <Link href="/" className="brand-mark" aria-label="返回工作台首页">
         <span className="brand-dot" />
-        <span>PERSONA<br />WORKSPACE</span>
+        <span>PERSONA</span>
       </Link>
       <div className="sidebar-scroll">
         <nav className="nav-group" aria-label="核心工作区入口">
@@ -91,7 +91,7 @@ export function WorkspaceSidebar() {
                 aria-current={active ? "page" : undefined}
                 className={`nav-item ${id === "system" ? "sidebar-footer" : ""} ${active ? "active" : ""}`}
               >
-                <Icon size={18} strokeWidth={1.7} />
+                <Icon size={15} strokeWidth={1.75} />
                 <span>{label}</span>
                 {showCount ? (
                   <span className="nav-count" aria-hidden="true">{openRuntimeTodoCount}</span>
@@ -104,10 +104,10 @@ export function WorkspaceSidebar() {
       <Link href="/system" className="profile-card" aria-label="查看系统状态与设置">
         <div className="avatar">我</div>
         <div>
-          <strong>个人工作区</strong>
+          <strong>系统设置</strong>
           <span>Persona OS</span>
         </div>
-        <ChevronDown size={16} />
+        <ChevronDown size={14} />
       </Link>
     </aside>
   )

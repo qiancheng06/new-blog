@@ -20,7 +20,7 @@ export function ApplicationFrame(props: ApplicationFrameProps) {
 function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const [dark, setDark] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
-  const [widths, setWidths] = useState({ left: 220, right: 340 })
+  const [widths, setWidths] = useState({ left: 200, right: 310 })
   const [aiSettings, setAiSettings] = useState(defaultAiSettings)
   const searchRef = useRef<HTMLInputElement>(null)
   const assistantTriggerRef = useRef<HTMLButtonElement>(null)
@@ -38,7 +38,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     sync()
     try {
       const saved = JSON.parse(localStorage.getItem("persona-panel-widths") ?? "null")
-      if (saved) setWidths({ left: Math.max(168, Math.min(320, Number(saved.left) || 220)), right: Math.max(292, Math.min(440, Number(saved.right) || 340)) })
+      if (saved) setWidths({ left: Math.max(168, Math.min(320, Number(saved.left) || 200)), right: Math.max(292, Math.min(440, Number(saved.right) || 310)) })
     } catch { /* Use the demo defaults when saved dimensions are invalid. */ }
     const media = matchMedia("(prefers-color-scheme: dark)")
     const events = ["persona-appearance-change", "persona-ai-settings-change", "storage", "focus"]
@@ -105,11 +105,11 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       <section className="workspace-content" aria-label="工作区内容" inert={assistantOpen ? true : undefined}>
         <header className="topbar">
           <MobileWorkspaceNav compact />
-          <form className="command-bar" action="/plan" method="get"><Search size={17} /><input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" /><kbd><Command size={12} /> K</kbd></form>
+          <form className="command-bar" action="/plan" method="get"><Search size={14} /><input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" /><kbd><Command size={11} /> K</kbd></form>
           <div className="topbar-actions">
-            <Link className="icon-button notification-button" href="/plan?tab=actions" aria-label="查看待办行动"><Bell size={18} /></Link>
-            <button className="icon-button" type="button" onClick={toggleTheme} aria-label={dark ? "切换白天模式" : "切换夜晚模式"}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
-            <button ref={assistantTriggerRef} className="icon-button mobile-assistant-button" type="button" aria-label="打开 Companion" aria-expanded={assistantOpen} aria-controls="workspace-companion" onClick={() => setAssistantOpen(true)}><MessageCircle size={18} /></button>
+            <Link className="icon-button notification-button" href="/plan?tab=actions" aria-label="查看待办行动"><Bell size={15} /></Link>
+            <button className="icon-button" type="button" onClick={toggleTheme} aria-label={dark ? "切换白天模式" : "切换夜晚模式"}>{dark ? <Sun size={15} /> : <Moon size={15} />}</button>
+            <button ref={assistantTriggerRef} className="icon-button mobile-assistant-button" type="button" aria-label="打开 Companion" aria-expanded={assistantOpen} aria-controls="workspace-companion" onClick={() => setAssistantOpen(true)}><MessageCircle size={15} /></button>
             <Link href="/system" className="mini-avatar" aria-label="系统与设置">我</Link>
           </div>
         </header>

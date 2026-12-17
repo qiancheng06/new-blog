@@ -32,7 +32,7 @@ const defaultActions: QuickAction[] = [
   { id: "daily-note", label: "每日复盘", href: "/ai/review", icon: FileText },
 ]
 
-export function HomeQuickActions() {
+export function HomeQuickActions({ compact = false }: { compact?: boolean }) {
   const [actions, setActions] = useState(defaultActions)
   const [draggingId, setDraggingId] = useState<QuickActionId | null>(null)
 
@@ -63,11 +63,11 @@ export function HomeQuickActions() {
   }
 
   return (
-    <aside className="home-quick-actions" aria-label="快捷访问">
+    <aside className={`home-quick-actions ${compact ? "home-quick-compact" : ""}`} aria-label="快捷入口">
       <header>
-        <strong>快捷访问</strong>
+        <strong>快捷入口</strong>
         <button type="button" title="恢复默认顺序" aria-label="恢复默认顺序" onClick={() => updateActions(defaultActions)}>
-          <RotateCcw size={14} />
+          <RotateCcw size={13} />
         </button>
       </header>
       <ol>
@@ -87,14 +87,14 @@ export function HomeQuickActions() {
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => handleDrop(event, item.id)}
             >
-              <span className="home-quick-handle" title="拖动排序" aria-hidden="true"><GripVertical size={15} /></span>
+              <span className="home-quick-handle" title="拖动排序" aria-hidden="true"><GripVertical size={13} /></span>
               <a href={item.href}>
-                <Icon size={16} />
+                <Icon size={14} />
                 <span>{item.label}</span>
               </a>
               <div className="home-quick-move">
-                <button type="button" title={`上移${item.label}`} aria-label={`上移${item.label}`} disabled={index === 0} onClick={() => moveAction(item.id, -1)}><ChevronUp size={13} /></button>
-                <button type="button" title={`下移${item.label}`} aria-label={`下移${item.label}`} disabled={index === actions.length - 1} onClick={() => moveAction(item.id, 1)}><ChevronDown size={13} /></button>
+                <button type="button" title={`上移${item.label}`} aria-label={`上移${item.label}`} disabled={index === 0} onClick={() => moveAction(item.id, -1)}><ChevronUp size={12} /></button>
+                <button type="button" title={`下移${item.label}`} aria-label={`下移${item.label}`} disabled={index === actions.length - 1} onClick={() => moveAction(item.id, 1)}><ChevronDown size={12} /></button>
               </div>
             </li>
           )

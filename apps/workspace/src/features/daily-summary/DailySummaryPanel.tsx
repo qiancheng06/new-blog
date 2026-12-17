@@ -1,5 +1,7 @@
 "use client"
 
+import Link from "next/link"
+import { ChevronRight } from "lucide-react"
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { toLocalDateKey } from "@/features/workspace/dateUtils"
@@ -36,7 +38,7 @@ interface DailySummaryArchiveResponse {
   status: "created" | "updated" | "unchanged"
 }
 
-export function DailySummaryPanel() {
+export function DailySummaryPanel({ compact = false }: { compact?: boolean }) {
   const [date, setDate] = useState(() => toLocalDateKey(new Date()))
   const userEditedDateRef = useRef(false)
   useLocalNow((nextDateKey) => {
@@ -53,7 +55,7 @@ export function DailySummaryPanel() {
   const [error, setError] = useState("")
 
   const topics = useMemo(
-    () => selected ? Object.entries(selected.topicDistribution).sort((left, right) => right[1] - left[1]) : [],
+    () => (selected ? Object.entries(selected.topicDistribution).sort((left, right) => right[1] - left[1]) : []),
     [selected],
   )
 
@@ -68,7 +70,7 @@ export function DailySummaryPanel() {
         return response.items.find((note) => note.id === targetId) ?? response.items[0] ?? null
       })
     } catch {
-      setError("每日总结暂不可用，请确认 Persona API 已启动。")
+      setError("API 未连接，暂无法读取每日总结。")
     } finally {
       setLoading(false)
     }
@@ -107,17 +109,19 @@ export function DailySummaryPanel() {
         {},
       )
       setSelected(response.note)
-      setNotes(current => current.map(note => note.id === response.note.id ? response.note : note))
-      setArchiveMessage(`已归档到 ${response.relativePath}${response.status === "unchanged" ? "（内容未变化）" : ""}`)
+      setNotes((current) => current.map((note) => (note.id === response.note.id ? response.note : note)))
+      setArchiveMessage(`已归档到 ${response.relativePath}${response.status === "unchanged" ? "（无变化）" : ""}`)
     } catch (cause) {
       setArchiveError(true)
-      setArchiveMessage(cause instanceof PersonaApiError && cause.status === 409
-        ? "目标文件存在非受管内容，未覆盖。请在 Obsidian 中检查后再试。"
-        : cause instanceof PersonaApiError && cause.status === 503
-          ? "Obsidian vault 当前不可用，请确认本机 vault 配置和访问权限。"
-          : cause instanceof PersonaApiError && cause.status === 404
-            ? "这篇每日总结已不存在，请刷新列表后重试。"
-            : "归档失败，请确认 Persona API 在线后重试。")
+      setArchiveMessage(
+        cause instanceof PersonaApiError && cause.status === 409
+          ? "目标文件存在非受管内容，未覆盖。"
+          : cause instanceof PersonaApiError && cause.status === 503
+            ? "Obsidian vault 当前不可用。"
+            : cause instanceof PersonaApiError && cause.status === 404
+              ? "该总结已不存在，请刷新。"
+              : "归档失败，请确认 API 在线。",
+      )
     } finally {
       setArchiving(false)
     }
@@ -130,12 +134,93 @@ export function DailySummaryPanel() {
     setEventCount(null)
   }
 
+  if (compact) {
+    return (
+      <section className="daily-note-panel daily-note-compact" aria-label="每日总结">
+        <header className="daily-note-compact-head">
+          <div className="daily-note-compact-title">
+            <h3>每日总结</h3>
+            {selected ? <span className="daily-note-date-badge">{selected.date}</span> : null}
+            {eventCount !== null ? <span className="daily-note-meta-chip">{eventCount} 事件</span> : null}
+          </div>
+          <div className="daily-note-compact-tools">
+            <form className="daily-note-generate" onSubmit={generate}>
+              <input
+                className="input daily-note-date"
+                type="date"
+                value={date}
+                aria-label="每日总结日期"
+                onChange={(event) => {
+                  userEditedDateRef.current = true
+                  setDate(event.target.value)
+                }}
+              />
+              <button className="compact-button active" type="submit" disabled={!date || generating}>
+                {generating ? "生成中" : "生成"}
+              </button>
+            </form>
+            {selected ? (
+              <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
+                {archiving ? "归档中" : selected.archivedAt ? "更新归档" : "归档"}
+              </button>
+            ) : null}
+            <Link href="/ai/review" className="text-button">复盘<ChevronRight size={13} /></Link>
+          </div>
+        </header>
+
+        {notes.length > 1 ? (
+          <div className="daily-note-compact-dates" role="tablist" aria-label="最近总结日期">
+            {notes.slice(0, 7).map((note) => (
+              <button
+                key={note.id}
+                type="button"
+                className={selected?.id === note.id ? "active" : ""}
+                onClick={() => selectNote(note)}
+              >
+                {note.date.slice(5)}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {archiveMessage ? (
+          <p className={`daily-note-alert ${archiveError ? "error-state" : ""}`} role={archiveError ? "alert" : "status"}>
+            {archiveMessage}
+          </p>
+        ) : null}
+        {error ? <p className="daily-note-alert error-state" role="alert">{error}</p> : null}
+
+        <div className="daily-note-compact-body" aria-live="polite">
+          {loading && !selected ? <p className="empty-state">加载中…</p> : null}
+          {!loading && !selected && !error ? <p className="empty-state">暂无总结，点击右上角「生成」。</p> : null}
+          {selected ? (
+            <>
+              <p className="daily-note-summary">{selected.summary}</p>
+              {selected.highlights.length > 0 ? (
+                <ul className="daily-note-compact-highlights">
+                  {selected.highlights.slice(0, 3).map((highlight, index) => (
+                    <li key={`${selected.id}-${index}`}>{highlight}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {topics.length > 0 ? (
+                <div className="daily-note-topics">
+                  {topics.slice(0, 5).map(([topic, count]) => <span key={topic}>{topic} {count}</span>)}
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      </section>
+    )
+  }
+
   return (
     <div className="daily-note-panel">
       <header className="daily-note-heading">
         <div>
           <h2>每日总结</h2>
-          <p>{selected ? `更新于 ${formatTimestamp(selected.updatedAt)}` : "尚未选择总结"}</p>
+          {selected ? <p>{formatTimestamp(selected.updatedAt)}</p> : null}
         </div>
         <form className="daily-note-generate" onSubmit={generate}>
           <input
@@ -154,20 +239,22 @@ export function DailySummaryPanel() {
         </form>
       </header>
 
-      {selected ? <div className="daily-note-archive-action">
-        <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
-          {archiving ? "归档中…" : selected.archivedAt ? "更新 Obsidian 归档" : "归档到 Obsidian"}
-        </button>
-        {selected.archivedAt ? <span>已归档 {formatTimestamp(selected.archivedAt)}</span> : null}
-        {archiveMessage ? <p className={archiveError ? "error-state" : ""} role={archiveError ? "alert" : "status"}>{archiveMessage}</p> : null}
-      </div> : null}
+      {selected ? (
+        <div className="daily-note-archive-action">
+          <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
+            {archiving ? "归档中…" : selected.archivedAt ? "更新 Obsidian 归档" : "归档到 Obsidian"}
+          </button>
+          {selected.archivedAt ? <span>已归档 {formatTimestamp(selected.archivedAt)}</span> : null}
+          {archiveMessage ? <p className={archiveError ? "error-state" : ""} role={archiveError ? "alert" : "status"}>{archiveMessage}</p> : null}
+        </div>
+      ) : null}
 
       {error ? <p className="daily-note-alert error-state" role="alert">{error}</p> : null}
 
       <div className="daily-note-body">
         <div className="daily-note-content" aria-live="polite">
-          {loading && !selected ? <p className="empty-state">正在读取每日总结</p> : null}
-          {!loading && !selected ? <p className="empty-state">还没有每日总结</p> : null}
+          {loading && !selected ? <p className="empty-state">加载中…</p> : null}
+          {!loading && !selected && !error ? <p className="empty-state">暂无每日总结</p> : null}
           {selected ? (
             <>
               <div className="daily-note-title-row">
@@ -213,7 +300,7 @@ export function DailySummaryPanel() {
                 onClick={() => selectNote(note)}
               >
                 <span>{note.date}</span>
-                <small>{truncate(note.summary, 72)}</small>
+                <small>{truncate(note.summary, 64)}</small>
               </button>
             ))}
           </div>

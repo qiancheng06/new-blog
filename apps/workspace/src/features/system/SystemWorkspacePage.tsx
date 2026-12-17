@@ -132,10 +132,28 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   return (
     <main className="utility-page workspace-data-page system-workspace-page">
       <div className="page-heading compact-page-heading">
-        <div>
-          <p className="eyebrow">工作区 / 系统</p>
-          <h1>系统总览与设置</h1>
-          <p className="heading-subtitle">集中查看多端口服务拓扑、SQLite 与 LLM/Hermes 运行态、模型连接和工作台设置。</p>
+        <div className="compact-heading-inline">
+          <h1>系统</h1>
+          <div className="plan-tab-bar" role="tablist" aria-label="系统模块切换">
+            {SYSTEM_TABS.map(({ id, label, icon: Icon }) => {
+              const active = tab === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  id={`system-tab-${id}`}
+                  aria-selected={active}
+                  aria-controls={`system-panel-${id}`}
+                  className={`plan-tab-button ${active ? "active" : ""}`}
+                  onClick={() => selectTab(id)}
+                >
+                  <Icon size={13} />
+                  <span>{label}</span>
+                </button>
+              )
+            })}
+          </div>
         </div>
         <div className="heading-actions">
           <span className={`system-pill tone-${snapshot.overallTone}`} role="status">
@@ -148,30 +166,9 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
             disabled={loading}
             onClick={() => void loadSystemStatus()}
           >
-            <RefreshCw size={14} />刷新状态
+            <RefreshCw size={13} />刷新
           </button>
         </div>
-      </div>
-
-      <div className="plan-tab-bar" role="tablist" aria-label="系统模块切换">
-        {SYSTEM_TABS.map(({ id, label, icon: Icon }) => {
-          const active = tab === id
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              id={`system-tab-${id}`}
-              aria-selected={active}
-              aria-controls={`system-panel-${id}`}
-              className={`plan-tab-button ${active ? "active" : ""}`}
-              onClick={() => selectTab(id)}
-            >
-              <Icon size={15} />
-              <span>{label}</span>
-            </button>
-          )
-        })}
       </div>
 
       <section
@@ -185,10 +182,10 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
             <section className="system-section" aria-label="多端口与服务拓扑状态">
               <header className="system-section-head">
                 <div>
-                  <Server size={16} />
-                  <strong>多端口与服务拓扑</strong>
+                  <Server size={14} />
+                  <strong>服务拓扑</strong>
                 </div>
-                <span>来源：/api/status · /ready · /health</span>
+                {snapshot.timeZone ? <span>{snapshot.timeZone}</span> : null}
               </header>
               <div className="system-topology-grid">
                 {snapshot.nodes.map((node) => (
@@ -209,10 +206,9 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
               <section className="system-section" aria-label="定时任务调度">
                 <header className="system-section-head">
                   <div>
-                    <Clock3 size={16} />
-                    <strong>定时任务调度</strong>
+                    <Clock3 size={14} />
+                    <strong>定时任务</strong>
                   </div>
-                  <span>{snapshot.timeZone ? `时区 ${snapshot.timeZone}` : "本地/服务时区"}</span>
                 </header>
                 <div className="system-list">
                   {snapshot.schedulers.map((scheduler) => (
@@ -230,10 +226,9 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
               <section className="system-section" aria-label="后台队列健康度">
                 <header className="system-section-head">
                   <div>
-                    <Cpu size={16} />
-                    <strong>后台队列健康度</strong>
+                    <Cpu size={14} />
+                    <strong>后台队列</strong>
                   </div>
-                  <span>持久化队列</span>
                 </header>
                 <div className="system-list">
                   {snapshot.queues.map((queue) => (
@@ -245,7 +240,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                       <span className={`system-badge tone-${queue.tone}`}>
                         {queue.pending === null && queue.failed === null
                           ? "未上报"
-                          : `待执行 ${queue.pending ?? 0} / 失败 ${queue.failed ?? 0}`}
+                          : `待 ${queue.pending ?? 0} / 败 ${queue.failed ?? 0}`}
                       </span>
                     </div>
                   ))}
@@ -257,18 +252,18 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
               <section className="system-section" aria-label="失败的后台任务">
                 <header className="system-section-head">
                   <div>
-                    <Activity size={16} />
-                    <strong>失败的后台任务</strong>
+                    <Activity size={14} />
+                    <strong>失败任务</strong>
                   </div>
-                  <span>{snapshot.failedJobs.length} 项可重试</span>
+                  <span>{snapshot.failedJobs.length} 项</span>
                 </header>
                 {retryError ? <p className="tool-runtime-error" role="alert">{retryError}</p> : null}
                 <div className="tool-job-list">
                   {snapshot.failedJobs.map((job) => (
                     <div key={job.id}>
                       <span>
-                        <strong>{job.type === "memory_analysis" ? "记忆分析失败" : `后台任务失败（${job.type}）`}</strong>
-                        <small>{job.lastError || "未知错误"} · 已尝试 {job.attempts}/{job.maxAttempts}</small>
+                        <strong>{job.type === "memory_analysis" ? "记忆分析失败" : `任务失败（${job.type}）`}</strong>
+                        <small>{job.lastError || "未知错误"} · {job.attempts}/{job.maxAttempts}</small>
                       </span>
                       <button
                         className="module-icon-button"
@@ -278,7 +273,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                         disabled={retryingJobId === job.id}
                         onClick={() => void retryJob(job.id)}
                       >
-                        <RefreshCw size={14} />
+                        <RefreshCw size={13} />
                       </button>
                     </div>
                   ))}
@@ -290,17 +285,16 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
               <section className="system-section" aria-label="近期运行事件">
                 <header className="system-section-head">
                   <div>
-                    <Database size={16} />
-                    <strong>近期运行事件</strong>
+                    <Database size={14} />
+                    <strong>近期事件</strong>
                   </div>
-                  <span>隐私保护模式下摘要默认隐藏</span>
                 </header>
                 <div className="system-list">
                   {snapshot.recentEvents.map((evt) => (
                     <div key={evt.id} className="system-list-row">
                       <div>
                         <strong>{evt.source} / {evt.type}</strong>
-                        <small>{evt.preview || "已记录事件（隐私摘要未展开）"}</small>
+                        <small>{evt.preview || "已记录"}</small>
                       </div>
                       <span className="system-event-time">{formatEventTime(evt.timestamp)}</span>
                     </div>
@@ -312,38 +306,37 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
             <section className="system-section" aria-label="独立端口与扩展入口">
               <header className="system-section-head">
                 <div>
-                  <Settings2 size={16} />
-                  <strong>独立服务与冻结入口</strong>
+                  <Settings2 size={14} />
+                  <strong>扩展入口</strong>
                 </div>
-                <span>不占用主侧栏，保留底层路由与独立端口</span>
               </header>
               <div className="system-links-grid">
                 <Link href="/focus" className="system-link-card">
-                  <Layers3 size={16} />
-                  <div><strong>专注上下文（S1）</strong><small>维护当前工作项目、主题与问题</small></div>
+                  <Layers3 size={14} />
+                  <div><strong>专注上下文</strong><small>/focus</small></div>
                 </Link>
                 <a href={videoNotesUrl} target="_blank" rel="noopener noreferrer" className="system-link-card">
-                  <Video size={16} />
-                  <div><strong>视频知识提炼器（:43827）</strong><small>独立 Docker 服务，提取字幕与笔记</small></div>
-                  <ArrowUpRight size={14} />
+                  <Video size={14} />
+                  <div><strong>视频知识提炼</strong><small>:43827</small></div>
+                  <ArrowUpRight size={13} />
                 </a>
                 <a href={publicBlogUrl} target="_blank" rel="noopener noreferrer" className="system-link-card">
-                  <BookOpen size={16} />
-                  <div><strong>公开博客（:5175 · 冻结）</strong><small>独立 Next.js 站点，Sprint 1 保留现状</small></div>
-                  <ArrowUpRight size={14} />
+                  <BookOpen size={14} />
+                  <div><strong>公开博客</strong><small>:5175 · 冻结</small></div>
+                  <ArrowUpRight size={13} />
                 </a>
                 <a href={contentUrl("/")} target="_blank" rel="noopener noreferrer" className="system-link-card">
-                  <BookOpen size={16} />
-                  <div><strong>私人内容站（:5174 · 冻结）</strong><small>VitePress 浏览 Obsidian Vault，主侧栏已精简</small></div>
-                  <ArrowUpRight size={14} />
+                  <BookOpen size={14} />
+                  <div><strong>私人内容站</strong><small>:5174 · 冻结</small></div>
+                  <ArrowUpRight size={13} />
                 </a>
               </div>
             </section>
           </div>
         ) : null}
 
-        {tab === "models" ? <AiModelsPage /> : null}
-        {tab === "settings" ? <AiSettingsPage /> : null}
+        {tab === "models" ? <AiModelsPage embedded /> : null}
+        {tab === "settings" ? <AiSettingsPage embedded /> : null}
       </section>
     </main>
   )

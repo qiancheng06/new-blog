@@ -2,9 +2,9 @@ import type { ReactNode } from "react"
 
 interface PanelProps {
   id: string
-  eyebrow: string
+  eyebrow?: string
   title: string
-  description: string
+  description?: string
   stats?: ReactNode
   actions?: ReactNode
   children: ReactNode
@@ -15,9 +15,9 @@ export function Panel({ id, eyebrow, title, description, stats, actions, childre
     <section className="feature-panel" id={id}>
       <div className="feature-heading">
         <div>
-          <p className="eyebrow">{eyebrow}</p>
+          {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
           <h2>{title}</h2>
-          <p>{description}</p>
+          {description ? <p>{description}</p> : null}
           {stats ? (
             <div className="inline-stats" aria-label={`${title}摘要`}>
               {stats}

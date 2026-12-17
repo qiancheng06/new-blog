@@ -228,19 +228,15 @@ export function AiMemoryPage() {
 
   return (
     <div className="ai-page ai-memory-page">
-      <header className="ai-page-header">
-        <div>
-          <span className="ai-page-kicker"><Database size={14} />记忆</span>
-          <h1>AI 记忆检查</h1>
+      <header className="ai-page-header ai-page-header-compact">
+        <div className="compact-heading-inline">
+          <h1>记忆</h1>
+          <span className="ai-inline-metrics" aria-label="记忆统计">
+            主题 {memory.stats.topics} · 画像 {memory.stats.profile} · 时间线 {memory.stats.timelineEvents}
+          </span>
         </div>
-        <button className="ai-secondary-button" type="button" disabled={loading || sourcesLoading || proposalsLoading || proposalsLoadingMore || reviewingProposalId !== null} onClick={() => void refreshAll()}><RefreshCw size={15} />刷新</button>
+        <button className="ai-secondary-button" type="button" disabled={loading || sourcesLoading || proposalsLoading || proposalsLoadingMore || reviewingProposalId !== null} onClick={() => void refreshAll()}><RefreshCw size={13} />刷新</button>
       </header>
-
-      <section className="ai-memory-metrics" aria-label="记忆统计">
-        <div><span><Tag size={16} /></span><strong>{memory.stats.topics}</strong><small>主题</small></div>
-        <div><span><BrainCircuit size={16} /></span><strong>{memory.stats.profile}</strong><small>画像</small></div>
-        <div><span><History size={16} /></span><strong>{memory.stats.timelineEvents}</strong><small>时间线事件</small></div>
-      </section>
 
       <section className="ai-memory-browser">
         <header>
@@ -350,7 +346,7 @@ export function AiMemoryPage() {
                 <div><strong>{sourceCounts.profileWithSource}</strong><span>画像已关联来源</span><small>{sourceCounts.profileMissingSource} 条缺少来源</small></div>
                 <div><strong>{sourceCounts.timelineWithSource}</strong><span>时间线已关联来源</span><small>{sourceCounts.timelineMissingSource} 条缺少来源</small></div>
               </div>
-              <p className="memory-source-caption">显示最近最多 100 条画像与时间线记录；来源详情来自隐私安全的 Event Feed。</p>
+              <p className="memory-source-caption">最近 100 条记录的来源追溯。</p>
               <h3>画像来源</h3>
               {sourceProfile.filter(item => `${item.key} ${item.value}`.toLowerCase().includes(normalizedQuery)).map(item => <SourceRow key={`profile-${item.id}`} title={item.key} description={formatMemoryValue(item.value)} sourceId={item.source_event_id} event={item.source_event_id && expandedSourceEvents[item.source_event_id] ? sourceEvents[item.source_event_id] : undefined} loading={sourceEventLoading === item.source_event_id} onInspect={inspectSource} />)}
               {sourceProfile.length === 0 ? <p className="ai-memory-state">没有画像记录。</p> : null}
