@@ -38,6 +38,7 @@
 | **本地运维一键自检** | `npm.cmd run check:ops` | 检查 `.env`、LLM/Hermes/Telegram 配置、SQLite 存在性与 `quick_check`、`:3001` API `/health`+`/ready`+`/api/status`、`:5173` Workspace、`:8642` Hermes 及冻结/外部端口，并给出失败定位建议 |
 | **NAS / VM 运维一键自检** | `npm.cmd run check:ops:nas`（可加 `-- --env-file /opt/persona/deploy/nas/.env`） | 检查 NAS `.env` 配置（拒绝 `mock`）、Compose 配置合法性、`persona-api`/`workspace`/`gateway`（及 `hermes-agent`）容器健康状态、`:8080/healthz` 与 `/persona-api/health`、宿主机 SQLite 与最新备份 |
 | **离线静态配置诊断** | `npm.cmd run diagnose:runtime` | 纯无网络、脱敏打印 `.env` 配置与路径形状（不探测端口、不启服务） |
+| **Orca 快照本地脱敏预览与推送** | `npm.cmd run sync:orca:dry-run` / `npm.cmd run sync:orca` | 采集本机只读 Orca 状态、执行白名单脱敏并单向推送至 Persona API（详见 [docs/05-infra/orca-sync.md](docs/05-infra/orca-sync.md)） |
 | **部署与基建契约门禁** | `npm.cmd run check:deploy` / `npm.cmd run check:infra` | 校验 Dockerfile、Compose、Caddy、PWA、Hermes 加固与配置边界契约 |
 
 ---
@@ -195,6 +196,7 @@ node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env
 | 发布前就绪核查清单（P0-04） | [docs/05-infra/release-readiness.md](docs/05-infra/release-readiness.md) |
 | 架构安全边界与局域网替代部署 | [docs/05-infra/deployment.md](docs/05-infra/deployment.md) |
 | NAS Compose 快速参考 | [deploy/nas/README.md](deploy/nas/README.md) |
+| Orca Level-2 只读快照同步与定时推送 | [docs/05-infra/orca-sync.md](docs/05-infra/orca-sync.md) |
 | Hermes 集成与验收边界 | [docs/02-persona/hermes-migration.md](docs/02-persona/hermes-migration.md) |
 | CD 方案决策与已落地架构 | [docs/05-infra/cd-options.md](docs/05-infra/cd-options.md) |
 | CI/CD 全链路实战拆解 | [docs/05-infra/ci-cd-learning-guide.md](docs/05-infra/ci-cd-learning-guide.md) |
