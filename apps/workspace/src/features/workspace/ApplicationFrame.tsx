@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react"
 import Link from "next/link"
 import { Bell, Command, GripVertical, MessageCircle, Moon, Search, Sun } from "lucide-react"
+import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
 import { ChatDock } from "@/features/chat/ChatDock"
 import { AI_API_KEY_SESSION_KEY, AI_SETTINGS_KEY, defaultAiSettings, parseAiSettings } from "@/features/chat/aiSettings"
 import { parseWorkspaceAppearance, WORKSPACE_APPEARANCE_KEY } from "./appearance"
@@ -106,6 +107,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         <header className="topbar">
           <MobileWorkspaceNav compact />
           <form className="command-bar" action="/plan" method="get"><Search size={14} /><input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" /><kbd><Command size={11} /> K</kbd></form>
+          <GlobalQuickCapture />
           <div className="topbar-actions">
             <Link className="icon-button notification-button" href="/plan?tab=actions" aria-label="查看待办行动"><Bell size={15} /></Link>
             <button className="icon-button" type="button" onClick={toggleTheme} aria-label={dark ? "切换白天模式" : "切换夜晚模式"}>{dark ? <Sun size={15} /> : <Moon size={15} />}</button>

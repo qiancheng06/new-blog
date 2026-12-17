@@ -22,6 +22,7 @@ import {
   buildTodoStatusReason,
   changeRuntimeTodoStatus,
   createRuntimeTodo,
+  RUNTIME_WORK_CHANGED_EVENT,
   runtimeApiErrorMessage,
   type RuntimeTodo,
 } from "./runtimeWorkApi"
@@ -292,6 +293,13 @@ function OverviewCalendar({ now, refreshTick }: { now: Date | null; refreshTick:
   const [cursor, setCursor] = useState<Date | null>(null)
   const [events, setEvents] = useState<CalendarApiEvent[]>([])
   const [unavailable, setUnavailable] = useState(false)
+  const [eventRefreshTick, setEventRefreshTick] = useState(0)
+
+  useEffect(() => {
+    const onRuntimeChanged = () => setEventRefreshTick((current) => current + 1)
+    window.addEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
+    return () => window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
+  }, [])
 
   useEffect(() => {
     if (!now) return
@@ -320,7 +328,7 @@ function OverviewCalendar({ now, refreshTick }: { now: Date | null; refreshTick:
         }
       })
     return () => { active = false }
-  }, [year, month, Boolean(cursor), todayKey, refreshTick])
+  }, [year, month, Boolean(cursor), todayKey, refreshTick, eventRefreshTick])
 
   const offset = (new Date(year, month, 1).getDay() + 6) % 7
   const cells = Array.from({ length: 42 }, (_, index) => new Date(year, month, 1 - offset + index))

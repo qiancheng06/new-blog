@@ -1,0 +1,336 @@
+import { PersonaApiError, postPersonaJson } from "../../shared/api/personaApi"
+import { getInclusiveAllDayEndDate, toLocalDateKey } from "../workspace/dateUtils"
+import { notifyMemoryProposalsChanged } from "../workspace/followUpApi"
+import { notifyRuntimeWorkChanged } from "../workspace/runtimeWorkApi"
+import { createWorkspaceUuid } from "./conversationId"
+
+export type ChatActionKind = "todo" | "calendar" | "memoryProposal"
+
+export interface TodoActionDraft {
+  title: string
+  dueDate?: string
+  projectId?: string
+}
+
+export type CalendarActionSchedule =
+  | { kind: "allDay"; startDate: string; endDate: string }
+  | { kind: "timed"; startsAt: string; endsAt: string; timeZone?: string }
+
+export interface CalendarActionDraft {
+  title: string
+  tagId: string
+  schedule: CalendarActionSchedule
+}
+
+export interface MemoryProposalActionDraft {
+  key: string
+  proposedValue: string
+}
+
+export type ChatActionItem =
+  | { actionId: string; sourceEventId: string; kind: "todo"; draft: TodoActionDraft }
+  | { actionId: string; sourceEventId: string; kind: "calendar"; draft: CalendarActionDraft }
+  | { actionId: string; sourceEventId: string; kind: "memoryProposal"; draft: MemoryProposalActionDraft }
+
+export interface ConfirmChatActionResponse {
+  eventId: string
+  kind: ChatActionKind
+  targetId: string
+  duplicate: boolean
+}
+
+export interface ChatActionSummaryDetail {
+  label: string
+  value: string
+}
+
+export interface ChatActionSummary {
+  kind: ChatActionKind
+  kindLabel: string
+  title: string
+  details: ChatActionSummaryDetail[]
+}
+
+export type ChatActionUiStatus = "idle" | "confirming" | "confirmed" | "conflict" | "error" | "dismissed"
+
+export interface ChatActionUiState {
+  status: ChatActionUiStatus
+  requestId?: string
+  duplicate?: boolean
+  errorMessage?: string
+}
+
+export const CHAT_ACTION_STATE_EVENT = "persona-chat-action-state-change"
+
+const sharedActionStateMap = new Map<string, ChatActionUiState>()
+
+export function getSharedChatActionState(actionId: string): ChatActionUiState | undefined {
+  return sharedActionStateMap.get(actionId)
+}
+
+export function setSharedChatActionState(actionId: string, state: ChatActionUiState): void {
+  sharedActionStateMap.set(actionId, state)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(CHAT_ACTION_STATE_EVENT, { detail: { actionId, state } }))
+  }
+}
+
+export function isChatActionKind(value: unknown): value is ChatActionKind {
+  return value === "todo" || value === "calendar" || value === "memoryProposal"
+}
+
+export function chatActionKindLabel(kind: ChatActionKind): string {
+  if (kind === "todo") return "待办"
+  if (kind === "calendar") return "日程"
+  return "记忆提案"
+}
+
+function readTrimmedString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function normalizeCalendarSchedule(raw: unknown): CalendarActionSchedule | null {
+  if (!raw || typeof raw !== "object") return null
+  const schedule = raw as Record<string, unknown>
+  if (schedule.kind === "allDay") {
+    const startDate = readTrimmedString(schedule.startDate)
+    if (!startDate) return null
+    const endDate = readTrimmedString(schedule.endDate) || startDate
+    return { kind: "allDay", startDate, endDate }
+  }
+  if (schedule.kind === "timed") {
+    const startsAt = readTrimmedString(schedule.startsAt)
+    const endsAt = readTrimmedString(schedule.endsAt)
+    if (!startsAt || !endsAt) return null
+    const timeZone = readTrimmedString(schedule.timeZone)
+    return timeZone ? { kind: "timed", startsAt, endsAt, timeZone } : { kind: "timed", startsAt, endsAt }
+  }
+  return null
+}
+
+function stringifyProposedValue(value: unknown): string {
+  if (typeof value === "string") return value.trim()
+  if (value === null || value === undefined) return ""
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * Defensively normalizes optional `actions[]` from `POST /api/chat`.
+ * Drops malformed entries and strips any non-whitelisted internal analysis fields.
+ */
+export function normalizeChatActions(raw: unknown): ChatActionItem[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const normalized: ChatActionItem[] = []
+
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const record = item as Record<string, unknown>
+    const actionId = readTrimmedString(record.actionId)
+    const kind = record.kind
+    const rawDraft = record.draft
+    if (!actionId || seen.has(actionId) || !isChatActionKind(kind) || !rawDraft || typeof rawDraft !== "object") {
+      continue
+    }
+    const sourceEventId = readTrimmedString(record.sourceEventId)
+    const draftObj = rawDraft as Record<string, unknown>
+
+    if (kind === "todo") {
+      const title = readTrimmedString(draftObj.title)
+      if (!title) continue
+      const dueDate = readTrimmedString(draftObj.dueDate)
+      const projectId = readTrimmedString(draftObj.projectId)
+      seen.add(actionId)
+      normalized.push({
+        actionId,
+        sourceEventId,
+        kind: "todo",
+        draft: {
+          title,
+          ...(dueDate ? { dueDate } : {}),
+          ...(projectId ? { projectId } : {}),
+        },
+      })
+      continue
+    }
+
+    if (kind === "calendar") {
+      const title = readTrimmedString(draftObj.title)
+      const schedule = normalizeCalendarSchedule(draftObj.schedule)
+      if (!title || !schedule) continue
+      const tagId = readTrimmedString(draftObj.tagId)
+      seen.add(actionId)
+      normalized.push({
+        actionId,
+        sourceEventId,
+        kind: "calendar",
+        draft: { title, tagId, schedule },
+      })
+      continue
+    }
+
+    if (kind === "memoryProposal") {
+      const key = readTrimmedString(draftObj.key)
+      const proposedValue = stringifyProposedValue(draftObj.proposedValue)
+      if (!key || !proposedValue) continue
+      seen.add(actionId)
+      normalized.push({
+        actionId,
+        sourceEventId,
+        kind: "memoryProposal",
+        draft: { key, proposedValue },
+      })
+    }
+  }
+
+  return normalized
+}
+
+export function formatCalendarTagLabel(tagId: string): string {
+  if (tagId === "focus") return "专注"
+  if (tagId === "meeting") return "会议"
+  if (tagId === "personal") return "个人"
+  if (tagId === "reminder") return "提醒"
+  return tagId
+}
+
+export function formatActionScheduleSummary(schedule: CalendarActionSchedule): string {
+  if (schedule.kind === "allDay") {
+    const inclusiveEnd = getInclusiveAllDayEndDate(schedule.startDate, schedule.endDate)
+    return inclusiveEnd > schedule.startDate
+      ? `${schedule.startDate} 至 ${inclusiveEnd} 全天`
+      : `${schedule.startDate} 全天`
+  }
+
+  const start = new Date(schedule.startsAt)
+  const end = new Date(schedule.endsAt)
+  if (Number.isNaN(start.getTime())) {
+    return schedule.timeZone ? `${schedule.startsAt} (${schedule.timeZone})` : schedule.startsAt
+  }
+  const startDate = toLocalDateKey(start)
+  const startTime = start.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+  if (Number.isNaN(end.getTime())) {
+    return `${startDate} ${startTime}${schedule.timeZone ? ` · ${schedule.timeZone}` : ""}`
+  }
+  const endDate = toLocalDateKey(end)
+  const endTime = end.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+  const range = endDate === startDate
+    ? `${startDate} ${startTime}–${endTime}`
+    : `${startDate} ${startTime} 至 ${endDate} ${endTime}`
+  return schedule.timeZone ? `${range} · ${schedule.timeZone}` : range
+}
+
+function formatMemoryDraftValue(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return typeof parsed === "string" ? parsed : JSON.stringify(parsed)
+  } catch {
+    return raw
+  }
+}
+
+export function summarizeChatAction(action: ChatActionItem): ChatActionSummary {
+  if (action.kind === "todo") {
+    const details: ChatActionSummaryDetail[] = []
+    if (action.draft.dueDate) details.push({ label: "截止", value: action.draft.dueDate })
+    if (action.draft.projectId) details.push({ label: "项目", value: action.draft.projectId })
+    return {
+      kind: "todo",
+      kindLabel: chatActionKindLabel("todo"),
+      title: action.draft.title,
+      details,
+    }
+  }
+
+  if (action.kind === "calendar") {
+    const details: ChatActionSummaryDetail[] = [
+      { label: "时间", value: formatActionScheduleSummary(action.draft.schedule) },
+    ]
+    if (action.draft.tagId) {
+      details.push({ label: "标签", value: formatCalendarTagLabel(action.draft.tagId) })
+    }
+    return {
+      kind: "calendar",
+      kindLabel: chatActionKindLabel("calendar"),
+      title: action.draft.title,
+      details,
+    }
+  }
+
+  return {
+    kind: "memoryProposal",
+    kindLabel: chatActionKindLabel("memoryProposal"),
+    title: action.draft.key,
+    details: [{ label: "拟写入", value: formatMemoryDraftValue(action.draft.proposedValue) }],
+  }
+}
+
+/**
+ * Reuses the exact same `requestId` when retrying a failed confirmation for a
+ * given `actionId` so backend idempotency guarantees single execution.
+ */
+export function getOrCreateActionConfirmRequestId(
+  actionId: string,
+  store: Map<string, string>,
+): string {
+  const existing = store.get(actionId)
+  if (existing) return existing
+  const created = createWorkspaceUuid()
+  store.set(actionId, created)
+  return created
+}
+
+export function classifyChatActionConfirmError(error: unknown): {
+  status: "conflict" | "error"
+  message: string
+} {
+  if (error instanceof PersonaApiError) {
+    if (error.status === 409) {
+      return {
+        status: "conflict",
+        message: "该建议已失效、冲突或已被处理（409）。",
+      }
+    }
+    if (error.status === 404) {
+      return {
+        status: "conflict",
+        message: "该建议不存在或已过期（404）。",
+      }
+    }
+    if (error.status === 400) {
+      return {
+        status: "error",
+        message: "建议内容未通过校验，无法执行。",
+      }
+    }
+    if (error.status && error.status >= 500) {
+      return {
+        status: "error",
+        message: "服务暂时不可用，可点击确认重试。",
+      }
+    }
+  }
+  return {
+    status: "error",
+    message: "网络异常，点击确认将复用同一请求键重试。",
+  }
+}
+
+export async function confirmChatAction(
+  action: ChatActionItem,
+  requestId: string,
+): Promise<ConfirmChatActionResponse> {
+  const response = await postPersonaJson<ConfirmChatActionResponse>(
+    `/api/chat/actions/${encodeURIComponent(action.actionId)}/confirm`,
+    { requestId },
+  )
+  notifyRuntimeWorkChanged()
+  if (action.kind === "memoryProposal" || response?.kind === "memoryProposal") {
+    notifyMemoryProposalsChanged()
+  }
+  return response
+}

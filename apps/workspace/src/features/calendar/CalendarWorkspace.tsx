@@ -24,6 +24,7 @@ import {
   toLocalDateKey,
 } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
+import { RUNTIME_WORK_CHANGED_EVENT } from "@/features/workspace/runtimeWorkApi"
 import {
   createServerCalendarEvent,
   createServerCalendarEvents,
@@ -112,6 +113,13 @@ export function CalendarWorkspace() {
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null)
   const [draft, setDraft] = useState<EventDraft>(() => createDraft(initialToday))
   const [formError, setFormError] = useState("")
+  const [externalRefreshTick, setExternalRefreshTick] = useState(0)
+
+  useEffect(() => {
+    const onRuntimeChanged = () => setExternalRefreshTick((current) => current + 1)
+    window.addEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
+    return () => window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
+  }, [])
 
   const range = useMemo(() => calendarRange(cursor, view), [cursor, view])
 
@@ -133,7 +141,7 @@ export function CalendarWorkspace() {
       })
       .finally(() => { if (active) setDataReady(true) })
     return () => { active = false }
-  }, [range.from, range.to])
+  }, [range.from, range.to, externalRefreshTick])
 
   useEffect(() => {
     if (!dialogOpen) return

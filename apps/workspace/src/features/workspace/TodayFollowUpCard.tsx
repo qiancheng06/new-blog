@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { ChevronRight } from "lucide-react"
-import { listPendingMemoryProposals, type PendingMemoryProposal } from "./followUpApi"
-import type { RuntimeTodo } from "./runtimeWorkApi"
+import { listPendingMemoryProposals, MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "./followUpApi"
+import { RUNTIME_WORK_CHANGED_EVENT, type RuntimeTodo } from "./runtimeWorkApi"
 
 interface TodayFollowUpCardProps {
   waitingTodos: RuntimeTodo[]
@@ -44,6 +44,18 @@ export function TodayFollowUpCard({
   useEffect(() => {
     void loadProposals()
   }, [loadProposals, refreshTick])
+
+  useEffect(() => {
+    const onChanged = () => {
+      void loadProposals()
+    }
+    window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onChanged)
+    window.addEventListener(RUNTIME_WORK_CHANGED_EVENT, onChanged)
+    return () => {
+      window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onChanged)
+      window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, onChanged)
+    }
+  }, [loadProposals])
 
   const totalCount = waitingTodos.length + proposals.length + (extraSlot ? Math.max(0, extraCount) : 0)
 

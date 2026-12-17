@@ -17,9 +17,23 @@ import {
 } from "../src/features/workspace/runtimeWorkApi.js"
 import { normalizeOrcaSyncStatus, normalizeSystemStatus } from "../src/features/system/systemStatus.js"
 import {
+  CAPTURES_CHANGED_EVENT,
+  createCaptureRequest,
   formatCaptureTimestamp,
   normalizeCaptureItems,
+  shouldTriggerQuickCaptureShortcut,
 } from "../src/features/captures/capturesApi.js"
+import {
+  classifyChatActionConfirmError,
+  getOrCreateActionConfirmRequestId,
+  normalizeChatActions,
+  summarizeChatAction,
+} from "../src/features/chat/chatActionsApi.js"
+import {
+  fetchDailyReview,
+  normalizeDailyReviewResponse,
+} from "../src/features/review/dailyReviewApi.js"
+import { PersonaApiError } from "../src/shared/api/personaApi.js"
 import { normalizePendingProposals } from "../src/features/workspace/followUpApi.js"
 import {
   formatOrcaItemStatus,
@@ -742,6 +756,249 @@ const sysOrcaDisabled = normalizeOrcaSyncStatus(unconfiguredOrca)
 assert(
   sysOrcaDisabled.tone === "unknown" && sysOrcaDisabled.badge === "未启用",
   "System status must display '未启用' when Orca sync is unconfigured or unavailable",
+)
+
+// ===== Sprint 2: Global Quick Capture, AI Chat Action Cards, Evening Review =====
+
+// 2.1 Global Quick Capture (topbar trigger, idempotent requestId retry, refresh event)
+const globalCaptureSource = readFileSync(join(workspaceRoot, "src", "features", "captures", "GlobalQuickCapture.tsx"), "utf-8")
+const todayCapturesSource = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayCapturesCard.tsx"), "utf-8")
+assert(
+  applicationFrame.includes("<GlobalQuickCapture />"),
+  "ApplicationFrame topbar must mount GlobalQuickCapture",
+)
+assert(
+  capturesApiSource.includes("CAPTURES_CHANGED_EVENT") && capturesApiSource.includes("notifyCapturesChanged()") && capturesApiSource.includes("requestId"),
+  "capturesApi must submit requestId to POST /api/captures and dispatch CAPTURES_CHANGED_EVENT on success",
+)
+assert(
+  globalCaptureSource.includes("createCaptureRequest") && globalCaptureSource.includes("retryRef.current = request") && globalCaptureSource.includes("retryRef.current = null"),
+  "GlobalQuickCapture must retain requestId across failure retries and reset only after success",
+)
+assert(
+  todayCapturesSource.includes("CAPTURES_CHANGED_EVENT"),
+  "TodayCapturesCard must refresh immediately when CAPTURES_CHANGED_EVENT fires",
+)
+assert(CAPTURES_CHANGED_EVENT.length > 0, "CAPTURES_CHANGED_EVENT must be non-empty")
+
+const capReq1 = createCaptureRequest("  准备晚间复盘  ", "note", null)
+const capReqRetry = createCaptureRequest("准备晚间复盘", "note", capReq1)
+const capReqEdited = createCaptureRequest("修改后的随手记", "note", capReq1)
+const capReqTypeChanged = createCaptureRequest("准备晚间复盘", "idea", capReq1)
+const capReqFresh = createCaptureRequest("准备晚间复盘", "note", null)
+assert(capReqRetry.requestId === capReq1.requestId && capReqRetry.text === "准备晚间复盘", "Retrying a failed capture with the same text and type must reuse the exact requestId")
+assert(capReqEdited.requestId !== capReq1.requestId, "Editing capture text must generate a new requestId")
+assert(capReqTypeChanged.requestId !== capReq1.requestId, "Changing capture type must generate a new requestId")
+assert(capReqFresh.requestId !== capReq1.requestId, "Starting a fresh capture after success must generate a new requestId")
+
+assert(
+  shouldTriggerQuickCaptureShortcut({ key: "n", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, target: { tagName: "DIV" } }),
+  "Alt+N on a non-editable element must trigger GlobalQuickCapture",
+)
+assert(
+  !shouldTriggerQuickCaptureShortcut({ key: "n", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, target: { tagName: "INPUT" } })
+    && !shouldTriggerQuickCaptureShortcut({ key: "n", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, target: { tagName: "TEXTAREA" } })
+    && !shouldTriggerQuickCaptureShortcut({ key: "n", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, target: { tagName: "DIV", isContentEditable: true } })
+    && !shouldTriggerQuickCaptureShortcut({ key: "n", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, target: { tagName: "DIV" } }),
+  "Quick Capture shortcut must never misfire inside inputs/textareas/contentEditable or conflict with Ctrl+N",
+)
+
+// 2.2 AI Chat Confirmable Action Cards (/ai & ChatDock)
+const chatActionsApiSource = readFileSync(join(workspaceRoot, "src", "features", "chat", "chatActionsApi.ts"), "utf-8")
+const chatActionCardsSource = readFileSync(join(workspaceRoot, "src", "features", "chat", "ChatActionCards.tsx"), "utf-8")
+assert(
+  aiChat.includes("<ChatActionCards") && chatDock.includes("<ChatActionCards"),
+  "Both AiChatPage and ChatDock must render shared ChatActionCards",
+)
+assert(
+  workspaceChat.includes("normalizeChatActions"),
+  "useWorkspaceChat must defensively normalize optional actions[] from POST /api/chat",
+)
+assert(
+  chatActionsApiSource.includes("/api/chat/actions/${encodeURIComponent(action.actionId)}/confirm")
+    && chatActionsApiSource.includes("{ requestId }")
+    && chatActionsApiSource.includes("notifyRuntimeWorkChanged()")
+    && chatActionsApiSource.includes("notifyMemoryProposalsChanged()"),
+  "confirmChatAction must POST { requestId } to /api/chat/actions/:actionId/confirm and refresh runtime/proposal views",
+)
+assert(
+  chatActionCardsSource.includes("if (!actions || actions.length === 0) return null")
+    && chatActionCardsSource.includes("inFlightRef")
+    && chatActionCardsSource.includes("handleDismiss"),
+  "ChatActionCards must take zero space when empty, guard against re-entrancy, and handle local ignore without writes",
+)
+
+const normalizedActions = normalizeChatActions([
+  {
+    actionId: "act-todo-1",
+    sourceEventId: "ev-chat-1",
+    kind: "todo",
+    draft: { title: "整理 Sprint 2 验收清单", dueDate: "2026-12-18", projectId: "proj-1", internalReasoning: "hidden" },
+  },
+  {
+    actionId: "act-todo-1",
+    sourceEventId: "ev-chat-1",
+    kind: "todo",
+    draft: { title: "重复 actionId 应去重" },
+  },
+  {
+    actionId: "act-cal-1",
+    sourceEventId: "ev-chat-1",
+    kind: "calendar",
+    draft: {
+      title: "方案评审",
+      tagId: "meeting",
+      schedule: { kind: "allDay", startDate: "2026-12-18", endDate: "2026-12-19" },
+    },
+  },
+  {
+    actionId: "act-cal-2",
+    sourceEventId: "ev-chat-1",
+    kind: "calendar",
+    draft: {
+      title: "同步进度",
+      tagId: "focus",
+      schedule: { kind: "timed", startsAt: "2026-12-18T02:00:00Z", endsAt: "2026-12-18T03:00:00Z", timeZone: "Asia/Shanghai" },
+    },
+  },
+  {
+    actionId: "act-mem-1",
+    sourceEventId: "ev-chat-1",
+    kind: "memoryProposal",
+    draft: { key: "evening_review_habit", proposedValue: JSON.stringify("每晚 22:30 复盘") },
+  },
+  { actionId: "act-bad-1", sourceEventId: "ev-1", kind: "unknown", draft: { title: "bad" } },
+  { actionId: "act-bad-2", sourceEventId: "ev-1", kind: "todo", draft: { title: "   " } },
+  { actionId: "act-bad-3", sourceEventId: "ev-1", kind: "calendar", draft: { title: "无排期", tagId: "focus" } },
+  null,
+])
+assert(normalizedActions.length === 4, "normalizeChatActions must keep valid deduplicated actions and drop invalid/malformed items")
+assert(!("internalReasoning" in normalizedActions[0]!.draft), "normalizeChatActions must strip non-whitelisted internal analysis fields")
+
+const todoSummary = summarizeChatAction(normalizedActions[0]!)
+const allDayCalSummary = summarizeChatAction(normalizedActions[1]!)
+const timedCalSummary = summarizeChatAction(normalizedActions[2]!)
+const memSummary = summarizeChatAction(normalizedActions[3]!)
+assert(todoSummary.kindLabel === "待办" && todoSummary.title === "整理 Sprint 2 验收清单" && todoSummary.details.some((d) => d.value === "2026-12-18"), "Todo action summary must include kind label, title, and dueDate")
+assert(allDayCalSummary.kindLabel === "日程" && allDayCalSummary.details[0]?.value === "2026-12-18 全天" && allDayCalSummary.details[1]?.value === "会议", "All-day calendar action summary must apply exclusive endDate conversion and tag localization")
+assert(timedCalSummary.kindLabel === "日程" && timedCalSummary.details[0]?.value.includes("Asia/Shanghai"), "Timed calendar action summary must preserve timezone label")
+assert(memSummary.kindLabel === "记忆提案" && memSummary.title === "evening_review_habit" && memSummary.details[0]?.value === "每晚 22:30 复盘", "Memory proposal action summary must display key and formatted proposedValue")
+
+const confirmIdMap = new Map<string, string>()
+const confirmId1 = getOrCreateActionConfirmRequestId("act-todo-1", confirmIdMap)
+const confirmIdRetry = getOrCreateActionConfirmRequestId("act-todo-1", confirmIdMap)
+const confirmIdOther = getOrCreateActionConfirmRequestId("act-cal-1", confirmIdMap)
+assert(confirmId1 === confirmIdRetry && confirmId1 !== confirmIdOther, "Action confirm retry must reuse the exact requestId per actionId")
+
+const conflictErr = classifyChatActionConfirmError(new PersonaApiError("conflict", 409))
+const transientErr = classifyChatActionConfirmError(new PersonaApiError("server error", 503))
+assert(conflictErr.status === "conflict" && conflictErr.message.includes("409"), "HTTP 409 on action confirm must produce a clear conflict status and message")
+assert(transientErr.status === "error", "HTTP 5xx on action confirm must produce a retryable error status")
+
+// 2.3 Evening Review Aggregation Page (/ai/review) & 404 Graceful Degradation
+const aiReviewSource = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiReviewPage.tsx"), "utf-8")
+const dailyReviewApiSource = readFileSync(join(workspaceRoot, "src", "features", "review", "dailyReviewApi.ts"), "utf-8")
+assert(
+  dailyReviewApiSource.includes("/api/reviews/daily?")
+    && dailyReviewApiSource.includes("error.status === 404")
+    && dailyReviewApiSource.includes("/api/captures?limit=100&offset=0")
+    && dailyReviewApiSource.includes("/api/daily-summaries?limit=30&offset=0")
+    && dailyReviewApiSource.includes("/api/memory/proposals?status=pending&limit=100&offset=0"),
+  "dailyReviewApi must fetch GET /api/reviews/daily and gracefully degrade on 404 to existing endpoints",
+)
+assert(
+  aiReviewSource.includes("fetchDailyReview")
+    && aiReviewSource.includes("useLocalNow")
+    && aiReviewSource.includes("CAPTURES_CHANGED_EVENT")
+    && aiReviewSource.includes("reviewDailyMemoryProposal")
+    && aiReviewSource.includes("if (!reason)")
+    && !aiReviewSource.includes("cause.message"),
+  "AiReviewPage must wire daily review API, midnight rollover, capture refresh, and governed in-page proposal review",
+)
+
+const directReview = normalizeDailyReviewResponse({
+  date: "2026-12-17",
+  timeZone: "Asia/Shanghai",
+  captures: {
+    items: [
+      { id: "c-2", source: "web", type: "idea", text: "晚间整理", timestamp: "2026-12-17T12:00:00Z", createdAt: "2026-12-17T12:00:00Z" },
+      { id: "c-1", source: "telegram", type: "note", text: "早间灵感", timestamp: "2026-12-17T01:00:00Z", createdAt: "2026-12-17T01:00:00Z" },
+    ],
+    total: 2,
+    limit: 50,
+    offset: 0,
+  },
+  dailySummary: null,
+  pendingProposals: {
+    items: [
+      { id: "p-1", proposalKey: "focus_mode", proposedValue: "番茄钟 45 分钟", confidence: 0.85, sourceEventId: "ev-1", sourceText: "今天试了 45 分钟", createdAt: "2026-12-17T10:00:00Z" },
+    ],
+    total: 1,
+    limit: 50,
+    offset: 0,
+  },
+}, "2026-12-17")
+assert(
+  !directReview.degraded
+    && directReview.captures.items.length === 2
+    && directReview.captures.items[0]?.id === "c-1"
+    && directReview.captures.items[0]?.source === "telegram"
+    && directReview.dailySummary === null
+    && directReview.pendingProposals.items[0]?.proposal_key === "focus_mode",
+  "normalizeDailyReviewResponse must sort captures ascending, handle null summary, and normalize camelCase/snake_case proposals",
+)
+
+const fetchedDirect = await fetchDailyReview("2026-12-17", {
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path.startsWith("/api/reviews/daily?date=2026-12-17"), "fetchDailyReview must query /api/reviews/daily with date")
+    return {
+      date: "2026-12-17",
+      timeZone: "Asia/Shanghai",
+      captures: { items: [], total: 0, limit: 50, offset: 0 },
+      dailySummary: { id: "ds-1", date: "2026-12-17", summary: "今日顺利推进 Sprint 2", highlights: ["完成复盘页"], topicDistribution: { 工作: 2 } },
+      pendingProposals: { items: [], total: 0, limit: 50, offset: 0 },
+    } as T
+  },
+})
+assert(!fetchedDirect.degraded && fetchedDirect.dailySummary?.summary.includes("Sprint 2"), "fetchDailyReview must return non-degraded payload when /api/reviews/daily returns 200")
+
+const fetchedFallback = await fetchDailyReview("2026-12-17", {
+  fetcher: async <T,>(path: string): Promise<T> => {
+    if (path.startsWith("/api/reviews/daily")) throw new PersonaApiError("Not Found", 404)
+    if (path.startsWith("/api/captures")) {
+      return {
+        items: [
+          { id: "cap-other", source: "web", type: "note", text: "前一天记录", timestamp: "2026-12-16T08:00:00Z" },
+          { id: "cap-b", source: "web", type: "journal", text: "晚上复盘", timestamp: "2026-12-17T13:00:00Z" },
+          { id: "cap-a", source: "telegram", type: "note", text: "早上随记", timestamp: "2026-12-17T02:00:00Z" },
+        ],
+      } as T
+    }
+    if (path.startsWith("/api/daily-summaries")) {
+      return {
+        items: [
+          { id: "ds-17", date: "2026-12-17", summary: "降级聚合总结", highlights: ["保留完整可用性"], topicDistribution: { 复盘: 1 } },
+        ],
+      } as T
+    }
+    if (path.startsWith("/api/memory/proposals")) {
+      return {
+        items: [
+          { id: "prop-17", proposal_type: "profile", proposal_key: "review_time", proposed_value: "22:30", confidence: 0.9, source_event_id: "ev-17", source_text: "晚上 10 点半复盘", created_at: "2026-12-17T13:30:00Z" },
+          { id: "prop-16", proposal_type: "profile", proposal_key: "old_prop", proposed_value: "旧提案", confidence: 0.8, source_event_id: "ev-16", source_text: null, created_at: "2026-12-16T09:00:00Z" },
+        ],
+      } as T
+    }
+    throw new Error(`Unexpected path: ${path}`)
+  },
+})
+assert(
+  fetchedFallback.degraded
+    && fetchedFallback.captures.items.map((c) => c.id).join(",") === "cap-a,cap-b"
+    && fetchedFallback.dailySummary?.id === "ds-17"
+    && fetchedFallback.pendingProposals.items.length === 1
+    && fetchedFallback.pendingProposals.items[0]?.id === "prop-17",
+  "fetchDailyReview must gracefully degrade on 404 and assemble date-filtered captures, summary, and proposals",
 )
 
 console.log("workspace entry contract ok")

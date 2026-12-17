@@ -1,17 +1,20 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Plus, RefreshCw } from "lucide-react"
 import {
+  CAPTURES_CHANGED_EVENT,
   captureApiErrorMessage,
   captureSourceLabel,
   captureTypeLabel,
+  createCaptureRequest,
   createQuickCapture,
   formatCaptureTimestamp,
   isCaptureOnLocalDate,
   listRecentCaptures,
   type CaptureRecord,
   type CaptureType,
+  type QuickCaptureRequest,
 } from "@/features/captures/capturesApi"
 
 interface TodayCapturesCardProps {
@@ -27,6 +30,7 @@ export function TodayCapturesCard({ todayKey, refreshTick }: TodayCapturesCardPr
   const [type, setType] = useState<CaptureType>("note")
   const [saving, setSaving] = useState(false)
   const [submitError, setSubmitError] = useState("")
+  const retryRef = useRef<QuickCaptureRequest | null>(null)
 
   const loadCaptures = useCallback(async () => {
     setLoading(true)
@@ -45,6 +49,14 @@ export function TodayCapturesCard({ todayKey, refreshTick }: TodayCapturesCardPr
     void loadCaptures()
   }, [loadCaptures, refreshTick, todayKey])
 
+  useEffect(() => {
+    const onCapturesChanged = () => {
+      void loadCaptures()
+    }
+    window.addEventListener(CAPTURES_CHANGED_EVENT, onCapturesChanged)
+    return () => window.removeEventListener(CAPTURES_CHANGED_EVENT, onCapturesChanged)
+  }, [loadCaptures])
+
   const todayCount = useMemo(
     () => (todayKey ? items.filter((item) => isCaptureOnLocalDate(item, todayKey)).length : 0),
     [items, todayKey],
@@ -54,13 +66,15 @@ export function TodayCapturesCard({ todayKey, refreshTick }: TodayCapturesCardPr
     event.preventDefault()
     const trimmed = text.trim()
     if (!trimmed || saving) return
+    const request = createCaptureRequest(trimmed, type, retryRef.current)
     setSaving(true)
     setSubmitError("")
     try {
-      await createQuickCapture({ text: trimmed, type })
+      await createQuickCapture(request)
+      retryRef.current = null
       setText("")
-      await loadCaptures()
     } catch (cause) {
+      retryRef.current = request
       setSubmitError(captureApiErrorMessage(cause, "保存失败，请确认 Persona API 在线。"))
     } finally {
       setSaving(false)
