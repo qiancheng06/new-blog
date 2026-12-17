@@ -705,7 +705,7 @@ async function verifyStatus(portNumber: number): Promise<void> {
     analysis_jobs?: { pending?: number; running?: number; succeeded?: number; failed?: number }
     conversation_jobs?: { pending?: number; running?: number; succeeded?: number; failed?: number }
     memory?: { topics?: number; profile?: number; timelineEvents?: number; pendingProposals?: number }
-    todos?: { open?: number; done?: number; cancelled?: number; overdue?: number; dueToday?: number }
+    todos?: { open?: number; waiting?: number; done?: number; cancelled?: number; overdue?: number; dueToday?: number }
     projects?: { active?: number; paused?: number; done?: number; archived?: number }
     captures?: { notes?: number; ideas?: number; journals?: number }
     working_state?: {
@@ -730,6 +730,7 @@ async function verifyStatus(portNumber: number): Promise<void> {
   assert(typeof body.memory?.timelineEvents === "number", "status.memory.timelineEvents must be number")
   assert(typeof body.memory.pendingProposals === "number", "status.memory.pendingProposals must be number")
   assert(typeof body.todos?.open === "number", "status.todos.open must be number")
+  assert(typeof body.todos.waiting === "number", "status.todos.waiting must be number")
   assert(typeof body.todos.done === "number", "status.todos.done must be number")
   assert(typeof body.todos.cancelled === "number", "status.todos.cancelled must be number")
   assert(typeof body.todos.overdue === "number", "status.todos.overdue must be number")
@@ -1280,6 +1281,22 @@ async function verifyTodos(portNumber: number): Promise<void> {
   assert(reopened.todo?.status === "open" && reopened.todo.completed_at === null, "Todo reopen response mismatch")
   assertTodoAuditEvent(reopened.eventId, "todo_reopened", `${contractTag} reopened through API`)
 
+  const waiting = await postJson<{ eventId?: string; todo?: TodoContractRow }>(
+    `${endpoint}/${created.todo.id}/state`,
+    { status: "waiting", reason: `${contractTag} awaiting API response` },
+  )
+  assert(waiting.todo?.status === "waiting" && waiting.todo.completed_at === null && waiting.todo.cancelled_at === null, "Todo waiting response mismatch")
+  assertTodoAuditEvent(waiting.eventId, "todo_waiting", `${contractTag} awaiting API response`)
+  const waitingList = await getJson<{ items?: TodoContractRow[] }>(`${endpoint}?status=waiting`)
+  assert(waitingList.items?.some(todo => todo.id === created.todo?.id), "Todo waiting filter mismatch")
+
+  const resumed = await postJson<{ eventId?: string; todo?: TodoContractRow }>(
+    `${endpoint}/${created.todo.id}/state`,
+    { status: "open", reason: `${contractTag} resume through API` },
+  )
+  assert(resumed.todo?.status === "open", "waiting Todo resume response mismatch")
+  assertTodoAuditEvent(resumed.eventId, "todo_waiting_cleared", `${contractTag} resume through API`)
+
   const cancelled = await postJson<{ eventId?: string; todo?: TodoContractRow }>(
     `${endpoint}/${created.todo.id}/state`,
     { status: "cancelled", reason: `${contractTag} cancelled through API` },
@@ -1294,7 +1311,7 @@ interface TodoContractRow {
   project_id: string | null
   title: string
   due_date: string | null
-  status: "open" | "done" | "cancelled"
+  status: "open" | "waiting" | "done" | "cancelled"
   completed_at: string | null
   cancelled_at: string | null
 }

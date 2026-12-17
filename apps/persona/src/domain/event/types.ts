@@ -295,16 +295,21 @@ export function createWebTodoEvent(payload: WebTodoPayload): Event {
 export interface TodoStateChangePayload {
   todo_id: string
   source_event_id: string
-  status: "open" | "done" | "cancelled"
+  status: "open" | "waiting" | "done" | "cancelled"
+  previous_status?: "open" | "waiting" | "done" | "cancelled"
   reason: string
 }
 
 export function createTodoStateChangeEvent(payload: TodoStateChangePayload): Event {
-  const type = payload.status === "done"
-    ? "todo_completed"
-    : payload.status === "cancelled"
-      ? "todo_cancelled"
-      : "todo_reopened"
+  const type = payload.status === "waiting"
+    ? "todo_waiting"
+    : payload.status === "done"
+      ? "todo_completed"
+      : payload.status === "cancelled"
+        ? "todo_cancelled"
+        : payload.previous_status === "waiting"
+          ? "todo_waiting_cleared"
+          : "todo_reopened"
   return {
     source: "web",
     type,

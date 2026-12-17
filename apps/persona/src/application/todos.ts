@@ -94,7 +94,7 @@ export function backfillTodoProjections(eventIds?: string[]): TodoBackfillResult
 export function createTodo(input: { title: unknown; dueDate?: unknown; projectId?: unknown }): TodoCreateResult {
   const normalized = normalizeInput(input)
   return withTransaction(() => {
-    if (normalized.projectId) assertProjectAcceptsOpenTodos(readProject(normalized.projectId))
+    if (normalized.projectId) assertProjectAcceptsUnresolvedTodos(readProject(normalized.projectId))
     const event = insertEvent(createWebTodoEvent({
       text: normalized.title,
       ...(normalized.dueDate ? { due_date: normalized.dueDate } : {}),
@@ -150,12 +150,13 @@ export function changeTodoStatus(input: {
     const current = getTodoById(id)
     if (!current) throw new TodoNotFoundError("todo not found")
     assertTransition(current.status, status)
-    if (status === "open" && current.project_id) {
-      assertProjectAcceptsOpenTodos(readProject(current.project_id))
+    if ((status === "open" || status === "waiting") && current.project_id) {
+      assertProjectAcceptsUnresolvedTodos(readProject(current.project_id))
     }
     const event = insertEvent(createTodoStateChangeEvent({
       todo_id: current.id,
       source_event_id: current.source_event_id,
+      previous_status: current.status,
       status,
       reason,
     }))
@@ -187,7 +188,7 @@ export function assignTodoProject(input: {
     if (current.project_id === projectId) throw new TodoConflictError("todo already has the requested project")
     if (projectId) {
       const project = readProject(projectId)
-      if (current.status === "open") assertProjectAcceptsOpenTodos(project)
+      if (current.status === "open" || current.status === "waiting") assertProjectAcceptsUnresolvedTodos(project)
     }
 
     const event = insertEvent(createTodoProjectAssignmentEvent({
@@ -260,9 +261,9 @@ function readProject(id: string): ProjectRecord {
   return project
 }
 
-function assertProjectAcceptsOpenTodos(project: ProjectRecord): void {
+function assertProjectAcceptsUnresolvedTodos(project: ProjectRecord): void {
   if (project.status !== "active" && project.status !== "paused") {
-    throw new TodoConflictError("project does not accept open todos")
+    throw new TodoConflictError("project does not accept unresolved todos")
   }
 }
 
@@ -278,13 +279,14 @@ function normalizeOptionalDate(value: string | undefined): string | undefined {
 
 function assertTransition(current: TodoStatus, target: TodoStatus): void {
   if (current === target) throw new TodoConflictError("todo already has the requested status")
-  if (current === "open" && (target === "done" || target === "cancelled")) return
+  if (current === "open" && (target === "waiting" || target === "done" || target === "cancelled")) return
+  if (current === "waiting" && (target === "open" || target === "done" || target === "cancelled")) return
   if ((current === "done" || current === "cancelled") && target === "open") return
   throw new TodoConflictError("todo status transition is not allowed")
 }
 
 function isTodoStatus(value: unknown): value is TodoStatus {
-  return value === "open" || value === "done" || value === "cancelled"
+  return value === "open" || value === "waiting" || value === "done" || value === "cancelled"
 }
 
 function clampLimit(value: number | undefined): number {

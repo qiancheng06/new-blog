@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS todos (
   project_reason TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 500),
   due_date TEXT,
-  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'cancelled')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'waiting', 'done', 'cancelled')),
   state_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
   state_reason TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS todos (
   CHECK (due_date IS NULL OR due_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
   CHECK (
     (status = 'open' AND completed_at IS NULL AND cancelled_at IS NULL) OR
+    (status = 'waiting' AND completed_at IS NULL AND cancelled_at IS NULL) OR
     (status = 'done' AND completed_at IS NOT NULL AND cancelled_at IS NULL) OR
     (status = 'cancelled' AND completed_at IS NULL AND cancelled_at IS NOT NULL)
   )
