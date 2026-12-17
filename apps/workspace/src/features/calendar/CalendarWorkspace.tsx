@@ -18,7 +18,12 @@ import {
 } from "lucide-react"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { PersonaApiError } from "@/shared/api/personaApi"
-import { getWorkspaceTodos, type WorkspaceTodo } from "@/shared/data/workspaceData"
+import {
+  enumerateDateKeys,
+  getInclusiveAllDayEndDate,
+  toLocalDateKey,
+} from "@/features/workspace/dateUtils"
+import { useLocalNow } from "@/features/workspace/useLocalNow"
 import {
   createServerCalendarEvent,
   createServerCalendarEvents,
@@ -52,7 +57,6 @@ interface CalendarEvent {
   allDay: boolean
   tagId: string
   notes: string
-  source: "local" | "todo"
   completed?: boolean
   version: number
   seriesId: string | null
@@ -85,19 +89,18 @@ const DEFAULT_TAGS: CalendarTag[] = [
   { id: "personal", label: "个人", tone: "amber", sortOrder: 30, version: 1 },
   { id: "reminder", label: "提醒", tone: "red", sortOrder: 40, version: 1 },
 ]
-const TODO_TAG: CalendarTag = { id: "todo", label: "同步待办", tone: "gray", sortOrder: 1_000_000, version: 0 }
 const TAG_TONES: CalendarTone[] = ["green", "blue", "amber", "red", "gray"]
 
 export function CalendarWorkspace() {
-  const today = useMemo(() => startOfDay(new Date()), [])
-  const [cursor, setCursor] = useState(today)
-  const [selectedDate, setSelectedDate] = useState(today)
+  const initialToday = useMemo(() => startOfDay(new Date()), [])
+  const liveNow = useLocalNow()
+  const today = useMemo(() => (liveNow ? startOfDay(liveNow) : initialToday), [liveNow, initialToday])
+  const [cursor, setCursor] = useState(initialToday)
+  const [selectedDate, setSelectedDate] = useState(initialToday)
   const [view, setView] = useState<CalendarView>("month")
   const [localEvents, setLocalEvents] = useState<CalendarEvent[]>([])
   const [tags, setTags] = useState<CalendarTag[]>(DEFAULT_TAGS)
-  const [todos, setTodos] = useState<WorkspaceTodo[]>([])
   const [dataReady, setDataReady] = useState(false)
-  const [todoError, setTodoError] = useState("")
   const [calendarError, setCalendarError] = useState("")
   const [apiOnline, setApiOnline] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -107,7 +110,7 @@ export function CalendarWorkspace() {
   const [hiddenTagIds, setHiddenTagIds] = useState<Set<string>>(() => new Set())
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null)
-  const [draft, setDraft] = useState<EventDraft>(() => createDraft(today))
+  const [draft, setDraft] = useState<EventDraft>(() => createDraft(initialToday))
   const [formError, setFormError] = useState("")
 
   const range = useMemo(() => calendarRange(cursor, view), [cursor, view])
@@ -133,10 +136,6 @@ export function CalendarWorkspace() {
   }, [range.from, range.to])
 
   useEffect(() => {
-    void getWorkspaceTodos().then(setTodos).catch(() => setTodoError("同步待办暂不可用，服务端日程仍可正常使用。"))
-  }, [])
-
-  useEffect(() => {
     if (!dialogOpen) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") closeDialog()
@@ -145,8 +144,7 @@ export function CalendarWorkspace() {
     return () => window.removeEventListener("keydown", closeOnEscape)
   }, [dialogOpen])
 
-  const todoEvents = useMemo(() => todosToEvents(todos), [todos])
-  const allEvents = useMemo(() => [...localEvents, ...todoEvents].sort(compareEvents), [localEvents, todoEvents])
+  const allEvents = useMemo(() => [...localEvents].sort(compareEvents), [localEvents])
   const normalizedQuery = query.trim().toLowerCase()
   const visibleEvents = useMemo(
     () => allEvents.filter((event) => !hiddenTagIds.has(event.tagId)
@@ -154,12 +152,14 @@ export function CalendarWorkspace() {
     [allEvents, hiddenTagIds, normalizedQuery],
   )
   const selectedEvents = useMemo(
-    () => visibleEvents.filter((event) => eventDateKey(event) === dateKey(selectedDate)),
+    () => visibleEvents.filter((event) => eventOccursOnDate(event, dateKey(selectedDate))),
     [selectedDate, visibleEvents],
   )
-  const monthCount = useMemo(() => allEvents.filter((event) => event.start.startsWith(monthKey(cursor))).length, [allEvents, cursor])
+  const monthCount = useMemo(() => allEvents.filter((event) => eventDateKeys(event).some((key) => key.startsWith(monthKey(cursor)))).length, [allEvents, cursor])
   const periodDates = view === "month" ? monthCells(cursor) : view === "week" ? weekDates(cursor) : [cursor]
-  const periodEvents = visibleEvents.filter(event => eventDateKey(event) >= dateKey(periodDates[0]) && eventDateKey(event) <= dateKey(periodDates[periodDates.length - 1]))
+  const periodStartKey = dateKey(periodDates[0])
+  const periodEndKey = dateKey(periodDates[periodDates.length - 1])
+  const periodEvents = visibleEvents.filter((event) => eventDateKeys(event).some((key) => key >= periodStartKey && key <= periodEndKey))
   const agendaEvents = agendaAll ? periodEvents : selectedEvents
   const rhythmDates = weekDates(selectedDate)
   const rhythmMinutes = rhythmDates.map(date => allEvents.filter(event => !event.allDay && eventDateKey(event) === dateKey(date)).reduce((total, event) => total + Math.max(0, (new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000), 0))
@@ -252,7 +252,7 @@ export function CalendarWorkspace() {
     const values = dates.map((date) => ({ ...baseValue, schedule: scheduleFromDraft(draft, date) }))
     setSaving(true)
     try {
-      const saved = editingEvent?.source === "local"
+      const saved = editingEvent
         ? [await updateServerCalendarEvent(editingEvent.id, editingEvent.version, values[0])]
         : draft.repeatMode === "weekly"
           ? await createServerCalendarEvents(values)
@@ -282,7 +282,7 @@ export function CalendarWorkspace() {
   }
 
   async function deleteEvent(scope: CalendarDeleteScope = "single") {
-    if (!editingEvent || editingEvent.source !== "local") return
+    if (!editingEvent) return
     setSaving(true)
     try {
       const result = await deleteServerCalendarEvent(editingEvent.id, editingEvent.version, scope)
@@ -374,7 +374,7 @@ export function CalendarWorkspace() {
         <div>
           <p className="eyebrow">工作区 / 日历</p>
           <h1>日历</h1>
-          <p className="heading-subtitle">把重要的会议和工作段放在同一个节奏里。</p>
+          <p className="heading-subtitle">纯 Persona SQLite 日程，把重要的会议和工作段放在同一个节奏里。</p>
         </div>
         <div className="heading-actions"><button className="quiet-button" type="button" onClick={jumpToday}><CalendarDays size={15} />今天</button><button className="primary-button page-action" type="button" disabled={!apiOnline} onClick={() => openCreate()}><Plus size={15} />新事件</button></div>
       </header>
@@ -392,7 +392,6 @@ export function CalendarWorkspace() {
         <TagManager tags={tags} events={allEvents} hiddenTagIds={hiddenTagIds} writable={apiOnline} onToggle={toggleTag} onAdd={addTag} onUpdate={updateTag} onDelete={deleteTag} />
       </section>}
       {calendarError && <p className="calendar-demo-notice" role="status"><CircleAlert size={14} />{calendarError}</p>}
-      {todoError && <p className="calendar-demo-notice" role="status"><CircleAlert size={14} />{todoError}</p>}
       <div className="calendar-demo-layout"><div className="calendar-page-grid">
         <article className={`module-card calendar-large-card ${view !== "month" ? "calendar-schedule-card" : ""}`}>
           <div className="module-title"><div><p className="eyebrow">{formatCursorTitle(cursor, view)}</p><h3>{view === "month" ? `${cursor.getMonth()+1}月日程` : view === "week" ? "本周日程" : "当天日程"}</h3></div><div className="calendar-navigation"><button className="icon-button" type="button" aria-label="上一时段" onClick={() => moveCursor(-1)}><ChevronLeft size={16} /></button><button className="icon-button" type="button" aria-label="下一时段" onClick={() => moveCursor(1)}><ChevronRight size={16} /></button></div></div>
@@ -539,7 +538,7 @@ function AgendaItem({ event, tags, onOpen, showDate = false }: { event: Calendar
   const duration = Math.max(0, Math.round((new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000))
   return (
     <button type="button" className={`agenda-row ${event.completed ? "completed" : ""}`} onClick={() => onOpen(event)}>
-      <span className={`agenda-dot ${event.completed || event.source === "todo" ? "muted" : "blue"}`} />
+      <span className={`agenda-dot ${event.completed ? "muted" : "blue"}`} />
       <time>{event.allDay ? "全天" : event.start.slice(11,16)}</time>
       <div><strong>{event.title}</strong><span>{showDate ? `${event.start.slice(5,10).replace("-","月")}日 · ` : ""}{event.allDay ? "全天事项" : `${duration} 分钟`} · {tag.label}{event.completed ? " · 已完成" : ""}</span></div>
       <ChevronRight size={15} />
@@ -596,11 +595,6 @@ function TagManager({ tags, events, hiddenTagIds, writable, onToggle, onAdd, onU
             </div>
           )
         })}
-        <div className="calendar-tag-row locked">
-          <button type="button" className={!hiddenTagIds.has(TODO_TAG.id) ? "active" : ""} aria-pressed={!hiddenTagIds.has(TODO_TAG.id)} onClick={() => onToggle(TODO_TAG.id)}>
-            <span className={`calendar-color-dot ${TODO_TAG.tone}`} /><span>{TODO_TAG.label}</span><small>{events.filter((event) => event.tagId === TODO_TAG.id).length}</small><span className="calendar-filter-check">{!hiddenTagIds.has(TODO_TAG.id) ? <Check size={12} /> : null}</span>
-          </button>
-        </div>
       </div>
       {editor ? (
         <form className="calendar-tag-editor" onSubmit={saveTag}>
@@ -632,7 +626,6 @@ function EventDialog({ event, draft, error, saving, tags, onDraftChange, onClose
   onDelete: (scope: CalendarDeleteScope) => void | Promise<void>
   onSubmit: (event: FormEvent<HTMLFormElement>) => void | Promise<void>
 }) {
-  const readOnly = event?.source === "todo"
   const [deleteScopeOpen, setDeleteScopeOpen] = useState(false)
   const batchCount = !event && draft.repeatMode === "weekly" ? repeatDates(draft).length : 1
   const toggleWeekday = (weekday: number) => {
@@ -645,18 +638,10 @@ function EventDialog({ event, draft, error, saving, tags, onDraftChange, onClose
     <div className="calendar-dialog-backdrop" role="presentation" onMouseDown={(mouseEvent) => { if (mouseEvent.target === mouseEvent.currentTarget) onClose() }}>
       <div className="calendar-dialog" role="dialog" aria-modal="true" aria-labelledby="calendar-dialog-title">
         <header>
-          <div><span>{readOnly ? "同步待办" : event ? "编辑日程" : "新建日程"}</span><h2 id="calendar-dialog-title">{readOnly ? event.title : event ? "调整日程" : "安排新事项"}</h2></div>
+          <div><span>{event ? "编辑日程" : "新建日程"}</span><h2 id="calendar-dialog-title">{event ? "调整日程" : "安排新事项"}</h2></div>
           <button type="button" title="关闭" aria-label="关闭" onClick={onClose}><X size={17} /></button>
         </header>
-        {readOnly && event ? (
-          <div className="calendar-readonly-event">
-            <div><CalendarDays size={16} /><span>{parseLocalDate(event.start).toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</span></div>
-            <div><Clock3 size={16} /><span>全天 · {event.completed ? "已完成" : "待处理"}</span></div>
-            <p>该事项来自同步待办。请在原始待办中修改，日历会在下次同步后更新。</p>
-            <footer><button className="calendar-secondary-action" type="button" onClick={onClose}>关闭</button></footer>
-          </div>
-        ) : (
-          <form onSubmit={onSubmit}>
+        <form onSubmit={onSubmit}>
             <label className="calendar-form-field"><span>标题</span><input autoFocus value={draft.title} maxLength={80} placeholder="日程名称" onChange={(inputEvent) => onDraftChange({ ...draft, title: inputEvent.target.value })} /></label>
             <div className="calendar-form-row">
               <label className="calendar-form-field"><span>开始日期</span><input type="date" required value={draft.date} onChange={(inputEvent) => onDraftChange(updateDraftStartDate(draft, inputEvent.target.value))} /></label>
@@ -696,11 +681,10 @@ function EventDialog({ event, draft, error, saving, tags, onDraftChange, onClose
             <label className="calendar-form-field"><span>备注</span><textarea rows={4} maxLength={500} value={draft.notes} placeholder="地点、准备事项或补充说明" onChange={(inputEvent) => onDraftChange({ ...draft, notes: inputEvent.target.value })} /></label>
             {error ? <p className="calendar-form-error" role="alert"><CircleAlert size={14} />{error}</p> : null}
             <footer>
-              {event?.source === "local" ? <button className="calendar-delete-action" type="button" title="删除日程" disabled={saving} onClick={() => event.seriesId ? setDeleteScopeOpen(true) : void onDelete("single")}><Trash2 size={15} /><span>删除</span></button> : <span />}
+              {event ? <button className="calendar-delete-action" type="button" title="删除日程" disabled={saving} onClick={() => event.seriesId ? setDeleteScopeOpen(true) : void onDelete("single")}><Trash2 size={15} /><span>删除</span></button> : <span />}
               <div><button className="calendar-secondary-action" type="button" disabled={saving} onClick={onClose}>取消</button><button className="calendar-primary-action" type="submit" disabled={saving || batchCount > 104}>{saving ? "保存中" : !event && draft.repeatMode === "weekly" ? `批量添加 ${batchCount} 项` : "保存日程"}</button></div>
             </footer>
           </form>
-        )}
         {deleteScopeOpen && event?.seriesId ? (
           <div className="calendar-delete-scope-backdrop" role="presentation" onMouseDown={(mouseEvent) => { if (mouseEvent.target === mouseEvent.currentTarget) setDeleteScopeOpen(false) }}>
             <section className="calendar-delete-scope" role="dialog" aria-modal="true" aria-labelledby="calendar-delete-scope-title">
@@ -742,7 +726,7 @@ function draftFromEvent(event: CalendarEvent, fallbackTagId: string): EventDraft
     startTime: event.start.slice(11, 16) || "09:00",
     endTime: event.end.slice(11, 16) || "10:00",
     allDay: event.allDay,
-    tagId: event.source === "todo" ? fallbackTagId : event.tagId,
+    tagId: event.tagId || fallbackTagId,
     notes: event.notes,
     repeatMode: "none",
     repeatWeekdays: [isoWeekday(parseLocalDate(event.start))],
@@ -750,34 +734,17 @@ function draftFromEvent(event: CalendarEvent, fallbackTagId: string): EventDraft
   }
 }
 
-function todosToEvents(todos: WorkspaceTodo[]): CalendarEvent[] {
-  return todos.filter((todo) => /^\d{4}-\d{2}-\d{2}$/.test(todo.date)).map((todo, index) => ({
-    id: `todo:${todo.source}:${todo.date}:${index}`,
-    title: todo.text,
-    start: `${todo.date}T00:00`,
-    end: `${todo.date}T23:59`,
-    allDay: true,
-    tagId: TODO_TAG.id,
-    notes: `来源：${todo.source}`,
-    source: "todo",
-    completed: todo.done,
-    version: 0,
-    seriesId: null,
-  }))
-}
-
 function calendarEventFromApi(event: CalendarApiEvent): CalendarEvent {
   if (event.schedule.kind === "allDay") {
-    const finalDate = addDays(parseLocalDate(event.schedule.endDate), -1)
+    const inclusiveEnd = getInclusiveAllDayEndDate(event.schedule.startDate, event.schedule.endDate)
     return {
       id: event.id,
       title: event.title,
       start: `${event.schedule.startDate}T00:00`,
-      end: `${dateKey(finalDate)}T23:59`,
+      end: `${inclusiveEnd}T23:59`,
       allDay: true,
       tagId: event.tagId,
       notes: event.notes,
-      source: "local",
       completed: event.completed,
       version: event.version,
       seriesId: event.seriesId,
@@ -791,7 +758,6 @@ function calendarEventFromApi(event: CalendarApiEvent): CalendarEvent {
     allDay: false,
     tagId: event.tagId,
     notes: event.notes,
-    source: "local",
     completed: event.completed,
     version: event.version,
     seriesId: event.seriesId,
@@ -876,7 +842,6 @@ function calendarRange(cursor: Date, view: CalendarView): { from: string; to: st
 }
 
 function getEventTag(event: CalendarEvent, tags: CalendarTag[]): CalendarTag {
-  if (event.source === "todo" || event.tagId === TODO_TAG.id) return TODO_TAG
   return tags.find((tag) => tag.id === event.tagId) ?? tags[0] ?? DEFAULT_TAGS[0]
 }
 
@@ -898,8 +863,9 @@ function weekDates(cursor: Date): Date[] {
 function groupEventsByDay(events: CalendarEvent[]): Map<string, CalendarEvent[]> {
   const result = new Map<string, CalendarEvent[]>()
   for (const event of events) {
-    const key = eventDateKey(event)
-    result.set(key, [...(result.get(key) ?? []), event])
+    for (const key of eventDateKeys(event)) {
+      result.set(key, [...(result.get(key) ?? []), event])
+    }
   }
   return result
 }
@@ -953,11 +919,25 @@ function sameDay(left: Date, right: Date): boolean {
 }
 
 function dateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+  return toLocalDateKey(date)
 }
 
 function eventDateKey(event: CalendarEvent): string {
   return event.start.slice(0, 10)
+}
+
+function eventDateKeys(event: CalendarEvent): string[] {
+  const startKey = event.start.slice(0, 10)
+  if (!event.allDay) return [startKey]
+  const endKey = event.end.slice(0, 10)
+  return enumerateDateKeys(startKey, endKey >= startKey ? endKey : startKey)
+}
+
+function eventOccursOnDate(event: CalendarEvent, targetDateKey: string): boolean {
+  const startKey = event.start.slice(0, 10)
+  if (!event.allDay) return startKey === targetDateKey
+  const endKey = event.end.slice(0, 10)
+  return targetDateKey >= startKey && targetDateKey <= (endKey >= startKey ? endKey : startKey)
 }
 
 function monthKey(date: Date): string {

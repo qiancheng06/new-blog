@@ -1,7 +1,9 @@
 "use client"
 
-import { FormEvent, useEffect, useMemo, useState } from "react"
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
+import { toLocalDateKey } from "@/features/workspace/dateUtils"
+import { useLocalNow } from "@/features/workspace/useLocalNow"
 
 interface DailyNote {
   id: string
@@ -35,7 +37,11 @@ interface DailySummaryArchiveResponse {
 }
 
 export function DailySummaryPanel() {
-  const [date, setDate] = useState(today())
+  const [date, setDate] = useState(() => toLocalDateKey(new Date()))
+  const userEditedDateRef = useRef(false)
+  useLocalNow((nextDateKey) => {
+    if (!userEditedDateRef.current) setDate(nextDateKey)
+  })
   const [notes, setNotes] = useState<DailyNote[]>([])
   const [selected, setSelected] = useState<DailyNote | null>(null)
   const [eventCount, setEventCount] = useState<number | null>(null)
@@ -119,6 +125,7 @@ export function DailySummaryPanel() {
 
   function selectNote(note: DailyNote) {
     setSelected(note)
+    userEditedDateRef.current = true
     setDate(note.date)
     setEventCount(null)
   }
@@ -136,7 +143,10 @@ export function DailySummaryPanel() {
             type="date"
             value={date}
             aria-label="每日总结日期"
-            onChange={(event) => setDate(event.target.value)}
+            onChange={(event) => {
+              userEditedDateRef.current = true
+              setDate(event.target.value)
+            }}
           />
           <button className="compact-button active" type="submit" disabled={!date || generating}>
             {generating ? "生成中" : "生成"}
@@ -211,12 +221,6 @@ export function DailySummaryPanel() {
       </div>
     </div>
   )
-}
-
-function today(): string {
-  const now = new Date()
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
-  return local.toISOString().slice(0, 10)
 }
 
 function formatTimestamp(value: string): string {

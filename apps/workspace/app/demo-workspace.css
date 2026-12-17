@@ -339,3 +339,31 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
  .demo-shell .calendar-search { margin-left: 0; width: 100%; }
  .demo-shell .composer textarea, .demo-shell .inline-search input { font-size: 16px; }
 }
+
+/* Sprint 1: Pure SQLite Today inline todo controls & focus styling */
+.demo-shell .focus-panel { margin-bottom: 22px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.demo-shell .focus-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.demo-shell .focus-head h2 { margin: 0; font-size: 16px; }
+.demo-shell .focus-head p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.demo-shell .focus-context-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+.demo-shell .focus-topic-pill { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: 11px; }
+.demo-shell .focus-question-preview { color: var(--muted); font-size: 11px; }
+.demo-shell .today-check-button { width: 20px; height: 20px; display: grid; place-items: center; flex: 0 0 auto; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: transparent; }
+.demo-shell .today-check-button:hover { border-color: var(--blue); color: var(--blue); }
+.demo-shell .today-focus-link { min-width: 0; flex: 1; color: inherit; }
+.demo-shell .today-focus-link b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-shell .today-focus-link small { display: inline-flex; align-items: center; gap: 4px; color: var(--faint); font-size: 11px; }
+.demo-shell .today-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
+.demo-shell .today-card-actions .primary-button { margin-top: 0; }
+.demo-shell .today-quick-add { display: grid; grid-template-columns: minmax(0, 1fr) 118px 34px; gap: 6px; margin-top: 14px; }
+.demo-shell .today-quick-add input { min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); color: var(--ink); font-size: 12px; }
+.demo-shell .today-quick-add button { height: 32px; padding: 0; display: grid; place-items: center; }
+.demo-shell .today-inline-feedback { margin: 8px 0 0; color: var(--success); font-size: 11px; }
+.demo-shell .today-inline-feedback.error { color: #d64545; }
+.demo-shell .today-inline-check { padding: 0; background: transparent; color: transparent; cursor: pointer; }
+.demo-shell .today-inline-check:hover { border-color: var(--blue); color: var(--blue); }
+.demo-shell .task-list li time.overdue-time { color: #d64545; font-weight: 600; }
+.demo-shell .calendar-days span.has-event { position: relative; font-weight: 600; color: var(--ink); }
+.demo-shell .calendar-days span.has-event::after { content: ""; position: absolute; bottom: 1px; width: 4px; height: 4px; border-radius: 50%; background: var(--blue); }
+.demo-shell .calendar-days span.today.has-event::after { background: #fff; }
+

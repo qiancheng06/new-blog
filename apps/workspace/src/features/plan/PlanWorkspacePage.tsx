@@ -28,6 +28,7 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const queryTab = searchParams.get("tab")
+  const searchQuery = searchParams.get("q") ?? ""
   const [tab, setTab] = useState<PlanTab>(() => parsePlanTab(queryTab, initialTab))
   const { runtimeProjects, runtimeTodos, runtimeLoading } = useWorkspaceSnapshot()
 
@@ -96,11 +97,11 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
         aria-labelledby={`plan-tab-${tab}`}
         className="plan-tab-panel"
       >
-        {tab === "projects" ? <RuntimeProjectsPanel /> : null}
-        {tab === "actions" ? <RuntimeTodosPanel key="actions" initialFilter="open" /> : null}
+        {tab === "projects" ? <RuntimeProjectsPanel searchQuery={searchQuery} /> : null}
+        {tab === "actions" ? <RuntimeTodosPanel key="actions" initialFilter="open" searchQuery={searchQuery} /> : null}
         {tab === "waiting" ? (
           <div className="plan-stack">
-            <RuntimeTodosPanel key="waiting" initialFilter="waiting" />
+            <RuntimeTodosPanel key="waiting" initialFilter="waiting" searchQuery={searchQuery} />
             <p className="waiting-boundary-note">
               <BellRing size={14} />等待队列来自 Persona SQLite 运行待办，状态变更自动写入审计事件。
             </p>
@@ -108,7 +109,7 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
         ) : null}
         {tab === "done" ? (
           <div className="plan-stack">
-            <RuntimeTodosPanel key="done" initialFilter="done" />
+            <RuntimeTodosPanel key="done" initialFilter="done" searchQuery={searchQuery} />
             <section className="feature-panel plan-archived-projects">
               <header className="feature-heading">
                 <div>
