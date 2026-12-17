@@ -54,6 +54,13 @@ for (const protectedPath of [".env", "data", "apps/workspace/public/data"]) {
   assert(dockerignore.split(/\r?\n/).includes(protectedPath), `Docker context must exclude ${protectedPath}`)
 }
 
+const workflow = read(".github/workflows/ci.yml")
+const imageJob = workflow.split("\n  nas-image:")[1]?.split("\n  deploy-vm:")[0] ?? ""
+const releaseCheck = imageJob.indexOf("git merge-base --is-ancestor HEAD refs/remotes/origin/master")
+assert(imageJob.includes("fetch-depth: 0") && imageJob.includes("if: startsWith(github.ref, 'refs/tags/')"), "Release verification needs tag history")
+assert(releaseCheck >= 0 && releaseCheck < imageJob.indexOf("docker/build-push-action"), "Only commits from master may publish release images")
+assert(workflow.split("\n  deploy-vm:")[1]?.includes("needs: nas-image"), "Deployment must require the verified release image")
+
 const serviceWorker = read("apps/workspace/public/sw.js")
 assert(serviceWorker.includes('url.pathname.startsWith("/persona-api/")'), "Service Worker must keep Persona API network-only")
 assert(serviceWorker.includes('url.pathname.startsWith("/api/")'), "Service Worker must keep Next API routes network-only")

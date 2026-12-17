@@ -1,5 +1,10 @@
 .git
 .github
+.workbuddy
+apps/android
+apps/desktop
+apps/workspace/projects
+apps/workspace/legacy
 .env
 .env.*
 !.env.example
