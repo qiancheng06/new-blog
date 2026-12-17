@@ -1,8 +1,10 @@
 # Persona PVE/NAS 部署手册
 
-本文是当前 Persona MVP 的完整部署手册，目标是在 N5 Pro 的 Proxmox VE（PVE）上运行工作台，并让手机以 PWA 访问日历、AI 和记忆功能。
+> **快速入口**：全部服务端口、数据目录、一键健康自检及三套标准启停命令见根目录权威速查 [deploy.md](../../deploy.md)。本文提供 PVE 虚拟机准备、Cloudflare Access 配置、PWA 验收与完整排障细节。
 
-本版本只对外提供 Workspace 一个入口。博客、VitePress 私人内容站和 Obsidian 自动同步不纳入首轮公网运行。
+本文是当前 Persona 的 PVE/NAS 完整部署手册，目标是在 N5 Pro 的 Proxmox VE（PVE）上运行工作台，并让手机以 PWA 访问日历、AI 和记忆功能。
+
+本版本只对外提供 Workspace 一个公网入口。公开博客（`:5175`）与 Obsidian 知识库浏览（`:5174`）已冻结且不纳入当前主线投入；Hermes Agent（`:8642`）作为可选私有推理后端保留（`--profile hermes`）。
 
 ## 1. 当前架构
 
@@ -172,11 +174,12 @@ NAS 使用真实服务端模型。真实模型密钥只进入后端容器，不�
 在 `/opt/persona` 执行：
 
 ```bash
+# 静默校验 Compose 配置（务必加 --quiet，避免把密钥打印到终端）
 docker compose \
   --env-file deploy/nas/.env \
   -f deploy/nas/compose.yaml \
   -f deploy/nas/compose.existing-tunnel.yaml \
-  config
+  config --quiet
 
 docker compose \
   --env-file deploy/nas/.env \
@@ -258,9 +261,17 @@ docker compose \
 
 升级前同时创建 PVE VM 快照。快照用于快速回退，SQLite 备份用于独立恢复。
 
-## 10. 手动发布流程（当前 CD）
+### 恢复与回滚操作（P0-03 已完成隔离演练）
 
-当前仓库的 GitHub Actions 会验证代码并构建 `linux/amd64` 镜像，但不会自动推送镜像或登录 NAS。当前最稳妥的发布方式是由操作者在 VM 内执行：
+完整的离线完整性校验、停服归档、清理旧 WAL/SHM、恢复与失败回滚命令及实测耗时记录，见 [SQLite 备份、恢复与回滚操作手册](./sqlite-backup-restore.md)。
+
+## 10. 发布方式：自动 CD（主路径）与手动应急回退
+
+当前生产发版主路径已通过 `.github/workflows/ci.yml` 与 `deploy/vm/deploy-release.sh` 落地：
+
+- **主路径（推荐）**：代码经 PR 合并到 `master` 后，打 `vMAJOR.MINOR.PATCH` 标签并推送 → GitHub Actions 完成双平台验证与 `linux/amd64` 镜像推送至 GHCR → 等待 `production` Environment 审批 → PVE VM 上的 self-hosted Runner 自动执行 `deploy/vm/deploy-release.sh`（备份 SQLite → `pull` 不可变版本 → `up -d --no-build --wait` → 内部健康检查）。详见 [ci-cd-learning-guide.md](./ci-cd-learning-guide.md) 与 [release-readiness.md](./release-readiness.md)。
+- **可选 Hermes 切换**：如在已有 VM 上启用 Hermes 或一键切回 DeepSeek，务必复用同一 `--project-name persona-nas` 与现有 Tunnel 覆盖文件，命令见 [deploy.md](../../deploy.md) 方案三与 [docs/02-persona/hermes-migration.md](../02-persona/hermes-migration.md)。
+- **应急手动构建（仅首次初始化或 Runner 不可用时）**：
 
 ```bash
 cd /opt/persona
@@ -269,86 +280,76 @@ git checkout master
 git pull --ff-only origin master
 
 # 先做 SQLite 备份，再构建和重启
-docker compose --env-file deploy/nas/.env \
+PERSONA_BACKUP_LABEL=pre-manual \
+docker compose --project-name persona-nas --env-file deploy/nas/.env \
   -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml \
   --profile maintenance run --rm backup
 
-docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml build
-docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml up -d
-docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml ps
+docker compose --project-name persona-nas --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml build
+docker compose --project-name persona-nas --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml up -d --wait
+node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env
 ```
 
-不要在生产 VM 上直接跟随不稳定分支。稳定发布应使用已验证的 commit 或 tag。
+不要在生产 VM 上直接跟随不稳定分支。稳定发布应使用已验证的 `master` commit 或 `v*` tag。
 
 ### 回滚
 
-1. 确认目标旧 commit 或 tag。
-2. 先保留当前 SQLite 备份。
-3. 在代码目录切换到已知可用版本。
-4. 重新 `docker compose build` 和 `up -d`。
-5. 验证 Workspace、API 健康状态和日历数据。
-
-数据库 schema 变更可能不支持直接回退，因此必须先备份；不要用旧镜像覆盖新数据库而跳过恢复验证。
+1. 确认目标上一个已验证的 `v*` tag 与不可变 GHCR 镜像版本。
+2. 先保留当前现场 SQLite 备份（不要覆盖或删除刚生成的备份）。
+3. 若无不兼容 schema 变更，以目标旧版本执行 `pull` + `up -d --no-build --wait`；若涉及数据库回退，严格按 [sqlite-backup-restore.md](./sqlite-backup-restore.md) 清理旧 WAL/SHM 后恢复备份。
+4. 运行 `node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env` 并验证公网 `/calendar`、`/ai` 数据。
 
 ## 11. GitHub CI/CD
 
-### 当前 CI
+### 当前 CI / CD 流水线
 
 工作流文件是 `.github/workflows/ci.yml`，触发条件为：
 
-- push 到任意分支。
-- Pull Request。
+- Pull Request（仅验证与构建镜像，不推送 GHCR，不部署）。
+- push 到 `master`（验证并推送 `latest` 与 `sha-*` 镜像，不触发 VM 部署）。
+- push `v*` 版本标签（验证提交属于 `origin/master` → 推送 `X.Y.Z` 不可变镜像 → 经 `production` 审批后触发 `deploy-vm`）。
 
 `verify` job 在 Ubuntu 和 Windows 矩阵中执行：
 
 1. Node.js 22。
 2. `npm ci`。
-3. `npm run verify:ci`。
-4. Workspace、Blog 和后端契约测试。
-5. 检查构建过程没有修改已跟踪文件。
+3. `npm run verify:ci`（覆盖后端构建、契约测试、部署契约、Workspace/Blog 构建与文档旧引用检查）。
+4. `git diff --exit-code` 确认验证过程没有改写已跟踪文件。
 
 `nas-image` job 依赖 `verify` 全部通过后执行：
 
-1. 校验 Compose 配置。
-2. 使用 Buildx 构建 `linux/amd64`。
-3. 使用 GitHub Actions cache 加速 Docker 构建。
-4. Pull Request 只验证镜像构建；`master` 自动发布 `latest`，`v*` 版本标签发布版本镜像和 commit SHA 镜像到 GHCR。普通开发分支 push 不触发工作流。
+1. 对 `v*` tag 校验目标提交属于 `origin/master`。
+2. 校验 Compose 配置。
+3. 使用 Buildx 构建 `linux/amd64` 并利用 GitHub Actions cache 加速。
+4. PR 仅验证构建；`master` 发布 `latest` 与 `sha-*`；`v*` 发布不可变版本镜像到 GHCR。
 
-### 当前已知阻塞
+`deploy-vm` job 仅对 `v*` tag 且在 `nas-image` 通过后执行：
 
-目前 Ubuntu 的 `verify:ci` 仍失败，因此 `nas-image` 会被跳过。Windows 验证通过。修复 Ubuntu CI 前，不应把这次提交作为生产发布依据。
+1. 等待 GitHub `production` Environment 人工审批。
+2. 调度到 VM 自托管 Runner（`[self-hosted, linux, x64, persona-vm-production]`）。
+3. 执行 `bash deploy/vm/deploy-release.sh "${GITHUB_REF_NAME}"`：自动备份 SQLite、拉取固定镜像、无本地构建重启并校验容器与 HTTP 端点健康。
+
+> **历史说明**：早期版本的“Ubuntu `verify:ci` 失败阻塞”与“自动 CD 暂未启用”均已解决并上线；当前每次发布前的最终就绪核查清单见 [release-readiness.md](./release-readiness.md)。
 
 ### 推荐发布门禁
 
 ```text
-Pull Request
-  -> Ubuntu + Windows verify
-  -> linux/amd64 image build
-  -> 人工确认
-  -> NAS 备份
-  -> NAS build/up
-  -> 手机验收
+develop 集成验证（verify:local）
+  -> Pull Request -> master
+  -> Ubuntu + Windows verify + linux/amd64 image build
+  -> 合并 master 并回灌 develop
+  -> 推送 vX.Y.Z tag -> GHCR 不可变镜像
+  -> production 审批 -> VM Runner 自动备份/拉镜像/健康检查
+  -> 容器版本核对 + 手机 PWA 验收
 ```
-
-### 后续自动 CD（暂未启用）
-
-稳定后可以增加以下流程，但不应把密钥写入仓库：
-
-```text
-master push
-  -> verify
-  -> build linux/amd64
-  -> 推送 ghcr.io/qiancheng06/persona-workspace:<commit>
-  -> 推送 ghcr.io/qiancheng06/persona-api:<commit>
-  -> NAS 手动批准部署
-  -> pull 固定 tag
-  -> 备份 SQLite
-  -> compose up -d
-```
-
-首轮不建议让 GitHub Actions 直接 SSH 进入家庭 NAS 自动部署。这样会扩大公网密钥权限和故障半径。后续若启用自动 CD，应使用 GitHub Environment 审批、短期 deploy key、固定镜像 tag 和可回滚的 release 记录。
 
 ## 12. 故障排查
+
+优先运行一键运维自检快速定位容器、端口、SQLite 与 LLM/Hermes 配置问题：
+
+```bash
+node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env
+```
 
 ### `persona-api` 不健康
 
@@ -393,8 +394,9 @@ docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/n
 - [ ] Cloudflare Tunnel 已配置，未做路由器端口转发。
 - [ ] Cloudflare Access 只允许指定 GitHub 账号。
 - [ ] `deploy/nas/.env` 权限为 600，且未进入 Git。
-- [ ] Workspace、Persona API、Caddy 和 cloudflared 均正常运行。
-- [ ] 每日 SQLite 备份任务已配置，并完成一次恢复演练。
+- [ ] Workspace、Persona API、Caddy 均正常运行（启用 Hermes 时含 `hermes-agent`；复用 iKuai Tunnel 时 VM 内不运行 `cloudflared`）。
+- [ ] `node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env` 检查无 `FAIL`。
+- [ ] 每日 SQLite 备份任务已配置，并按 [sqlite-backup-restore.md](./sqlite-backup-restore.md) 完成恢复核查。
 - [ ] 手机 PWA 已安装并完成日历验收。
 - [ ] 已验证重启 VM/Compose 后数据仍存在。
 
