@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -11,7 +11,9 @@ import {
   updateBlogSourcePost,
 } from "../src/server/blogPublishing.js"
 
-const sandbox = await mkdtemp(join(tmpdir(), "workspace-blog-contract-"))
+// Windows runners can expose TEMP via a short name or junction. Give the
+// publisher a canonical sandbox while retaining its strict output path checks.
+const sandbox = await mkdtemp(join(await realpath(tmpdir()), "workspace-blog-contract-"))
 const vaultRoot = join(sandbox, "vault")
 const blogDirectory = join(vaultRoot, "blog")
 const publicDataDirectory = join(sandbox, "public-data")
