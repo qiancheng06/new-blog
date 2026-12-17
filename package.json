@@ -7,6 +7,7 @@
     "sync": "node apps/workspace/scripts/sync-projects.js",
     "watch": "node apps/workspace/scripts/watch.js",
     "check:workspace": "tsx apps/workspace/scripts/entry-contract.ts",
+    "contract:workspace-blog": "tsx apps/workspace/scripts/blog-publishing-contract.ts",
     "check:deploy": "tsx apps/persona/scripts/deployment-contract.ts",
     "desktop:dev": "cd apps/desktop && tauri dev",
     "desktop:build": "cd apps/desktop && tauri build",

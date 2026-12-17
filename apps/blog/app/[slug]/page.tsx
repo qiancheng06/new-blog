@@ -4,14 +4,10 @@ import { notFound } from "next/navigation"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { BlogFooter, BlogHeader } from "@/BlogChrome"
-import { getBlogPost, getBlogPosts } from "@/blogData.server"
+import { getBlogPost } from "@/blogData.server"
 
 interface BlogPostPageProps {
   params: Promise<{ slug: string }>
-}
-
-export async function generateStaticParams() {
-  return (await getBlogPosts()).map((post) => ({ slug: post.slug }))
 }
 
 export async function generateMetadata({ params }: BlogPostPageProps): Promise<Metadata> {
