@@ -18,7 +18,7 @@
     "dev:content": "node apps/workspace/scripts/sync-projects.js && vitepress dev apps/workspace --host 127.0.0.1 --port 5174",
     "dev:mock": "tsx apps/workspace/scripts/dev-demo.ts",
     "build": "next build apps/workspace",
-    "build:blog": "node apps/workspace/scripts/sync-projects.js && next build apps/blog",
+    "build:blog": "node apps/workspace/scripts/sync-projects.js --blog-only && next build apps/blog",
     "build:content": "node apps/workspace/scripts/sync-projects.js && vitepress build apps/workspace",
     "preview": "next start apps/workspace -H 127.0.0.1 -p 5173",
     "preview:lan": "next start apps/workspace -H 0.0.0.0 -p 5173",

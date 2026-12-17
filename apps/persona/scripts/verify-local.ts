@@ -59,6 +59,14 @@ runCurrentDocCheck()
 for (const step of steps) {
   if (step.localOnly && isCi) continue
   await runStep(step)
+  if (step.script === "build:blog") {
+    const manifest = JSON.parse(readFileSync("apps/blog/.next/prerender-manifest.json", "utf8"))
+    const routes = [...Object.keys(manifest.routes), ...Object.keys(manifest.dynamicRoutes)]
+    if (routes.some(route => route === "/" || route === "/tags" || route === "/[slug]" ||
+      manifest.routes[route]?.srcRoute === "/[slug]")) {
+      throw new Error("Blog reader pages must reflect publication changes without rebuilding")
+    }
+  }
 }
 
 console.log(`\nverify:${isCi ? "ci" : "local"} ok`)
