@@ -13,7 +13,7 @@
 | 1 | **今日** | `/` | 方案 A 弹性整屏总览：顶部单行抬头 + 快速新建待办 & `TodayFocus` 专注条 + 上半工作 B 主区 3 列（今日待办 / 纯 SQLite 日程 / 活跃项目，`1.2fr`）+ 下半生活 A 收口区 3 列（今日随手记 / 每日总结 / 待跟进，`1fr`） | `/`、`/focus` |
 | 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
-| 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉）/ 记忆与提案（`/ai/memory`）/ 每日复盘（`/ai/review`、`/review`） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
+| 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉，支持可执行动作确认卡片）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`，一屏三列聚合随手记、每日总结与页内提案审核） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
 | 5 | **系统** | `/system` | 页内 Tab 切换：运行总览与多端口拓扑（`overview`）/ 模型连接（`models`）/ 外观与服务（`settings`） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
 
 ## 变更前 vs 变更后对照表（Sprint 1）
@@ -99,6 +99,47 @@
 
 `/system` 实测同步确认「Orca 同步」在有效态显示 `已接入`、过期态显示 `数据已过期`、降级态（`404` / `configured: false`）显示 `未启用`，控制台与页面错误均为 `0`；移动端 `390×844` 自动回退为单列纵向堆叠。
 
+## Sprint 2 前台核心闭环（全局随手记、AI 对话确认卡片与一屏晚间复盘）
+
+严格对齐 [Sprint 2 接口草案](../04-application/sprint-2-api-draft.md)，在不改变 `44px` 顶栏高度与首页 `/` 三视口 `overflowY = 0` 基线的前提下，新增三项核心前台能力：
+
+### 1. 顶部全局 Quick Capture（`GlobalQuickCapture.tsx`）
+
+- **跨页面入口与快捷键**：在 `ApplicationFrame` 顶栏新增 `28px` 高的极简「随手记」触发按钮与轻量浮层，支持 `Alt+N` 唤起（通过 `shouldTriggerQuickCaptureShortcut` 严格屏蔽 `input` / `textarea` / `select` / `contentEditable` 聚焦态，避免输入时误触）；`Ctrl/Cmd+Enter` 快速提交，`Escape` 或点击外部关闭。
+- **类型与幂等重试**：默认 `note`，可轻量切换 `note / idea / journal`；复用 `POST /api/captures` 提交 `{ type, text, requestId }`，通过 `createCaptureRequest` 在提交失败重试时复用完全相同的 `requestId`，仅在提交成功后重置新 `requestId` 并清空输入。
+- **无刷新联动**：保存成功后自动派发 `CAPTURES_CHANGED_EVENT`，首页「今日随手记」卡片（`TodayCapturesCard`）与 `/ai/review` 晚间复盘页即时刷新。
+
+### 2. AI 对话可确认动作卡片（`chatActionsApi.ts` + `ChatActionCards.tsx`）
+
+- **双入口同步**：抽取共享组件同时接入 `/ai`（`AiChatPage`）与右侧常驻 `ChatDock`（含浮层与侧栏模式），并通过轻量客户端状态事件在两个对话界面之间同步确认/冲突/忽略状态。
+- **防御性归一化与零占位**：`useWorkspaceChat` 对 `POST /api/chat` 返回的可选 `actions[]` 执行 `normalizeChatActions`，仅保留 `todo`（`title`、`dueDate`、`projectId`）、`calendar`（`title`、`tagId`、全天 exclusive `endDate` 或带时区 `schedule`）与 `memoryProposal`（`key`、`proposedValue`）白名单业务字段，剥离内部分析字段；无 `actions` 时返回 `null`，完全不占位。
+- **确认幂等、防重入、409 冲突与零写入忽略**：
+  - 点击「确认」：按 `actionId` 维护幂等 `requestId`，仅提交 `{ requestId }` 至 `POST /api/chat/actions/:actionId/confirm`，提交中禁用按钮并由 `inFlightRef` 防重入；网络/5xx 失败重试复用同一 `requestId`。
+  - 确认成功（含服务端返回 `duplicate: true`）：切换为简洁「已添加」态，并派发 `RUNTIME_WORK_CHANGED_EVENT`（以及 `MEMORY_PROPOSALS_CHANGED_EVENT`）即时刷新首页待办、日历、侧栏计数与「待跟进」区。
+  - 返回 `409`：展示清晰冲突提示（`该建议已失效、冲突或已被处理（409）。`），不崩溃、不隐藏原因，提供「收起」按钮。
+  - 点击「忽略」：仅本地收起建议卡片，不发送任何写入请求。
+
+### 3. 一屏「晚间复盘」聚合页（`/ai/review` & `/review`）
+
+- **主接口与 404 优雅降级**：通过 `dailyReviewApi.ts` 调用 `GET /api/reviews/daily?date=YYYY-MM-DD&limit=50`；当后端尚未合入返回 `404`（或 `405` / `501`）时，自动并行降级调用 `/api/captures?limit=100&offset=0` + `/api/daily-summaries?limit=30&offset=0` + `/api/memory/proposals?status=pending&limit=100&offset=0`，按选定日期过滤、升序整理并拼装出同结构的 `DailyReviewData`（顶栏轻标 `兼容聚合`），绝不报错白屏。
+- **一屏三列紧凑布局**：桌面端（`min-width: 1181px` 且 `min-height: 680px`）采用 `height: calc(100dvh - 130px)` 两行网格（顶部单行控制条 + 主体三列等高卡片，卡片内 `min-height: 0; overflow-y: auto` 局部轻滚动）：
+  - **顶部单行控制条**：`晚间复盘` 标题 + 当日统计计数 + 日期切换（前一天 / 日期选择器 / 后一天 / 今天，接入 `useLocalNow` 跨午夜自动跟进）+ 刷新按钮。
+  - **列 1 当日随手记**：按所选日期展示随手记，明确标注 `Telegram` / `Web` 来源标签与本地时间，监听 `CAPTURES_CHANGED_EVENT` 实时更新。
+  - **列 2 每日总结**：只读读取不自动触发生成；支持一键按需「生成 / 重新生成」与「归档 / 更新归档」，正文、重点与主题分布填满卡片高度并局部轻滚动。
+  - **列 3 当日待审记忆提案**：展示待审计数、置信度、拟写入值与来源片段，支持页内填写简短原因（必填校验）并一键「接受 / 拒绝」（调用 `POST /api/memory/proposals/:id/review`），操作后即时更新列表、计数并同步刷新首页待跟进区。
+
+### 4. Sprint 2 Headless Chrome 三视口与交互实测结果
+
+| 视口 | 页面 / 场景 | 顶栏 / 布局指标 | 整页 `docOverflowY` | 滚动区 `scrollOverflowY` | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- |
+| `1366×768` | 首页 `/`（含顶栏随手记按钮） | 顶栏 `44px`，按钮 `28px`，底边留白 `14px`（对齐 `768px`） | `0` | `0` | `0 / 0` |
+| `1440×900` | 首页 `/`（含顶栏随手记按钮） | 顶栏 `44px`，按钮 `28px`，底边留白 `14px`（对齐 `900px`） | `0` | `0` | `0 / 0` |
+| `1920×1080` | 首页 `/`（含顶栏随手记按钮） | 顶栏 `44px`，按钮 `28px`，底边留白 `14px`（对齐 `1080px`） | `0` | `0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/ai/review` 正常态（`200`） | 3 列一屏铺满，显示 `Telegram` / `Web` 标签 | `0` / `0` / `0` | `0` / `0` / `0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/ai/review` 降级态（`404`） | 自动拼装 3 列完整数据并显示 `兼容聚合` | `0` / `0` / `0` | `0` / `0` / `0` | `0 / 0` |
+
+交互链路同步在 Headless Chrome 实测通过：顶栏 `Alt+N` 在搜索框聚焦时不误触、失焦可唤起、首次 `503` 失败后重试复用完全相同的 `requestId` 并在 `202` 成功后即时刷新首页「今日随手记」；`/ai` 与右侧 `ChatDock` 在无 `actions` 时零占位、返回 3 类 `actions[]` 时双端同步渲染、确认 `todo` 切「已添加」并触发运行态刷新、确认 `calendar` 返回 `409` 展示清晰冲突提示、忽略 `memoryProposal` 零写入双端收起；`/ai/review` 日期前一天/今天切换、空白原因本地拦截及页内接受/拒绝均通过。
+
 ## 独立表面（多端口拓扑保持不变）
 
 | 表面 | 端口 | 状态 | 说明 |
@@ -112,7 +153,11 @@
 ## 回退基线与一键回退记录
 
 - **Sprint 1 基线分支 / SHA**：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`（三轮方案 A 改造提交 `bf1e07a` + 文档提交 `44664c9`）
-- **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，未合并至 `develop` / `master`，未推送远端）
+- **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，后续随 `dcfb83c` 合入 `develop`）
+- **Sprint 2 前台话题分支**：`feat/sprint2-capture-actions-review`（基于 `develop` @ `dcfb83c` 拉出，未合并至 `develop` / `master`，未推送远端）：
+  - `dfd4e8f`：`feat(workspace): add topbar global quick capture with idempotent retry and live refresh`
+  - `87347a9`：`feat(workspace): add confirmable AI chat action cards across /ai and ChatDock`
+  - `2756bc5`：`feat(workspace): upgrade /ai/review into single-screen evening review with 404 fallback and Sprint 2 contracts`
 - **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
 
 ### 一键回退命令

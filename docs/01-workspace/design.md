@@ -32,7 +32,7 @@ Next.js Workspace 主应用 (:5173)  ── 5 入口：今日 / 计划 / 日历 
 
 - **运行态唯一事实源为 SQLite（经 Persona API）**：首页 `/`、侧栏计数、`计划`、`日历`、`复盘与记忆`、`系统` 全部经 `:3001` Application API 读写，不再读取 `todos.json` / `projects.json`。
 - **Obsidian 隔离**：React 页面不直接读写 Obsidian Vault；Daily Note / Snapshot 归档由 Persona 后端受管导出；博客本机管理页保留 loopback-only Node route（冻结）。
-- **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 对 `GET /api/orca/snapshot` 执行防御性归一化，在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径。
+- **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 对 `GET /api/orca/snapshot` 执行防御性归一化，在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径；`dailyReviewApi.ts` 在 `GET /api/reviews/daily` 返回 `404` 时自动并行聚合 `/api/captures` + `/api/daily-summaries` + `/api/memory/proposals?status=pending`，保障晚间复盘页在后端未合入前仍完整可用；`chatActionsApi.ts` 对 `POST /api/chat` 可选 `actions[]` 执行白名单归一化，无动作时完全不占位。
 
 ## 目录地图
 
@@ -47,14 +47,15 @@ apps/workspace/
     workspace/                 主外壳 ApplicationFrame、5 入口侧栏 WorkspaceSidebar、今日总览 WorkspaceOverview、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
-    captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures 与降级归一化）
+    captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
+    review/                    晚间复盘聚合适配层 dailyReviewApi.ts（GET /api/reviews/daily 解析、404 并行降级拼装、按需生成/归档与页内提案审核）
     orca/                      Orca 层级 2 只读摘要适配层 orcaSnapshotApi.ts（防御性归一化与优先级排序）与首页扩展槽分区 TodayOrcaFollowUpSection.tsx
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab）
     system/                    系统状态总览 SystemWorkspacePage 与多端口拓扑 / Orca 同步状态归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
-                               记忆与提案 AiMemoryPage、每日复盘 AiReviewPage、模型连接与设置页
-    chat/                      右侧常驻 Companion ChatDock 与 useWorkspaceChat
+                               记忆与提案 AiMemoryPage、一屏三列晚间复盘 AiReviewPage、模型连接与设置页
+    chat/                      右侧常驻 Companion ChatDock、useWorkspaceChat、动作归一化 chatActionsApi.ts 与共享确认卡片 ChatActionCards.tsx
     daily-summary/             每日总结与 Obsidian 归档面板 DailySummaryPanel
     projects/                  RuntimeProjectsPanel（+ 保留冻结的 ProjectsPanel）
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
@@ -90,7 +91,9 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   |
   +-- WorkspaceDataProvider (监听 RUNTIME_WORK_CHANGED_EVENT + focus/visibilitychange)
   +-- runtimeWorkApi.ts (fetchAllRuntimePages 全量分页 + 500 字安全审计原因)
-  +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures、GET /api/memory/proposals?status=pending 归一化与降级)
+  +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures 幂等重试 + CAPTURES_CHANGED_EVENT、GET /api/memory/proposals?status=pending + MEMORY_PROPOSALS_CHANGED_EVENT)
+  +-- chatActionsApi.ts (POST /api/chat 可选 actions[] 归一化、POST /api/chat/actions/:actionId/confirm 幂等确认与 409 冲突处理)
+  +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 解析与 404 并行降级拼装)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- dateUtils.ts & useLocalNow.ts (本地日期键、全天 exclusive 边界修正、跨午夜自动刷新)
   +-- systemStatus.ts (/api/status + /ready + /health + /api/background-jobs + Orca 同步状态归一化)
@@ -125,7 +128,7 @@ apps/workspace/scripts/sync-projects.js
 3. **单一运行态事实源**：工作台核心视图只消费 Persona SQLite API，杜绝 NAS Docker 缺静态 JSON 导致的空屏与双套数据割裂。
 4. **专注交互**：对话页默认全宽干净展示，低频调参折叠至二级抽屉；今日页支持单行快速新建与行内勾选完成待办。
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
-6. **可逆演进**：Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，三轮方案 A 完结提交 `44664c9`）；Orca 层级 2 前端只读接入隔离在独立话题分支 `feat/orca-snapshot-frontend`（基于 `44664c9`，功能提交 `c118294`，未合入 `develop`/`master` 且未推送远端），详见 [dashboard-spec.md](dashboard-spec.md) 的对照表、接口降级策略与一键回退步骤。
+6. **可逆演进**：Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，三轮方案 A 完结提交 `44664c9`）；Orca 层级 2 前端只读接入随 `dcfb83c` 合入 `develop`；Sprint 2 前台功能（顶栏全局随手记、AI 对话确认卡片与一屏晚间复盘页）隔离在独立话题分支 `feat/sprint2-capture-actions-review`（基线 `develop` `dcfb83c`，功能提交 `dfd4e8f`、`87347a9`、`2756bc5`，未合入 `develop`/`master` 且未推送远端），详见 [dashboard-spec.md](dashboard-spec.md) 的规格说明、三视口实测数据与回退记录。
 
 ## 验证
 
