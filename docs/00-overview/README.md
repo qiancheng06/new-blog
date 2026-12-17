@@ -23,7 +23,7 @@
 - [domain-map.md](domain-map.md)
 - [glossary.md](glossary.md)
 - [AI_LOADING_GUIDE.md](AI_LOADING_GUIDE.md)
-- [agent-work-allocation.md](agent-work-allocation.md)
+- [agent-work-allocation.md](agent-work-allocation.md) — 1+4 机器人编组、职责边界与文档及时同步规范
 - [next-agent-task-queue.md](next-agent-task-queue.md)
 - [../06-governance/checkpoint-review-packet.md](../06-governance/checkpoint-review-packet.md)
 - [../06-governance/architecture-invariants.md](../06-governance/architecture-invariants.md)
