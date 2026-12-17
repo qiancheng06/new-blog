@@ -55,12 +55,13 @@ Workspace 当前主入口是 `http://127.0.0.1:5173/`，通过 `npm.cmd run dev`
 npm.cmd run verify:local
 ```
 
-依赖升级注意：VitePress 1.6.4 声明 Vite `^5.4.14`，但该版本范围仍命中 Windows 开发服务器路径绕过告警。根 `package.json` 将 override 限定在 VitePress 子树并固定到 Vite 6.4.3（修复版本）；改动该依赖时除默认门禁外，还要运行 `npm.cmd run build:content` 验证兼容性。
+依赖升级注意：VitePress 1.6.4 声明 Vite `^5.4.14`，但该版本范围仍命中 Windows 开发服务器路径绕过告警。根 `package.json` 将 override 限定在 VitePress 子树并固定到 Vite 6.4.6；改动该依赖时除默认门禁外，还要运行 `npm.cmd run build:content` 验证兼容性。
 
 后端的 npm 契约、冒烟测试、记忆检查和提示词样例统一通过 `apps/persona/scripts/run-contract.mjs` 运行。每项测试使用独立临时目录，忽略宿主的数据库路径、模型、Telegram 和 Vault 配置，子进程退出后清理。请使用 npm 脚本，避免用 tsx 直接执行会操作数据库的测试文件。
 
 默认验证覆盖以下内容。
 
+- `npm.cmd run contract:hermes-sessions` 用本地替身验证会话、失败重试、切换模型、历史迁移和密钥隔离，无需外部模型。
 - `npm.cmd run build:backend`：TypeScript 编译，验证 Persona 后端类型和模块边界。
 - `npm.cmd run smoke:api`：无网络 API smoke，使用 mock LLM、临时本地端口，验证 `/api/chat`、事件写入、记忆补丁和 `/api/status`。
 - `npm.cmd run sync`：执行 Workspace 数据同步脚本，验证当前本机可解析项目、todo、knowledge、blog 数据源。
