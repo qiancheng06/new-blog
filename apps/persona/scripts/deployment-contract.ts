@@ -18,6 +18,11 @@ const requiredFiles = [
   "deploy/nas/README.md",
   "deploy/nas/hermes-agent/Dockerfile",
   "deploy/nas/hermes-agent/persona-hardening.sh",
+  "deploy/vm/deploy-release.sh",
+  "deploy/orca-sync.mjs",
+  "deploy/orca-sync.test.mjs",
+  ".github/workflows/ci.yml",
+  ".github/workflows/android.yml",
   "apps/workspace/app/manifest.ts",
   "apps/workspace/public/sw.js",
   "apps/workspace/public/icons/persona-192.png",
@@ -61,6 +66,7 @@ assert(existingTunnelCompose.includes("PERSONA_GATEWAY_PORT"), "Existing Tunnel 
 assert(existingTunnelCompose.includes('profiles: ["dedicated-tunnel"]'), "Existing Tunnel mode must disable the VM cloudflared connector")
 
 const caddy = read("deploy/nas/Caddyfile")
+assert(/^\s*:80\s*\{/m.test(caddy), "Gateway Caddyfile must listen on domain-agnostic :80")
 assert(caddy.includes("handle_path /persona-api/*"), "Gateway must strip the Persona API prefix")
 assert(caddy.includes("reverse_proxy persona-api:3001"), "Gateway Persona upstream is missing")
 assert(caddy.includes("reverse_proxy workspace:5173"), "Gateway Workspace upstream is missing")
@@ -87,11 +93,68 @@ for (const protectedPath of [".env", "**/.env", "**/.env.*", "data", "apps/works
 }
 
 const workflow = read(".github/workflows/ci.yml")
+const verifyJob = workflow.split("\n  verify:")[1]?.split("\n  nas-image:")[0] ?? ""
 const imageJob = workflow.split("\n  nas-image:")[1]?.split("\n  deploy-vm:")[0] ?? ""
+const deployJob = workflow.split("\n  deploy-vm:")[1] ?? ""
 const releaseCheck = imageJob.indexOf("git merge-base --is-ancestor HEAD refs/remotes/origin/master")
+assert(verifyJob.includes("npm run verify:ci"), "CI verify job must run npm run verify:ci")
+assert(workflow.includes("actions/checkout@v7") && !workflow.includes("actions/checkout@v4"), "ci.yml must use Node 24 actions/checkout@v7")
+assert(verifyJob.includes("actions/setup-node@v7") && !workflow.includes("actions/setup-node@v4"), "ci.yml must use Node 24 actions/setup-node@v7")
+assert(imageJob.includes("docker/setup-buildx-action@v4") && !workflow.includes("docker/setup-buildx-action@v3"), "ci.yml must use docker/setup-buildx-action@v4")
+assert(imageJob.includes("docker/login-action@v4") && deployJob.includes("docker/login-action@v4") && !workflow.includes("docker/login-action@v3"), "ci.yml must use docker/login-action@v4")
+assert(imageJob.includes("docker/metadata-action@v6") && !workflow.includes("docker/metadata-action@v5"), "ci.yml must use docker/metadata-action@v6")
+assert(imageJob.includes("docker/build-push-action@v7") && !workflow.includes("docker/build-push-action@v6"), "ci.yml must use docker/build-push-action@v7")
+assert(
+  imageJob.includes("docker compose --env-file deploy/nas/.env.example -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml config --quiet"),
+  "ci.yml nas-image must validate standard Compose with config --quiet",
+)
+assert(
+  imageJob.includes("docker compose --env-file deploy/nas/.env.example -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml --profile hermes config --quiet"),
+  "ci.yml nas-image must validate --profile hermes Compose with config --quiet",
+)
 assert(imageJob.includes("fetch-depth: 0") && imageJob.includes("if: startsWith(github.ref, 'refs/tags/')"), "Release verification needs tag history")
 assert(releaseCheck >= 0 && releaseCheck < imageJob.indexOf("docker/build-push-action"), "Only commits from master may publish release images")
-assert(workflow.split("\n  deploy-vm:")[1]?.includes("needs: nas-image"), "Deployment must require the verified release image")
+assert(deployJob.includes("if: startsWith(github.ref, 'refs/tags/v')") && deployJob.includes("needs: nas-image"), "Deployment must require the verified master release image")
+
+const androidWorkflow = read(".github/workflows/android.yml")
+assert(androidWorkflow.includes('paths: ["apps/android/**"]'), "Android workflow must stay scoped to apps/android/**")
+assert(!/deploy-vm|deploy-release\.sh/.test(androidWorkflow), "Android workflow must not trigger server CD")
+for (const action of [
+  "actions/checkout@v7",
+  "actions/setup-java@v6",
+  "android-actions/setup-android@v4",
+  "gradle/actions/setup-gradle@v6",
+  "actions/upload-artifact@v7",
+]) {
+  assert(androidWorkflow.includes(action), `android.yml must use Node 24 action ${action}`)
+}
+
+const deployScript = read("deploy/vm/deploy-release.sh")
+assert(!deployScript.includes("\r"), "deploy-release.sh must use LF line endings")
+for (const marker of [
+  "set -euo pipefail",
+  "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+  "flock -n 9",
+  'backup_label="pre-${release_tag}"',
+  "up -d --no-build --wait",
+  "prev_image=",
+  "ROLLBACK INSTRUCTIONS",
+  '"$llm_provider" == "hermes"',
+  "hermes-agent",
+  "/health",
+  "/api/status",
+  "/api/reviews/daily",
+  "/api/orca/snapshot",
+  "/calendar",
+  "/system",
+  "http://127.0.0.1/healthz",
+  "Installed package versions (P0-04)",
+]) {
+  assert(deployScript.includes(marker), `deploy-release.sh missing required safeguard: ${marker}`)
+}
+
+const verifyScript = read("apps/persona/scripts/verify-local.ts")
+assert(/script:\s*"test:orca-sync"/.test(verifyScript) && !/script:\s*"test:orca-sync"[^}]*localOnly:\s*true/.test(verifyScript), "verify:ci must run test:orca-sync")
 
 const serviceWorker = read("apps/workspace/public/sw.js")
 assert(serviceWorker.includes('url.pathname.startsWith("/persona-api/")'), "Service Worker must keep Persona API network-only")

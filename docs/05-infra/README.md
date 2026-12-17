@@ -222,10 +222,10 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 
 ## 常读文档
 
-- [../../deploy.md](../../deploy.md)（**权威运维速查入口**：全端口拓扑、数据目录、环境变量、一键自检与三套标准启停命令）
+- [../../deploy.md](../../deploy.md)（**权威运维速查入口**：全端口拓扑、数据目录、环境变量、一键自检、三套标准启停命令与新域名 3 步切换上线清单）
 - [pve-nas-deployment.md](pve-nas-deployment.md)（PVE/NAS 完整部署与运维手册）
 - [sqlite-backup-restore.md](sqlite-backup-restore.md)（P0-03 SQLite 备份、隔离恢复演练证据与回滚步骤）
-- [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查与最终清单）
+- [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查、新域名 3 步切换上线清单与最终发布检查项，已同步至 `develop` 基线 `aad8866`）
 - [deployment.md](deployment.md)（架构安全边界与局域网/替代部署）
 - [orca-sync.md](orca-sync.md)（Orca Level-2 只读快照本地脱敏、推送配置与 Windows 定时任务指南）
 - [cd-options.md](cd-options.md)（CD 方案决策） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
@@ -260,8 +260,9 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 ## 验证口径
 
 - 一键运维自检：`npm.cmd run check:ops`（本地端口/SQLite/LLM/Hermes）、`npm.cmd run check:ops:nas`（NAS/VM 容器与网关）。
-- 部署契约：`npm.cmd run check:deploy`（无网络）。
+- 部署与 CI/CD 契约：`npm.cmd run check:deploy`（无网络，含 `ci.yml`/`android.yml`/`deploy-release.sh`/Compose 断言）。
+- Orca 快照单测：`npm.cmd run test:orca-sync`（无网络，已纳入 `verify:ci` 与 `verify:local`）。
 - 配置/真实模式 preflight：`npm.cmd run check:infra`（无网络）。
 - 运行时诊断：`npm.cmd run diagnose:runtime`（无网络，脱敏）。
 - 数据库 schema 契约：`npm.cmd run contract:db-schema`。
-- 默认本地门禁：`npm.cmd run verify:local`。
+- 便携 CI 门禁与默认本地门禁：`npm.cmd run verify:ci` / `npm.cmd run verify:local`。
