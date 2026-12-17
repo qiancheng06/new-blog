@@ -12,6 +12,8 @@ interface TodayFollowUpCardProps {
   refreshTick: number
   /** Reserved Sprint 2 slot for read-only Orca follow-up summary without changing card geometry. */
   extraSlot?: ReactNode
+  /** Optional item count contributed by `extraSlot` to keep the card badge accurate. */
+  extraCount?: number
 }
 
 export function TodayFollowUpCard({
@@ -19,6 +21,7 @@ export function TodayFollowUpCard({
   runtimeLoading,
   refreshTick,
   extraSlot,
+  extraCount = 0,
 }: TodayFollowUpCardProps) {
   const [proposals, setProposals] = useState<PendingMemoryProposal[]>([])
   const [proposalsLoading, setProposalsLoading] = useState(true)
@@ -42,7 +45,7 @@ export function TodayFollowUpCard({
     void loadProposals()
   }, [loadProposals, refreshTick])
 
-  const totalCount = waitingTodos.length + proposals.length
+  const totalCount = waitingTodos.length + proposals.length + (extraSlot ? Math.max(0, extraCount) : 0)
 
   return (
     <article className="today-card today-followup-card" aria-label="待跟进">
@@ -56,7 +59,7 @@ export function TodayFollowUpCard({
         </Link>
       </header>
 
-      <div className="today-card-scroll today-followup-body">
+      <div className={`today-card-scroll today-followup-body${extraSlot ? " has-extension" : ""}`}>
         <section className="today-followup-section" aria-label="等待中任务">
           <div className="today-followup-subhead">
             <div className="today-followup-subtitle">
@@ -120,7 +123,7 @@ export function TodayFollowUpCard({
         </section>
 
         {extraSlot ? (
-          <div className="today-followup-section" data-followup-slot="extension">
+          <div className="today-followup-section today-followup-extension" data-followup-slot="extension">
             {extraSlot}
           </div>
         ) : null}

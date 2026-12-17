@@ -15,12 +15,19 @@ import {
   fetchAllRuntimePages,
   MAX_RUNTIME_REASON_LENGTH,
 } from "../src/features/workspace/runtimeWorkApi.js"
-import { normalizeSystemStatus } from "../src/features/system/systemStatus.js"
+import { normalizeOrcaSyncStatus, normalizeSystemStatus } from "../src/features/system/systemStatus.js"
 import {
   formatCaptureTimestamp,
   normalizeCaptureItems,
 } from "../src/features/captures/capturesApi.js"
 import { normalizePendingProposals } from "../src/features/workspace/followUpApi.js"
+import {
+  formatOrcaItemStatus,
+  getOrcaSyncState,
+  normalizeOrcaSnapshotResponse,
+  shouldRenderHomeOrcaSection,
+  sortOrcaItems,
+} from "../src/features/orca/orcaSnapshotApi.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -560,6 +567,182 @@ const normalizedProposals = normalizePendingProposals({
 })
 assert(normalizedProposals.length === 1 && normalizedProposals[0]?.proposal_key === "work_focus", "normalizePendingProposals must parse valid pending proposals and drop invalid rows")
 assert(normalizePendingProposals(null).length === 0 && normalizePendingProposals({ items: "bad" }).length === 0, "normalizePendingProposals must degrade safely on offline/malformed payloads")
+
+// Orca Level 2 (frontend read-only snapshot) contract checks
+const orcaApiSource = readFileSync(join(workspaceRoot, "src", "features", "orca", "orcaSnapshotApi.ts"), "utf-8")
+const orcaSectionSource = readFileSync(join(workspaceRoot, "src", "features", "orca", "TodayOrcaFollowUpSection.tsx"), "utf-8")
+assert(
+  orcaApiSource.includes('personaUrl("/api/orca/snapshot")'),
+  "orcaSnapshotApi must reuse personaUrl('/api/orca/snapshot')",
+)
+assert(
+  overview.includes("fetchOrcaSnapshot") && overview.includes("extraSlot=") && overview.includes("TodayOrcaFollowUpSection"),
+  "WorkspaceOverview must fetch Orca snapshot and mount TodayOrcaFollowUpSection through TodayFollowUpCard extraSlot",
+)
+assert(
+  orcaSectionSource.includes("操作请前往 Orca"),
+  "TodayOrcaFollowUpSection must include the minimal read-only hint '操作请前往 Orca'",
+)
+assert(
+  !/<button\b|<a\b|<Link\b|onClick=/.test(orcaSectionSource),
+  "TodayOrcaFollowUpSection must remain strictly read-only without fake interactive buttons or links",
+)
+assert(
+  systemPage.includes("fetchOrcaSnapshot") && systemPage.includes("Orca 同步") && systemPage.includes("snapshot.orcaSync"),
+  "SystemWorkspacePage must integrate read-only 'Orca 同步' status in system overview",
+)
+
+const validOrcaPayload = normalizeOrcaSnapshotResponse({
+  configured: true,
+  stale: false,
+  staleAfterSeconds: 900,
+  receivedAt: "2026-12-17T22:00:00.000Z",
+  snapshot: {
+    schemaVersion: 1,
+    generatedAt: "2026-12-17T21:59:58.000Z",
+    sourceHost: "local-pc",
+    summary: {
+      botsTotal: 8,
+      itemsOpen: 3,
+      needsYou: 2,
+      inProgress: 1,
+      waiting: 0,
+      planned: 0,
+      activeWorkers: 1,
+    },
+    bots: [
+      { name: "架构师", agent: "antigravity", paused: false, openItems: 2, needsYou: 1, activeWorkers: 0 },
+      { name: "   ", agent: "bad" },
+    ],
+    items: [
+      { number: 3, botName: "后端", title: "接口实现中", status: "in_progress", needsDecision: false, updatedAt: "2026-12-17T21:59:00.000Z" },
+      { number: 6, botName: "架构师", title: "Sprint 1 统筹", status: "needs_you", needsDecision: true, updatedAt: "2026-12-17T21:28:39.000Z" },
+      { number: 8, botName: "运维", title: "确认发布窗口", status: "waiting", needsDecision: true, updatedAt: "2026-12-17T21:45:00.000Z" },
+      { number: 9, botName: "忽略", title: "   ", status: "waiting", needsDecision: false, updatedAt: "2026-12-17T21:50:00.000Z" },
+    ],
+  },
+})
+assert(
+  validOrcaPayload.configured
+    && !validOrcaPayload.stale
+    && validOrcaPayload.snapshot !== null
+    && validOrcaPayload.snapshot.bots.length === 1
+    && validOrcaPayload.snapshot.items.length === 3,
+  "normalizeOrcaSnapshotResponse must parse valid snapshots and filter blank bots/items",
+)
+assert(
+  validOrcaPayload.snapshot.items[0]?.number === 8
+    && validOrcaPayload.snapshot.items[1]?.number === 6
+    && validOrcaPayload.snapshot.items[2]?.number === 3,
+  "sortOrcaItems must prioritize needs_you/needsDecision items first, then sort by updatedAt descending",
+)
+assert(shouldRenderHomeOrcaSection(validOrcaPayload), "shouldRenderHomeOrcaSection must be true when active items exist")
+assert(getOrcaSyncState(validOrcaPayload) === "ready", "getOrcaSyncState must return ready for fresh configured snapshot")
+assert(formatOrcaItemStatus(validOrcaPayload.snapshot.items[0]!).label === "待确认", "needsDecision item must display 待确认")
+assert(formatOrcaItemStatus(validOrcaPayload.snapshot.items[2]!).label === "进行中", "in_progress item must display 进行中")
+
+const standaloneSortInput = [
+  { number: 1, botName: "A", title: "旧等待", status: "waiting", needsDecision: false, updatedAt: "2026-12-17T10:00:00Z" },
+  { number: 2, botName: "B", title: "新计划", status: "planned", needsDecision: false, updatedAt: "2026-12-17T12:00:00Z" },
+  { number: 3, botName: "C", title: "待确认", status: "needs_you", needsDecision: false, updatedAt: "2026-12-17T08:00:00Z" },
+]
+const standaloneSorted = sortOrcaItems(standaloneSortInput)
+assert(
+  standaloneSorted.map((i) => i.number).join(",") === "3,2,1" && standaloneSortInput[0]?.number === 1,
+  "sortOrcaItems must prioritize needs_you over newer non-urgent items without mutating input",
+)
+
+const staleOrcaPayload = normalizeOrcaSnapshotResponse({
+  configured: true,
+  stale: true,
+  staleAfterSeconds: 900,
+  receivedAt: "2026-12-17T20:00:00.000Z",
+  snapshot: {
+    schemaVersion: 1,
+    generatedAt: "2026-12-17T19:59:58.000Z",
+    sourceHost: "local-pc",
+    summary: { botsTotal: 4, itemsOpen: 0, needsYou: 0, inProgress: 0, waiting: 0, planned: 0, activeWorkers: 1 },
+    bots: [],
+    items: [],
+  },
+})
+assert(
+  staleOrcaPayload.stale && shouldRenderHomeOrcaSection(staleOrcaPayload) && getOrcaSyncState(staleOrcaPayload) === "stale",
+  "Stale snapshot with activeWorkers > 0 must be recognized as stale and still render on home",
+)
+
+const unconfiguredOrca = normalizeOrcaSnapshotResponse({
+  configured: false,
+  stale: false,
+  staleAfterSeconds: 900,
+  receivedAt: null,
+  snapshot: { schemaVersion: 1, generatedAt: "2026-12-17T21:00:00Z", items: [{ title: "ignored" }] },
+})
+assert(
+  !unconfiguredOrca.configured && unconfiguredOrca.snapshot === null && !shouldRenderHomeOrcaSection(unconfiguredOrca),
+  "configured: false must drop snapshot and hide home Orca section",
+)
+
+const nullSnapshotOrca = normalizeOrcaSnapshotResponse({
+  configured: true,
+  stale: false,
+  staleAfterSeconds: 900,
+  receivedAt: null,
+  snapshot: null,
+})
+assert(
+  nullSnapshotOrca.configured && nullSnapshotOrca.snapshot === null && !shouldRenderHomeOrcaSection(nullSnapshotOrca),
+  "snapshot: null must degrade safely and hide home Orca section",
+)
+
+const emptyActivityOrca = normalizeOrcaSnapshotResponse({
+  configured: true,
+  stale: false,
+  snapshot: {
+    schemaVersion: 1,
+    generatedAt: "2026-12-17T21:00:00Z",
+    summary: { botsTotal: 2, itemsOpen: 0, needsYou: 0, inProgress: 0, waiting: 0, planned: 0, activeWorkers: 0 },
+    bots: [],
+    items: [],
+  },
+})
+assert(!shouldRenderHomeOrcaSection(emptyActivityOrca), "Home Orca section must stay hidden when items === 0 and activeWorkers === 0")
+
+const dirtyPayloads = [null, undefined, "not-json", 42, [], { configured: "yes", snapshot: {} }, { configured: true, snapshot: { unknownKey: "x" } }]
+for (const dirty of dirtyPayloads) {
+  const normalized = normalizeOrcaSnapshotResponse(dirty)
+  assert(normalized.snapshot === null && !shouldRenderHomeOrcaSection(normalized), "Malformed Orca payloads must degrade cleanly to null snapshot")
+}
+
+const sysOrcaReady = normalizeSystemStatus({
+  apiBaseUrl: "http://127.0.0.1:3001",
+  workspaceUrl: "http://127.0.0.1:5173",
+  statusPayload: { status: "ok", ready: true },
+  readyPayload: null,
+  healthPayload: null,
+  failedJobs: [],
+  orcaSnapshot: validOrcaPayload,
+})
+assert(
+  sysOrcaReady.orcaSync.tone === "ok"
+    && sysOrcaReady.orcaSync.badge === "已接入"
+    && sysOrcaReady.orcaSync.detail.includes("8 个机器人 / 3 项开放")
+    && sysOrcaReady.orcaSync.detail.includes("待确认 2")
+    && !sysOrcaReady.orcaSync.detail.includes("local-pc"),
+  "System status must display ready Orca sync summary without leaking host/path",
+)
+
+const sysOrcaStale = normalizeOrcaSyncStatus(staleOrcaPayload)
+assert(
+  sysOrcaStale.tone === "warn" && sysOrcaStale.badge === "数据已过期" && sysOrcaStale.detail.includes("4 个机器人 / 0 项开放"),
+  "System status must display warn badge '数据已过期' for stale snapshots",
+)
+
+const sysOrcaDisabled = normalizeOrcaSyncStatus(unconfiguredOrca)
+assert(
+  sysOrcaDisabled.tone === "unknown" && sysOrcaDisabled.badge === "未启用",
+  "System status must display '未启用' when Orca sync is unconfigured or unavailable",
+)
 
 console.log("workspace entry contract ok")
 

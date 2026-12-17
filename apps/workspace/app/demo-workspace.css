@@ -1016,6 +1016,9 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
   flex-direction: column;
   gap: 8px;
 }
+.demo-shell .today-followup-body.has-extension {
+  gap: 6px;
+}
 .demo-shell .today-followup-section {
   flex: 1 1 0;
   min-height: 0;
@@ -1023,9 +1026,15 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
   flex-direction: column;
   gap: 4px;
 }
+.demo-shell .today-followup-body.has-extension .today-followup-extension {
+  flex: 1.35 1 0;
+}
 .demo-shell .today-followup-section + .today-followup-section {
   padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.demo-shell .today-followup-body.has-extension .today-followup-section + .today-followup-section {
+  padding-top: 6px;
 }
 .demo-shell .today-followup-subhead {
   flex: 0 0 auto;
@@ -1081,6 +1090,128 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Read-only Orca Level 2 summary inside TodayFollowUpCard extraSlot */
+.demo-shell .today-orca-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.demo-shell .today-orca-head {
+  flex: 0 0 auto;
+}
+.demo-shell .today-orca-title-group {
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.demo-shell .today-orca-pill {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.demo-shell .today-orca-pill.needs {
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 14%, var(--surface));
+}
+.demo-shell .today-orca-pill.stale {
+  color: #b45309;
+  background: color-mix(in srgb, #c77d16 12%, var(--surface));
+}
+:root[data-theme=dark] .demo-shell .today-orca-pill.needs,
+:root[data-theme=dark] .demo-shell .today-orca-pill.stale,
+:root[data-theme=dark] .demo-shell .today-orca-status.tone-needs {
+  color: #fbbf24;
+}
+.demo-shell .today-orca-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.demo-shell .today-orca-list {
+  gap: 0;
+}
+.demo-shell .today-orca-item {
+  flex: 0 0 auto;
+}
+.demo-shell .today-orca-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 2px 3px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+.demo-shell .today-orca-list li:last-child .today-orca-row {
+  border-bottom: 0;
+}
+.demo-shell .today-orca-bot {
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-weight: 550;
+}
+.demo-shell .today-orca-sep {
+  color: var(--faint);
+}
+.demo-shell .today-orca-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.demo-shell .today-orca-status {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.demo-shell .today-orca-status.tone-needs {
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 14%, var(--surface));
+}
+.demo-shell .today-orca-status.tone-active {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 11%, var(--surface));
+}
+.demo-shell .today-orca-status.tone-waiting {
+  color: var(--muted);
+  background: var(--surface-2);
+}
+.demo-shell .today-orca-status.tone-planned {
+  color: var(--faint);
+  background: var(--surface-2);
+}
+.demo-shell .today-orca-hint {
+  flex: 0 0 auto;
+  margin: 0;
+  text-align: right;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.25;
 }
 
 /* Plan A desktop full-viewport elastic fill (1366x768, 1440x900, 1920x1080+) */
@@ -1260,6 +1391,8 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .system-list-row { padding: 8px 12px; }
 .demo-shell .system-list-row strong { font-size: 12.5px; font-weight: 550; }
 .demo-shell .system-list-row small { font-size: 11px; }
+.demo-shell .system-orca-title { display: inline-flex; align-items: center; gap: 6px; }
+.demo-shell .system-orca-title svg { color: var(--muted); flex-shrink: 0; }
 .demo-shell .system-links-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px; }
 .demo-shell .system-link-card { padding: 8px 10px; gap: 8px; background: var(--surface-2); }
 .demo-shell .system-link-card strong { font-size: 12px; font-weight: 550; }

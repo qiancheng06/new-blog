@@ -72,19 +72,32 @@
 - **下半生活 A 收口区（`1fr` ≈ 45.5%，3 列等宽；移除重复 `HomeQuickActions`）**：
   1. **今日随手记（`TodayCapturesCard`）**：对接 `GET /api/captures?limit=20&offset=0` 展示最近 Telegram / 网页捕获（`note` / `idea` / `journal`，含来源标记与本地时间）；内联提供类型选择 +「快速记一笔」输入框，回车或点击提交调用 `POST /api/captures`（入参 `{ type, text }`），成功后清空输入并即时刷新列表；离线或异常返回时降级展示简洁提示，绝不白屏。
   2. **每日总结（`DailySummaryPanel compact`）**：紧凑卡片头（日期徽标 + `/ai/review` 复盘跳转）+ 单行日期/生成/归档控制条 + 最近日期快速切换 + 弹性铺满的摘要正文轻滚动区。
-  3. **待跟进（`TodayFollowUpCard`）**：卡片内分为两个独立轻滚动分区，确保低高度视口下双分区同时可见，并预留 `extraSlot` 供 Sprint 2 接入 Orca 只读待办摘要：
+  3. **待跟进（`TodayFollowUpCard`）**：卡片内默认分为两个独立轻滚动分区，并经由预留 `extraSlot` 按需挂载 Orca 层级 2 只读摘要分区，确保低高度视口下分区同时可见且整页 `overflowY = 0`：
      - **等待中任务**：消费纯 SQLite `runtimeTodos` 中 `status === "waiting"` 条目，展示标题与等待原因，点击跳 `/plan?tab=waiting`；
-     - **待审记忆提案**：对接 `GET /api/memory/proposals?status=pending&limit=20&offset=0`，展示待审计数与前几条摘要，点击直达 `/ai/memory` 审核，离线/空态优雅降级。
+     - **待审记忆提案**：对接 `GET /api/memory/proposals?status=pending&limit=20&offset=0`，展示待审计数与前几条摘要，点击直达 `/ai/memory` 审核，离线/空态优雅降级；
+     - **Orca 只读摘要（`TodayOrcaFollowUpSection`，层级 2）**：对接 `GET /api/orca/snapshot`，仅在 `configured === true`、`snapshot !== null` 且（`items.length > 0` 或 `summary.activeWorkers > 0`）时渲染；分区头展示 `Orca` + 待确认数（`needsYou > 0` 轻高亮 `待确认 N`）+ 运行中概况（`进行中 M` / `运行中 W`）+ 过期轻标签（`stale === true` 显示 `已过期`）；列表按 `status === "needs_you"` / `needsDecision === true` 优先、其余按 `updatedAt` 降序单行紧凑截断（`机器人名 · 标题 · 状态标签`），内部轻滚动；底部仅保留只读轻提示 `操作请前往 Orca`，严禁任何伪操作按钮或误导点击。未启用、`404`、离线、`configured === false`、`snapshot === null` 或无开放项且无运行 worker 时完全隐藏不占位、绝不报错。
 
-### 3. 多视口 Headless Chrome 实测数据（首页 `/` 方案 A）
+### 3. Orca 层级 2 只读接口契约与降级策略（`GET /api/orca/snapshot`）
 
-| 视口 | 中间可用高 | `today-dashboard` | 上半工作区 (`1.2fr`) | 下半收口区 (`1fr`) | 底边对齐（vs 左右栏） | 整页 `overflowY` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `1366×768` | `724px` | `698px` (`top 56 → bottom 754`) | `334px` | `278px` | 底部留白 `14px`（与左右栏 `768px` 对齐） | `0` |
-| `1440×900` | `856px` | `830px` (`top 56 → bottom 886`) | `406px` | `338px` | 底部留白 `14px`（与左右栏 `900px` 对齐） | `0` |
-| `1920×1080` | `1036px` | `1010px` (`top 56 → bottom 1066`) | `504px` | `420px` | 底部留白 `14px`（与左右栏 `1080px` 对齐） | `0` |
+工作台通过 `apps/workspace/src/features/orca/orcaSnapshotApi.ts` 复用 `personaUrl("/api/orca/snapshot")` 以 `cache: "no-store"` 只读拉取 Orca 摘要，前端执行防御性归一化 `normalizeOrcaSnapshotResponse(raw)` 与优先级排序 `sortOrcaItems(items)`：
 
-其余主路由（`/plan`、`/calendar`、`/ai`、`/ai/memory`、`/ai/review`、`/system`）同步回归确认无退化；移动端 `390×844` 自动回退为单列纵向堆叠。
+| 状态 / 场景 | 首页 `/`「待跟进」表现 | 「系统」页 `/system`「Orca 同步」表现 | 安全与红线 |
+| --- | --- | --- | --- |
+| 正常有效（`configured: true`, `stale: false`, 有开放项或运行 worker） | 通过 `extraSlot` 渲染只读 Orca 分区，`needs_you` / `needsDecision` 优先排序，底角轻提示 `操作请前往 Orca` | 徽标 `已接入`（`tone-ok`），显示最近同步时间（`receivedAt`/`generatedAt`）、`botsTotal` 个机器人 / `itemsOpen` 项开放、待确认/运行中计数 | 零按钮/零链接，不展示 `sourceHost`、token、密钥或内网路径 |
+| 快照过期（`configured: true`, `stale: true`, `snapshot !== null`） | 若有开放项或运行 worker 仍渲染，分区头增加轻标签 `已过期` | 徽标 `数据已过期`（`tone-warn`），附最近同步时间与等待重新上报提示，不影响系统总态 | 不报致命错误，不弹红条 |
+| 正常但空闲（`items.length === 0` 且 `activeWorkers === 0`） | 完全隐藏不占位，保持原两分区布局 | 正常展示 `已接入`（或 `数据已过期`）与计数摘要 | 零布局抖动 |
+| 降级态（`404`、网络离线、非 2xx、非 JSON、`configured: false`、`snapshot: null`、脏数据） | 完全隐藏不占位，不报 console/page error，不弹错误条 | 徽标 `未启用`（`tone-unknown`）与轻提示，绝不白屏 | 强防御静默降级 |
+
+### 4. 多视口 Headless Chrome 实测数据（首页 `/` 方案 A + Orca 层级 2）
+
+| 视口 | 场景 | `today-dashboard` | 上半工作区 (`1.2fr`) | 下半收口区 (`1fr`) | `extraSlot` 高度 | 底边对齐（vs 左右栏） | 整页 `overflowY` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `1366×768` | Orca 有效 / 过期态 | `698px` (`top 56 → bottom 754`) | `334px` | `278px` | `88px`（单行不换行） | 底部留白 `14px`（对齐 `768px`） | `0` |
+| `1440×900` | Orca 有效态 | `830px` (`top 56 → bottom 886`) | `406px` | `338px` | `112px` | 底部留白 `14px`（对齐 `900px`） | `0` |
+| `1920×1080` | Orca 有效态 | `1010px` (`top 56 → bottom 1066`) | `504px` | `420px` | `145px` | 底部留白 `14px`（对齐 `1080px`） | `0` |
+| `1366×768` / `1440×900` / `1920×1080` | `404` / `configured: false` 降级态 | `698px` / `830px` / `1010px` | `334px` / `406px` / `504px` | `278px` / `338px` / `420px` | 未挂载（`0px`） | 底部留白 `14px`，零报错 | `0` |
+
+`/system` 实测同步确认「Orca 同步」在有效态显示 `已接入`、过期态显示 `数据已过期`、降级态（`404` / `configured: false`）显示 `未启用`，控制台与页面错误均为 `0`；移动端 `390×844` 自动回退为单列纵向堆叠。
 
 ## 独立表面（多端口拓扑保持不变）
 
@@ -98,8 +111,8 @@
 
 ## 回退基线与一键回退记录
 
-- **基线分支 / SHA**：`develop` @ `1ccc1b3`（`1ccc1b370cbcbd2008f4bc42845b032a0b7bf46b`）
-- **开发话题分支**：`feat/sprint1-workspace-simplify`（最新三轮方案 A 改造提交 `bf1e07a`，未合并至 `develop` / `master`，未推送远端）
+- **Sprint 1 基线分支 / SHA**：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`（三轮方案 A 改造提交 `bf1e07a` + 文档提交 `44664c9`）
+- **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，未合并至 `develop` / `master`，未推送远端）
 - **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
 
 ### 一键回退命令

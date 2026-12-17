@@ -1,3 +1,10 @@
+import {
+  formatOrcaSyncTime,
+  getOrcaSyncState,
+  type OrcaSnapshotResponse,
+  type OrcaSyncState,
+} from "../orca/orcaSnapshotApi"
+
 export type SystemTone = "ok" | "warn" | "error" | "unknown"
 
 /**
@@ -142,6 +149,13 @@ export interface QueueCardSummary {
   detail: string
 }
 
+export interface OrcaSyncStatusSummary {
+  state: OrcaSyncState
+  tone: SystemTone
+  badge: string
+  detail: string
+}
+
 export interface NormalizedSystemSnapshot {
   overallTone: SystemTone
   overallLabel: string
@@ -154,6 +168,7 @@ export interface NormalizedSystemSnapshot {
   nodes: TopologyNodeSummary[]
   schedulers: SchedulerCardSummary[]
   queues: QueueCardSummary[]
+  orcaSync: OrcaSyncStatusSummary
   recentEvents: Array<{
     id: string
     source: string
@@ -171,10 +186,19 @@ export interface SystemNormalizeInput {
   readyPayload: PersonaReadyPayload | null
   healthPayload: PersonaHealthPayload | null
   failedJobs: FailedBackgroundJob[]
+  orcaSnapshot?: OrcaSnapshotResponse | null
 }
 
 export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSystemSnapshot {
-  const { apiBaseUrl, workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs } = input
+  const {
+    apiBaseUrl,
+    workspaceUrl,
+    statusPayload,
+    readyPayload,
+    healthPayload,
+    failedJobs,
+    orcaSnapshot,
+  } = input
   const components = statusPayload?.components ?? readyPayload?.components
   const apiReachable = Boolean(statusPayload || readyPayload || healthPayload)
 
@@ -384,6 +408,8 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
       }))
     : []
 
+  const orcaSync = normalizeOrcaSyncStatus(orcaSnapshot)
+
   return {
     overallTone,
     overallLabel,
@@ -398,8 +424,48 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     nodes: [workspaceNode, personaNode, sqliteNode, llmNode, telegramNode, queueNode],
     schedulers,
     queues,
+    orcaSync,
     recentEvents,
     failedJobs,
+  }
+}
+
+export function normalizeOrcaSyncStatus(
+  orcaSnapshot?: OrcaSnapshotResponse | null,
+): OrcaSyncStatusSummary {
+  const state = getOrcaSyncState(orcaSnapshot)
+  if (state === "disabled" || !orcaSnapshot?.snapshot) {
+    return {
+      state: "disabled",
+      tone: "unknown",
+      badge: "未启用",
+      detail: "未启用或暂无同步快照（只读摘要，不影响工作台使用）",
+    }
+  }
+
+  const { snapshot, receivedAt } = orcaSnapshot
+  const syncTime = formatOrcaSyncTime(receivedAt || snapshot.generatedAt)
+  const { botsTotal, itemsOpen, needsYou, activeWorkers } = snapshot.summary
+  const parts: string[] = []
+  if (syncTime) parts.push(`最近同步 ${syncTime}`)
+  parts.push(`${botsTotal} 个机器人 / ${itemsOpen} 项开放`)
+  if (needsYou > 0) parts.push(`待确认 ${needsYou}`)
+  if (activeWorkers > 0) parts.push(`运行中 ${activeWorkers}`)
+
+  if (state === "stale") {
+    return {
+      state: "stale",
+      tone: "warn",
+      badge: "数据已过期",
+      detail: `${parts.join(" · ")} · 等待重新上报`,
+    }
+  }
+
+  return {
+    state: "ready",
+    tone: "ok",
+    badge: "已接入",
+    detail: parts.join(" · "),
   }
 }
 

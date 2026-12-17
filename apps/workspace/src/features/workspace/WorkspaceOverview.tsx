@@ -6,6 +6,12 @@ import { CalendarDays, Check, ChevronLeft, ChevronRight, FolderKanban, Plus, Ref
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import {
+  fetchOrcaSnapshot,
+  shouldRenderHomeOrcaSection,
+  type OrcaSnapshotResponse,
+} from "@/features/orca/orcaSnapshotApi"
+import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
+import {
   compareCalendarApiEvents,
   getCalendarEventLocalDateKeys,
   isCalendarEventOnLocalDate,
@@ -45,6 +51,22 @@ export function WorkspaceOverview() {
   const [feedback, setFeedback] = useState("")
   const [feedbackError, setFeedbackError] = useState("")
   const [refreshTick, setRefreshTick] = useState(0)
+  const [orcaSnapshot, setOrcaSnapshot] = useState<OrcaSnapshotResponse | null>(null)
+
+  useEffect(() => {
+    let active = true
+    void fetchOrcaSnapshot().then((next) => {
+      if (active) setOrcaSnapshot(next)
+    })
+    return () => {
+      active = false
+    }
+  }, [refreshTick])
+
+  const showOrcaFollowUp = shouldRenderHomeOrcaSection(orcaSnapshot)
+  const orcaOpenCount = showOrcaFollowUp && orcaSnapshot?.snapshot
+    ? orcaSnapshot.snapshot.items.length
+    : 0
 
   const todayKey = now ? toLocalDateKey(now) : ""
 
@@ -253,7 +275,13 @@ export function WorkspaceOverview() {
       <section id="daily-note" className="today-bottom-grid" aria-label="生活收口区">
         <TodayCapturesCard todayKey={todayKey} refreshTick={refreshTick} />
         <DailySummaryPanel compact refreshTick={refreshTick} />
-        <TodayFollowUpCard waitingTodos={waiting} runtimeLoading={runtimeLoading} refreshTick={refreshTick} />
+        <TodayFollowUpCard
+          waitingTodos={waiting}
+          runtimeLoading={runtimeLoading}
+          refreshTick={refreshTick}
+          extraSlot={showOrcaFollowUp && orcaSnapshot ? <TodayOrcaFollowUpSection data={orcaSnapshot} /> : undefined}
+          extraCount={orcaOpenCount}
+        />
       </section>
     </main>
   )
