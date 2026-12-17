@@ -8,6 +8,7 @@ x-persona-image: &persona-image
     args:
       NEXT_PUBLIC_PERSONA_API_BASE: /persona-api
       NEXT_PUBLIC_PERSONA_RUNTIME_MODE: external
+      NEXT_PUBLIC_VIDEO_NOTES_URL: ${NEXT_PUBLIC_VIDEO_NOTES_URL:-http://127.0.0.1:43827}
 
 services:
   persona-api:

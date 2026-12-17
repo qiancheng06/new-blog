@@ -10,6 +10,7 @@
 |------|----------|----------|------|
 | `apps/workspace/` | Next.js Workspace | 部署 Next.js 应用 | `npm run build` 生成 Workspace 产物 |
 | `apps/blog/` | 独立 Next.js 公开博客 | 单独部署或与 Workspace 同机运行 | `npm run build:blog` 生成 Blog 产物 |
+| `apps/desktop/` | Windows Tauri 客户端 | 不部署到服务器 | 本地静态连接页指向固定的 Workspace HTTPS 入口；`npm.cmd run desktop:build` 生成 NSIS 安装包 |
 | `http://127.0.0.1:5173/` | Workspace 主入口 | 本地开发/预览 | 由 Next.js dev server 提供 |
 | `http://127.0.0.1:5175/` | 公开博客 | 独立 Next.js Blog 应用 | 文章来自同步生成物 |
 | `apps/workspace/legacy/*.html` | Legacy standalone HTML assets | 不公网部署 | 仅用于迁移兼容/历史参考，不作为当前主入口 |
@@ -48,7 +49,9 @@
 
 ## 当前局域网跨端运行
 
-桌面浏览器、手机浏览器和未来 Windows App 使用同一 Persona API。SQLite 只由后端进程打开，客户端不能读取或复制数据库文件。
+桌面浏览器、手机浏览器和 Windows Tauri App 使用同一 Persona API。SQLite 只由后端进程打开，客户端不能读取或复制数据库文件。
+
+当前桌面壳中的 Workspace 地址固定为 `https://workbench.knotcloud.site`，不跟随本机 `NEXT_PUBLIC_PERSONA_API_BASE` 或局域网配置；因此它用于连接现有远程工作台，不是本地/局域网开发环境的桌面预览器。桌面安装包也不属于 NAS/VM 服务端部署产物。
 
 在 `.env` 中使用主机的实际局域网地址，例如：
 

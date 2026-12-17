@@ -53,6 +53,13 @@ docker compose --env-file deploy/nas/.env \
 The first start creates an empty `persona-os.db`. Open
 `https://app.<your-domain>/calendar` and complete Cloudflare Access login.
 
+The Workspace's **工具 → 视频知识提炼器** entry points to a separate Docker
+service; it is not bundled into the Persona image. Set
+`NEXT_PUBLIC_VIDEO_NOTES_URL` in `deploy/nas/.env` to that service's user-reachable
+HTTPS URL, protect the host with Cloudflare Access, then rebuild the Workspace
+image so the configured URL is included in the browser app. The compose default
+`http://127.0.0.1:43827` is only for local development and is not a NAS URL.
+
 ## 4. Backup and upgrade
 
 Schedule this command once per day in the NAS task scheduler:

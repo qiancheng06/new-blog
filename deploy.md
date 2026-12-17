@@ -12,9 +12,14 @@
 - `gateway`：Caddy 同源网关，`/persona-api/*` 转发后端，其余请求转发 Workspace。
 - 现有 iKuai Tunnel：继续负责 Cloudflare 出站连接，将新域名桥接到 PVE 虚拟机固定内网地址的 `8080` 端口；虚拟机不再重复运行 `cloudflared`。
 - `backup`：通过 SQLite Backup API 生成一致性备份。
+- 视频知识提炼器：作为独立 Docker 服务运行；Workspace 工具页通过
+  `NEXT_PUBLIC_VIDEO_NOTES_URL` 链接过去，不与 Persona API 混在同一服务中。
 
 公网只访问 Cloudflare Access 保护的 Workspace 域名。Persona API、SQLite、
 `.env` 和 Obsidian Vault 不作为独立公网资源发布。博客与私人内容站保持独立部署。
+视频知识提炼器如需远程使用，应单独部署并保护其访问入口，然后将可访问的
+HTTPS 地址写入 `deploy/nas/.env` 的 `NEXT_PUBLIC_VIDEO_NOTES_URL`；变更后重建
+Workspace 镜像。
 
 ```bash
 docker compose --env-file deploy/nas/.env \
