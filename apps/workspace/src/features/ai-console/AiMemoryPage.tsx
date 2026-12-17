@@ -3,6 +3,7 @@
 import { BrainCircuit, ClipboardCheck, Database, History, RefreshCw, Search, Tag } from "lucide-react"
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react"
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
+import { MEMORY_PROPOSALS_CHANGED_EVENT, notifyMemoryProposalsChanged } from "@/features/workspace/followUpApi"
 
 const memoryTabs = [
   ["topics", "主题"],
@@ -144,6 +145,14 @@ export function AiMemoryPage() {
 
   useEffect(() => { void refreshAll() }, [])
 
+  useEffect(() => {
+    const onProposalsChanged = () => {
+      void loadProposals()
+    }
+    window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onProposalsChanged)
+    return () => window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onProposalsChanged)
+  }, [])
+
   async function reviewProposal(proposal: MemoryProposal, decision: "accept" | "reject") {
     setReviewStatus("")
     const reason = (proposalReasons[proposal.id] ?? "").trim()
@@ -157,6 +166,7 @@ export function AiMemoryPage() {
     try {
       await postPersonaJson(`/api/memory/proposals/${encodeURIComponent(proposal.id)}/review`, { decision, reason })
       setReviewStatus(decision === "accept" ? "已接受提案并写入画像。" : "已拒绝提案。")
+      notifyMemoryProposalsChanged()
     } catch (reviewError) {
       if (!(reviewError instanceof PersonaApiError) || (reviewError.status !== 409 && reviewError.status !== 404)) {
         setProposalErrors((current) => ({ ...current, [proposal.id]: "审核失败，请检查服务后重试。" }))

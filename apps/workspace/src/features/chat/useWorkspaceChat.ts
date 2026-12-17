@@ -3,17 +3,19 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { buildAiRequest, getAiSettingsError, type AiSettingsConfig } from "./aiSettings"
+import { normalizeChatActions, type ChatActionItem } from "./chatActionsApi"
 import { createChatRequest, createWorkspaceUuid, getWorkspaceConversationId, type WorkspaceChatRequest } from "./conversationId"
 
 const CHAT_REQUEST_TIMEOUT_MS = 130_000
 const CHAT_UPDATED = "persona:workspace-chat-updated"
 
-interface ChatMessage {
+export interface ChatMessage {
   id: string
   role: "user" | "assistant"
   text: string
   time: string
   error?: boolean
+  actions?: ChatActionItem[]
 }
 
 interface ConversationHistoryResponse {
@@ -23,7 +25,15 @@ interface ConversationHistoryResponse {
     assistantText: string | null
     timestamp: string
     replyTimestamp: string | null
+    actions?: unknown
   }>
+}
+
+interface ChatUpdatedDetail {
+  senderId: string
+  conversationId: string
+  userMessage: ChatMessage
+  assistantMessage: ChatMessage
 }
 
 class EmptyChatReplyError extends Error {}
@@ -37,6 +47,8 @@ export function useWorkspaceChat(settings: AiSettingsConfig, setOnline?: (online
   const activeRequest = useRef<AbortController | null>(null)
   const retry = useRef<WorkspaceChatRequest | null>(null)
   const activeConversation = useRef<string | null>(null)
+  const instanceId = useRef<string>("")
+  if (!instanceId.current) instanceId.current = createWorkspaceUuid()
 
   const currentConversation = useCallback(() => {
     const id = getWorkspaceConversationId()
@@ -66,12 +78,30 @@ export function useWorkspaceChat(settings: AiSettingsConfig, setOnline?: (online
           `/api/conversations?source=web&conversationId=${conversationId}&limit=50`,
           { signal: controller.signal },
         )
-        if (!controller.signal.aborted) setMessages(conversationsToMessages(data.items ?? []))
+        if (!controller.signal.aborted) {
+          setMessages((current) => mergeHistoryWithLocalActions(conversationsToMessages(data.items ?? []), current))
+        }
       } catch {
         // Keep the current chat usable if history is temporarily unavailable.
       } finally {
         if (!controller.signal.aborted) setHistoryLoading(false)
       }
+    }
+    function onChatUpdated(event: Event) {
+      const detail = (event as CustomEvent<ChatUpdatedDetail | undefined>).detail
+      if (!detail) {
+        void loadHistory()
+        return
+      }
+      if (detail.senderId === instanceId.current) return
+      if (detail.conversationId !== currentConversation()) return
+      setHistoryLoading(false)
+      setMessages((current) => {
+        const filtered = current.filter(
+          (item) => item.id !== detail.userMessage.id && item.id !== detail.assistantMessage.id,
+        )
+        return [...filtered, detail.userMessage, detail.assistantMessage].slice(-50)
+      })
     }
     function onStorageChange() {
       if (activeConversation.current !== getWorkspaceConversationId()) void loadHistory()
@@ -79,11 +109,11 @@ export function useWorkspaceChat(settings: AiSettingsConfig, setOnline?: (online
     void loadHistory()
     window.addEventListener("storage", onStorageChange)
     window.addEventListener("focus", onStorageChange)
-    window.addEventListener(CHAT_UPDATED, loadHistory)
+    window.addEventListener(CHAT_UPDATED, onChatUpdated)
     return () => {
       window.removeEventListener("storage", onStorageChange)
       window.removeEventListener("focus", onStorageChange)
-      window.removeEventListener(CHAT_UPDATED, loadHistory)
+      window.removeEventListener(CHAT_UPDATED, onChatUpdated)
       historyRequest.current?.abort()
       activeRequest.current?.abort()
       activeRequest.current = null
@@ -119,11 +149,12 @@ export function useWorkspaceChat(settings: AiSettingsConfig, setOnline?: (online
     // Give the server's 120s Hermes request time to return its own error.
     const timeoutMs = settings.connectionMode === "custom" ? 30_000 : CHAT_REQUEST_TIMEOUT_MS
     const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs)
+    const userMessage: ChatMessage = { id: userId, role: "user", text, time: formatTime() }
     setInput("")
     setLoading(true)
     setMessages((current) => [
       ...current.filter((item) => item.id !== userId && item.id !== replyId),
-      { id: userId, role: "user", text, time: formatTime() },
+      userMessage,
     ])
 
     try {
@@ -134,10 +165,25 @@ export function useWorkspaceChat(settings: AiSettingsConfig, setOnline?: (online
       if (activeRequest.current !== controller) return
       const reply = data?.reply
       if (typeof reply !== "string" || !reply.trim()) throw new EmptyChatReplyError()
+      const actions = normalizeChatActions((data as { actions?: unknown })?.actions)
+      const assistantMessage: ChatMessage = {
+        id: replyId,
+        role: "assistant",
+        text: reply,
+        time: formatTime(),
+        ...(actions.length > 0 ? { actions } : {}),
+      }
       retry.current = null
       setOnline?.(true)
-      setMessages((current) => [...current, { id: replyId, role: "assistant", text: reply, time: formatTime() }])
-      window.dispatchEvent(new Event(CHAT_UPDATED))
+      setMessages((current) => [...current, assistantMessage])
+      window.dispatchEvent(new CustomEvent<ChatUpdatedDetail>(CHAT_UPDATED, {
+        detail: {
+          senderId: instanceId.current,
+          conversationId,
+          userMessage,
+          assistantMessage,
+        },
+      }))
     } catch (error) {
       if (activeRequest.current !== controller) return
       retry.current = request
@@ -176,21 +222,41 @@ function conversationsToMessages(conversations: NonNullable<ConversationHistoryR
   return conversations
     .slice(0, 50)
     .reverse()
-    .flatMap((conversation) => [
-      ...(conversation.userText ? [{
-        id: `${conversation.id}-user`,
-        role: "user" as const,
-        text: conversation.userText,
-        time: formatTime(conversation.timestamp),
-      }] : []),
-      ...(conversation.assistantText ? [{
-        id: `${conversation.id}-assistant`,
-        role: "assistant" as const,
-        text: conversation.assistantText,
-        time: formatTime(conversation.replyTimestamp ?? conversation.timestamp),
-      }] : []),
-    ])
+    .flatMap((conversation) => {
+      const actions = normalizeChatActions(conversation.actions)
+      return [
+        ...(conversation.userText ? [{
+          id: `${conversation.id}-user`,
+          role: "user" as const,
+          text: conversation.userText,
+          time: formatTime(conversation.timestamp),
+        }] : []),
+        ...(conversation.assistantText ? [{
+          id: `${conversation.id}-assistant`,
+          role: "assistant" as const,
+          text: conversation.assistantText,
+          time: formatTime(conversation.replyTimestamp ?? conversation.timestamp),
+          ...(actions.length > 0 ? { actions } : {}),
+        }] : []),
+      ]
+    })
     .slice(-50)
+}
+
+function mergeHistoryWithLocalActions(history: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+  const localWithActions = local.filter((message) => message.role === "assistant" && message.actions && message.actions.length > 0)
+  if (localWithActions.length === 0) return history
+
+  return history.map((message) => {
+    if (message.role !== "assistant" || (message.actions && message.actions.length > 0)) return message
+    const baseId = message.id.endsWith("-assistant") ? message.id.slice(0, -"-assistant".length) : message.id
+    const matched = localWithActions.find((candidate) => (
+      candidate.id === message.id
+      || candidate.actions?.some((action) => action.sourceEventId && action.sourceEventId === baseId)
+      || candidate.text === message.text
+    ))
+    return matched?.actions?.length ? { ...message, actions: matched.actions } : message
+  })
 }
 
 function formatTime(value = new Date().toISOString()): string {

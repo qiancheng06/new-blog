@@ -1,5 +1,13 @@
 import { getPersonaJson } from "../../shared/api/personaApi"
 
+export const MEMORY_PROPOSALS_CHANGED_EVENT = "persona-memory-proposals-change"
+
+export function notifyMemoryProposalsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(MEMORY_PROPOSALS_CHANGED_EVENT))
+  }
+}
+
 export interface PendingMemoryProposal {
   id: string
   proposal_type: string

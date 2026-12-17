@@ -5,6 +5,7 @@ import { MessageCircle, Send, X, BookOpen, Check, ChevronDown, FolderKanban, Lay
 import Link from "next/link"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { defaultAiSettings, type AiSettingsConfig } from "./aiSettings"
+import { ChatActionCards } from "./ChatActionCards"
 import { useWorkspaceChat } from "./useWorkspaceChat"
 
 const quickPrompts = [
@@ -99,7 +100,13 @@ export function ChatDock({
       </div>
       <div className="conversation" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
         {messages.length === 0 && <div className="message assistant"><div className="message-label"><Sparkles size={12} aria-hidden="true" /> Companion</div><p>有什么需要整理的待办、日程或想法？</p></div>}
-        {messages.map((message) => <div key={message.id} className={`message ${message.role}`} role={message.error ? "alert" : undefined}><div className="message-label">{message.role === "assistant" ? <><Sparkles size={12} aria-hidden="true" /> Companion</> : <><UserRound size={12} aria-hidden="true" /> 你</>}<time>{message.time}</time></div><p>{message.text}</p></div>)}
+        {messages.map((message) => (
+          <div key={message.id} className={`message ${message.role}`} role={message.error ? "alert" : undefined}>
+            <div className="message-label">{message.role === "assistant" ? <><Sparkles size={12} aria-hidden="true" /> Companion</> : <><UserRound size={12} aria-hidden="true" /> 你</>}<time>{message.time}</time></div>
+            <p>{message.text}</p>
+            {message.role === "assistant" && !message.error ? <ChatActionCards actions={message.actions} compact /> : null}
+          </div>
+        ))}
         {loading && <div className="message assistant" role="status"><p>思考中…</p></div>}
       </div>
       <div className="assistant-footer">
@@ -141,6 +148,7 @@ export function ChatDock({
         {messages.map((message) => (
           <div key={message.id} className={`chat-message ${message.role}`} role={message.error ? "alert" : undefined}>
             {message.text}
+            {message.role === "assistant" && !message.error ? <ChatActionCards actions={message.actions} compact /> : null}
             <span className="chat-time">{message.time}</span>
           </div>
         ))}

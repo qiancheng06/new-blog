@@ -4,6 +4,7 @@ import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import { FormEvent, useEffect, useRef, useState } from "react"
 import { Bot, Eraser, Send, SlidersHorizontal, Sparkles, UserRound, X } from "lucide-react"
+import { ChatActionCards } from "@/features/chat/ChatActionCards"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { useAiConsole } from "./AiConsoleShell"
 
@@ -102,6 +103,9 @@ export function AiChatPage() {
                   <div className="ai-message-content">
                     {message.role === "assistant" ? <ReactMarkdown>{message.text}</ReactMarkdown> : message.text}
                   </div>
+                  {message.role === "assistant" && !message.error ? (
+                    <ChatActionCards actions={message.actions} />
+                  ) : null}
                 </div>
               </article>
             ))}
