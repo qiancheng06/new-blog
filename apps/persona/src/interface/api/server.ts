@@ -1068,10 +1068,8 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, getOrcaSnapshot())
   }
 
-  if (!isLoopbackAddress(req.socket.remoteAddress) || origin !== undefined ||
-      req.headers.forwarded !== undefined || req.headers["x-forwarded-for"] !== undefined) {
-    return json(res, 403, { error: "local script only" })
-  }
+  // Scripts may arrive through a gateway. Only the sync bearer authenticates a write.
+  if (origin !== undefined) return json(res, 403, { error: "origin not allowed" })
   if (!config.orcaSyncToken) return json(res, 503, { error: "orca_sync_disabled" })
 
   // Node exposes raw HTTP header bytes as Latin-1. Compare the original bytes.

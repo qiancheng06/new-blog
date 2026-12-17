@@ -21,6 +21,14 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
   const untrusted = "https://untrusted.example"
   const token = marker + "-orca"
   const auth = { Authorization: "Bearer " + token }
+  const forwarded = {
+    Forwarded: "for=192.0.2.10;proto=https",
+    "X-Forwarded-For": "192.0.2.10, 198.51.100.20",
+    "X-Forwarded-Proto": "https",
+    "X-Forwarded-Host": "workspace.example",
+  }
+  const access = { "CF-Access-Client-Id": marker + "-id", "CF-Access-Client-Secret": marker + "-secret" }
+  const proxy = { ...forwarded, ...access }
   const saved = { ...config }
 
   function configure(syncToken?: string, staleSeconds?: string) {
@@ -95,7 +103,8 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     await request(403, { headers: { Origin: untrusted } })
     await post(403, sample, { ...auth, Origin: untrusted })
     await post(403, sample, { ...auth, Origin: trusted })
-    await post(403, sample, { ...auth, "X-Forwarded-For": "127.0.0.1" })
+    await request(403, { headers: { ...proxy, Origin: untrusted } })
+    await post(403, sample, { ...proxy, ...auth, Origin: trusted })
     await post(401, "{", {})
     for (const Authorization of ["Basic " + token, "Bearer short", "Bearer " + token + "x", "Bearer " + "x".repeat(token.length)]) {
       assert.deepEqual(await post(401, sample, { Authorization }), { error: "unauthorized" })
@@ -146,8 +155,13 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     const body = JSON.stringify(next)
     const atLimit = body + " ".repeat(64 * 1024 - Buffer.byteLength(body))
     await post(413, atLimit + " ")
+    for (const headers of [forwarded, access, proxy, { ...proxy, Authorization: "Bearer wrong" }]) {
+      assert.deepEqual(await post(401, next, headers), { error: "unauthorized" })
+      assert.deepEqual(await request(200), current)
+    }
     configure(undefined, "60")
     await post(503, next)
+    assert.deepEqual(await post(503, next, { ...proxy, ...auth }), { error: "orca_sync_disabled" })
     assert.deepEqual(await request(200), { ...current, configured: false })
     configure(token, "60")
 
@@ -160,7 +174,8 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     }
     assert.deepEqual(await request(200), current)
 
-    const updated = await post(200, atLimit)
+    await post(200, sample, { ...forwarded, ...auth })
+    const updated = await post(200, atLimit, { ...proxy, ...auth })
     assert.deepEqual(updated, { ok: true, receivedAt: updated.receivedAt, summary: next.summary })
     assert(Date.parse(updated.receivedAt) >= received)
     assert.deepEqual(await request(200), { ...current, receivedAt: updated.receivedAt, snapshot: next })

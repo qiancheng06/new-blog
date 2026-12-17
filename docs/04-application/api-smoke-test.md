@@ -341,7 +341,9 @@ type Queue = { pending: number | null, failed: number | null }
 
 #### 本机脚本推送
 
-`POST /api/orca/snapshot` 只接受直接回环连接（`127.0.0.1`、`::1` 或 IPv4 映射的 `127.0.0.1`）。带 `Origin`、`Forwarded` 或 `X-Forwarded-For` 的推送返回 `403`，工作台也不能推送。不要将该写入接口通过代理转发到外网。
+在本机运行的脚本可直连 `POST /api/orca/snapshot`，也可通过受保护的反向代理推送到 NAS 上的后端。带 `Origin` 的推送一律返回 `403`，工作台也不能推送。远程部署沿用现有 HTTPS 和网关鉴权边界，禁止将 Persona API 端口直接暴露到公网。
+
+代理须透传 `Authorization`。例如通过 Cloudflare Access 时，脚本可按网关要求另带 `CF-Access-Client-Id` 和 `CF-Access-Client-Secret`。后端不依赖对端 IP，也不要求或信任 `Forwarded`、`X-Forwarded-For` 等转发头或 Cloudflare 头来鉴权。直连和代理请求都必须通过相同的 Bearer 校验。
 
 在后端和脚本中设置同一份私有随机 `ORCA_SYNC_TOKEN`，至少 16 个 UTF-8 字节，不能含空白、控制字符或示例占位符。建议使用可直接写入请求头的随机 ASCII 串。后端启动时读取配置，脚本仅通过 `Authorization: Bearer <token>` 发送。不要放进 URL、请求体、前端配置或日志。来源检查后先鉴权，令牌等长时使用 `crypto.timingSafeEqual` 比较字节，再读取 `Content-Type: application/json` 的请求体。请求体最多 64 KiB（65,536 字节，含空白）。
 
@@ -409,7 +411,7 @@ type Queue = { pending: number | null, failed: number | null }
 
 `configured` 仅表示写入令牌配置有效，停用同步后仍可读取已保存的合法快照。空库时 `receivedAt`、`snapshot` 均为 `null`，`stale` 为 `false`。有数据时按服务端时间计算，`当前毫秒时间 − receivedAt 毫秒时间 >= staleAfterSeconds × 1000` 即过期。达到边界即为 `true`，仍返回快照。上游的 `generatedAt` 不影响过期判定。`ORCA_SNAPSHOT_STALE_SECONDS` 接受无前导零的十进制正整数，换算为毫秒须为安全整数，缺省或非法均回退到 900 秒。
 
-`npm.cmd run contract:db-schema` 检查新旧库、单行约束和重复初始化。`npm.cmd run contract:api` 通过隔离临时库、本地 HTTP 与虚构数据验证来源、鉴权、字段与字节边界、脱敏、覆盖、失败保留及过期判定。两项均已纳入 `npm.cmd run verify:local`。
+`npm.cmd run contract:db-schema` 检查新旧库、单行约束和重复初始化。`npm.cmd run contract:api` 通过隔离临时库、本地 HTTP 与虚构数据验证直连和模拟代理推送、来源、鉴权、字段与字节边界、脱敏、覆盖、失败保留及过期判定。两项均已纳入 `npm.cmd run verify:local`。
 
 ### Capture API
 
