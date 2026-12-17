@@ -6,10 +6,12 @@
 ## 总体方向
 
 - 内容主库：Obsidian Vault（knowledge / todo / blog）与 `apps/workspace/projects/*.md`。
-- 前端读模型：`apps/workspace/public/data/`（projects.json / todos.json /
+- 静态读模型：`apps/workspace/public/data/`（projects.json / todos.json /
   knowledge.json / blog-posts.json + blog/*.md），由 `sync-projects.js` 生成，忽略 git。
+  - **Sprint 1 运行口径**：Workspace 主工作台的核心视图（首页 `/`、侧栏计数、`计划` `/plan`、`日历` `/calendar`）已彻底切换为纯 Persona SQLite 运行数据，不再依赖 `todos.json` / `projects.json`。
+  - `knowledge.json`、`todos.json`、`projects.json` 仅保留给冻结期的 VitePress 私人内容站（`:5174`）及兼容旧组件使用；`blog-posts.json` 仍供独立公开博客（`:5175`）读取。
 - Persona 运行待办的状态（open / waiting / done / cancelled）只属于 SQLite 与
-  Application API；`todos.json` 不承载或推导运行状态，Workspace 必须分栏展示。
+  Application API；`todos.json` 不承载或推导运行状态。
 - Persona 运行时事实源：SQLite（events / projects / todos / working_state /
   calendar / memory / daily_notes 等投影）。
 - 反向写入：Persona 只向 Obsidian 写 Daily Note 与 Persona Snapshot 托管块；

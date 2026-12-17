@@ -1,4 +1,4 @@
-import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
+import { getPersonaJson, PersonaApiError, postPersonaJson } from "../../shared/api/personaApi"
 
 export type RuntimeProjectStatus = "active" | "paused" | "done" | "archived"
 export type RuntimeTodoStatus = "open" | "waiting" | "done" | "cancelled"
