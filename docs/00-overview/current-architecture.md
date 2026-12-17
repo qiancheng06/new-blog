@@ -15,6 +15,7 @@ flowchart LR
   subgraph presentation["界面层"]
     next["Next.js Workspace :5173<br/>总览 / AI / 日历 / 知识库 / 博客发布 / 工具"]
     desktop["Windows Desktop<br/>Tauri shell → protected Workspace HTTPS"]
+    android["Android<br/>Kotlin / Compose"]
     blogNext["Next.js Blog :5175<br/>公开博客"]
     vitepress["VitePress Content :5174<br/>私人 Markdown 内容站"]
     tgAdapter["Telegram Adapter"]
@@ -41,6 +42,7 @@ flowchart LR
 
   user --> next
   user --> desktop --> next
+  user --> android -->|Mobile API v1| api
   user --> blogNext
   user --> vitepress
   user --> browser
@@ -75,6 +77,7 @@ Windows Tauri 桌面端是独立客户端进程，不是第五个后端服务；
 | --- | --- | --- |
 | Workspace 前端 | `apps/workspace/app/`、`apps/workspace/src/` | 工作台页面路由、统一侧栏、AI 控制台、日历、知识库、受限本机博客管理和工具 |
 | Windows 桌面客户端 | `apps/desktop/` | Tauri 2 窗口外壳；加载受保护的 Workspace HTTPS 页面，不承载 Persona 业务或数据库 |
+| Android 客户端 | `apps/android/` | 通过 [Mobile API v1](../04-application/mobile-api-v1.md) 配对、聊天、速记与同步日历。工作台 `/ai/settings` 负责生成一次性配对码、重命名和撤销设备。 |
 | Blog 前端 | `apps/blog/app/`、`apps/blog/src/` | 独立公开博客列表、文章和标签页，运行于 `:5175` |
 | Workspace 同步 | `apps/workspace/scripts/`、`apps/workspace/src/server/blogPublishing.js` | 从 Obsidian 和项目 Markdown 生成前端读模型；共享博客 helper 处理草稿写入与发布筛选 |
 | VitePress 内容站 | `apps/workspace/.vitepress/` | 直接浏览私人 Markdown 内容和本地全文搜索 |

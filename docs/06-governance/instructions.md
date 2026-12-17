@@ -32,6 +32,7 @@ npm run sync       # 手动同步一次（解析 apps/workspace/projects/*.md + 
 npm run dev:backend:mock # 本地 mock 后端，默认 http://127.0.0.1:3001，不连接 DeepSeek/Telegram
 npm.cmd run desktop:dev # Windows Tauri 桌面壳（静态连接页；需 Rust/MSVC）
 npm.cmd run desktop:build # 构建 Windows NSIS 安装包
+npm.cmd run contract:mobile # 在临时数据库验证配对、令牌轮换、移动数据和设备撤销
 npm run preview    # 预览构建结果
 npm run verify:local # 统一本地验证入口：后端构建 + API smoke + Workspace sync + 文档旧引用检查
 ```
@@ -91,6 +92,7 @@ npm.cmd run verify:local
 ```
 code/projects/blog/
 ├── apps/
+│   ├── android/           Kotlin / Compose，打包见 apps/android/README.md
 │   ├── workspace/         Next.js Workspace + VitePress 私人内容站
 │   ├── blog/              独立 Next.js 公开博客
 │   ├── desktop/           Windows Tauri 桌面客户端（远程 Workspace 外壳）

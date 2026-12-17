@@ -102,13 +102,15 @@ middle layer:
 
 ```text
 apps/
+  android/               Kotlin/Compose client, paired via Workspace /ai/settings
+  desktop/               Windows Tauri shell
   workspace/
     app/                 Next.js app router shell
     src/features/        Workspace feature modules
     src/shared/          frontend API/data adapters
     public/data/         generated JSON and blog Markdown, ignored by git
     .vitepress/          VitePress content-site config and theme
-    legacy/              old standalone HTML assets, not primary entrypoint
+    legacy/              reference-only HTML with no embedded personal data
     scripts/             sync and watch scripts
   blog/
     app/                 standalone public blog app (:5175)

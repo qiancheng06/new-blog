@@ -168,6 +168,7 @@ const aiModels = readFileSync(join(workspaceRoot, "src", "features", "ai-console
 assert(aiModels.includes('postPersonaJson<{ reply?: string; latencyMs?: number }>("/api/ai/test"'), "AI models must expose a non-persisting connection test")
 
 const aiSettings = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiSettingsPage.tsx"), "utf-8")
+assert(aiSettings.includes("<MobileDevicesPanel"), "Settings must mount mobile device management")
 assert(aiSettings.includes('fetch("/api/persona/runtime", { method: "POST" })'), "AI settings must expose the local Persona API launcher")
 assert(aiSettings.includes('fetch("/api/persona/runtime", { method: "DELETE" })'), "AI settings must expose the local Persona API stop control")
 

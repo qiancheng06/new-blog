@@ -11,6 +11,7 @@ import {
   type WorkspaceAppearanceConfig,
   type WorkspaceTheme,
 } from "@/features/workspace/appearance"
+import { MobileDevicesPanel } from "./MobileDevicesPanel"
 import { useAiConsole } from "./AiConsoleShell"
 
 const themes: Array<{ value: WorkspaceTheme; label: string; icon: typeof Sun }> = [
@@ -134,6 +135,8 @@ export function AiSettingsPage() {
         </div>
         {runtimeMessage ? <p className={`ai-runtime-message ${runtimeError ? "error" : "success"}`} role="status">{runtimeMessage}</p> : null}
       </section>
+
+      {online && <MobileDevicesPanel />}
 
       <div className="ai-settings-page-grid">
         <section className="ai-settings-panel">
