@@ -216,7 +216,6 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
     { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
     { requestId },
   )
-  console.log(`[web] ${text.slice(0, 60)}`)
 
   try {
     const result = await handleConversationEvent(event, {
@@ -244,7 +243,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
         conversationJobId: err.jobId,
       })
     }
-    console.error("[web error]", err instanceof Error ? err.message : err)
+    console.error("[web error] chat failed")
     return json(res, 500, { reply: CONVERSATION_FALLBACK_REPLY, error: "processing failed" })
   }
 }
@@ -255,10 +254,14 @@ async function handleAiConnectionTest(req: IncomingMessage, res: ServerResponse)
   const ai = parseChatAiParameters(parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
+  if (config.llmProvider === "mock" && ai.value.endpoint) {
+    return json(res, 409, { error: "custom model connection tests are disabled in mock mode" })
+  }
+
   try {
     json(res, 200, await testModelConnection(ai.value))
-  } catch (err) {
-    console.error("[ai connection test error]", err instanceof Error ? err.message : err)
+  } catch {
+    console.error("[ai connection test error] model connection failed")
     json(res, 502, { error: "model connection failed" })
   }
 }
@@ -1148,8 +1151,8 @@ async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequ
       return handleDailySummaryByDate(dailySummaryMatch[1], res)
     }
     json(res, 404, { error: "not found" })
-  } catch (err) {
-    console.error("[api error]", err instanceof Error ? err.message : err)
+  } catch {
+    console.error("[api error] request failed")
     json(res, 500, { error: "internal error" })
   }
 }

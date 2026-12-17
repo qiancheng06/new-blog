@@ -13,9 +13,16 @@ for (const file of forbiddenRootHtml) {
 const legacyHtml = ["index.html", "detail.html", "calendar.html"]
 for (const file of legacyHtml) {
   assert(existsSync(join(legacyRoot, file)), `legacy workspace asset is missing: ${file}`)
+  const html = readFileSync(join(legacyRoot, file), "utf-8")
+  for (const match of html.matchAll(/\/\/ SYNC:(\w+)\s+([\s\S]*?)\/\/ \/SYNC:\1/g)) {
+    assert(match[2].trim() === `const ${match[1]} = [];`, `Private data must stay out of legacy/${file}`)
+  }
 }
 
 const launcher = readFileSync(join(workspaceRoot, "start-blog.bat"), "utf-8")
+const demo = readFileSync(join(workspaceRoot, "scripts", "dev-demo.ts"), "utf-8")
+assert(demo.includes('script: "dev:backend:mock"'), "dev:mock must launch the mock backend")
+assert(launcher.includes("components.llm.mode") && launcher.includes("mockDemo"), "Windows launcher must verify mock services before opening the demo")
 assert(launcher.includes("http://127.0.0.1:5173"), "launcher must open the dev-server entrypoint")
 assert(launcher.includes("Workspace Next.js"), "launcher must describe the Next.js Workspace entrypoint")
 assert(!launcher.includes("legacy\\index.html"), "launcher must not open legacy HTML directly")
@@ -31,28 +38,24 @@ assert(packageJson.includes('"dev:content"'), "VitePress content site must keep 
 assert(packageJson.includes('"build:content"'), "VitePress content site must keep a dedicated build script")
 
 const syncScript = readFileSync(join(workspaceRoot, "scripts", "sync-projects.js"), "utf-8")
-assert(syncScript.includes("const LEGACY_DIR"), "sync script must write standalone HTML through LEGACY_DIR")
+assert(!syncScript.includes("legacy"), "sync script must leave tracked legacy HTML untouched")
 assert(!syncScript.includes("join(ROOT, 'index.html')"), "sync script must not write root index.html")
 
 const nextPage = readFileSync(join(workspaceRoot, "app", "(workspace)", "page.tsx"), "utf-8")
 assert(!nextPage.includes("MemoryPanel"), "Workspace home must not duplicate the AI memory page")
-assert(nextPage.includes("ProjectsPanel"), "Next.js app must expose Projects")
-assert(nextPage.includes("TodosPanel"), "Next.js app must expose Todos")
-assert(nextPage.includes("CalendarPanel"), "Next.js app must expose Calendar")
-assert(nextPage.includes("KnowledgePanel"), "Next.js app must expose Knowledge")
-assert(nextPage.includes("DailySummaryPanel"), "Next.js app must preserve Daily Note")
+const overview = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WorkspaceOverview.tsx"), "utf-8")
+assert(existsSync(join(workspaceRoot, "app", "(modules)", "projects", "page.tsx")), "Workspace must expose the dedicated Projects page")
+assert(existsSync(join(workspaceRoot, "app", "(modules)", "actions", "page.tsx")), "Workspace must expose the dedicated Actions page")
+assert(overview.includes("DailySummaryPanel"), "Next.js app must preserve Daily Note")
 assert(!nextPage.includes("StatusStrip"), "Workspace home must not duplicate runtime diagnostics")
-assert(nextPage.includes("WorkspaceShell"), "Next.js app must use the primary Workspace shell")
+assert(nextPage.includes("ApplicationFrame"), "Next.js app must use the shared Workspace frame")
 
 const workspaceShell = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WorkspaceShell.tsx"), "utf-8")
 assert(!workspaceShell.includes("banner-wallpaper"), "Workspace shell must not depend on Firefly wallpaper visuals")
-assert(workspaceShell.includes("workspace-app"), "Workspace shell must expose the operational app layout")
+assert(workspaceShell.includes("ApplicationFrame"), "Workspace home must reuse the canonical app frame")
 assert(workspaceShell.includes("TodayFocus"), "Workspace shell must expose today's focus")
-assert(workspaceShell.includes("WorkspaceSidebar"), "Workspace shell must expose responsive sidebars")
-assert(workspaceShell.includes("MobileWorkspaceNav"), "Workspace home must expose the shared mobile navigation drawer")
 assert(!workspaceShell.includes("mobile-sidebar-stack"), "Workspace home must not render navigation after page content")
 assert(!workspaceShell.includes("AppearanceDrawer"), "Workspace home must not mount a redundant settings drawer")
-assert(workspaceShell.includes("ChatDock"), "Workspace shell must expose Companion chat")
 
 const mobileWorkspaceNav = readFileSync(join(workspaceRoot, "src", "features", "workspace", "MobileWorkspaceNav.tsx"), "utf-8")
 assert(mobileWorkspaceNav.includes("mobile-workspace-drawer"), "Mobile navigation must use a left-side drawer")
@@ -60,18 +63,21 @@ assert(mobileWorkspaceNav.includes('href="/"'), "Mobile navigation must keep Per
 assert(mobileWorkspaceNav.includes("<WorkspaceSidebar />"), "Mobile navigation must reuse the canonical workspace sidebar")
 
 const workspaceSidebar = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WorkspaceSidebar.tsx"), "utf-8")
-assert(workspaceSidebar.includes('href: "/ai"'), "Workspace sidebar must expose the AI module")
+assert(workspaceSidebar.includes('href="/ai"'), "Workspace sidebar must expose the AI module")
 assert(workspaceSidebar.includes('href: "/calendar"'), "Workspace sidebar must expose the calendar module")
 assert(workspaceSidebar.includes('href: "/knowledge"'), "Workspace sidebar must expose the knowledge page")
-assert(workspaceSidebar.includes('href: "/tools"'), "Workspace sidebar must expose the tools page")
-assert(!workspaceSidebar.includes('label: "项目"'), "Workspace sidebar must keep project navigation in the home quick access area")
-const workspaceModuleList = workspaceSidebar.slice(workspaceSidebar.indexOf("const moduleLinks"), workspaceSidebar.indexOf("  return ("))
-assert(!workspaceModuleList.includes("设置"), "Settings must remain separate from Workspace modules")
+assert(workspaceSidebar.includes('href="/tools"'), "Workspace sidebar must expose the tools page")
+assert(workspaceSidebar.includes('href="/blog"'), "Workspace sidebar must expose local blog publishing")
 assert(workspaceSidebar.includes("sidebar-footer"), "Workspace sidebar must preserve the bottom settings entry")
 
 const applicationFrame = readFileSync(join(workspaceRoot, "src", "features", "workspace", "ApplicationFrame.tsx"), "utf-8")
 assert(applicationFrame.includes("<WorkspaceSidebar />"), "Dedicated modules must use the stable workspace sidebar")
-assert(applicationFrame.includes("<MobileWorkspaceNav />"), "Dedicated modules must use the shared mobile navigation drawer")
+assert(applicationFrame.includes("<MobileWorkspaceNav compact"), "Dedicated modules must use the shared mobile navigation drawer")
+assert(applicationFrame.includes("<ChatDock inline"), "Every Workspace module must expose Companion chat")
+assert(applicationFrame.includes('role="separator"'), "Workspace columns must expose accessible resize controls")
+const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.css"), "utf-8")
+assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
+assert(compactStyles.includes('.assistant-shell.mobile-open'), "Narrow screens must have an explicit Companion toggle")
 
 const homeQuickActions = readFileSync(join(workspaceRoot, "src", "features", "workspace", "HomeQuickActions.tsx"), "utf-8")
 assert(homeQuickActions.includes("draggable"), "Home quick access must support drag ordering")
@@ -79,7 +85,7 @@ assert(homeQuickActions.includes("persona-home-quick-actions"), "Home quick acce
 assert(homeQuickActions.includes('id: "memory"'), "Home quick access must include memory")
 assert(homeQuickActions.includes('href: "/ai/memory"'), "Home memory shortcut must open the dedicated AI memory page")
 
-assert(nextPage.includes("HomeQuickActions"), "Workspace home must render quick access on the right column")
+assert(overview.includes("HomeQuickActions"), "Workspace home must preserve quick access")
 
 const appearance = readFileSync(join(workspaceRoot, "src", "features", "workspace", "appearance.ts"), "utf-8")
 assert(appearance.includes("WorkspaceAppearanceConfig"), "Workspace must define appearance settings")
@@ -102,6 +108,15 @@ assert(vitepressConfig.includes("blog/**"), "VitePress must exclude public blog 
 assert(!vitepressConfig.includes("SIDEBAR:BLOG"), "VitePress must not generate a blog sidebar")
 assert(!vitepressConfig.includes("{ text: '博客', link: '/blog/' }"), "VitePress must not expose the blog navigation")
 
+const calendarTodo = readFileSync(join(workspaceRoot, ".vitepress", "theme", "components", "CalendarTodo.vue"), "utf-8")
+assert(calendarTodo.includes("/data/todos.json") && calendarTodo.includes("calendar-day-button"), "VitePress calendar must read synced tasks using keyboard-accessible date controls")
+assert(calendarTodo.includes("同步待办索引暂不可用") && calendarTodo.includes("重试"), "VitePress calendar must expose recoverable load errors")
+const progressDashboard = readFileSync(join(workspaceRoot, ".vitepress", "theme", "components", "ProgressDashboard.vue"), "utf-8")
+assert(progressDashboard.includes("Markdown 来源 · 只读") && !progressDashboard.includes("localStorage"), "VitePress project progress must remain a read-only Markdown view")
+assert(!progressDashboard.includes("function addTask") && !progressDashboard.includes("function toggleTask"), "VitePress project progress must not shadow edits in browser storage")
+const knowledgeCard = readFileSync(join(workspaceRoot, ".vitepress", "theme", "components", "KnowledgeCard.vue"), "utf-8")
+assert(knowledgeCard.includes('<article class="knowledge-card"') && !knowledgeCard.includes('<a v-if="link" :href="link" class="knowledge-card"'), "VitePress knowledge cards must not nest links")
+
 const blogRoutes = [
   join(blogRoot, "app", "layout.tsx"),
   join(blogRoot, "app", "page.tsx"),
@@ -110,6 +125,22 @@ const blogRoutes = [
   join(blogRoot, "src", "blogData.server.ts"),
 ]
 for (const file of blogRoutes) assert(existsSync(file), `Blog route or adapter is missing: ${file}`)
+
+const localBlogRoutes = [
+  join(workspaceRoot, "app", "(modules)", "blog", "page.tsx"),
+  join(workspaceRoot, "app", "api", "blog", "route.ts"),
+  join(workspaceRoot, "app", "api", "blog", "[id]", "route.ts"),
+  join(workspaceRoot, "src", "features", "blog", "BlogPublishingPage.tsx"),
+  join(workspaceRoot, "src", "server", "blogPublishing.js"),
+]
+for (const file of localBlogRoutes) assert(existsSync(file), `Local blog publishing route is missing: ${file}`)
+const blogPublishingServer = readFileSync(join(workspaceRoot, "src", "server", "blogPublishing.js"), "utf-8")
+assert(blogPublishingServer.includes('post.status !== "published"'), "Only published posts may enter the public blog reader model")
+assert(blogPublishingServer.includes('link(temporaryPath, filePath)'), "Draft creation must use an atomic create-only file operation")
+assert(blogPublishingServer.includes('join(canonicalRoot, "blog")'), "Blog writes must stay within the Vault blog directory")
+const blogApiRoutes = readFileSync(join(workspaceRoot, "app", "api", "blog", "route.ts"), "utf-8")
+assert(blogApiRoutes.includes("127\\.0\\.0\\.1"), "Blog authoring API must reject non-loopback hosts")
+assert(blogApiRoutes.includes('parsed.host.toLowerCase() !== host'), "Blog mutations must validate same-origin requests")
 
 const aiRoutes = [
   join(workspaceRoot, "app", "(ai)", "layout.tsx"),
@@ -143,6 +174,7 @@ assert(aiSettings.includes('fetch("/api/persona/runtime", { method: "DELETE" })'
 const runtimeRoute = readFileSync(join(workspaceRoot, "app", "api", "persona", "runtime", "route.ts"), "utf-8")
 assert(runtimeRoute.includes("isLocalRequest"), "Persona API launcher must reject non-local requests")
 assert(runtimeRoute.includes('"npm.cmd run dev:backend"'), "Persona API launcher must use the fixed backend command")
+assert(runtimeRoute.includes('"npm.cmd run dev:backend:mock"'), "Mock Workspace must restart the mock backend")
 assert(runtimeRoute.includes("shutdownUrl"), "Persona API launcher must stop the backend through its governed shutdown endpoint")
 
 const personaApiServer = readFileSync(join(process.cwd(), "apps", "persona", "src", "interface", "api", "server.ts"), "utf-8")
@@ -151,6 +183,7 @@ assert(personaApiServer.includes("isLoopbackAddress"), "Persona API shutdown mus
 
 const aiMemory = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiMemoryPage.tsx"), "utf-8")
 assert(aiMemory.includes('getPersonaJson<MemoryOverview>("/api/memory'), "AI memory must use the governed memory API")
+assert(aiMemory.includes('"/api/memory/sources"') && aiMemory.includes("/api/events/${encodeURIComponent(id)}"), "AI memory must let users review provenance through privacy-safe APIs")
 
 const aiStyles = readFileSync(join(workspaceRoot, "app", "ai-console.css"), "utf-8")
 assert(aiStyles.includes(".application-frame.ai-console-frame"), "AI module must align with the shared desktop frame")
@@ -182,8 +215,10 @@ const moduleStyles = readFileSync(join(workspaceRoot, "app", "modules.css"), "ut
 assert(moduleStyles.includes(".calendar-month-weekdays, .calendar-month-grid { min-width: 0; width: 100%; }"), "Mobile month view must fit all seven days within the calendar surface")
 
 const knowledgeLibrary = readFileSync(join(workspaceRoot, "src", "features", "knowledge", "KnowledgeLibraryPage.tsx"), "utf-8")
-assert(knowledgeLibrary.includes("getWorkspaceKnowledge"), "Knowledge page must read the generated index")
+const workspaceDataProvider = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WorkspaceDataProvider.tsx"), "utf-8")
+assert(knowledgeLibrary.includes("useWorkspaceSnapshot") && workspaceDataProvider.includes("getWorkspaceKnowledge"), "Knowledge page must read the generated index through the shared workspace provider")
 assert(knowledgeLibrary.includes("toggleFavorite"), "Knowledge entries must support sidebar pinning")
+assert(knowledgeLibrary.includes("inbox-count-card") && knowledgeLibrary.includes("categories.filter(category => category.category !== \"inbox\")"), "Inbox must show only its count and stay out of the general knowledge index")
 assert(syncScript.includes("/knowledge/${config.sub}/${name}.html"), "Knowledge sync must emit public content routes")
 
 const toolsPage = readFileSync(join(workspaceRoot, "src", "features", "tools", "ToolsPage.tsx"), "utf-8")
@@ -191,6 +226,10 @@ assert(toolsPage.includes('getPersonaJson<StatusResponse>("/api/status")'), "Too
 assert(toolsPage.includes("/api/background-jobs?status=failed"), "Tools page must expose failed durable jobs")
 assert(toolsPage.includes("/retry"), "Tools page must expose durable job retry")
 assert(toolsPage.includes("DailySummaryPanel"), "Tools page must expose the working Daily Summary tool")
+
+const chatDock = readFileSync(join(workspaceRoot, "src", "features", "chat", "ChatDock.tsx"), "utf-8")
+assert(chatDock.includes("CHAT_REQUEST_TIMEOUT_MS") && chatDock.includes("EmptyChatReplyError"), "Companion must report timeouts and empty replies instead of fabricating success")
+assert(chatDock.includes("recovery =") && chatDock.includes('aria-label="给 Companion 发送消息"'), "Companion must expose a clear recovery path and accessible composer")
 
 const calendarApi = readFileSync(join(workspaceRoot, "src", "features", "calendar", "calendarApi.ts"), "utf-8")
 assert(calendarApi.includes("/api/calendar/events"), "Calendar adapter must expose event APIs")
@@ -203,6 +242,7 @@ assert(nextConfig.includes("devIndicators: false"), "Workspace must hide the mob
 const blogAdapter = readFileSync(join(blogRoot, "src", "blogData.server.ts"), "utf-8")
 assert(blogAdapter.includes("public", "Blog data must read generated public data") && blogAdapter.includes("blog-posts.json"), "Blog data must use the generated manifest")
 assert(!blogAdapter.includes("OBSIDIAN_VAULT_PATH"), "Blog adapter must not read the Obsidian vault")
+assert(blogAdapter.includes('status: "missing"') && blogAdapter.includes('status: "ready"') && blogAdapter.includes('status: "invalid"'), "Blog reader must distinguish unavailable manifests from a valid empty index")
 
 assert(packageJson.includes('"react-markdown"'), "Blog must declare a Markdown renderer")
 assert(packageJson.includes('"remark-gfm"'), "Blog must support GitHub-flavored Markdown")
@@ -249,6 +289,11 @@ const dailySummaryPanel = readFileSync(
 )
 assert(dailySummaryPanel.includes("/api/daily-summaries"), "Daily Note panel must use the Application summary API")
 assert(dailySummaryPanel.includes("生成中"), "Daily Note panel must expose summary generation")
+assert(dailySummaryPanel.includes("}/archive`"), "Daily Note panel must expose the governed Obsidian archive action")
+
+const collectionPage = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WorkspaceCollectionPage.tsx"), "utf-8")
+assert(collectionPage.includes("listRuntimeProjects()") && collectionPage.includes("listRuntimeTodos()"), "Archive page must include read-only runtime API records")
+assert(collectionPage.includes("Obsidian · 只读索引") && collectionPage.includes("Persona API"), "Archive must keep runtime records separate from synchronized Markdown")
 
 const layout = readFileSync(join(workspaceRoot, ".vitepress", "theme", "Layout.vue"), "utf-8")
 assert(layout.includes("MemoryProfilePanel"), "Workspace layout must expose the Memory/Profile panel")

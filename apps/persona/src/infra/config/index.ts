@@ -35,14 +35,16 @@ function optional(key: string): string {
 
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
   const obsidianVaultPath = env.OBSIDIAN_VAULT_PATH?.trim() || ""
+  const llmProvider = env.LLM_PROVIDER?.trim() || "deepseek"
+  const mock = llmProvider === "mock"
   return {
-    telegramToken: env.TELEGRAM_TOKEN?.trim() || "",
-    telegramAllowedChatIds: parseNumberList(env.TELEGRAM_ALLOWED_CHAT_IDS),
-    openaiApiKey: env.OPENAI_API_KEY?.trim() || "",
-    llmProvider: env.LLM_PROVIDER?.trim() || "deepseek",
+    telegramToken: mock ? "" : env.TELEGRAM_TOKEN?.trim() || "",
+    telegramAllowedChatIds: mock ? [] : parseNumberList(env.TELEGRAM_ALLOWED_CHAT_IDS),
+    openaiApiKey: mock ? "" : env.OPENAI_API_KEY?.trim() || "",
+    llmProvider,
     llmModel: env.LLM_MODEL?.trim() || "deepseek-chat",
-    analysisEndpoint: env.PERSONA_ANALYSIS_ENDPOINT?.trim() || "",
-    analysisApiKey: env.PERSONA_ANALYSIS_API_KEY?.trim() || "",
+    analysisEndpoint: mock ? "" : env.PERSONA_ANALYSIS_ENDPOINT?.trim() || "",
+    analysisApiKey: mock ? "" : env.PERSONA_ANALYSIS_API_KEY?.trim() || "",
     analysisModel: env.PERSONA_ANALYSIS_MODEL?.trim() || env.LLM_MODEL?.trim() || "deepseek-chat",
     apiPort: Number(env.API_PORT || 3001),
     apiHost: env.API_HOST?.trim() || "127.0.0.1",

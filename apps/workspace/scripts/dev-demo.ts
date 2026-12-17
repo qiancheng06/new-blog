@@ -1,56 +1,66 @@
 import { spawn, spawnSync, type ChildProcess } from "child_process"
-import http from "http"
 
 interface Service {
   name: string
-  command: string
+  script: string
   readyUrl: string
-  optional?: boolean
+  verify?: (response: Response) => Promise<boolean>
 }
 
 const services: Service[] = [
   {
     name: "Persona API",
-    command: "npm.cmd run dev:backend",
-    readyUrl: "http://127.0.0.1:3001/api/status",
+    script: "dev:backend:mock",
+    readyUrl: "http://127.0.0.1:3001/ready",
+    async verify(response) {
+      const { components } = await response.json() as {
+        components?: { llm?: { mode?: string }; telegram?: { status?: string } }
+      }
+      return components?.llm?.mode === "mock" && components.telegram?.status === "disabled"
+    },
   },
   {
     name: "Workspace dev server",
-    command: "npm.cmd run dev",
-    readyUrl: "http://127.0.0.1:5173/",
+    script: "dev",
+    readyUrl: "http://127.0.0.1:5173/api/persona/runtime",
+    async verify(response) {
+      return (await response.json() as { mockDemo?: boolean }).mockDemo === true
+    },
   },
   {
     name: "Blog dev server",
-    command: "npm.cmd run dev:blog",
+    script: "dev:blog",
     readyUrl: "http://127.0.0.1:5175/",
   },
 ]
 
 const children: ChildProcess[] = []
-
-for (const service of services) {
-  if (await isReady(service.readyUrl)) {
-    console.log(`${service.name} already ready at ${service.readyUrl}`)
-    continue
-  }
-
-  console.log(`starting ${service.name}: ${service.command}`)
-  const child = spawn(service.command, {
-    cwd: process.cwd(),
-    shell: true,
-    stdio: "inherit",
-  })
-
-  children.push(child)
-
-  child.on("exit", (code) => {
-    if (code && code !== 0) {
-      console.error(`${service.name} exited with code ${code}`)
-    }
-  })
-}
+const npmCli = process.env.npm_execpath
+if (!npmCli) throw new Error("Start the demo with npm run dev:mock")
 
 try {
+  const missing: Service[] = []
+  for (const service of services) {
+    if (!await isReady(service)) missing.push(service)
+    else console.log(`${service.name} already ready at ${service.readyUrl}`)
+  }
+  for (const service of missing) {
+    console.log(`starting ${service.name}: npm run ${service.script}`)
+    const child = spawn(process.execPath, [npmCli, "run", service.script], {
+      stdio: "inherit",
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PERSONA_DEMO: "mock",
+        API_PORT: "3001",
+        NEXT_PUBLIC_PERSONA_API_BASE: "http://127.0.0.1:3001",
+      },
+    })
+    children.push(child)
+    child.on("exit", (code) => {
+      if (code) console.error(`${service.name} exited with code ${code}`)
+    })
+  }
   for (const service of services) {
     await waitForReady(service)
   }
@@ -80,26 +90,24 @@ async function waitForReady(service: Service): Promise<void> {
   const deadline = Date.now() + 45_000
 
   while (Date.now() < deadline) {
-    if (await isReady(service.readyUrl)) return
+    if (await isReady(service)) return
     await delay(1_000)
   }
 
   throw new Error(`${service.name} did not become ready at ${service.readyUrl}`)
 }
 
-function isReady(url: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const req = http.get(url, (res) => {
-      res.resume()
-      resolve(Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300))
-    })
-
-    req.on("error", () => resolve(false))
-    req.setTimeout(1_000, () => {
-      req.destroy()
-      resolve(false)
-    })
-  })
+async function isReady(service: Service): Promise<boolean> {
+  const response = await fetch(service.readyUrl, {
+    signal: AbortSignal.timeout(3_000),
+    redirect: "manual",
+  }).catch(() => null)
+  if (!response) return false
+  if (service.verify && (!response.ok || !await service.verify(response).catch(() => false))) {
+    throw new Error(`${service.name} at ${service.readyUrl} is not a verified mock demo. Stop it before starting dev:mock.`)
+  }
+  if (!service.verify) await response.body?.cancel()
+  return response.ok
 }
 
 function delay(ms: number): Promise<void> {

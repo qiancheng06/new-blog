@@ -1,6 +1,10 @@
 process.env.PERSONA_MAIN_AUTOSTART = "0"
 process.env.LLM_PROVIDER = "mock"
 process.env.TELEGRAM_TOKEN = ""
+process.env.OBSIDIAN_VAULT_PATH = ""
+process.env.PERSONA_OBSIDIAN_SNAPSHOT_ENABLED = "false"
+process.env.PERSONA_DAILY_SUMMARY_ENABLED = "false"
+process.env.PERSONA_DATA_DIR = process.env.PERSONA_DATA_DIR?.trim() || "data/mock"
 process.env.API_PORT = process.env.API_PORT || "3001"
 
 const { startPersonaRuntime } = await import("../src/main/index.js")

@@ -154,11 +154,11 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
     const result = await post(body, 20000, { endpoint: options.endpoint, apiKey: options.apiKey })
     status = result.status
     data = result.data
-  } catch (err) {
-    throw new Error(`LLM provider request failed: ${err instanceof Error ? err.message : String(err)}`)
+  } catch {
+    throw new Error("LLM provider request failed")
   }
 
-  if (status !== 200) throw new Error(`LLM provider API ${status}: ${sanitizeProviderError(data, options.apiKey)}`)
+  if (status !== 200) throw new Error(`LLM provider API ${status}`)
 
   let parsed: { choices?: Array<{ message?: { content?: string } }> }
   try {
@@ -177,7 +177,7 @@ export async function callCompanion(
   userMessage: string,
   options: CompanionCompletionOptions = {},
 ): Promise<string> {
-  if (config.llmProvider === "mock" && !options.endpoint) {
+  if (config.llmProvider === "mock") {
     return `[mock companion] ${userMessage}`
   }
 
@@ -201,7 +201,7 @@ export async function callAnalysis(
   history?: string,
   connection: Pick<CompanionCompletionOptions, "endpoint" | "apiKey" | "model"> = {},
 ): Promise<AnalysisResult> {
-  if (config.llmProvider === "mock" && !connection.endpoint) {
+  if (config.llmProvider === "mock") {
     return createMockAnalysisResult(userMessage, history)
   }
 
@@ -283,14 +283,6 @@ export function parseDailySummaryResult(input: unknown): DailySummaryResult {
 
   const paths = [...new Set(result.error.issues.map((issue) => issue.path.join(".") || "root"))]
   throw new Error(`LLM daily summary response failed schema validation at: ${paths.slice(0, 8).join(", ")}`)
-}
-
-function sanitizeProviderError(data: string, requestApiKey?: string): string {
-  let sanitized = data
-  for (const secret of [requestApiKey, config.openaiApiKey, config.analysisApiKey]) {
-    if (secret) sanitized = sanitized.replaceAll(secret, "[redacted]")
-  }
-  return sanitized.slice(0, 200)
 }
 
 function createMockAnalysisResult(userMessage: string, history?: string): AnalysisResult {

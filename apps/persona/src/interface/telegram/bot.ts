@@ -25,14 +25,14 @@ bot.use(async (ctx, next) => {
   await next()
 })
 
-bot.command("start", (ctx: Context) => {
+bot.command("start", async (ctx: Context) => {
   if (ctx.chat) knownChats.add(ctx.chat.id)
-  ctx.reply(`Persona OS is online.\nChat ID: ${ctx.chat?.id}`)
+  await ctx.reply(`Persona OS is online.\nChat ID: ${ctx.chat?.id}`)
 })
 
-bot.command("stats", (ctx: Context) => {
+bot.command("stats", async (ctx: Context) => {
   const today = countConversationEventsToday()
-  ctx.reply(`Events today: ${today}`)
+  await ctx.reply(`Events today: ${today}`)
 })
 
 bot.on("message:text", async (ctx: Context) => {
@@ -44,7 +44,6 @@ bot.on("message:text", async (ctx: Context) => {
   const msgId = ctx.message.message_id
 
   knownChats.add(chatId)
-  console.log(`[chat:${chatId}] [user:${userId}] ${text}`)
 
   const { event, shouldReply } = buildTelegramEvent({
     chatId,
@@ -55,32 +54,12 @@ bot.on("message:text", async (ctx: Context) => {
     evaluationRunId: process.env.PERSONA_EVALUATION_RUN_ID,
   })
 
-  if (!shouldReply) {
-    try {
-      const result = await handleConversationEvent(event, { shouldReply: false })
-      if (result.duplicate) {
-        console.log(`  -> duplicate ignored id:${result.event.id.slice(0, 8)}`)
-        return
-      }
-      console.log(`  -> event:${event.type} id:${result.event.id.slice(0, 8)}`)
-    } catch (err) {
-      console.error("  -> command error:", err instanceof Error ? err.message : err)
-      await ctx.reply(CONVERSATION_FALLBACK_REPLY, { reply_to_message_id: msgId })
-    }
-    return
-  }
-
   try {
-    const result = await handleConversationEvent(event)
-    if (result.duplicate) {
-      console.log(`  -> duplicate ignored id:${result.event.id.slice(0, 8)}`)
-      return
-    }
-    console.log(`  -> event:${event.type} id:${result.event.id.slice(0, 8)}`)
-    console.log(`  -> companion: ${result.companionReply?.slice(0, 60)}...`)
+    const result = await handleConversationEvent(event, { shouldReply })
+    if (!shouldReply || result.duplicate) return
     await ctx.reply(result.companionReply ?? CONVERSATION_FALLBACK_REPLY, { reply_to_message_id: msgId })
-  } catch (err) {
-    console.error("  -> error:", err instanceof Error ? err.message : err)
+  } catch {
+    console.error("[telegram error] message handling failed")
     await ctx.reply(CONVERSATION_FALLBACK_REPLY, { reply_to_message_id: msgId })
   }
 })
@@ -91,8 +70,8 @@ export async function startBot(): Promise<void> {
   setTelegramRuntimeStatus("starting")
 
   if (!errorHandlerInstalled) {
-    bot.catch((err) => {
-      console.error("[telegram bot error]", err.error instanceof Error ? err.error.message : err.error)
+    bot.catch(() => {
+      console.error("[telegram bot error] update failed")
     })
     errorHandlerInstalled = true
   }

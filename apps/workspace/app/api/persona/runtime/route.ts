@@ -5,12 +5,13 @@ export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
 const apiPort = Number(process.env.API_PORT || 3001)
+const mockDemo = process.env.PERSONA_DEMO === "mock"
 const healthUrl = `http://127.0.0.1:${apiPort}/health`
 const shutdownUrl = `http://127.0.0.1:${apiPort}/api/runtime/shutdown`
 
 export async function GET(request: NextRequest) {
   if (!isLocalRequest(request)) return NextResponse.json({ error: "local access only" }, { status: 403 })
-  return NextResponse.json({ online: await isApiReady() })
+  return NextResponse.json({ online: await isApiReady(), mockDemo })
 }
 
 export async function POST(request: NextRequest) {
@@ -70,8 +71,8 @@ async function startPersonaBackend(): Promise<void> {
       windowsHide: true,
     }
     const child = process.platform === "win32"
-      ? spawn("cmd.exe", ["/d", "/s", "/c", "npm.cmd run dev:backend"], options)
-      : spawn("npm", ["run", "dev:backend"], options)
+      ? spawn("cmd.exe", ["/d", "/s", "/c", mockDemo ? "npm.cmd run dev:backend:mock" : "npm.cmd run dev:backend"], options)
+      : spawn("npm", ["run", mockDemo ? "dev:backend:mock" : "dev:backend"], options)
     child.once("error", rejectStart)
     child.once("spawn", () => {
       child.unref()

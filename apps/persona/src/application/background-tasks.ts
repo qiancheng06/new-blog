@@ -119,8 +119,8 @@ export function trackBackgroundTask(task: Promise<unknown>, label: string): void
 
   tracked = task
     .then(() => undefined)
-    .catch((err) => {
-      console.error(`[background task error] ${normalizedLabel}:`, err instanceof Error ? err.message : err)
+    .catch(() => {
+      console.error("[background task error] task failed")
     })
     .finally(() => {
       pendingTasks.delete(tracked)
@@ -277,7 +277,7 @@ async function executeClaimedJob(job: BackgroundJobRow): Promise<void> {
   })
 
   const written = completeJobWithMemoryPatch(job, result.memory_patch)
-  logMemoryWrite(result, written)
+  logMemoryWrite(written)
 }
 
 function completeJobWithMemoryPatch(
@@ -319,7 +319,7 @@ function recordJobFailure(job: BackgroundJobRow, error: unknown): void {
       [message, job.id, workerId],
     )
   }
-  console.error(`[background job error] ${job.id}: ${message}`)
+  console.error(`[background job error] memory analysis ${shouldRetry ? "retry scheduled" : "failed"}`)
 }
 
 function parseMemoryAnalysisPayload(value: string): MemoryAnalysisPayload {
@@ -360,12 +360,7 @@ function sanitizeJobError(error: unknown): string {
   return message.slice(0, 1_000)
 }
 
-function logMemoryWrite(result: Awaited<ReturnType<typeof callAnalysis>>, written: MemoryPatchWriteResult): void {
-  if (result.research.core_points.length > 0) console.log("  [analysis]", JSON.stringify(result.research))
-  if (result.critic.confidence > 0) console.log("  [critic]", JSON.stringify(result.critic))
-  if (result.memory_patch.profile_updates.length > 0 || result.memory_patch.topic_updates.length > 0) {
-    console.log("  [memory]", JSON.stringify(result.memory_patch))
-  }
+function logMemoryWrite(written: MemoryPatchWriteResult): void {
   if (written.topics.length > 0 || written.profile.length > 0 || written.timelineEvents.length > 0) {
     console.log(
       `  [memory written] topics=${written.topics.length} profile=${written.profile.length} timeline=${written.timelineEvents.length}`,
