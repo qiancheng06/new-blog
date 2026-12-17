@@ -12,7 +12,6 @@ import {
   isCalendarEventUpcoming,
   toLocalDateKey,
 } from "./dateUtils"
-import { HomeQuickActions } from "./HomeQuickActions"
 import {
   buildTodoStatusReason,
   changeRuntimeTodoStatus,
@@ -20,7 +19,9 @@ import {
   runtimeApiErrorMessage,
   type RuntimeTodo,
 } from "./runtimeWorkApi"
+import { TodayCapturesCard } from "./TodayCapturesCard"
 import { TodayFocus } from "./TodayFocus"
+import { TodayFollowUpCard } from "./TodayFollowUpCard"
 import { useLocalNow } from "./useLocalNow"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
@@ -43,6 +44,7 @@ export function WorkspaceOverview() {
   const [busyTodoId, setBusyTodoId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState("")
   const [feedbackError, setFeedbackError] = useState("")
+  const [refreshTick, setRefreshTick] = useState(0)
 
   const todayKey = now ? toLocalDateKey(now) : ""
 
@@ -107,72 +109,79 @@ export function WorkspaceOverview() {
     }
   }
 
+  function handleRefreshAll() {
+    void refreshRuntime()
+    setRefreshTick((current) => current + 1)
+  }
+
   return (
     <main id="overview" className="today-dashboard">
-      <header className="today-header">
-        <div className="today-header-left">
-          <h1>今日</h1>
-          <span className="today-date">
-            {now?.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" }) ?? "今天"}
-          </span>
-          <span className="today-stat-line">
-            {runtimeLoading && runtimeTodos.length === 0
-              ? "同步中…"
-              : `待办 ${open.length} · 等待 ${waiting.length} · 项目 ${activeProjects.length} · 完成 ${progress}%`}
-          </span>
-        </div>
-        <div className="today-header-actions">
-          <Link href="/plan" className="quiet-button">计划</Link>
-          <Link href="/calendar" className="quiet-button"><CalendarDays size={13} />日历</Link>
-          <button
-            type="button"
-            className="quiet-button"
-            onClick={() => void refreshRuntime()}
-            disabled={runtimeLoading}
-            aria-label="刷新数据"
-          >
-            <RefreshCw size={13} />刷新
-          </button>
-        </div>
-      </header>
+      <div className="today-top-zone">
+        <header className="today-header">
+          <div className="today-header-left">
+            <h1>今日</h1>
+            <span className="today-date">
+              {now?.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" }) ?? "今天"}
+            </span>
+            <span className="today-stat-line">
+              {runtimeLoading && runtimeTodos.length === 0
+                ? "同步中…"
+                : `待办 ${open.length} · 等待 ${waiting.length} · 项目 ${activeProjects.length} · 完成 ${progress}%`}
+            </span>
+          </div>
+          <div className="today-header-actions">
+            <Link href="/plan" className="quiet-button">计划</Link>
+            <Link href="/calendar" className="quiet-button"><CalendarDays size={13} />日历</Link>
+            <button
+              type="button"
+              className="quiet-button"
+              onClick={handleRefreshAll}
+              disabled={runtimeLoading}
+              aria-label="刷新数据"
+            >
+              <RefreshCw size={13} />刷新
+            </button>
+          </div>
+        </header>
 
-      <div className="today-controls-row">
-        <form className="today-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
-          <input
-            type="text"
-            maxLength={500}
-            value={newTitle}
-            placeholder="快速新建待办…"
-            aria-label="新建今日待办"
-            disabled={creating}
-            onChange={(event) => setNewTitle(event.target.value)}
-          />
-          <input
-            type="date"
-            value={newDueDate}
-            aria-label="待办截止日期"
-            disabled={creating}
-            onChange={(event) => setNewDueDate(event.target.value)}
-          />
-          <button
-            type="submit"
-            className="compact-button active"
-            disabled={creating || !newTitle.trim()}
-            aria-label="添加待办"
-          >
-            <Plus size={14} />
-          </button>
-        </form>
-        <TodayFocus />
+        <div className="today-controls-row">
+          <form className="today-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
+            <input
+              type="text"
+              maxLength={500}
+              value={newTitle}
+              placeholder="快速新建待办…"
+              aria-label="新建今日待办"
+              disabled={creating}
+              onChange={(event) => setNewTitle(event.target.value)}
+            />
+            <input
+              type="date"
+              value={newDueDate}
+              aria-label="待办截止日期"
+              disabled={creating}
+              onChange={(event) => setNewDueDate(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="compact-button active"
+              disabled={creating || !newTitle.trim()}
+              aria-label="添加待办"
+            >
+              <Plus size={14} />
+            </button>
+          </form>
+          <TodayFocus />
+        </div>
+
+        {runtimeErrorBanner ? (
+          <p className="today-inline-banner error" role="status">{runtimeErrorBanner}</p>
+        ) : null}
+        {feedback ? <p className="today-inline-banner" role="status">{feedback}</p> : null}
+        {feedbackError ? <p className="today-inline-banner error" role="alert">{feedbackError}</p> : null}
       </div>
 
-      {runtimeErrorBanner ? (
-        <p className="today-inline-banner error" role="status">{runtimeErrorBanner}</p>
-      ) : null}
-      {feedback ? <p className="today-inline-banner" role="status">{feedback}</p> : null}
-      {feedbackError ? <p className="today-inline-banner error" role="alert">{feedbackError}</p> : null}
-
-      <section className="today-core-grid" aria-label="今日核心内容">
+      <section className="today-core-grid" aria-label="工作主区">
         <article className="today-card today-todos-card">
           <header className="today-card-head">
             <div className="today-card-title">
@@ -184,7 +193,7 @@ export function WorkspaceOverview() {
           </header>
           <div className="today-card-scroll">
             <ul className="today-todo-list">
-              {open.slice(0, 12).map((todo) => (
+              {open.slice(0, 30).map((todo) => (
                 <li key={todo.id}>
                   <button
                     type="button"
@@ -206,7 +215,7 @@ export function WorkspaceOverview() {
           </div>
         </article>
 
-        <OverviewCalendar now={now} />
+        <OverviewCalendar now={now} refreshTick={refreshTick} />
 
         <article className="today-card today-projects-card">
           <header className="today-card-head">
@@ -218,7 +227,7 @@ export function WorkspaceOverview() {
           </header>
           <div className="today-card-scroll">
             <div className="today-project-list">
-              {activeProjects.slice(0, 10).map((project) => {
+              {activeProjects.slice(0, 20).map((project) => {
                 const projectTodos = runtimeTodos.filter((todo) => todo.project_id === project.id && todo.status !== "cancelled")
                 const doneCount = projectTodos.filter((todo) => todo.status === "done").length
                 const percent = projectTodos.length ? Math.round((doneCount / projectTodos.length) * 100) : 0
@@ -241,15 +250,16 @@ export function WorkspaceOverview() {
         </article>
       </section>
 
-      <section id="daily-note" className="today-bottom-grid" aria-label="每日总结与快捷入口">
-        <DailySummaryPanel compact />
-        <HomeQuickActions compact />
+      <section id="daily-note" className="today-bottom-grid" aria-label="生活收口区">
+        <TodayCapturesCard todayKey={todayKey} refreshTick={refreshTick} />
+        <DailySummaryPanel compact refreshTick={refreshTick} />
+        <TodayFollowUpCard waitingTodos={waiting} runtimeLoading={runtimeLoading} refreshTick={refreshTick} />
       </section>
     </main>
   )
 }
 
-function OverviewCalendar({ now }: { now: Date | null }) {
+function OverviewCalendar({ now, refreshTick }: { now: Date | null; refreshTick: number }) {
   const todayKey = now ? toLocalDateKey(now) : ""
   const [cursor, setCursor] = useState<Date | null>(null)
   const [events, setEvents] = useState<CalendarApiEvent[]>([])
@@ -282,7 +292,7 @@ function OverviewCalendar({ now }: { now: Date | null }) {
         }
       })
     return () => { active = false }
-  }, [year, month, Boolean(cursor), todayKey])
+  }, [year, month, Boolean(cursor), todayKey, refreshTick])
 
   const offset = (new Date(year, month, 1).getDay() + 6) % 7
   const cells = Array.from({ length: 42 }, (_, index) => new Date(year, month, 1 - offset + index))
@@ -307,7 +317,7 @@ function OverviewCalendar({ now }: { now: Date | null }) {
     return events
       .filter((event) => isCalendarEventUpcoming(event, now))
       .sort(compareCalendarApiEvents)
-      .slice(0, 4)
+      .slice(0, 12)
   }, [events, now])
 
   function formatEventLabel(event: CalendarApiEvent): string {

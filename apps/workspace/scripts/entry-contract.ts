@@ -16,6 +16,11 @@ import {
   MAX_RUNTIME_REASON_LENGTH,
 } from "../src/features/workspace/runtimeWorkApi.js"
 import { normalizeSystemStatus } from "../src/features/system/systemStatus.js"
+import {
+  formatCaptureTimestamp,
+  normalizeCaptureItems,
+} from "../src/features/captures/capturesApi.js"
+import { normalizePendingProposals } from "../src/features/workspace/followUpApi.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -98,13 +103,9 @@ const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.cs
 assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
 assert(compactStyles.includes('.assistant-shell.mobile-open'), "Narrow screens must have an explicit Companion toggle")
 
-const homeQuickActions = readFileSync(join(workspaceRoot, "src", "features", "workspace", "HomeQuickActions.tsx"), "utf-8")
-assert(homeQuickActions.includes("draggable"), "Home quick access must support drag ordering")
-assert(homeQuickActions.includes("persona-home-quick-actions"), "Home quick access order must persist locally")
-assert(homeQuickActions.includes('id: "memory"'), "Home quick access must include memory")
-assert(homeQuickActions.includes('href: "/ai/memory"'), "Home memory shortcut must open the dedicated AI memory page")
-
-assert(overview.includes("HomeQuickActions"), "Workspace home must preserve quick access")
+assert(!existsSync(join(workspaceRoot, "src", "features", "workspace", "HomeQuickActions.tsx")), "Redundant HomeQuickActions component must be removed in Sprint 1 Round 3 (Plan A)")
+assert(!overview.includes("HomeQuickActions"), "Workspace home must replace redundant HomeQuickActions with Plan A bottom row")
+assert(nextPage.includes("today-home-frame"), "Workspace home must mount today-home-frame for elastic desktop viewport fill")
 
 const appearance = readFileSync(join(workspaceRoot, "src", "features", "workspace", "appearance.ts"), "utf-8")
 assert(appearance.includes("WorkspaceAppearanceConfig"), "Workspace must define appearance settings")
@@ -269,7 +270,7 @@ assert(calendarWorkspace.includes("repeatDates"), "Calendar must generate weekly
 assert(!calendarWorkspace.includes("localStorage"), "Calendar must not use browser storage as its authority")
 assert(calendarWorkspace.includes("selectDateFromCalendar"), "Calendar date selection must update the inspector without changing views")
 assert(calendarWorkspace.includes("deleteEvent"), "Calendar must support event deletion")
-assert(homeQuickActions.includes('href: "/calendar"'), "Home calendar shortcut must open the dedicated calendar page")
+assert(overview.includes('href="/calendar"'), "Home overview must keep a direct link to the dedicated calendar page")
 
 const moduleStyles = readFileSync(join(workspaceRoot, "app", "modules.css"), "utf-8")
 assert(moduleStyles.includes(".calendar-month-weekdays, .calendar-month-grid { min-width: 0; width: 100%; }"), "Mobile month view must fit all seven days within the calendar surface")
@@ -505,6 +506,60 @@ assert(
   compactStyles.includes(".demo-shell .today-core-grid") && compactStyles.includes("font-size: 19px"),
   "Compact workspace stylesheet must define the tightened typography scale and Today multi-column grid",
 )
+
+// Sprint 1 Round 3 (Plan A): Full-viewport elastic grid + Captures / Daily Summary / Follow-up bottom row
+assert(
+  overview.includes("today-top-zone")
+    && overview.includes("TodayCapturesCard")
+    && overview.includes("DailySummaryPanel compact")
+    && overview.includes("TodayFollowUpCard"),
+  "Today home must implement Plan A 3-row elastic layout with Captures, Daily Summary, and Follow-up cards",
+)
+assert(
+  compactStyles.includes("grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)")
+    && compactStyles.includes(".demo-shell.today-home-frame .workspace-scroll"),
+  "Compact stylesheet must define Plan A full-viewport elastic CSS Grid for desktop viewports",
+)
+
+const capturesApiSource = readFileSync(join(workspaceRoot, "src", "features", "captures", "capturesApi.ts"), "utf-8")
+assert(
+  capturesApiSource.includes("/api/captures?limit=") && capturesApiSource.includes('postPersonaJson<CaptureCreateResponse>("/api/captures"'),
+  "TodayCapturesCard adapter must read GET /api/captures and submit POST /api/captures",
+)
+const normalizedCaptures = normalizeCaptureItems({
+  items: [
+    { id: "cap-1", source: "telegram", type: "idea", text: " 首页接入随手记 ", timestamp: "2026-12-17T08:30:00Z", createdAt: "2026-12-17T08:30:00Z", analysis: null },
+    { id: "cap-2", source: "unknown", type: "unknown", text: "兼容未知字段", timestamp: "2026-12-16 09:00:00" },
+    { id: "", text: "missing id ignored" },
+    { id: "cap-empty", text: "   " },
+  ],
+})
+assert(normalizedCaptures.length === 2, "normalizeCaptureItems must keep valid captures and ignore blank/malformed records")
+assert(normalizedCaptures[0]?.source === "telegram" && normalizedCaptures[0]?.type === "idea" && normalizedCaptures[0]?.text === "首页接入随手记", "normalizeCaptureItems must preserve telegram capture metadata")
+assert(normalizedCaptures[1]?.source === "web" && normalizedCaptures[1]?.type === "note", "normalizeCaptureItems must fallback unknown source/type safely")
+assert(normalizeCaptureItems(null).length === 0 && normalizeCaptureItems({}).length === 0, "normalizeCaptureItems must gracefully degrade on null or empty payloads")
+assert(formatCaptureTimestamp("2026-12-17T08:30:00Z", "2026-12-17").length > 0, "formatCaptureTimestamp must format valid timestamps")
+
+const followUpApiSource = readFileSync(join(workspaceRoot, "src", "features", "workspace", "followUpApi.ts"), "utf-8")
+const followUpCardSource = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayFollowUpCard.tsx"), "utf-8")
+assert(
+  followUpApiSource.includes("/api/memory/proposals?status=pending"),
+  "Follow-up adapter must query pending memory proposals",
+)
+assert(
+  followUpCardSource.includes('href="/plan?tab=waiting"')
+    && followUpCardSource.includes('href="/ai/memory"')
+    && followUpCardSource.includes("extraSlot"),
+  "TodayFollowUpCard must link waiting tasks and pending proposals and preserve Sprint 2 extension slot",
+)
+const normalizedProposals = normalizePendingProposals({
+  items: [
+    { id: "prop-1", proposal_type: "profile", proposal_key: "work_focus", proposed_value: "Sprint 1 精修", confidence: 0.9, source_event_id: "ev-1", source_text: null, created_at: "2026-12-17T09:00:00Z" },
+    { id: "prop-bad" },
+  ],
+})
+assert(normalizedProposals.length === 1 && normalizedProposals[0]?.proposal_key === "work_focus", "normalizePendingProposals must parse valid pending proposals and drop invalid rows")
+assert(normalizePendingProposals(null).length === 0 && normalizePendingProposals({ items: "bad" }).length === 0, "normalizePendingProposals must degrade safely on offline/malformed payloads")
 
 console.log("workspace entry contract ok")
 

@@ -38,7 +38,7 @@ interface DailySummaryArchiveResponse {
   status: "created" | "updated" | "unchanged"
 }
 
-export function DailySummaryPanel({ compact = false }: { compact?: boolean }) {
+export function DailySummaryPanel({ compact = false, refreshTick = 0 }: { compact?: boolean; refreshTick?: number }) {
   const [date, setDate] = useState(() => toLocalDateKey(new Date()))
   const userEditedDateRef = useRef(false)
   useLocalNow((nextDateKey) => {
@@ -78,7 +78,7 @@ export function DailySummaryPanel({ compact = false }: { compact?: boolean }) {
 
   useEffect(() => {
     void loadNotes()
-  }, [])
+  }, [refreshTick])
 
   async function generate(event: FormEvent) {
     event.preventDefault()
@@ -136,37 +136,38 @@ export function DailySummaryPanel({ compact = false }: { compact?: boolean }) {
 
   if (compact) {
     return (
-      <section className="daily-note-panel daily-note-compact" aria-label="每日总结">
-        <header className="daily-note-compact-head">
-          <div className="daily-note-compact-title">
-            <h3>每日总结</h3>
-            {selected ? <span className="daily-note-date-badge">{selected.date}</span> : null}
-            {eventCount !== null ? <span className="daily-note-meta-chip">{eventCount} 事件</span> : null}
+      <article className="today-card daily-note-panel daily-note-compact" aria-label="每日总结">
+        <header className="today-card-head">
+          <div className="today-card-title">
+            <h2>每日总结</h2>
+            {selected ? <span className="today-count-pill">{selected.date.slice(5)}</span> : null}
+            {eventCount !== null ? <span className="today-card-sub">{eventCount} 事件</span> : null}
           </div>
-          <div className="daily-note-compact-tools">
-            <form className="daily-note-generate" onSubmit={generate}>
-              <input
-                className="input daily-note-date"
-                type="date"
-                value={date}
-                aria-label="每日总结日期"
-                onChange={(event) => {
-                  userEditedDateRef.current = true
-                  setDate(event.target.value)
-                }}
-              />
-              <button className="compact-button active" type="submit" disabled={!date || generating}>
-                {generating ? "生成中" : "生成"}
-              </button>
-            </form>
-            {selected ? (
-              <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
-                {archiving ? "归档中" : selected.archivedAt ? "更新归档" : "归档"}
-              </button>
-            ) : null}
-            <Link href="/ai/review" className="text-button">复盘<ChevronRight size={13} /></Link>
-          </div>
+          <Link href="/ai/review" className="text-button">复盘<ChevronRight size={13} /></Link>
         </header>
+
+        <div className="daily-note-compact-bar">
+          <form className="daily-note-generate" onSubmit={generate}>
+            <input
+              className="input daily-note-date"
+              type="date"
+              value={date}
+              aria-label="每日总结日期"
+              onChange={(event) => {
+                userEditedDateRef.current = true
+                setDate(event.target.value)
+              }}
+            />
+            <button className="compact-button active" type="submit" disabled={!date || generating}>
+              {generating ? "生成中" : "生成"}
+            </button>
+          </form>
+          {selected ? (
+            <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
+              {archiving ? "归档中" : selected.archivedAt ? "更新" : "归档"}
+            </button>
+          ) : null}
+        </div>
 
         {notes.length > 1 ? (
           <div className="daily-note-compact-dates" role="tablist" aria-label="最近总结日期">
@@ -190,15 +191,15 @@ export function DailySummaryPanel({ compact = false }: { compact?: boolean }) {
         ) : null}
         {error ? <p className="daily-note-alert error-state" role="alert">{error}</p> : null}
 
-        <div className="daily-note-compact-body" aria-live="polite">
+        <div className="today-card-scroll daily-note-compact-body" aria-live="polite">
           {loading && !selected ? <p className="empty-state">加载中…</p> : null}
-          {!loading && !selected && !error ? <p className="empty-state">暂无总结，点击右上角「生成」。</p> : null}
+          {!loading && !selected && !error ? <p className="empty-state">暂无总结，点击「生成」生成今日摘要。</p> : null}
           {selected ? (
             <>
               <p className="daily-note-summary">{selected.summary}</p>
               {selected.highlights.length > 0 ? (
                 <ul className="daily-note-compact-highlights">
-                  {selected.highlights.slice(0, 3).map((highlight, index) => (
+                  {selected.highlights.slice(0, 4).map((highlight, index) => (
                     <li key={`${selected.id}-${index}`}>{highlight}</li>
                   ))}
                 </ul>
@@ -211,7 +212,7 @@ export function DailySummaryPanel({ compact = false }: { compact?: boolean }) {
             </>
           ) : null}
         </div>
-      </section>
+      </article>
     )
   }
 
