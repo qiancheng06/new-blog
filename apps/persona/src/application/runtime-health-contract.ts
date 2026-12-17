@@ -1,10 +1,14 @@
+import { deepStrictEqual, rejects } from "node:assert/strict"
+
 process.env.LLM_PROVIDER = "mock"
 process.env.TELEGRAM_TOKEN = ""
 process.env.OBSIDIAN_VAULT_PATH = ""
 
-const { initializeDb } = await import("../infra/db/pool.js")
+const { initializeDb, run } = await import("../infra/db/pool.js")
+const { config, loadRuntimeConfig } = await import("../infra/config/index.js")
 const {
   getRuntimeHealthSnapshot,
+  getRuntimeStatusSnapshot,
   setTelegramRuntimeStatus,
   summarizeRuntimeHealth,
 } = await import("./runtime-health.js")
@@ -107,7 +111,89 @@ assert(typeof runtimeSnapshot.components.background_tasks.pending === "number", 
 assert(!JSON.stringify(runtimeSnapshot).includes(process.cwd()), "runtime snapshot must not expose repository paths")
 
 setTelegramRuntimeStatus("disabled")
+await verifyProviderAndTelegram()
+await verifySchedulers()
+run("ALTER TABLE background_jobs RENAME TO unavailable_background_jobs")
+try {
+  const missing = getRuntimeStatusSnapshot(false)
+  assert(!missing.health.ready && missing.runtime.sqliteConnected, "missing schema must block readiness only")
+  deepStrictEqual(missing.queues.background, { pending: null, failed: null })
+  deepStrictEqual(missing.queues.analysis, { pending: 0, failed: 0 })
+  assert(!JSON.stringify(missing).includes("no such table"), "database exceptions must stay private")
+} finally {
+  run("ALTER TABLE unavailable_background_jobs RENAME TO background_jobs")
+}
 console.log("runtime health contract ok")
+
+async function verifyProviderAndTelegram() {
+  const saved = { ...config }
+  const secret = "private-fixture-credential"
+  try {
+    Object.assign(config, loadRuntimeConfig({
+      LLM_PROVIDER: "deepseek", LLM_MODEL: "deepseek-reasoner", OPENAI_API_KEY: secret,
+      TELEGRAM_TOKEN: secret, TELEGRAM_ALLOWED_CHAT_IDS: "987654321", PERSONA_TIME_ZONE: "UTC",
+    }))
+    const { bot, startBot } = await import("../interface/telegram/bot.js")
+    // Hold the adapter at initialization without opening any Telegram connection.
+    bot.isRunning = () => true
+    bot.start = async options => {
+      await Promise.resolve()
+      await options?.onStart?.({} as typeof bot.botInfo)
+      assert(getRuntimeStatusSnapshot(true).telegram.running, "polling start must be reflected")
+      throw new Error("fixture polling failure")
+    }
+    const polling = startBot()
+    const starting = getRuntimeStatusSnapshot(false)
+    deepStrictEqual(starting.runtime, { apiListening: false, timeZone: "UTC", sqliteConnected: true })
+    deepStrictEqual(starting.llm, { provider: "deepseek", model: "deepseek-reasoner", ready: true })
+    deepStrictEqual(starting.telegram, { configured: true, enabled: true, status: "starting", running: false })
+    await rejects(polling, /fixture polling failure/)
+    const failed = getRuntimeStatusSnapshot(true)
+    assert(failed.telegram.enabled && !failed.telegram.running && failed.health.status === "degraded", "failed polling")
+    for (const model of [secret, "sk-private-key", "model-987654321", "/private/models/file", "https://private.invalid"]) {
+      config.llmModel = model
+      assert(getRuntimeStatusSnapshot(true).llm.model === null, "unsafe model identifier was disclosed")
+    }
+    config.timeZone = secret
+    config.llmProvider = secret
+    const invalid = getRuntimeStatusSnapshot(true)
+    deepStrictEqual(invalid.llm, { provider: "unsupported", model: null, ready: false })
+    assert(invalid.runtime.timeZone === null, "invalid time zone must not be echoed")
+    const serialized = JSON.stringify([starting, failed, invalid])
+    assert(!serialized.includes(secret) && !serialized.includes("987654321"), "config values must remain private")
+  } finally {
+    Object.assign(config, saved)
+    setTelegramRuntimeStatus("disabled")
+  }
+}
+
+async function verifySchedulers() {
+  const { startDailySummaryScheduler } = await import("./daily-summary-scheduler.js")
+  const { startPersonaSnapshotScheduler } = await import("./obsidian-snapshot-scheduler.js")
+  const now = () => new Date("2026-08-12T02:00:00.000Z")
+  const daily = startDailySummaryScheduler({ enabled: true, now, archive: false })
+  const snapshot = startPersonaSnapshotScheduler({
+    enabled: true, now,
+    archiveSnapshot: async () => { throw new Error("private-snapshot-failure") },
+  })
+  try {
+    const running = getRuntimeStatusSnapshot(true)
+    assert(running.schedulers.dailySummary.enabled && running.schedulers.personaSnapshot.enabled, "schedulers did not start")
+    assert(running.schedulers.personaSnapshot.lastRun?.status === "running", "in-flight automatic run missing")
+    await Promise.all([daily.runNow(), snapshot.runNow()])
+    const result = getRuntimeStatusSnapshot(true)
+    deepStrictEqual(result.schedulers.dailySummary.lastRun, { date: "2026-08-11", status: "succeeded" })
+    deepStrictEqual(result.schedulers.personaSnapshot.lastRun, { date: "2026-08-12", status: "failed" })
+    assert(result.health.ready && result.health.status === "degraded", "optional failure must not block readiness")
+    assert(!JSON.stringify(result).includes("private-snapshot-failure"), "snapshot error leaked")
+  } finally {
+    daily.stop()
+    snapshot.stop()
+  }
+  const stopped = getRuntimeStatusSnapshot(true).schedulers
+  assert(!stopped.dailySummary.enabled && stopped.dailySummary.status === "stopped", "daily stop must be observed")
+  assert(stopped.personaSnapshot.lastRun?.status === "failed", "stopping must not erase durable run state")
+}
 
 function components(overrides: Partial<RuntimeHealthComponents> = {}): RuntimeHealthComponents {
   return {

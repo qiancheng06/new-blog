@@ -76,8 +76,13 @@ export async function startBot(): Promise<void> {
     errorHandlerInstalled = true
   }
 
-  const started = bot.start()
-  setTelegramRuntimeStatus("running")
+  const started = bot.start({
+    onStart: () => {
+      if (!bot.isRunning()) return
+      setTelegramRuntimeStatus("running")
+      console.log("telegram bot started")
+    },
+  })
   const tracked = started.then(
     () => { setTelegramRuntimeStatus("stopped") },
     (err) => {
@@ -88,7 +93,6 @@ export async function startBot(): Promise<void> {
     if (pollingPromise === tracked) pollingPromise = null
   })
   pollingPromise = tracked
-  console.log("telegram bot started")
   return tracked
 }
 
