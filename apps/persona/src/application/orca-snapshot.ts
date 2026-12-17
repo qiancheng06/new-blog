@@ -1,24 +1,14 @@
 import { z } from "zod"
 import { config } from "../infra/config/index.js"
 import { queryOne, run } from "../infra/db/pool.js"
+import { containsSecret, unsafeDisplayText } from "./visible-content.js"
 
 // Display labels still need upstream redaction. Reject recognizable paths and
 // credentials on both ingress and readback without rewriting the supplied text.
-const localPath = /\\|file:\/|[a-z]:\/(?!\/)|(?:~|\.\.?)\/|(?:^|\s)\/\/|\/(?:users|home|root|tmp|var|etc|opt|mnt|usr|volumes|private|workspaces?|srv|data)\//i
-const assignment = /(?:token|secret|password|(?:api|secret|private)[-_ ]?key|authorization|密钥|密码|令牌)["']?\s*[:=]\s*\S/i
-const credential = /bearer\s+\S|-----BEGIN .*PRIVATE KEY|:\/\/[^/\s]+@/i
-const keyPrefix = /(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|eyJ[\w-]+\.)[\w-]{6,}|\d{6,}:[\w-]{20,}/i
-
-function containsSecret(value: string): boolean {
-  return [config.orcaSyncToken, config.openaiApiKey, config.hermesApiKey, config.analysisApiKey, config.telegramToken]
-    .some(secret => secret && value.includes(secret))
-}
-
 function label(max: number) {
   return z.string().refine(value => {
     if (!value.trim() || [...value].length > max || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) return false
-    const normalized = value.normalize("NFKC")
-    return !containsSecret(value) && ![localPath, assignment, credential, keyPrefix].some(pattern => pattern.test(normalized))
+    return !unsafeDisplayText(value)
   })
 }
 

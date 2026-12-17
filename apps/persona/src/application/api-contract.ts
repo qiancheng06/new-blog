@@ -19,6 +19,7 @@ const { config } = await import("../infra/config/index.js")
 const { initializeDb, queryOne, run } = await import("../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 const { verifyOrcaSnapshot } = await import("./orca-snapshot-contract.js")
+const { verifyChatActions, verifyDailyReview, actionProviderFixture } = await import("./sprint-2-contract.js")
 const { applyMemoryPatch } = await import("../domain/memory/store.js")
 const { randomUUID } = await import("crypto")
 
@@ -81,6 +82,8 @@ try {
   await verifyListPagination(port)
   await verifyLongTodo(port)
   assert(Number(fakeProviderRequests.length) === 3, "mock background analysis must ignore the configured endpoint")
+  await verifyChatActions(port, fakeProviderPort)
+  await verifyDailyReview(port)
   assert(!leaked, "runtime logs must not contain Orca secrets, chat, provider errors, or memory contents")
   originalLog("api contract ok")
 } finally {
@@ -396,7 +399,9 @@ async function startFakeProvider(
     const messages = body.messages as Array<{ role?: string; content?: string }>
     const userText = [...messages].reverse().find((message) => message.role === "user")?.content ?? ""
     res.writeHead(200, { "Content-Type": "application/json" })
-    res.end(JSON.stringify({ choices: [{ message: { content: `custom provider reply: ${userText}` } }] }))
+    const content = body.response_format ? actionProviderFixture(userText)
+      : userText.includes("结构泄漏") ? '{"actions":[],"critic":"provider-only"}' : `custom provider reply: ${userText}`
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }))
   })
 
   await new Promise<void>((resolve, reject) => {

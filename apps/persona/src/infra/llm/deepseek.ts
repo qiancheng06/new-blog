@@ -19,6 +19,7 @@ interface ChatCompletionOptions {
   topP?: number
   maxTokens: number
   jsonResponse?: boolean
+  timeoutMs?: number
   sessionId?: string
   idempotencyKey?: string
 }
@@ -173,7 +174,7 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
   let hermesCompleted: string | undefined
   let hermesPartial: string | undefined
   try {
-    const result = await post(body, usesHermes ? 120000 : 20000, {
+    const result = await post(body, options.timeoutMs ?? (usesHermes ? 120000 : 20000), {
       endpoint,
       apiKey,
       ...(usesHermes && options.sessionId ? { sessionId: options.sessionId } : {}),
@@ -238,6 +239,30 @@ export async function callCompanion(
     sessionId: options.sessionId,
     idempotencyKey: options.idempotencyKey,
   })
+}
+
+// Stateless structured extraction. Never include a Companion session, history,
+// Memory context or server credentials in a user-selected connection.
+export async function callChatActions(
+  systemPrompt: string,
+  userMessage: string,
+  connection: Pick<CompanionCompletionOptions, "endpoint" | "apiKey" | "model">,
+): Promise<unknown> {
+  if (config.llmProvider === "mock") return { actions: [] }
+  const content = await createChatCompletion({
+    endpoint: connection.endpoint || config.analysisEndpoint || undefined,
+    apiKey: connection.endpoint ? connection.apiKey : config.analysisApiKey || config.openaiApiKey || undefined,
+    model: connection.endpoint ? connection.model : config.analysisModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userMessage },
+    ],
+    temperature: 0,
+    maxTokens: 800,
+    timeoutMs: 6000,
+    jsonResponse: true,
+  })
+  return JSON.parse(content)
 }
 
 export async function callAnalysis(

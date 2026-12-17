@@ -23,7 +23,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 ## 常读文档
 
 - [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
-- [Sprint 2 接口草案](sprint-2-api-draft.md) 记录顶部随手记、对话动作确认和晚间复盘的拟议接口，尚未实现。
+- [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
 - [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销与数据接口。
 
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
@@ -34,6 +34,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 ## 相关代码位置
 
 - `apps/persona/src/application/`（业务流程与用例）
+- `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与幂等确认）
+- `apps/persona/src/application/daily-review.ts`（本地自然日只读聚合）
 - `apps/persona/src/interface/api/server.ts`（HTTP API）
 - `apps/persona/src/interface/telegram/bot.ts`（Telegram 适配）
 - `apps/persona/src/ai-runtime/operators/process-message.ts`（消息处理）
@@ -96,6 +98,15 @@ Note、Idea、Journal 通过 `POST /api/captures` 或 Telegram 命令进入同�
 Capture 编排。Application 原子保存 Event 和 Analysis job，不调用 Companion；
 Workspace 可通过只读 Capture API 查看安全字段和后台分析状态。失败任务继续
 使用现有 `POST /api/analysis-jobs/:id/retry` 恢复。
+
+Web 对话的 `actions` 只包含用户可核对的草稿。建议与不可变输入、Companion 回复一起关联保存。
+带有效建议的回合跳过两条自动 Memory 写入路径。逐条确认通过
+`POST /api/chat/actions/:actionId/confirm` 追加 Event 并写入目标。记忆类仅创建待审提案，
+保留原输入来源，仍需另行人工审核。普通对话、Telegram 和移动端沿用原流程。
+
+`GET /api/reviews/daily` 复用 Capture 来源、Daily Summary 日期边界和已有 Daily Note。
+它按来源日期读取可见的待审提案，两个列表分别分页。私有来源及其衍生内容不展示，
+查询不会生成、定稿或归档。以上接口由 `contract:api` 和 `contract:db-schema` 离线验证。
 
 ## Telegram 重投递契约
 
