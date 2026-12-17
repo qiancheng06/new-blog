@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f7f8" />
+    <title>Persona 工作台</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        background: #f6f7f8;
+        color: #20242a;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        min-width: 320px;
+        min-height: 100vh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 32px;
+        background: radial-gradient(ellipse at 50% 38%, #fff 0, #f6f7f8 68%);
+      }
+
+      main {
+        width: min(100%, 420px);
+        padding: 36px;
+        border: 1px solid #e3e6e9;
+        border-radius: 16px;
+        background: rgb(255 255 255 / 82%);
+        box-shadow: 0 20px 60px rgb(24 34 44 / 8%);
+      }
+
+      .mark {
+        width: 42px;
+        height: 42px;
+        display: grid;
+        place-items: center;
+        border-radius: 12px;
+        background: #e9efff;
+        color: #315ee8;
+      }
+
+      .mark svg { width: 22px; height: 22px; }
+
+      .eyebrow {
+        margin: 24px 0 8px;
+        color: #69717c;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: .16em;
+      }
+
+      h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
+      p { min-height: 44px; margin: 10px 0 24px; color: #69717c; font-size: 14px; line-height: 1.65; }
+
+      button, a {
+        min-height: 42px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 9px;
+        font: inherit;
+        font-size: 14px;
+        text-decoration: none;
+      }
+
+      button {
+        width: 100%;
+        border: 0;
+        background: #315ee8;
+        color: #fff;
+        cursor: pointer;
+      }
+
+      button:disabled { cursor: progress; opacity: .7; }
+      a { margin-top: 8px; color: #4c5663; }
+      a:hover { background: #f0f2f5; }
+
+      @media (prefers-color-scheme: dark) {
+        :root { background: #0d1116; color: #eef1f4; }
+        body { background: radial-gradient(ellipse at 50% 38%, #171e27 0, #0d1116 70%); }
+        main { border-color: #2a323d; background: rgb(23 30 39 / 88%); box-shadow: 0 20px 60px rgb(0 0 0 / 24%); }
+        .mark { background: #1d2b4d; color: #80a2ff; }
+        .eyebrow, p { color: #a0a9b5; }
+        a { color: #c5cbd3; }
+        a:hover { background: #252d37; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3.5 20.5 8v8L12 20.5 3.5 16V8L12 3.5Z" />
+          <path d="m8.5 12 2.2 2.2 4.8-5" />
+        </svg>
+      </div>
+      <div class="eyebrow">PERSONA · DESKTOP</div>
+      <h1>正在连接工作台</h1>
+      <p id="status" role="status" aria-live="polite">正在连接受保护的 Workspace 服务…</p>
+      <button id="retry" type="button" disabled>正在连接…</button>
+      <a id="open" href="https://workbench.knotcloud.site">直接打开工作台</a>
+    </main>
+    <script>
+      const workspaceUrl = "https://workbench.knotcloud.site";
+      const retry = document.querySelector("#retry");
+      const status = document.querySelector("#status");
+
+      async function connect() {
+        retry.disabled = true;
+        retry.textContent = "正在连接…";
+        status.textContent = "正在连接受保护的 Workspace 服务…";
+
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 8000);
+        try {
+          await fetch(workspaceUrl, {
+            method: "HEAD",
+            mode: "no-cors",
+            credentials: "omit",
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          window.location.replace(workspaceUrl);
+        } catch {
+          status.textContent = "暂时无法连接。请检查网络，或稍后重试。";
+          retry.disabled = false;
+          retry.textContent = "重新连接";
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      }
+
+      retry.addEventListener("click", () => { void connect(); });
+      window.setTimeout(() => { void connect(); }, 120);
+    </script>
+  </body>
+</html>
