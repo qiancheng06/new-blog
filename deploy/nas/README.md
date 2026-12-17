@@ -1,5 +1,7 @@
 # N5 Pro Deployment
 
+> For the unified topology table, single-source-of-truth directories, one-command health check (`npm.cmd run check:ops:nas`), and the 3 standard command sets, see [deploy.md](../../deploy.md). For SQLite restore & rollback steps, see [docs/05-infra/sqlite-backup-restore.md](../../docs/05-infra/sqlite-backup-restore.md).
+
 This stack runs the Workspace and Persona API behind one Caddy origin. The
 recommended setup reuses the existing iKuai Cloudflare Tunnel: Cloudflare
 routes a hostname to the PVE VM fixed LAN address and the VM publishes only
@@ -29,8 +31,10 @@ cp deploy/nas/.env.example deploy/nas/.env
 chmod 600 deploy/nas/.env
 ```
 
-Edit `deploy/nas/.env` with the exact public origin and Tunnel token. If the
-MinisCloud storage root differs from `/volume1`, use its absolute local path.
+Edit `deploy/nas/.env` with the exact public origin (`PERSONA_ALLOWED_ORIGINS`),
+`PERSONA_GATEWAY_BIND_IP`, and real model credentials (leave `CLOUDFLARE_TUNNEL_TOKEN`
+empty when reusing the existing iKuai Tunnel). If the storage root differs from
+`/volume1`, use its absolute local path (e.g., `/srv/persona/...` on a PVE VM).
 Do not use an SMB or NFS mount for the live SQLite directory.
 
 ## 3. Build and start
@@ -50,8 +54,13 @@ docker compose --env-file deploy/nas/.env \
   -f deploy/nas/compose.existing-tunnel.yaml ps
 ```
 
-The first start creates an empty `persona-os.db`. Open
-`https://app.<your-domain>/calendar` and complete Cloudflare Access login.
+The first start creates an empty `persona-os.db`. Run the one-command NAS health check:
+
+```bash
+node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env
+```
+
+Then open `https://<your-domain>/calendar` (for example `https://workbench.knotcloud.site/calendar`) and complete Cloudflare Access login.
 
 The Workspace's **工具 → 视频知识提炼器** entry points to a separate Docker
 service; it is not bundled into the Persona image. Set

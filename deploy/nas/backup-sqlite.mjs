@@ -2,8 +2,8 @@ import Database from "better-sqlite3"
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 
-const sourcePath = "/app/data/persona-os.db"
-const backupDir = "/app/backups"
+const sourcePath = process.env.PERSONA_BACKUP_SOURCE_PATH?.trim() || "/app/data/persona-os.db"
+const backupDir = process.env.PERSONA_BACKUP_TARGET_DIR?.trim() || "/app/backups"
 const retentionDays = readPositiveInteger(process.env.PERSONA_BACKUP_RETENTION_DAYS, 30)
 const label = sanitizeLabel(process.env.PERSONA_BACKUP_LABEL || "daily")
 

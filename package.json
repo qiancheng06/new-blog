@@ -9,6 +9,8 @@
     "check:workspace": "tsx apps/workspace/scripts/entry-contract.ts",
     "contract:workspace-blog": "tsx apps/workspace/scripts/blog-publishing-contract.ts",
     "check:deploy": "tsx apps/persona/scripts/deployment-contract.ts",
+    "check:ops": "node deploy/ops-health.mjs",
+    "check:ops:nas": "node deploy/ops-health.mjs --mode nas",
     "desktop:dev": "cd apps/desktop && tauri dev",
     "desktop:build": "cd apps/desktop && tauri build",
     "dev": "next dev apps/workspace -H 127.0.0.1 -p 5173",
