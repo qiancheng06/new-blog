@@ -3,10 +3,10 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
+  CalendarClock,
   Database,
   MessageSquareText,
   Moon,
-  PlugZap,
   Sun,
 } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
@@ -20,7 +20,7 @@ import {
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { ApplicationFrame } from "@/features/workspace/ApplicationFrame"
 
-interface AiConsoleContextValue {
+export interface AiConsoleContextValue {
   settings: AiSettingsConfig
   setSettings: (value: AiSettingsConfig) => void
   online: boolean
@@ -29,30 +29,21 @@ interface AiConsoleContextValue {
 
 const AiConsoleContext = createContext<AiConsoleContextValue | null>(null)
 
-const navigation = [
-  { href: "/ai", label: "AI 对话", icon: MessageSquareText },
-  { href: "/ai/models", label: "模型连接", icon: PlugZap },
-  { href: "/ai/memory", label: "记忆", icon: Database },
+const reviewNavigation = [
+  { href: "/ai", label: "对话", icon: MessageSquareText },
+  { href: "/ai/memory", label: "记忆与提案", icon: Database },
+  { href: "/ai/review", label: "每日复盘", icon: CalendarClock },
 ]
 
-export function AiConsoleShell({ children }: { children: ReactNode }) {
-  const pathname = usePathname()
+export function AiConsoleProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AiSettingsConfig>(defaultAiSettings)
   const [settingsReady, setSettingsReady] = useState(false)
   const [online, setOnline] = useState(false)
-  const [dark, setDark] = useState(false)
 
   useEffect(() => {
     const stored = parseAiSettings(window.localStorage.getItem(AI_SETTINGS_KEY))
     setSettings({ ...stored, apiKey: window.sessionStorage.getItem(AI_API_KEY_SESSION_KEY) ?? "" })
     setSettingsReady(true)
-    setDark(document.documentElement.dataset.theme === "dark")
-  }, [])
-
-  useEffect(() => {
-    const syncTheme = () => setDark(document.documentElement.dataset.theme === "dark")
-    window.addEventListener("persona-appearance-change", syncTheme)
-    return () => window.removeEventListener("persona-appearance-change", syncTheme)
   }, [])
 
   useEffect(() => {
@@ -84,6 +75,35 @@ export function AiConsoleShell({ children }: { children: ReactNode }) {
   }, [refreshHealth])
 
   const value = useMemo(() => ({ settings, setSettings, online, refreshHealth }), [settings, online, refreshHealth])
+
+  return (
+    <AiConsoleContext.Provider value={value}>
+      {children}
+    </AiConsoleContext.Provider>
+  )
+}
+
+export function AiConsoleShell({ children }: { children: ReactNode }) {
+  return (
+    <AiConsoleProvider>
+      <AiConsoleShellInner>{children}</AiConsoleShellInner>
+    </AiConsoleProvider>
+  )
+}
+
+function AiConsoleShellInner({ children }: { children: ReactNode }) {
+  const pathname = usePathname()
+  const { settings, online } = useAiConsole()
+  const [dark, setDark] = useState(false)
+
+  useEffect(() => {
+    setDark(document.documentElement.dataset.theme === "dark")
+    const syncTheme = () => setDark(document.documentElement.dataset.theme === "dark")
+    window.addEventListener("persona-appearance-change", syncTheme)
+    return () => window.removeEventListener("persona-appearance-change", syncTheme)
+  }, [])
+
+  const isSystemSubRoute = pathname.startsWith("/ai/models") || pathname.startsWith("/ai/settings")
   const modelLabel = settings.connectionMode === "custom" ? settings.model || "未配置模型" : "服务端默认"
 
   function toggleTheme() {
@@ -100,39 +120,49 @@ export function AiConsoleShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AiConsoleContext.Provider value={value}>
-      <ApplicationFrame className="ai-console-frame">
+    <ApplicationFrame className="ai-console-frame">
+      {isSystemSubRoute ? (
+        children
+      ) : (
         <div className="ai-console-shell">
-        <header className="ai-console-topbar">
-          <div className="ai-console-context">
-            <span className={`ai-health-dot ${online ? "online" : "offline"}`} />
-            <span>{online ? "API 在线" : "API 离线"}</span>
-            <i />
-            <span>{modelLabel}</span>
-          </div>
-          <nav className="ai-console-section-nav" aria-label="AI 模块导航">
-            {navigation.map((item) => {
-              const active = item.href === "/ai" ? pathname === item.href : pathname.startsWith(item.href)
-              return (
-                <Link key={item.href} className={active ? "active" : ""} href={item.href}>
-                  <item.icon size={15} />
-                  <span>{item.label}</span>
-                </Link>
-              )
-            })}
-          </nav>
-          <div className="ai-console-tools">
-            <button type="button" title={dark ? "切换到明亮主题" : "切换到暗色主题"} aria-label={dark ? "切换到明亮主题" : "切换到暗色主题"} onClick={toggleTheme}>
-              {dark ? <Sun size={17} /> : <Moon size={17} />}
-            </button>
-          </div>
-        </header>
+          <header className="ai-console-topbar">
+            <div className="ai-console-context">
+              <span className={`ai-health-dot ${online ? "online" : "offline"}`} />
+              <span>{online ? "API 在线" : "API 离线"}</span>
+              <i />
+              <span>{modelLabel}</span>
+            </div>
+            <nav className="ai-console-section-nav" aria-label="复盘与记忆导航">
+              {reviewNavigation.map((item) => {
+                const active = item.href === "/ai"
+                  ? pathname === "/ai"
+                  : item.href === "/ai/review"
+                    ? pathname.startsWith("/ai/review") || pathname === "/review"
+                    : pathname.startsWith(item.href)
+                return (
+                  <Link key={item.href} className={active ? "active" : ""} href={item.href}>
+                    <item.icon size={15} />
+                    <span>{item.label}</span>
+                  </Link>
+                )
+              })}
+            </nav>
+            <div className="ai-console-tools">
+              <button type="button" title={dark ? "切换到明亮主题" : "切换到暗色主题"} aria-label={dark ? "切换到明亮主题" : "切换到暗色主题"} onClick={toggleTheme}>
+                {dark ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
+          </header>
 
-        <main className="ai-console-main">{children}</main>
+          <main className="ai-console-main">{children}</main>
         </div>
-      </ApplicationFrame>
-    </AiConsoleContext.Provider>
+      )}
+    </ApplicationFrame>
   )
+}
+
+export function useOptionalAiConsole(): AiConsoleContextValue | null {
+  return useContext(AiConsoleContext)
 }
 
 export function useAiConsole(): AiConsoleContextValue {

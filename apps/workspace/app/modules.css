@@ -653,3 +653,54 @@
   .blog-editor-actions > div { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
   .blog-editor-actions button, .blog-open-post { flex: 0 0 auto; }
 }
+
+/* Sprint 1: Unified Plan workspace tabs */
+.plan-workspace-page { max-width: 1120px; }
+.plan-tab-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.plan-tab-button {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.plan-tab-button:hover { color: var(--ink); background: var(--surface-2); }
+.plan-tab-button.active {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--blue) 12%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 28%, var(--line));
+}
+.plan-tab-button small {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-3);
+  font-size: 11px;
+  text-align: center;
+}
+.plan-tab-button.active small {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 15%, var(--surface));
+}
+.plan-tab-panel { min-width: 0; }
+.plan-stack { display: grid; gap: 14px; }
+.plan-archived-empty { padding: 0 16px 16px; }
+

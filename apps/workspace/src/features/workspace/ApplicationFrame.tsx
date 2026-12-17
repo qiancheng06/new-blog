@@ -105,12 +105,12 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       <section className="workspace-content" aria-label="工作区内容" inert={assistantOpen ? true : undefined}>
         <header className="topbar">
           <MobileWorkspaceNav compact />
-          <form className="command-bar" action="/knowledge" method="get"><Search size={17} /><input ref={searchRef} name="q" aria-label="搜索知识库" placeholder="搜索知识库…" /><kbd><Command size={12} /> K</kbd></form>
+          <form className="command-bar" action="/plan" method="get"><Search size={17} /><input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" /><kbd><Command size={12} /> K</kbd></form>
           <div className="topbar-actions">
-            <Link className="icon-button notification-button" href="/actions" aria-label="查看待办提醒"><Bell size={18} /></Link>
+            <Link className="icon-button notification-button" href="/plan?tab=actions" aria-label="查看待办行动"><Bell size={18} /></Link>
             <button className="icon-button" type="button" onClick={toggleTheme} aria-label={dark ? "切换白天模式" : "切换夜晚模式"}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
             <button ref={assistantTriggerRef} className="icon-button mobile-assistant-button" type="button" aria-label="打开 Companion" aria-expanded={assistantOpen} aria-controls="workspace-companion" onClick={() => setAssistantOpen(true)}><MessageCircle size={18} /></button>
-            <Link href="/ai/settings" className="mini-avatar" aria-label="工作区设置">我</Link>
+            <Link href="/system" className="mini-avatar" aria-label="系统与设置">我</Link>
           </div>
         </header>
         <div className="workspace-scroll">{children}</div>
