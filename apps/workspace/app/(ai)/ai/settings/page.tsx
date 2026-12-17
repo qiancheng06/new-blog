@@ -1,8 +1,8 @@
 import type { Metadata } from "next"
-import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
+import { SystemWorkspacePage } from "@/features/system/SystemWorkspacePage"
 
-export const metadata: Metadata = { title: "设置" }
+export const metadata: Metadata = { title: "外观与服务 · 系统" }
 
 export default function AiSettingsRoute() {
-  return <AiSettingsPage />
+  return <SystemWorkspacePage initialTab="settings" />
 }

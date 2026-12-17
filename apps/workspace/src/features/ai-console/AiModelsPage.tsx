@@ -6,7 +6,7 @@ import { buildAiRequest, defaultAiSettings, getAiSettingsError } from "@/feature
 import { postPersonaJson } from "@/shared/api/personaApi"
 import { useAiConsole } from "./AiConsoleShell"
 
-export function AiModelsPage() {
+export function AiModelsPage({ embedded = false }: { embedded?: boolean }) {
   const { settings, setSettings } = useAiConsole()
   const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -31,19 +31,26 @@ export function AiModelsPage() {
 
   return (
     <div className="ai-page ai-models-page">
-      <header className="ai-page-header">
-        <div>
-          <span className="ai-page-kicker"><PlugZap size={14} />模型连接</span>
-          <h1>供应商与模型</h1>
-        </div>
-        <button className="ai-secondary-button" type="button" onClick={() => setSettings(defaultAiSettings)}>
-          <RotateCcw size={15} />恢复默认
-        </button>
-      </header>
+      {!embedded ? (
+        <header className="ai-page-header ai-page-header-compact">
+          <h1>模型连接</h1>
+          <button className="ai-secondary-button" type="button" onClick={() => setSettings(defaultAiSettings)}>
+            <RotateCcw size={13} />恢复默认
+          </button>
+        </header>
+      ) : null}
 
       <div className="ai-models-grid">
         <section className="ai-settings-panel">
-          <header><Server size={17} /><div><strong>连接方式</strong><span>选择 Persona 服务端配置或兼容接口</span></div></header>
+          <header>
+            <Server size={15} />
+            <div><strong>连接方式</strong></div>
+            {embedded ? (
+              <button className="ai-secondary-button ai-panel-head-action" type="button" onClick={() => setSettings(defaultAiSettings)}>
+                <RotateCcw size={13} />恢复默认
+              </button>
+            ) : null}
+          </header>
           <div className="ai-mode-segments" role="group" aria-label="连接方式">
             <button type="button" className={settings.connectionMode === "server" ? "active" : ""} onClick={() => setSettings({ ...settings, connectionMode: "server" })}>
               <Server size={18} /><span>服务端默认</span>
@@ -83,7 +90,7 @@ export function AiModelsPage() {
         </section>
 
         <section className="ai-settings-panel ai-test-panel">
-          <header><TestTube2 size={17} /><div><strong>连接测试</strong><span>不创建对话事件，不更新记忆</span></div></header>
+          <header><TestTube2 size={15} /><div><strong>连接测试</strong><span>不写入对话与记忆</span></div></header>
           <dl className="ai-connection-summary">
             <div><dt>连接</dt><dd>{settings.connectionMode === "custom" ? "兼容接口" : "Persona 服务端"}</dd></div>
             <div><dt>模型</dt><dd>{settings.connectionMode === "custom" ? settings.model || "未填写" : "服务端默认"}</dd></div>
@@ -104,8 +111,8 @@ export function AiModelsPage() {
       </div>
 
       <section className="ai-settings-panel ai-instructions-panel">
-        <header><ShieldCheck size={17} /><div><strong>补充指令</strong><span>应用于 AI 对话回复</span></div></header>
-        <textarea rows={7} maxLength={1000} value={settings.instructions} placeholder="例如：回答简洁，优先给出下一步行动。" onChange={(event) => setSettings({ ...settings, instructions: event.target.value })} />
+        <header><ShieldCheck size={15} /><div><strong>补充指令</strong></div></header>
+        <textarea rows={4} maxLength={1000} value={settings.instructions} placeholder="例如：回答简洁，优先给出下一步行动。" onChange={(event) => setSettings({ ...settings, instructions: event.target.value })} />
         <small>{settings.instructions.length}/1000</small>
       </section>
     </div>

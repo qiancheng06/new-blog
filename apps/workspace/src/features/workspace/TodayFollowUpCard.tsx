@@ -1,0 +1,130 @@
+"use client"
+
+import { useCallback, useEffect, useState, type ReactNode } from "react"
+import Link from "next/link"
+import { ChevronRight } from "lucide-react"
+import { listPendingMemoryProposals, type PendingMemoryProposal } from "./followUpApi"
+import type { RuntimeTodo } from "./runtimeWorkApi"
+
+interface TodayFollowUpCardProps {
+  waitingTodos: RuntimeTodo[]
+  runtimeLoading: boolean
+  refreshTick: number
+  /** Reserved Sprint 2 slot for read-only Orca follow-up summary without changing card geometry. */
+  extraSlot?: ReactNode
+}
+
+export function TodayFollowUpCard({
+  waitingTodos,
+  runtimeLoading,
+  refreshTick,
+  extraSlot,
+}: TodayFollowUpCardProps) {
+  const [proposals, setProposals] = useState<PendingMemoryProposal[]>([])
+  const [proposalsLoading, setProposalsLoading] = useState(true)
+  const [proposalsUnavailable, setProposalsUnavailable] = useState(false)
+
+  const loadProposals = useCallback(async () => {
+    setProposalsLoading(true)
+    try {
+      const next = await listPendingMemoryProposals(20)
+      setProposals(next)
+      setProposalsUnavailable(false)
+    } catch {
+      setProposals([])
+      setProposalsUnavailable(true)
+    } finally {
+      setProposalsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadProposals()
+  }, [loadProposals, refreshTick])
+
+  const totalCount = waitingTodos.length + proposals.length
+
+  return (
+    <article className="today-card today-followup-card" aria-label="待跟进">
+      <header className="today-card-head">
+        <div className="today-card-title">
+          <h2>待跟进</h2>
+          <span className="today-count-pill">{totalCount}</span>
+        </div>
+        <Link href="/plan?tab=waiting" className="text-button">
+          等待队列<ChevronRight size={13} />
+        </Link>
+      </header>
+
+      <div className="today-card-scroll today-followup-body">
+        <section className="today-followup-section" aria-label="等待中任务">
+          <div className="today-followup-subhead">
+            <div className="today-followup-subtitle">
+              <span>等待中任务</span>
+              <span className="today-count-pill">{waitingTodos.length}</span>
+            </div>
+            <Link href="/plan?tab=waiting" className="text-button">查看<ChevronRight size={12} /></Link>
+          </div>
+          {waitingTodos.length > 0 ? (
+            <ul className="today-followup-list">
+              {waitingTodos.slice(0, 12).map((todo) => (
+                <li key={todo.id}>
+                  <Link href="/plan?tab=waiting" className="today-followup-row" title={todo.title}>
+                    <strong>{todo.title}</strong>
+                    <small>{todo.state_reason?.trim() || "等待外部反馈"}</small>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="today-empty-inline">
+              {runtimeLoading ? "同步中…" : "暂无等待中任务"}
+            </p>
+          )}
+        </section>
+
+        <section className="today-followup-section" aria-label="待审记忆提案">
+          <div className="today-followup-subhead">
+            <div className="today-followup-subtitle">
+              <span>待审记忆提案</span>
+              <span className="today-count-pill">
+                {proposalsUnavailable ? "离线" : proposals.length}
+              </span>
+            </div>
+            <Link href="/ai/memory" className="text-button">审核<ChevronRight size={12} /></Link>
+          </div>
+          {proposals.length > 0 ? (
+            <ul className="today-followup-list">
+              {proposals.slice(0, 10).map((proposal) => (
+                <li key={proposal.id}>
+                  <Link
+                    href="/ai/memory"
+                    className="today-followup-row"
+                    title={`${proposal.proposal_key}：${proposal.proposed_value}`}
+                  >
+                    <strong>{proposal.proposal_key}</strong>
+                    <small>{proposal.proposed_value}</small>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="today-empty-inline">
+              {proposalsLoading
+                ? "加载中…"
+                : proposalsUnavailable
+                  ? "API 未连接，暂无法读取提案"
+                  : "暂无待审记忆提案"}
+            </p>
+          )}
+        </section>
+
+        {extraSlot ? (
+          <div className="today-followup-section" data-followup-slot="extension">
+            {extraSlot}
+          </div>
+        ) : null}
+      </div>
+    </article>
+  )
+}

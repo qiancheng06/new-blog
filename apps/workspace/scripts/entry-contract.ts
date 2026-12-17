@@ -1,6 +1,26 @@
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
 import { createChatRequest, getWorkspaceConversationId } from "../src/features/chat/conversationId.js"
+import {
+  getInclusiveAllDayEndDate,
+  isCalendarEventOnLocalDate,
+  isCalendarEventUpcoming,
+  msUntilNextLocalMidnight,
+  toLocalDateKey,
+} from "../src/features/workspace/dateUtils.js"
+import {
+  buildProjectStatusReason,
+  buildTodoProjectReason,
+  buildTodoStatusReason,
+  fetchAllRuntimePages,
+  MAX_RUNTIME_REASON_LENGTH,
+} from "../src/features/workspace/runtimeWorkApi.js"
+import { normalizeSystemStatus } from "../src/features/system/systemStatus.js"
+import {
+  formatCaptureTimestamp,
+  normalizeCaptureItems,
+} from "../src/features/captures/capturesApi.js"
+import { normalizePendingProposals } from "../src/features/workspace/followUpApi.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -64,11 +84,14 @@ assert(mobileWorkspaceNav.includes('href="/"'), "Mobile navigation must keep Per
 assert(mobileWorkspaceNav.includes("<WorkspaceSidebar />"), "Mobile navigation must reuse the canonical workspace sidebar")
 
 const workspaceSidebar = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WorkspaceSidebar.tsx"), "utf-8")
-assert(workspaceSidebar.includes('href="/ai"'), "Workspace sidebar must expose the AI module")
-assert(workspaceSidebar.includes('href: "/calendar"'), "Workspace sidebar must expose the calendar module")
-assert(workspaceSidebar.includes('href: "/knowledge"'), "Workspace sidebar must expose the knowledge page")
-assert(workspaceSidebar.includes('href="/tools"'), "Workspace sidebar must expose the tools page")
-assert(workspaceSidebar.includes('href="/blog"'), "Workspace sidebar must expose local blog publishing")
+assert(workspaceSidebar.includes('href: "/"') && workspaceSidebar.includes('label: "今日"'), "Workspace sidebar must expose Today as entry 1")
+assert(workspaceSidebar.includes('href: "/plan"') && workspaceSidebar.includes('label: "计划"'), "Workspace sidebar must expose Plan as entry 2")
+assert(workspaceSidebar.includes('href: "/calendar"') && workspaceSidebar.includes('label: "日历"'), "Workspace sidebar must expose Calendar as entry 3")
+assert(workspaceSidebar.includes('href: "/ai"') && workspaceSidebar.includes('label: "复盘与记忆"'), "Workspace sidebar must expose Review & Memory as entry 4")
+assert(workspaceSidebar.includes('href: "/system"') && workspaceSidebar.includes('label: "系统"'), "Workspace sidebar must expose System as entry 5")
+assert(!workspaceSidebar.includes('href: "/knowledge"') && !workspaceSidebar.includes('href="/knowledge"'), "Frozen knowledge browsing must stay out of primary sidebar")
+assert(!workspaceSidebar.includes('href: "/blog"') && !workspaceSidebar.includes('href="/blog"'), "Frozen blog publishing must stay out of primary sidebar")
+assert(workspaceSidebar.includes("runtimeTodos") && !workspaceSidebar.includes("todos.filter"), "Sidebar todo count must come from Persona SQLite runtimeTodos (P1-02)")
 assert(workspaceSidebar.includes("sidebar-footer"), "Workspace sidebar must preserve the bottom settings entry")
 
 const applicationFrame = readFileSync(join(workspaceRoot, "src", "features", "workspace", "ApplicationFrame.tsx"), "utf-8")
@@ -80,13 +103,9 @@ const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.cs
 assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
 assert(compactStyles.includes('.assistant-shell.mobile-open'), "Narrow screens must have an explicit Companion toggle")
 
-const homeQuickActions = readFileSync(join(workspaceRoot, "src", "features", "workspace", "HomeQuickActions.tsx"), "utf-8")
-assert(homeQuickActions.includes("draggable"), "Home quick access must support drag ordering")
-assert(homeQuickActions.includes("persona-home-quick-actions"), "Home quick access order must persist locally")
-assert(homeQuickActions.includes('id: "memory"'), "Home quick access must include memory")
-assert(homeQuickActions.includes('href: "/ai/memory"'), "Home memory shortcut must open the dedicated AI memory page")
-
-assert(overview.includes("HomeQuickActions"), "Workspace home must preserve quick access")
+assert(!existsSync(join(workspaceRoot, "src", "features", "workspace", "HomeQuickActions.tsx")), "Redundant HomeQuickActions component must be removed in Sprint 1 Round 3 (Plan A)")
+assert(!overview.includes("HomeQuickActions"), "Workspace home must replace redundant HomeQuickActions with Plan A bottom row")
+assert(nextPage.includes("today-home-frame"), "Workspace home must mount today-home-frame for elastic desktop viewport fill")
 
 const appearance = readFileSync(join(workspaceRoot, "src", "features", "workspace", "appearance.ts"), "utf-8")
 assert(appearance.includes("WorkspaceAppearanceConfig"), "Workspace must define appearance settings")
@@ -148,20 +167,23 @@ const aiRoutes = [
   join(workspaceRoot, "app", "(ai)", "ai", "page.tsx"),
   join(workspaceRoot, "app", "(ai)", "ai", "models", "page.tsx"),
   join(workspaceRoot, "app", "(ai)", "ai", "memory", "page.tsx"),
+  join(workspaceRoot, "app", "(ai)", "ai", "review", "page.tsx"),
   join(workspaceRoot, "app", "(ai)", "ai", "settings", "page.tsx"),
+  join(workspaceRoot, "app", "(ai)", "review", "page.tsx"),
   join(workspaceRoot, "app", "api", "persona", "runtime", "route.ts"),
 ]
 for (const file of aiRoutes) assert(existsSync(file), `AI route is missing: ${file}`)
 
 const aiShell = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiConsoleShell.tsx"), "utf-8")
 assert(aiShell.includes('href: "/ai"'), "AI shell must expose the conversation route")
-assert(aiShell.includes('href: "/ai/models"'), "AI shell must expose the model route")
 assert(aiShell.includes('href: "/ai/memory"'), "AI shell must expose the memory route")
+assert(aiShell.includes('href: "/ai/review"'), "AI shell must expose the daily review route")
 assert(!aiShell.includes('href: "/ai/settings"'), "AI shell must not expose a settings entry")
 assert(!workspaceSidebar.includes('href: "/ai/settings"'), "Workspace sidebar must not expose the AI settings entry")
 assert(aiShell.includes("ApplicationFrame"), "AI shell must use the persistent workspace frame")
 
 const aiChat = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiChatPage.tsx"), "utf-8")
+assert(aiChat.includes("ai-chat-params-drawer") && aiChat.includes("useState(false)"), "AI chat parameter panel must be collapsed into a secondary drawer by default")
 const workspaceChat = readFileSync(join(workspaceRoot, "src", "features", "chat", "useWorkspaceChat.ts"), "utf-8")
 assert(aiChat.includes("useWorkspaceChat(settings)") && workspaceChat.includes('postPersonaJson<{ reply?: unknown }>("/api/chat"'), "AI conversation must use the Persona chat API")
 assert(workspaceChat.includes("buildAiRequest(settings)"), "AI conversation must forward governed model settings")
@@ -220,13 +242,26 @@ assert(blogLayout.includes("blog-body"), "Blog app must expose its independent s
 
 const moduleRoutes = [
   join(workspaceRoot, "app", "(modules)", "layout.tsx"),
+  join(workspaceRoot, "app", "(modules)", "plan", "page.tsx"),
+  join(workspaceRoot, "app", "(modules)", "projects", "page.tsx"),
+  join(workspaceRoot, "app", "(modules)", "actions", "page.tsx"),
+  join(workspaceRoot, "app", "(modules)", "waiting", "page.tsx"),
+  join(workspaceRoot, "app", "(modules)", "archive", "page.tsx"),
   join(workspaceRoot, "app", "(modules)", "calendar", "page.tsx"),
+  join(workspaceRoot, "app", "(modules)", "system", "page.tsx"),
   join(workspaceRoot, "app", "(modules)", "knowledge", "page.tsx"),
   join(workspaceRoot, "app", "(modules)", "tools", "page.tsx"),
 ]
 for (const file of moduleRoutes) assert(existsSync(file), `Workspace module route is missing: ${file}`)
 
+const systemPage = readFileSync(join(workspaceRoot, "src", "features", "system", "SystemWorkspacePage.tsx"), "utf-8")
+assert(systemPage.includes('"/api/status"') && systemPage.includes('"/ready"') && systemPage.includes('"/health"'), "System page must inspect /api/status, /ready, and /health")
+assert(systemPage.includes("/api/background-jobs?status=failed") && systemPage.includes("/retry"), "System page must support failed background job retry")
+assert(systemPage.includes("<AiModelsPage") && systemPage.includes("<AiSettingsPage"), "System page must integrate models and settings tabs")
+
 const calendarWorkspace = readFileSync(join(workspaceRoot, "src", "features", "calendar", "CalendarWorkspace.tsx"), "utf-8")
+assert(!calendarWorkspace.includes("getWorkspaceTodos"), "Calendar must use pure Persona SQLite events without Obsidian todo projection")
+assert(calendarWorkspace.includes("useLocalNow"), "Calendar must refresh today across local midnight")
 assert(calendarWorkspace.includes('type CalendarView = "month" | "week" | "day"'), "Calendar must expose month, week, and day views")
 assert(calendarWorkspace.includes("getCalendarRange"), "Calendar must read its server-side range API")
 assert(calendarWorkspace.includes("updateServerCalendarEvent"), "Calendar must persist event updates through Persona API")
@@ -235,7 +270,7 @@ assert(calendarWorkspace.includes("repeatDates"), "Calendar must generate weekly
 assert(!calendarWorkspace.includes("localStorage"), "Calendar must not use browser storage as its authority")
 assert(calendarWorkspace.includes("selectDateFromCalendar"), "Calendar date selection must update the inspector without changing views")
 assert(calendarWorkspace.includes("deleteEvent"), "Calendar must support event deletion")
-assert(homeQuickActions.includes('href: "/calendar"'), "Home calendar shortcut must open the dedicated calendar page")
+assert(overview.includes('href="/calendar"'), "Home overview must keep a direct link to the dedicated calendar page")
 
 const moduleStyles = readFileSync(join(workspaceRoot, "app", "modules.css"), "utf-8")
 assert(moduleStyles.includes(".calendar-month-weekdays, .calendar-month-grid { min-width: 0; width: 100%; }"), "Mobile month view must fit all seven days within the calendar surface")
@@ -357,6 +392,174 @@ for (const file of searchableFiles) {
     assert(!content.includes(pattern), `${file} must not describe legacy HTML as the current entrypoint: ${pattern}`)
   }
 }
+
+const todayFocus = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayFocus.tsx"), "utf-8")
+assert(!overview.includes("getWorkspaceTodos") && !overview.includes("getWorkspaceProjects"), "Home overview must not read static todos.json/projects.json")
+assert(!todayFocus.includes("getWorkspaceTodos") && !todayFocus.includes("getWorkspaceProjects"), "TodayFocus must not read static todos.json/projects.json")
+assert(overview.includes("TodayFocus") && overview.includes("useLocalNow"), "Home overview must mount TodayFocus and use local midnight rollover (P1-05)")
+assert(todayFocus.includes("useLocalNow"), "TodayFocus must use local midnight rollover (P1-05)")
+assert(workspaceDataProvider.includes("RUNTIME_WORK_CHANGED_EVENT"), "WorkspaceDataProvider must react to runtime todo/project mutations (P1-02)")
+
+// Sprint 1 behavioral checks for P1-01 ~ P1-05 and System status normalization
+const allPagedItems = Array.from({ length: 235 }, (_, idx) => ({ id: `todo-${idx + 1}` }))
+const pagedResult = await fetchAllRuntimePages(async (limit, offset) => ({
+  items: allPagedItems.slice(offset, offset + limit),
+  limit,
+  offset,
+  total: allPagedItems.length,
+}))
+assert(pagedResult.items.length === 235 && pagedResult.total === 235 && !pagedResult.truncated, "P1-01: fetchAllRuntimePages must fetch all pages beyond 100 items")
+const legacyPagedResult = await fetchAllRuntimePages(async (limit, offset) => ({
+  items: allPagedItems.slice(offset, offset + Math.min(limit, 100)),
+  limit: 100,
+  offset,
+}))
+assert(legacyPagedResult.items.length === 235 && legacyPagedResult.total === 235, "P1-01: fetchAllRuntimePages must remain compatible when backend omits total")
+
+assert(getInclusiveAllDayEndDate("2026-12-17", "2026-12-18") === "2026-12-17", "P1-03: single-day allDay endDate is exclusive and must map back to startDate")
+assert(getInclusiveAllDayEndDate("2026-12-17", "2026-12-20") === "2026-12-19", "P1-03: multi-day allDay endDate must exclude the exclusive end day")
+const singleAllDayEvent = {
+  id: "evt-1",
+  title: "发布评审",
+  notes: "",
+  tagId: "focus",
+  completed: false,
+  schedule: { kind: "allDay" as const, startDate: "2026-12-17", endDate: "2026-12-18" },
+  reminder: { kind: "none" as const },
+  seriesId: null,
+  version: 1,
+  createdAt: "2026-12-17T00:00:00Z",
+  updatedAt: "2026-12-17T00:00:00Z",
+}
+assert(isCalendarEventUpcoming(singleAllDayEvent, new Date(2026, 11, 17, 23, 30, 0)), "P1-03: all-day event must be active on its own local day")
+assert(!isCalendarEventUpcoming(singleAllDayEvent, new Date(2026, 11, 18, 0, 30, 0)), "P1-03: all-day event must NOT stay upcoming on the next local day")
+assert(isCalendarEventOnLocalDate(singleAllDayEvent, "2026-12-17") && !isCalendarEventOnLocalDate(singleAllDayEvent, "2026-12-18"), "P1-03: exclusive endDate must not bleed into next local day")
+assert(toLocalDateKey(new Date(2026, 11, 18, 0, 30, 0)) === "2026-12-18", "P1-03: toLocalDateKey must use local calendar date without UTC shift")
+
+const longTitle = "长".repeat(500)
+const longWaiting = "等".repeat(500)
+const doneReason = buildTodoStatusReason(longTitle, "done")
+const assignReason = buildTodoProjectReason(longTitle, "项目".repeat(40))
+const waitingReason = buildTodoStatusReason(longTitle, "waiting", longWaiting)
+const projectReason = buildProjectStatusReason("项".repeat(100), "archived")
+assert(doneReason.length <= MAX_RUNTIME_REASON_LENGTH && doneReason.length > 0, "P1-04: auto status reason for 500-char title must stay within 500 chars")
+assert(assignReason.length <= MAX_RUNTIME_REASON_LENGTH && assignReason.length > 0, "P1-04: project assignment reason for 500-char title must stay within 500 chars")
+assert(waitingReason === longWaiting, "P1-04: user-entered 500-char waiting reason must be preserved verbatim")
+assert(projectReason.length <= MAX_RUNTIME_REASON_LENGTH, "P1-04: project status reason must stay within 500 chars")
+
+const msLate = msUntilNextLocalMidnight(new Date(2026, 11, 17, 23, 59, 59, 0))
+assert(msLate >= 1000 && msLate <= 3000, "P1-05: msUntilNextLocalMidnight near 23:59:59 must target next local day +1s buffer")
+const msNoon = msUntilNextLocalMidnight(new Date(2026, 11, 17, 12, 0, 0, 0))
+assert(msNoon >= 12 * 3600 * 1000 && msNoon <= 12 * 3600 * 1000 + 2000, "P1-05: msUntilNextLocalMidnight at noon must be ~12 hours")
+
+const offlineSys = normalizeSystemStatus({
+  apiBaseUrl: "http://127.0.0.1:3001",
+  workspaceUrl: "http://127.0.0.1:5173",
+  statusPayload: null,
+  readyPayload: null,
+  healthPayload: null,
+  failedJobs: [],
+})
+assert(!offlineSys.apiOnline && offlineSys.overallTone === "error", "System status must degrade gracefully when API is offline")
+
+const extendedSys = normalizeSystemStatus({
+  apiBaseUrl: "http://127.0.0.1:3001",
+  workspaceUrl: "http://127.0.0.1:5173",
+  statusPayload: {
+    status: "ok",
+    ready: true,
+    uptime: 3665,
+    events_today: 7,
+    runtime: { apiListening: true, timeZone: "Asia/Shanghai", sqliteConnected: true },
+    llm: { provider: "hermes", model: "deepseek-chat", ready: true },
+    telegram: { configured: true, enabled: true, status: "running", running: true },
+    schedulers: {
+      dailySummary: { configuredEnabled: true, enabled: true, status: "idle", lastRun: { date: "2026-12-16", status: "succeeded" } },
+      personaSnapshot: { configuredEnabled: false, enabled: false, status: "disabled", lastRun: null },
+    },
+    queues: { background: { pending: 0, failed: 0 }, analysis: null, conversation: { pending: 1, failed: 0 } },
+    recent_events: [{ id: "e1", source: "web", type: "chat", timestamp: "2026-12-17T10:00:00Z", preview: "" }],
+  },
+  readyPayload: null,
+  healthPayload: null,
+  failedJobs: [],
+})
+assert(extendedSys.apiOnline && extendedSys.overallTone === "ok", "System status must recognize Sprint 1 extended /api/status payload")
+assert(extendedSys.nodes.some((n) => n.id === "llm" && n.detail.includes("Hermes Agent") && n.detail.includes("deepseek-chat")), "System status must render Hermes/LLM model details")
+assert(extendedSys.queues.find((q) => q.id === "analysis")?.detail.includes("未上报"), "System status must gracefully fallback when a queue is null")
+assert(extendedSys.recentEvents[0]?.preview === "", "System status must accept privacy-redacted empty event preview without error")
+
+// Sprint 1 Round 2: Compact single-screen layout & concise copy checks
+assert(
+  overview.includes("today-core-grid") && overview.includes("today-bottom-grid") && overview.includes("DailySummaryPanel compact"),
+  "Today home must use the compact multi-column grid and compact daily summary layout",
+)
+assert(
+  !overview.includes("一步一步，完成计划") && !overview.includes("先把注意力留给这件事") && !overview.includes("PERSONA SQLITE 运行态"),
+  "Today home must not reintroduce removed filler slogans or verbose banners",
+)
+assert(
+  !workspaceSidebar.includes("个人工作区"),
+  "Workspace sidebar must not display redundant '个人工作区' heading",
+)
+assert(
+  compactStyles.includes(".demo-shell .today-core-grid") && compactStyles.includes("font-size: 19px"),
+  "Compact workspace stylesheet must define the tightened typography scale and Today multi-column grid",
+)
+
+// Sprint 1 Round 3 (Plan A): Full-viewport elastic grid + Captures / Daily Summary / Follow-up bottom row
+assert(
+  overview.includes("today-top-zone")
+    && overview.includes("TodayCapturesCard")
+    && overview.includes("DailySummaryPanel compact")
+    && overview.includes("TodayFollowUpCard"),
+  "Today home must implement Plan A 3-row elastic layout with Captures, Daily Summary, and Follow-up cards",
+)
+assert(
+  compactStyles.includes("grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)")
+    && compactStyles.includes(".demo-shell.today-home-frame .workspace-scroll"),
+  "Compact stylesheet must define Plan A full-viewport elastic CSS Grid for desktop viewports",
+)
+
+const capturesApiSource = readFileSync(join(workspaceRoot, "src", "features", "captures", "capturesApi.ts"), "utf-8")
+assert(
+  capturesApiSource.includes("/api/captures?limit=") && capturesApiSource.includes('postPersonaJson<CaptureCreateResponse>("/api/captures"'),
+  "TodayCapturesCard adapter must read GET /api/captures and submit POST /api/captures",
+)
+const normalizedCaptures = normalizeCaptureItems({
+  items: [
+    { id: "cap-1", source: "telegram", type: "idea", text: " 首页接入随手记 ", timestamp: "2026-12-17T08:30:00Z", createdAt: "2026-12-17T08:30:00Z", analysis: null },
+    { id: "cap-2", source: "unknown", type: "unknown", text: "兼容未知字段", timestamp: "2026-12-16 09:00:00" },
+    { id: "", text: "missing id ignored" },
+    { id: "cap-empty", text: "   " },
+  ],
+})
+assert(normalizedCaptures.length === 2, "normalizeCaptureItems must keep valid captures and ignore blank/malformed records")
+assert(normalizedCaptures[0]?.source === "telegram" && normalizedCaptures[0]?.type === "idea" && normalizedCaptures[0]?.text === "首页接入随手记", "normalizeCaptureItems must preserve telegram capture metadata")
+assert(normalizedCaptures[1]?.source === "web" && normalizedCaptures[1]?.type === "note", "normalizeCaptureItems must fallback unknown source/type safely")
+assert(normalizeCaptureItems(null).length === 0 && normalizeCaptureItems({}).length === 0, "normalizeCaptureItems must gracefully degrade on null or empty payloads")
+assert(formatCaptureTimestamp("2026-12-17T08:30:00Z", "2026-12-17").length > 0, "formatCaptureTimestamp must format valid timestamps")
+
+const followUpApiSource = readFileSync(join(workspaceRoot, "src", "features", "workspace", "followUpApi.ts"), "utf-8")
+const followUpCardSource = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayFollowUpCard.tsx"), "utf-8")
+assert(
+  followUpApiSource.includes("/api/memory/proposals?status=pending"),
+  "Follow-up adapter must query pending memory proposals",
+)
+assert(
+  followUpCardSource.includes('href="/plan?tab=waiting"')
+    && followUpCardSource.includes('href="/ai/memory"')
+    && followUpCardSource.includes("extraSlot"),
+  "TodayFollowUpCard must link waiting tasks and pending proposals and preserve Sprint 2 extension slot",
+)
+const normalizedProposals = normalizePendingProposals({
+  items: [
+    { id: "prop-1", proposal_type: "profile", proposal_key: "work_focus", proposed_value: "Sprint 1 精修", confidence: 0.9, source_event_id: "ev-1", source_text: null, created_at: "2026-12-17T09:00:00Z" },
+    { id: "prop-bad" },
+  ],
+})
+assert(normalizedProposals.length === 1 && normalizedProposals[0]?.proposal_key === "work_focus", "normalizePendingProposals must parse valid pending proposals and drop invalid rows")
+assert(normalizePendingProposals(null).length === 0 && normalizePendingProposals({ items: "bad" }).length === 0, "normalizePendingProposals must degrade safely on offline/malformed payloads")
 
 console.log("workspace entry contract ok")
 

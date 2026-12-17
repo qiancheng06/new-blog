@@ -790,3 +790,91 @@
   .mobile-device-action input, .mobile-device-action span { flex-basis: 100%; }
   .mobile-pairing-code strong { font-size: 1.25rem; }
 }
+
+/* Sprint 1: Focused single-column chat with collapsible parameter drawer */
+.ai-page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ai-chat-layout-focused {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ai-chat-surface-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ai-param-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(0 0 0 / 42%);
+}
+.ai-param-drawer {
+  width: min(360px, 92vw);
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.ai-param-drawer > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.ai-param-drawer > header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ai-param-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ai-param-drawer-actions a {
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ai-param-drawer-actions button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.ai-param-drawer-actions button:hover {
+  color: var(--ink);
+}
+.ai-param-drawer-body {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+.ai-review-page .daily-note-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
