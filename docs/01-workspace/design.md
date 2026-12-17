@@ -45,7 +45,9 @@ apps/workspace/
     api/                       loopback-only /api/blog 与本地运行时控制 /api/persona/runtime
   src/features/
     workspace/                 主外壳 ApplicationFrame、5 入口侧栏 WorkspaceSidebar、今日总览 WorkspaceOverview、
-                               TodayFocus、WorkspaceDataProvider、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
+                               TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
+                               WorkspaceDataProvider、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
+    captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures 与降级归一化）
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab）
     system/                    系统状态总览 SystemWorkspacePage 与多端口拓扑归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
@@ -87,6 +89,7 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   |
   +-- WorkspaceDataProvider (监听 RUNTIME_WORK_CHANGED_EVENT + focus/visibilitychange)
   +-- runtimeWorkApi.ts (fetchAllRuntimePages 全量分页 + 500 字安全审计原因)
+  +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures、GET /api/memory/proposals?status=pending 归一化与降级)
   +-- dateUtils.ts & useLocalNow.ts (本地日期键、全天 exclusive 边界修正、跨午夜自动刷新)
   +-- systemStatus.ts (/api/status + /ready + /health + /api/background-jobs 归一化)
   |
@@ -112,15 +115,15 @@ apps/workspace/scripts/sync-projects.js
 ## 设计原则
 
 1. **5 入口克制信息架构**：核心高频流聚焦在「今日 / 计划 / 日历 / 复盘与记忆 / 系统」，冻结模块移出主侧栏但不删底层代码。
-2. **一屏紧凑、精简文案、视觉轻松（Sprint 1 二轮精修）**：
+2. **一屏紧凑、弹性铺满、精简文案、视觉轻松（Sprint 1 二轮/三轮方案 A 精修）**：
    - **紧凑小字层级**：页面主标题 `19px`（`line-height: 1.2`）、模块/卡片标题 `13.5–14px`、正文与列表项 `12.5–13px`、时间/计数/标签元数据 `11–11.5px`。
-   - **桌面一屏可见**：顶栏收紧至 `44px`，左右侧栏默认 `200px / 310px`（可拖拽调节），中间栏 padding `12px 18px 16px`、区块 gap `10px`、卡片内边距 `10–14px`。在 `1366×768` 与 `1440×900` 常见桌面视口下，首页 `/` 及核心工作台页面无需页面级垂直滚动即可看到全部核心模块；超长列表收束在卡片内部轻滚动（`overflow-y: auto`）并提供「全部」跳转。
+   - **首页 `/` 方案 A 弹性整屏网格**：顶栏 `44px`，左右侧栏默认 `200px / 310px`（可拖拽调节），桌面端（`min-width: 1181px` 且 `min-height: 680px`）通过 `.today-home-frame` 使中间主栏按 `grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)` 铺满可用视口高度：顶部紧凑抬头 + 快速新建与 `TodayFocus` 并排，上半工作 B 主区 3 列（今日待办 / 纯 SQLite 日程 / 活跃项目），下半生活 A 收口区 3 列（今日随手记 / 每日总结 / 待跟进，移除与左侧栏重复的快捷入口卡片）。在 `1366×768`、`1440×900` 与 `1920×1080` 下均满足整页 `overflowY = 0`、底边与左右侧栏自然对齐；超出内容在卡片内局部轻滚动（`min-height: 0; overflow-y: auto`），移动端/窄屏自动回退为纵向堆叠。
    - **去冗余表述**：清理空洞 `eyebrow / kicker`、重复抬头、教学/说教副标题（如「一步一步，完成计划」「先把注意力留给这件事」「个人工作区」与说明段落），模块抬头仅保留简洁名词 + 关键计数 / 必要操作。
    - **视觉减重**：减少卡片套卡片嵌套，弱化阴影，采用柔和浅底色（`#f7f8fa` / `#0e1217`）与细边框（hairline border `#e6e9ef` / `#232b36`），提高信息密度的同时保持呼吸感。
 3. **单一运行态事实源**：工作台核心视图只消费 Persona SQLite API，杜绝 NAS Docker 缺静态 JSON 导致的空屏与双套数据割裂。
 4. **专注交互**：对话页默认全宽干净展示，低频调参折叠至二级抽屉；今日页支持单行快速新建与行内勾选完成待办。
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
-6. **可逆演进**：所有 Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，二轮紧凑精修提交 `563ef11`），详见 [dashboard-spec.md](dashboard-spec.md) 的对照表与一键回退步骤。
+6. **可逆演进**：所有 Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，三轮方案 A 首页精修提交 `bf1e07a`），详见 [dashboard-spec.md](dashboard-spec.md) 的对照表与一键回退步骤。
 
 ## 验证
 
