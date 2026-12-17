@@ -1,11 +1,16 @@
-/** @type {import('next').NextConfig} */
+import { resolve } from "node:path"
+
+const repoRoot = resolve(import.meta.dirname, "../..")
 const allowedDevOrigins = (process.env.PERSONA_DEV_ALLOWED_ORIGINS || "127.0.0.1,localhost")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean)
 const personaDevProxyTarget = process.env.PERSONA_DEV_PROXY_TARGET?.replace(/\/$/, "")
 
+/** @type {import('next').NextConfig} */
 const nextConfig = {
+  outputFileTracingRoot: repoRoot,
+  turbopack: { root: repoRoot },
   allowedDevOrigins,
   devIndicators: false,
   distDir: ".next",

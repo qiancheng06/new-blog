@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http"
+import { format } from "util"
 
 const contractTag = `codex-api-contract-${Date.now()}`
 const port = Number(process.env.API_PORT) || 3103
@@ -8,7 +9,10 @@ process.env.LLM_PROVIDER = "mock"
 process.env.API_PORT = String(port)
 process.env.TELEGRAM_TOKEN = ""
 process.env.OBSIDIAN_VAULT_PATH = ""
+process.env.PERSONA_ANALYSIS_ENDPOINT = `http://127.0.0.1:${fakeProviderPort}/v1/chat/completions`
+process.env.OPENAI_API_KEY = ""
 
+const { config } = await import("../infra/config/index.js")
 const { initializeDb, queryOne, run } = await import("../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 const { applyMemoryPatch } = await import("../domain/memory/store.js")
@@ -24,6 +28,12 @@ const workingStateSnapshot = queryOne<WorkingStateSnapshot>(
 )
 if (!workingStateSnapshot) throw new Error("Working State singleton is missing")
 const server = startApiServer({ port, hostname: "127.0.0.1" })
+const originalLog = console.log
+const originalError = console.error
+let leaked = false
+console.log = console.error = (...args: unknown[]) => {
+  if (format(...args).includes(contractTag)) leaked = true
+}
 
 try {
   await waitForHealth(port)
@@ -32,9 +42,18 @@ try {
   await verifyReady(port)
   await verifyNotFound(port)
   await verifyInvalidChat(port)
+  await verifyMockConnections(port, fakeProviderPort)
+  assert(fakeProviderRequests.length === 0, "mock must not contact a custom provider")
+  // Exercise the real adapter only against the local fixture, before starting
+  // any background analysis. No default provider credential is installed.
+  config.llmProvider = "deepseek"
+  try {
+    await verifyCustomProvider(port, fakeProviderPort, fakeProviderRequests)
+    await verifyAiConnectionTest(port, fakeProviderPort, fakeProviderRequests)
+  } finally {
+    config.llmProvider = "mock"
+  }
   await verifyValidChat(port)
-  await verifyCustomProvider(port, fakeProviderPort, fakeProviderRequests)
-  await verifyAiConnectionTest(port, fakeProviderPort, fakeProviderRequests)
   await verifyIdempotentChat(port)
   await verifyConversationHistory(port)
   await verifyEvents(port)
@@ -53,8 +72,12 @@ try {
   await verifyMemoryProposals(port)
   await verifyMemoryTimeline(port)
   await verifyMemorySources(port)
-  console.log("api contract ok")
+  assert(Number(fakeProviderRequests.length) === 3, "mock background analysis must ignore the configured endpoint")
+  assert(!leaked, "runtime logs must not contain chat, provider error, or memory contents")
+  originalLog("api contract ok")
 } finally {
+  console.log = originalLog
+  console.error = originalError
   cleanupContractRows(contractTag, workingStateSnapshot)
   await stopApiServer(server)
   await closeServer(fakeProvider)
@@ -283,11 +306,7 @@ async function verifyCustomProvider(
   assert(!leakedSecret, "custom provider API key must not be persisted in Events")
 }
 
-async function verifyAiConnectionTest(
-  portNumber: number,
-  providerPort: number,
-  requests: Array<{ body: Record<string, unknown>; authorization?: string }>,
-): Promise<void> {
+async function verifyMockConnections(portNumber: number, providerPort: number): Promise<void> {
   const eventsBefore = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM events")?.count ?? 0
   const defaultResult = await postJson<{ reply?: string; latencyMs?: number }>(
     `http://127.0.0.1:${portNumber}/api/ai/test`,
@@ -295,7 +314,30 @@ async function verifyAiConnectionTest(
   )
   assert(defaultResult.reply === "[mock companion] Reply with OK.", "default AI connection test reply mismatch")
   assert(typeof defaultResult.latencyMs === "number", "default AI connection test latency missing")
+  const ai = {
+    endpoint: `http://127.0.0.1:${providerPort}/v1/chat/completions`,
+    model: "fixture-model",
+    backgroundAnalysis: false,
+  }
+  const blocked = await fetch(`http://127.0.0.1:${portNumber}/api/ai/test`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ai }),
+  })
+  assert(blocked.status === 409, "mock must not claim that a real connection test succeeded")
+  assert(queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM events")?.count === eventsBefore, "mock connection probes must not persist Events")
+  const message = `${contractTag}-mock-custom`
+  const result = await postJson<{ reply: string }>(`http://127.0.0.1:${portNumber}/api/chat`, { text: message, ai })
+  assert(result.reply === `[mock companion] ${message}`, "custom chat configuration must not bypass mock")
+  const { callAnalysis } = await import("../infra/llm/deepseek.js")
+  const analysis = await callAnalysis("fixture", message, "", ai)
+  assert(analysis.research.core_points[0] === message, "explicit endpoint must not bypass mock analysis")
+}
 
+async function verifyAiConnectionTest(
+  portNumber: number,
+  providerPort: number,
+  requests: Array<{ body: Record<string, unknown>; authorization?: string }>,
+): Promise<void> {
+  const eventsBefore = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM events")?.count ?? 0
   const testKey = `${contractTag}-test-key`
   const customResult = await postJson<{ reply?: string; latencyMs?: number }>(
     `http://127.0.0.1:${portNumber}/api/ai/test`,
@@ -314,6 +356,12 @@ async function verifyAiConnectionTest(
   assert(requests.length === 2, `AI connection test expected two total provider requests, got ${requests.length}`)
   assert(requests[1].authorization === `Bearer ${testKey}`, "AI connection test authorization mismatch")
   assert(requests[1].body.model === "test-model", "AI connection test model mismatch")
+  const failed = await fetch(`http://127.0.0.1:${portNumber}/api/ai/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ai: { endpoint: `http://127.0.0.1:${providerPort}/failure`, model: "fixture" } }),
+  })
+  assert(failed.status === 502 && !(await failed.text()).includes(contractTag), "provider errors must stay private")
 
   const eventsAfter = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM events")?.count ?? 0
   assert(eventsAfter === eventsBefore, "AI connection test must not persist probe messages")
@@ -330,6 +378,11 @@ async function startFakeProvider(
     for await (const chunk of req) raw += chunk.toString()
     const body = JSON.parse(raw) as Record<string, unknown>
     requests.push({ body, authorization: req.headers.authorization })
+    if (req.url === "/failure") {
+      res.writeHead(500)
+      res.end(`private-provider-data-${contractTag}`)
+      return
+    }
     const messages = body.messages as Array<{ role?: string; content?: string }>
     const userText = [...messages].reverse().find((message) => message.role === "user")?.content ?? ""
     res.writeHead(200, { "Content-Type": "application/json" })
@@ -705,7 +758,7 @@ async function verifyStatus(portNumber: number): Promise<void> {
     analysis_jobs?: { pending?: number; running?: number; succeeded?: number; failed?: number }
     conversation_jobs?: { pending?: number; running?: number; succeeded?: number; failed?: number }
     memory?: { topics?: number; profile?: number; timelineEvents?: number; pendingProposals?: number }
-    todos?: { open?: number; done?: number; cancelled?: number; overdue?: number; dueToday?: number }
+    todos?: { open?: number; waiting?: number; done?: number; cancelled?: number; overdue?: number; dueToday?: number }
     projects?: { active?: number; paused?: number; done?: number; archived?: number }
     captures?: { notes?: number; ideas?: number; journals?: number }
     working_state?: {
@@ -730,6 +783,7 @@ async function verifyStatus(portNumber: number): Promise<void> {
   assert(typeof body.memory?.timelineEvents === "number", "status.memory.timelineEvents must be number")
   assert(typeof body.memory.pendingProposals === "number", "status.memory.pendingProposals must be number")
   assert(typeof body.todos?.open === "number", "status.todos.open must be number")
+  assert(typeof body.todos.waiting === "number", "status.todos.waiting must be number")
   assert(typeof body.todos.done === "number", "status.todos.done must be number")
   assert(typeof body.todos.cancelled === "number", "status.todos.cancelled must be number")
   assert(typeof body.todos.overdue === "number", "status.todos.overdue must be number")
@@ -1280,6 +1334,22 @@ async function verifyTodos(portNumber: number): Promise<void> {
   assert(reopened.todo?.status === "open" && reopened.todo.completed_at === null, "Todo reopen response mismatch")
   assertTodoAuditEvent(reopened.eventId, "todo_reopened", `${contractTag} reopened through API`)
 
+  const waiting = await postJson<{ eventId?: string; todo?: TodoContractRow }>(
+    `${endpoint}/${created.todo.id}/state`,
+    { status: "waiting", reason: `${contractTag} awaiting API response` },
+  )
+  assert(waiting.todo?.status === "waiting" && waiting.todo.completed_at === null && waiting.todo.cancelled_at === null, "Todo waiting response mismatch")
+  assertTodoAuditEvent(waiting.eventId, "todo_waiting", `${contractTag} awaiting API response`)
+  const waitingList = await getJson<{ items?: TodoContractRow[] }>(`${endpoint}?status=waiting`)
+  assert(waitingList.items?.some(todo => todo.id === created.todo?.id), "Todo waiting filter mismatch")
+
+  const resumed = await postJson<{ eventId?: string; todo?: TodoContractRow }>(
+    `${endpoint}/${created.todo.id}/state`,
+    { status: "open", reason: `${contractTag} resume through API` },
+  )
+  assert(resumed.todo?.status === "open", "waiting Todo resume response mismatch")
+  assertTodoAuditEvent(resumed.eventId, "todo_waiting_cleared", `${contractTag} resume through API`)
+
   const cancelled = await postJson<{ eventId?: string; todo?: TodoContractRow }>(
     `${endpoint}/${created.todo.id}/state`,
     { status: "cancelled", reason: `${contractTag} cancelled through API` },
@@ -1294,7 +1364,7 @@ interface TodoContractRow {
   project_id: string | null
   title: string
   due_date: string | null
-  status: "open" | "done" | "cancelled"
+  status: "open" | "waiting" | "done" | "cancelled"
   completed_at: string | null
   cancelled_at: string | null
 }

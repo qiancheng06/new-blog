@@ -1,6 +1,6 @@
 # Persona Workspace 当前架构
 
-> 更新时间：2026-10-08
+> 更新时间：2026-12-17
 >
 > 当前形态：本地优先的模块化单体，Next.js 工作台与 Persona API 分进程运行，Obsidian 作为内容库和人工审阅层。
 
@@ -14,7 +14,9 @@ flowchart LR
   hermes["Hermes Agent API Server<br/>可选服务端运行时"]
 
   subgraph presentation["界面层"]
-    next["Next.js Workspace :5173<br/>总览 / AI / 日历 / 知识库 / 工具"]
+    next["Next.js Workspace :5173<br/>总览 / AI / 日历 / 知识库 / 博客发布 / 工具"]
+    desktop["Windows Desktop<br/>Tauri shell → protected Workspace HTTPS"]
+    android["Android<br/>Kotlin / Compose"]
     blogNext["Next.js Blog :5175<br/>公开博客"]
     vitepress["VitePress Content :5174<br/>私人 Markdown 内容站"]
     tgAdapter["Telegram Adapter"]
@@ -37,13 +39,17 @@ flowchart LR
 
   sync["sync-projects.js / watch.js"]
   runtime["Next local runtime route<br/>启动 / 停止 Persona API"]
+  blogAuthor["同源 loopback 博客管理 API<br/>草稿 / 发布 / 归档"]
 
   user --> next
+  user --> desktop --> next
+  user --> android -->|Mobile API v1| api
   user --> blogNext
   user --> vitepress
   user --> browser
   next -->|"浏览器直接调用 JSON API"| api
   next --> runtime
+  next --> blogAuthor -->|"仅 blog/"| vault
   runtime -->|"受控启动与关闭"| api
   telegram --> tgAdapter --> app
   api --> app --> domain --> sqlite
@@ -58,7 +64,7 @@ flowchart LR
   vault --> vitepress
 ```
 
-系统不是微服务集群。开发时主要有四个本地进程：
+系统不是微服务集群。开发时主要有四个本地服务进程：
 
 - `:5173`：Next.js 主工作台，只承载工作区、AI 和工具模块。
 - `:5175`：独立 Next.js 公开博客。
@@ -66,13 +72,17 @@ flowchart LR
 - `:5174`：VitePress 私人内容站，按需启动。
 - `:8642`：仅在启用 Hermes 时运行的内部 Hermes Agent API Server；不对浏览器或公网开放。
 
+Windows Tauri 桌面端是独立客户端进程，不是第五个后端服务；它显示本地静态连接页并连接受保护的 Workspace HTTPS 入口，不启动本机 Workspace 或 Persona API。桌面端当前行为和打包方式见 [`apps/desktop/README.md`](../../apps/desktop/README.md)。
+
 ## 2. 代码边界
 
 | 层 | 位置 | 责任 |
 | --- | --- | --- |
-| Workspace 前端 | `apps/workspace/app/`、`apps/workspace/src/` | 工作台页面路由、统一侧栏、AI 控制台、日历、知识库和工具 |
+| Workspace 前端 | `apps/workspace/app/`、`apps/workspace/src/` | 工作台页面路由、统一侧栏、AI 控制台、日历、知识库、受限本机博客管理和工具 |
+| Windows 桌面客户端 | `apps/desktop/` | Tauri 2 窗口外壳；加载受保护的 Workspace HTTPS 页面，不承载 Persona 业务或数据库 |
+| Android 客户端 | `apps/android/` | 通过 [Mobile API v1](../04-application/mobile-api-v1.md) 配对、聊天、速记与同步日历。工作台 `/ai/settings` 负责生成一次性配对码、重命名和撤销设备。 |
 | Blog 前端 | `apps/blog/app/`、`apps/blog/src/` | 独立公开博客列表、文章和标签页，运行于 `:5175` |
-| Workspace 同步 | `apps/workspace/scripts/` | 从 Obsidian 和项目 Markdown 生成前端只读数据 |
+| Workspace 同步 | `apps/workspace/scripts/`、`apps/workspace/src/server/blogPublishing.js` | 从 Obsidian 和项目 Markdown 生成前端读模型；共享博客 helper 处理草稿写入与发布筛选 |
 | VitePress 内容站 | `apps/workspace/.vitepress/` | 直接浏览私人 Markdown 内容和本地全文搜索 |
 | Persona 接口层 | `apps/persona/src/interface/` | HTTP API、CORS、本机运行时关闭接口、Telegram 适配 |
 | Persona 应用层 | `apps/persona/src/application/` | 对话恢复、事件/会话查询、Capture、项目、待办、工作状态、记忆、日历、每日总结和快照调度 |
@@ -159,7 +169,7 @@ flowchart LR
 - 生成结果先持久化到 `daily_notes`，并创建对应 Event。
 - 归档时只维护 Markdown 中的 `PERSONA:DAILY_NOTE` 管理块，用户写在管理块外的内容会被保留。
 - 文件写入使用路径校验、冲突检测和原子替换，避免越界写入或覆盖人工笔记。
-- Persona 向 Obsidian 的自动写入目前仅用于 Daily Note；知识、待办和博客仍以人工 Markdown 为源。
+- Persona 向 Obsidian 的自动写入仅用于 Daily Note 与 Persona Snapshot 管理块；Workspace 另有只绑定 loopback 的博客草稿/发布通道，不触及知识和待办。
 - Daily Summary 与 Persona Snapshot 均有 SQLite 运行记录和可恢复调度器；快照只维护 Obsidian 中受控的 Persona 管理块。
 
 ## 5. Obsidian、知识库与博客数据流
@@ -206,7 +216,7 @@ VitePress 直接使用 Obsidian Vault 作为 `srcDir`，用于私人内容浏览
 | 用户画像 | SQLite `profile` | 运行时投影 | Memory Patch、用户纠正 | Prompt、记忆页 |
 | 时间线记忆 | SQLite `timeline_events` | 运行时投影 | Memory Patch | Prompt、记忆页、每日总结 |
 | 每日总结 | SQLite `daily_notes` | 运行时记录 | Daily Summary 用例 | 工具页、归档流程 |
-| 日历事件与标签 | SQLite `calendar_events`、`calendar_tags` | 跨客户端事实源 | Calendar API | 桌面浏览器、手机浏览器、未来 Windows App |
+| 日历事件与标签 | SQLite `calendar_events`、`calendar_tags` | 跨客户端事实源 | Calendar API | 桌面浏览器、手机浏览器、Windows App |
 | 后台任务 | SQLite `background_jobs` | 可恢复运行队列 | Conversation、Worker | 状态页、Worker、失败任务重试 |
 | 对话恢复任务 | SQLite `conversation_jobs` | 回复执行状态 | Conversation API | 幂等重放、失败重试、会话历史 |
 | 治理分析任务 | SQLite `analysis_jobs` | Capture 分析状态 | Capture、Analysis Runtime | 状态页、人工重试 |
@@ -236,12 +246,23 @@ SQLite 当前统一承载 Event、Conversation/Analysis Job、Project、Todo、W
 | `/ai/models` | 服务端或自定义厂商连接、模型参数、连接测试 |
 | `/ai/memory` | Topic、Profile、Timeline、来源审阅和待审核提案处理 |
 | `/ai/settings` | 外观、AI 行为、本地 Persona API 启动与关闭 |
+| `/focus` | Working State 经审计 API 读写 |
+| `/projects`、`/actions` | Persona 运行数据与只读 Markdown/Obsidian 资料分栏 |
+| `/waiting` | Todo 等待状态与说明队列 |
+| `/inbox` | 只读显示 Obsidian 收件箱待整理数量；正文不会进入 VitePress 内容站 |
+| `/archive` | 运行 API 数据与 Obsidian 同步资料分栏只读展示；分别汇总已完成待办和已结束项目 |
+| `/tags` | 按项目资料中已有标签筛选项目 |
 | `/calendar` | 月/周/日视图、事件 CRUD、自定义标签、搜索过滤、Obsidian 待办投影 |
 | `/knowledge` | 独立知识库浏览页 |
+| `/blog` | 本机 Vault 博客管理与发布状态机 |
 | `/tools` | 运行诊断、内容站入口、Daily Summary 工具 |
 | `http://127.0.0.1:5175/` | 公开博客列表 |
 | `http://127.0.0.1:5175/[slug]` | 博客正文 |
 | `http://127.0.0.1:5175/tags` | 标签聚合 |
+
+博客管理接口位于 Workspace `:5173/api/blog`，只接受 loopback 同源访问。Vault 中缺省
+`status` 的有效旧文章兼容视为 published。草稿、归档和元数据异常的文章均排除在公开索引和正文副本之外。
+保存和变更状态均校验文章版本。独立博客每次请求读取当前索引，归档后原链接返回 404。
 
 所有允许的工作台页面共享 `ApplicationFrame` 与常驻左侧栏。侧栏核心入口为总览、AI、知识库、工具，底部只保留统一设置；工作台标识始终可返回首页。
 
@@ -298,7 +319,7 @@ SQLite 当前统一承载 Event、Conversation/Analysis Job、Project、Todo、W
 ## 11. 当前边界与后续方向
 
 - Calendar 和记忆任务已服务端化；离线时保留本次已加载视图，但不接受离线写入队列。
-- Obsidian 到 Workspace 的知识、待办、博客链路是单向生成；Persona 只反向写 Daily Note。
+- Obsidian 到 Workspace 的知识与待办链路是单向生成；博客由 loopback-only Workspace 管理页写源 Markdown，再按 status 生成公开读模型；Persona 仅反向写 Daily Note / Snapshot 托管块。
 - 当前上下文检索基于近期 Event、结构化记忆与 SQLite FTS5，没有向量检索或完整 RAG。
 - 服务端默认 provider 仍是 DeepSeek；可通过 `LLM_PROVIDER=hermes` 把 Agent 执行切到 Hermes API Server。Telegram 固定由 Persona Grammy 接收，避免 fail-open Gateway hook 绕过 Event 与记忆提案审核，见 [Hermes 迁移边界](../02-persona/hermes-migration.md)。
 - SQLite 适合当前单实例 NAS MVP；只有出现多用户、并发写入或高可用需求时，才需要评估 PostgreSQL。

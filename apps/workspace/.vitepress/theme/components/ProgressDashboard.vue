@@ -1,14 +1,14 @@
 <template>
   <div class="progress-dashboard">
-    <div class="status-tabs">
-      <button v-for="s in statuses" :key="s.key" :class="['tab', { active: statusFilter === s.key }]" @click="statusFilter = s.key">
+    <div class="status-tabs" role="group" aria-label="按项目状态筛选">
+      <button v-for="s in statuses" :key="s.key" type="button" :aria-pressed="statusFilter === s.key" :class="['tab', { active: statusFilter === s.key }]" @click="statusFilter = s.key">
         {{ s.label }}<span class="count">{{ statusCounts[s.key] || 0 }}</span>
       </button>
     </div>
 
     <div class="project-grid">
-      <div v-for="(p, pi) in filteredProjects" :key="p.id || p.name" :class="['project-card', p.status, p.priority, { expanded: openIndex === pi }]">
-        <div class="card-click-area" @click="toggleExpand(pi)">
+      <article v-for="p in filteredProjects" :key="p.id || p.name" :class="['project-card', p.status, p.priority, { expanded: openProjectId === p.id }]">
+        <div class="card-click-area">
           <div class="card-top">
             <span class="status-badge" :style="{ background: statusColors[p.status] }">{{ statusLabels[p.status] }}</span>
             <span class="priority-badge">{{ priorityLabels[p.priority] }}</span>
@@ -19,47 +19,33 @@
             <span class="progress-text">{{ p.completedTasks }}/{{ p.totalTasks }} · {{ p.progress }}%</span>
           </div>
           <div class="tags"><span v-for="tag in p.tags" :key="tag" class="tag">{{ tag }}</span></div>
-          <a v-if="p.repo" :href="p.repo" target="_blank" class="repo-link" @click.stop>{{ p.repo.replace('https://github.com/', '') }}</a>
+          <a v-if="p.repo" :href="p.repo" target="_blank" rel="noopener noreferrer" class="repo-link">{{ p.repo.replace('https://github.com/', '') }}</a>
+          <button class="detail-btn" type="button" :aria-expanded="openProjectId === p.id" @click="toggleExpand(p.id)">{{ openProjectId === p.id ? '收起详情' : '查看详情' }}</button>
         </div>
 
-        <div v-if="openIndex === pi" class="card-detail">
+        <div v-if="openProjectId === p.id" class="card-detail">
           <div class="detail-meta">
-            <label class="detail-meta-item">
-              <span>状态</span>
-              <select :value="editableProjects[pi].status" @change="changeStatus(pi, ($event.target as HTMLSelectElement).value)" @click.stop>
-                <option v-for="s in statusKeys" :key="s" :value="s">{{ statusLabels[s] }}</option>
-              </select>
-            </label>
-            <label class="detail-meta-item">
-              <span>优先级</span>
-              <select :value="editableProjects[pi].priority" @change="changePriority(pi, ($event.target as HTMLSelectElement).value)" @click.stop>
-                <option v-for="p in priorityKeys" :key="p" :value="p">{{ priorityLabels[p] }}</option>
-              </select>
-            </label>
+            <div class="detail-meta-item"><span>状态</span><strong>{{ statusLabels[p.status] || p.status }}</strong></div>
+            <div class="detail-meta-item"><span>优先级</span><strong>{{ priorityLabels[p.priority] || p.priority }}</strong></div>
           </div>
-          <div v-for="(s, si) in editableProjects[pi].sections" :key="si" class="detail-section">
+          <section v-for="(s, si) in p.sections" :key="si" class="detail-section">
             <div class="detail-section-header">
               <span class="detail-section-title">{{ s.name }}</span>
               <span class="detail-section-count">{{ sectionProgress(s).done }}/{{ sectionProgress(s).total }}</span>
             </div>
-            <div class="detail-tasks">
-              <div v-for="(t, ti) in s.tasks" :key="ti" :class="['detail-task', { done: t.done }]">
-                <span class="detail-task-check" @click="toggleTask(pi, si, ti)">{{ t.done ? '✓' : '○' }}</span>
+            <ul class="detail-tasks">
+              <li v-for="(t, ti) in s.tasks" :key="ti" :aria-label="`${t.done ? '已完成' : '待处理'}：${t.text}`" :class="['detail-task', { done: t.done }]">
+                <span class="detail-task-check" aria-hidden="true">{{ t.done ? '✓' : '○' }}</span>
                 <span class="detail-task-text">{{ t.text }}</span>
-                <button class="detail-task-del" @click="deleteTask(pi, si, ti)">×</button>
-              </div>
-            </div>
-            <div class="detail-add-form">
-              <input v-model="newTaskText[pi + '-' + si]" placeholder="新任务，回车添加" @keydown.enter="addTask(pi, si)" @click.stop>
-              <button @click.stop="addTask(pi, si)">+</button>
-            </div>
-          </div>
+              </li>
+            </ul>
+          </section>
           <div class="detail-footer">
-            <span class="storage-badge" :class="{ saved: dataSaved }">{{ dataSaved ? '✅ 已保存' : '📄 原始数据' }}</span>
-            <button class="detail-btn" @click="openIndex = -1">收起</button>
+            <span class="storage-badge">Markdown 来源 · 只读</span>
+            <button class="detail-btn" type="button" @click="openProjectId = null">收起</button>
           </div>
         </div>
-      </div>
+      </article>
     </div>
 
     <p v-if="filteredProjects.length === 0" class="empty">无匹配项目</p>
@@ -67,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, reactive } from 'vue'
+import { ref, computed } from 'vue'
 
 interface TaskItem { text: string; done: boolean }
 interface TaskSection { name: string; tasks: TaskItem[] }
@@ -78,10 +64,8 @@ interface Project {
   sections: TaskSection[]
 }
 
-const STORAGE_KEY = 'vitepress_projects_data'
-const openIndex = ref(-1)
-const newTaskText = reactive<Record<string, string>>({})
-const dataSaved = ref(false)
+const openProjectId = ref<string | null>(null)
+const statusFilter = ref('all')
 
 const modules = import.meta.glob('../../../projects/*.md', { eager: true, query: '?raw', import: 'default' })
 
@@ -142,71 +126,11 @@ function buildProjects(): Project[] {
   })
 }
 
-const sourceProjects = computed(() => buildProjects())
+const projects = computed(() => buildProjects())
+const filteredProjects = computed(() => statusFilter.value === 'all' ? projects.value : projects.value.filter(project => project.status === statusFilter.value))
 
-function loadEditable(): Project[] {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved) {
-      const data = JSON.parse(saved) as Project[]
-      if (Array.isArray(data) && data.length > 0) { dataSaved.value = true; return data }
-    }
-  } catch {}
-  dataSaved.value = false
-  return []
-}
-
-function saveEditable() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(editableProjects.value))
-  dataSaved.value = true
-}
-
-const editableProjects = ref<Project[]>(loadEditable().length > 0 ? loadEditable() : buildProjects())
-
-watch(sourceProjects, () => {
-  const saved = loadEditable()
-  if (saved.length === 0) editableProjects.value = buildProjects()
-}, { immediate: false })
-
-const filteredProjects = computed(() => {
-  const f = statusFilter.value === 'all' ? editableProjects.value : editableProjects.value.filter(p => p.status === statusFilter.value)
-  return f
-})
-
-function toggleExpand(idx: number) {
-  openIndex.value = openIndex.value === idx ? -1 : idx
-}
-
-function toggleTask(pi: number, si: number, ti: number) {
-  const task = editableProjects.value[pi].sections[si].tasks[ti]
-  if (task) task.done = !task.done
-  recalc(pi)
-  saveEditable()
-}
-
-function deleteTask(pi: number, si: number, ti: number) {
-  editableProjects.value[pi].sections[si].tasks.splice(ti, 1)
-  recalc(pi)
-  saveEditable()
-}
-
-function addTask(pi: number, si: number) {
-  const key = pi + '-' + si
-  const text = newTaskText[key]?.trim()
-  if (!text) return
-  editableProjects.value[pi].sections[si].tasks.push({ text, done: false })
-  newTaskText[key] = ''
-  recalc(pi)
-  saveEditable()
-}
-
-function recalc(pi: number) {
-  const p = editableProjects.value[pi]
-  const all = p.sections.flatMap(s => s.tasks)
-  const done = all.filter(t => t.done).length
-  p.totalTasks = all.length
-  p.completedTasks = done
-  p.progress = all.length > 0 ? Math.round((done / all.length) * 100) : 0
+function toggleExpand(id: string) {
+  openProjectId.value = openProjectId.value === id ? null : id
 }
 
 function sectionProgress(s: TaskSection) {
@@ -214,21 +138,6 @@ function sectionProgress(s: TaskSection) {
   const done = s.tasks.filter(t => t.done).length
   return { total, done }
 }
-
-const statusKeys = ['in-progress', 'planning', 'paused', 'done']
-const priorityKeys = ['high', 'medium', 'low']
-
-function changeStatus(pi: number, val: string) {
-  editableProjects.value[pi].status = val
-  saveEditable()
-}
-
-function changePriority(pi: number, val: string) {
-  editableProjects.value[pi].priority = val
-  saveEditable()
-}
-
-const statusFilter = ref('all')
 
 const statuses = computed(() => {
   const keys = ['all', 'in-progress', 'planning', 'paused', 'done']
@@ -244,8 +153,8 @@ const statusColors: Record<string, string> = {
 const priorityLabels: Record<string, string> = { high: '高优先', medium: '中优先', low: '低优先' }
 
 const statusCounts = computed(() => {
-  const counts: Record<string, number> = { all: editableProjects.value.length }
-  for (const p of editableProjects.value) counts[p.status] = (counts[p.status] || 0) + 1
+  const counts: Record<string, number> = { all: projects.value.length }
+  for (const p of projects.value) counts[p.status] = (counts[p.status] || 0) + 1
   return counts
 })
 </script>
@@ -282,7 +191,7 @@ const statusCounts = computed(() => {
 .project-card.planning::before { background: linear-gradient(90deg, #fdcb6e, #e17055); }
 .project-card.paused::before { background: linear-gradient(90deg, #636e72, #b2bec3); }
 .project-card.done::before { background: linear-gradient(90deg, #00b894, #00cec9); }
-.card-click-area { padding: 1.25rem; cursor: pointer; }
+.card-click-area { padding: 1.25rem; }
 .card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: .75rem; }
 .status-badge { font-size: .7rem; font-weight: 600; padding: .15rem .55rem; border-radius: 4px; color: #fff; text-transform: uppercase; letter-spacing: .3px; }
 .priority-badge { font-size: .7rem; color: rgba(255,255,255,.35); padding: .15rem .4rem; border: 1px solid rgba(255,255,255,.08); border-radius: 4px; }
@@ -354,6 +263,8 @@ const statusCounts = computed(() => {
   background: transparent; color: rgba(255,255,255,.45); cursor: pointer; font-size: .75rem; transition: all .2s;
 }
 .detail-btn:hover { color: var(--vp-c-text-1); border-color: rgba(255,255,255,.15); }
+.detail-btn:focus-visible,
+.status-tabs button:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px; }
 
 .empty { text-align: center; color: rgba(255,255,255,.3); padding: 2rem; }
 </style>

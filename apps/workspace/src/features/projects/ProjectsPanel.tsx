@@ -54,8 +54,8 @@ export function ProjectsPanel() {
     <Panel
       id="projects"
       eyebrow="项目"
-      title="项目看板"
-      description="通过 Workspace JSON 中间层只读展示项目状态，Markdown 仍是数据源。"
+      title="Markdown 项目资料"
+      description="只读展示仓库 Markdown 同步内容；编辑请回到对应项目资料源。"
       stats={
         <>
           <span>{totals.projects} 个项目</span>
@@ -71,7 +71,6 @@ export function ProjectsPanel() {
             <a className="compact-link" href={contentUrl("/projects/")} target="_blank" rel="noreferrer">
               内容来源
             </a>
-            <span className="compact-note">旧版详情页仍保留在 apps/workspace/legacy/detail.html</span>
           </div>
           <div className="filter-row">
             {statuses.map((item) => (
@@ -98,7 +97,7 @@ export function ProjectsPanel() {
         />
       ) : null}
 
-      {!loading && !error ? <div className="project-grid">
+      {!loading && !error ? <div className="project-grid project-board">
         {visibleProjects.map((project) => {
           const tasks = project.sections.flatMap((section) => section.tasks)
           const done = tasks.filter((task) => task.done).length
@@ -106,13 +105,14 @@ export function ProjectsPanel() {
           const percent = total > 0 ? Math.round((done / total) * 100) : 0
 
           return (
-            <article key={project.id} className="project-card">
-              <div className="project-card-top">
-                <span className={`status-chip ${project.status}`}>{formatStatus(project.status)}</span>
+            <article key={project.id} className="project-card project-board-card">
+              <div className="project-card-top card-topline">
+                <span className="status-label"><span className="status-dot blue" />{formatStatus(project.status)}</span>
                 <span className="priority-chip">{formatPriority(project.priority)}</span>
               </div>
               <h3>{project.name}</h3>
-              <div className="progress-track" aria-label={`${project.name} 进度`}>
+              <div className="project-progress-label"><span>完成度</span><strong>{percent}%</strong></div>
+              <div className="progress-track" role="progressbar" aria-label={`${project.name} 进度`} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
                 <span style={{ width: `${percent}%` }} />
               </div>
               <p className="progress-copy">
@@ -123,10 +123,11 @@ export function ProjectsPanel() {
                   <span key={tag}>{tag}</span>
                 ))}
               </div>
-              <div className="project-foot">
+              <div className="project-foot project-board-meta">
                 <span>{project.sections.length} 个阶段</span>
                 <span>{project.filePath || "工作台数据源"}</span>
               </div>
+              <a className="module-link" href={contentUrl(project.filePath ? `/projects/${project.filePath.split(/[\\/]/).pop()?.replace(/\.md$/, ".html")}` : "/projects/")} target="_blank" rel="noreferrer">查看项目 →</a>
             </article>
           )
         })}

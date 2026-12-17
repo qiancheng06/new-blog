@@ -8,13 +8,15 @@ const conversationC = randomUUID()
 const conversationD = randomUUID()
 const workspaceConversationIds = [conversationA, conversationB, conversationC, conversationD]
 const calls: FakeRequest[] = []
-const sourceEventIds: string[] = []
 const activeBySession = new Map<string, number>()
 const maxActiveBySession = new Map<string, number>()
 const failuresToInject = new Set<string>([`${contractTag}-retry`])
 const partialResponsesToInject = new Set<string>([`${contractTag}-partial`])
 const cachedPartialResponses = new Map<string, { headers: Record<string, string>; body: string }>()
-let cleanupContract: (() => void) | undefined
+
+if (!process.env.PERSONA_DATA_DIR || !process.env.DOTENV_CONFIG_PATH) {
+  throw new Error("Run npm run contract:hermes-sessions with an isolated Persona database")
+}
 
 process.env.LLM_PROVIDER = "hermes"
 process.env.HERMES_API_KEY = "hermes-contract-secret-key-0123456789"
@@ -38,36 +40,52 @@ try {
   const { getHermesConversationSession } = await import("../domain/conversation-job/hermes-session-store.js")
   const { ConversationExecutionError, ensureConversationJobForEvent } = await import("./conversation-jobs.js")
   const { handleConversationEvent } = await import("./conversation.js")
-  const { getConversationHistory } = await import("./conversations.js")
-  const { buildTelegramEvent } = await import("../interface/telegram/events.js")
+  const { getConversationHistory, ConversationHistoryValidationError } = await import("./conversations.js")
+
+  // Existing installations may have the first version of the ownership table.
+  run(`CREATE TABLE workspace_history_migrations (
+    migration_key TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`)
 
   initializeDb()
-  cleanupContract = () => {
-    run("DELETE FROM workspace_history_migrations WHERE migration_key = 'legacy_workspace_history'")
-    run(
-      `DELETE FROM hermes_conversation_sessions WHERE conversation_id IN (${workspaceConversationIds.map(() => "?").join(", ")})`,
-      workspaceConversationIds.map((conversationId) => `workspace:${conversationId}`),
-    )
-    for (const sourceEventId of sourceEventIds) {
-      run("DELETE FROM events WHERE type = 'companion_reply' AND json_extract(payload, '$.in_reply_to') = ?", [sourceEventId])
-      run("DELETE FROM events WHERE type = 'conversation_retry_requested' AND json_extract(payload, '$.source_event_id') = ?", [sourceEventId])
-      run("DELETE FROM events WHERE id = ?", [sourceEventId])
-    }
+  let invalidScopeRejected = false
+  try {
+    getConversationHistory({ source: "web", conversationId: "workspace:malformed" })
+  } catch (err) {
+    invalidScopeRejected = err instanceof ConversationHistoryValidationError
   }
+  assert(invalidScopeRejected, "a malformed Workspace ID must not claim old messages")
 
   const legacyEvent = insertEvent(createWorkspaceEvent({ text: `${contractTag}-legacy-history` }))
-  sourceEventIds.push(legacyEvent.id)
   ensureConversationJobForEvent(legacyEvent.id)
-  const sessionA = `persona-workspace:${conversationA}`
-  const sessionB = `persona-workspace:${conversationB}`
-  const sessionC = `persona-workspace:${conversationC}`
+  const legacyMobile = insertEvent(createWorkspaceEvent({ text: `${contractTag}-legacy-android`, page: "android" }))
+  ensureConversationJobForEvent(legacyMobile.id)
+  const privateLegacy = insertEvent({
+    ...createWorkspaceEvent({ text: `${contractTag}-private-legacy` }),
+    metadata: { visibility: "private" },
+  })
+  ensureConversationJobForEvent(privateLegacy.id)
+  await handleConversationEvent(createWorkspaceEvent({ text: `${contractTag}-no-history` }, { conversationId: conversationA }), {
+    ai: { historyLimit: 0, callCompanion: async () => "no history", backgroundAnalysis: false },
+  })
+  const firstReader = getConversationHistory({ source: "web", conversationId: `workspace:${conversationB}` })
+  assert(!firstReader.items.length, "the first Workspace submission must claim legacy history even when its history limit is zero")
+  const laterUnscoped = insertEvent(createWorkspaceEvent({ text: `${contractTag}-later-unscoped` }))
+  ensureConversationJobForEvent(laterUnscoped.id)
+  // Invalid legacy JSON must not break the reply index or turn lookup.
+  run(`INSERT INTO events (id, source, type, payload, timestamp, metadata)
+       VALUES (?, 'web', 'message', '{}', datetime('now'), '{'),
+              (?, 'system', 'companion_reply', '{', datetime('now'), '{}')`, [randomUUID(), randomUUID()])
+  initializeDb()
 
   const firstAEvent = createWorkspaceEvent(
     { text: `${contractTag}-first-a` },
     { requestId: `${contractTag}-first-a`, conversationId: conversationA },
   )
-  sourceEventIds.push(firstAEvent.id!)
   const firstA = await handleConversationEvent(firstAEvent, { ai: { backgroundAnalysis: false } })
+  const sessionA = sessionAt(0)
+  assert(!calls[0].messages.some((message) => /legacy-android|private-legacy|later-unscoped/.test(stringField(message.content))),
+    "private inputs, legacy Android messages and unscoped messages after the migration must not enter a Workspace prompt")
   assert(firstA.companionReply === "hermes-reply-1", "Hermes reply should flow through Persona's Conversation Job")
   assertRequest(0, { sessionId: sessionA, eventId: firstA.event.id, userText: `${contractTag}-first-a` })
   assert(
@@ -93,7 +111,6 @@ try {
     { text: `${contractTag}-second-a` },
     { requestId: `${contractTag}-second-a`, conversationId: conversationA },
   )
-  sourceEventIds.push(secondAEvent.id!)
   const secondA = await handleConversationEvent(secondAEvent, { ai: { backgroundAnalysis: false } })
   assertRequest(1, { sessionId: sessionA, eventId: secondA.event.id, userText: `${contractTag}-second-a` })
   assert(
@@ -105,8 +122,8 @@ try {
     { text: `${contractTag}-first-b` },
     { requestId: `${contractTag}-first-b`, conversationId: conversationB },
   )
-  sourceEventIds.push(firstBEvent.id!)
   const firstB = await handleConversationEvent(firstBEvent, { ai: { backgroundAnalysis: false } })
+  const sessionB = sessionAt(2)
   assertRequest(2, { sessionId: sessionB, eventId: firstB.event.id, userText: `${contractTag}-first-b` })
   assert(sessionA !== sessionB, "different Workspace conversations must use different Hermes sessions")
   assert(
@@ -124,11 +141,10 @@ try {
       { requestId: `${contractTag}-${suffix}`, conversationId: conversationD },
     ),
   )
-  sourceEventIds.push(...concurrentDEvents.map((event) => event.id!))
   const concurrentDResults = await Promise.all(concurrentDEvents.map((event) =>
     handleConversationEvent(event, { ai: { backgroundAnalysis: false } }),
   ))
-  assert(maxActiveBySession.get(`persona-workspace:${conversationD}`) === 1, "same-session Hermes calls must execute sequentially")
+  assert(sessionAt(3) === sessionAt(4) && maxActiveBySession.get(sessionAt(3)) === 1, "same-session Hermes calls must execute sequentially")
   const firstConcurrentCall = calls.find((call) => call.userText === `${contractTag}-concurrent-d-1`)
   assert(firstConcurrentCall, "first concurrent Workspace call should reach Hermes")
   assert(
@@ -142,7 +158,6 @@ try {
     { text: `${contractTag}-retry` },
     { requestId: `${contractTag}-retry`, conversationId: conversationC },
   )
-  sourceEventIds.push(retryEvent.id!)
   let retryFailure: { jobId: string } | null = null
   try {
     await handleConversationEvent(retryEvent, { ai: { backgroundAnalysis: false } })
@@ -164,7 +179,7 @@ try {
   assert(failedCall.idempotencyKey !== retriedCall.idempotencyKey, "new Persona job attempts must use fresh Hermes idempotency keys")
   assert(failedCall.idempotencyKey?.endsWith("-attempt-1"), "first Persona attempt must use idempotency attempt 1")
   assert(retriedCall.idempotencyKey?.endsWith("-attempt-2"), "retried Persona attempt must use idempotency attempt 2")
-  assert(failedCall.sessionId === sessionC && retriedCall.sessionId === sessionC, "retry must keep the same Hermes session")
+  assert(sessionAt(5) === sessionAt(6), "retry must keep the same Hermes session")
   assert(
     getHermesConversationSession(`workspace:${conversationC}`)?.last_event_id === retrySuccess.event.id,
     "successful retry should atomically persist the session mapping",
@@ -181,7 +196,6 @@ try {
     { text: `${contractTag}-partial` },
     { requestId: `${contractTag}-partial`, conversationId: conversationC },
   )
-  sourceEventIds.push(partialEvent.id!)
   const sessionBeforePartial = getHermesConversationSession(`workspace:${conversationC}`)
   let partialFailure: { jobId: string } | null = null
   try {
@@ -196,7 +210,7 @@ try {
     "an incomplete Hermes run must not advance the persisted session mapping",
   )
   assert(
-    !queryOne("SELECT id FROM events WHERE type = 'companion_reply' AND json_extract(payload, '$.in_reply_to') = ?", [partialEvent.id]),
+    !queryOne("SELECT id FROM events WHERE type = 'companion_reply' AND json_valid(payload) AND json_extract(payload, '$.in_reply_to') = ?", [partialEvent.id]),
     "an incomplete Hermes response must not be persisted as a reply Event",
   )
   const partialRetry = await handleConversationEvent(partialEvent, {
@@ -213,30 +227,34 @@ try {
     { text: `${contractTag}-deepseek-turn` },
     { requestId: `${contractTag}-deepseek-turn`, conversationId: conversationA },
   )
-  sourceEventIds.push(deepseekEvent.id!)
-  const deepseekTurn = await handleConversationEvent(deepseekEvent, {
+  const deepseekTurn = handleConversationEvent(deepseekEvent, {
     ai: {
       callCompanion: async () => `${contractTag}-deepseek-reply`,
       backgroundAnalysis: false,
     },
   })
-  assert(deepseekTurn.companionReply === `${contractTag}-deepseek-reply`, "DeepSeek fallback turn should still use Persona's Conversation Job")
 
   const resumedHermesEvent = createWorkspaceEvent(
     { text: `${contractTag}-hermes-after-fallback` },
     { requestId: `${contractTag}-hermes-after-fallback`, conversationId: conversationA },
   )
-  sourceEventIds.push(resumedHermesEvent.id!)
-  const resumedHermes = await handleConversationEvent(resumedHermesEvent, { ai: { backgroundAnalysis: false } })
+  const [fallback, resumedHermes] = await Promise.all([
+    deepseekTurn,
+    handleConversationEvent(resumedHermesEvent, { ai: { backgroundAnalysis: false } }),
+  ])
+  assert(fallback.companionReply === `${contractTag}-deepseek-reply`, "DeepSeek fallback turn should still use Persona's Conversation Job")
   const resumedHermesCall = calls.find((call) => call.userText === `${contractTag}-hermes-after-fallback`)
   assert(resumedHermesCall, "Hermes should receive a turn after switching back from DeepSeek")
+  const resumedSession = sessionAt(calls.indexOf(resumedHermesCall))
+  assert(resumedSession !== sessionA, "a session with missing turns must be rebuilt")
   assertRequest(calls.indexOf(resumedHermesCall), {
-    sessionId: `persona-workspace:${conversationA}-resume-${resumedHermesEvent.id}`,
+    sessionId: resumedSession,
     eventId: resumedHermesEvent.id!,
     userText: `${contractTag}-hermes-after-fallback`,
   })
   assert(
-    stringField(resumedHermesCall.messages[0]?.content).includes(`${contractTag}-deepseek-turn`),
+    stringField(resumedHermesCall.messages[0]?.content).includes(`${contractTag}-deepseek-turn`) &&
+    stringField(resumedHermesCall.messages[0]?.content).includes(`${contractTag}-deepseek-reply`),
     "returning to Hermes should seed the new session with Persona Events created during fallback",
   )
   assert(
@@ -255,6 +273,10 @@ try {
   const historyB = getConversationHistory({ source: "web", conversationId: `workspace:${conversationB}`, limit: 100 })
   assert(historyA.items.some((item) => item.sourceEventId === firstA.event.id), "Workspace history API should return conversation A")
   assert(historyA.items.some((item) => item.sourceEventId === legacyEvent.id), "legacy Workspace history should remain visible in its migrated conversation")
+  assert(!historyA.items.some((item) => item.sourceEventId === legacyMobile.id), "Workspace history must exclude Android records without a device ID")
+  assert(!historyA.items.some((item) => item.sourceEventId === laterUnscoped.id), "ownership must stop at the last Event when history was claimed")
+  assert(getConversationHistory({ conversationId: `workspace:${conversationA}` }).items.some((item) => item.sourceEventId === legacyEvent.id),
+    "a scoped history read with no source filter must retain the same legacy mapping")
   assert(!historyA.items.some((item) => item.sourceEventId === firstB.event.id), "Workspace history API must exclude conversation B")
   assert(historyB.items.some((item) => item.sourceEventId === firstB.event.id), "Workspace history API should return conversation B")
   assert(!historyB.items.some((item) => item.sourceEventId === firstA.event.id), "Workspace history API must exclude conversation A")
@@ -266,13 +288,51 @@ try {
   assert(sessionCount === 4, "only successful Workspace sessions from this contract should be persisted")
 
   await verifyTelegramHermesContract()
+  await verifyMobileHermesContract()
+  const shortHistory = createWorkspaceEvent({ text: "short history" }, { conversationId: conversationA })
+  let importPrompt = ""
+  await handleConversationEvent(shortHistory, {
+    ai: {
+      historyLimit: 1,
+      backgroundAnalysis: false,
+      callCompanion: async (system) => {
+        importPrompt = system
+        return "ok"
+      },
+    },
+  })
+  assert(importPrompt.includes(resumedHermes.companionReply!) && !importPrompt.includes(contractTag),
+    "historyLimit counts individual messages, including replies")
 
   assert(concurrentDResults.every((result) => result.job?.status === "succeeded"), "queued same-session turns should both succeed")
-  void retrySuccess
+  await verifyProviderBoundary()
   console.log("Hermes conversation contract ok")
 } finally {
   if (fakeHermes.listening) await close(fakeHermes)
-  cleanupContract?.()
+}
+
+async function verifyProviderBoundary(): Promise<void> {
+  const { callAnalysis, callCompanion, callDailySummary } = await import("../infra/llm/deepseek.js")
+  const { rejects } = await import("node:assert/strict")
+  const endpoint = process.env.HERMES_API_ENDPOINT!
+  const start = calls.length
+  await callAnalysis("analysis fixture", "fixture-analysis")
+  await callDailySummary("summary fixture", { date: "2026-12-17", eventCount: 1, context: "fixture" })
+  const serverCalls = calls.slice(start)
+  assert(serverCalls.length === 2 && serverCalls.every(request =>
+    request.authorization === `Bearer ${process.env.HERMES_API_KEY}` && request.model === "contract-model"
+    && !request.sessionId && !request.idempotencyKey), "analysis and summary must not join a chat transcript")
+
+  await callCompanion("fixture", "custom", { endpoint, model: "separate", sessionId: "private", idempotencyKey: "private" })
+  await callAnalysis("analysis fixture", "fixture-analysis", undefined, { endpoint, apiKey: "analysis-only", model: "separate" })
+  const [chat, analysis] = calls.slice(start + 2)
+  assert(!chat.authorization && !chat.sessionId && !chat.idempotencyKey && chat.model === "separate",
+    "a custom endpoint must not receive Hermes credentials or conversation headers")
+  assert(analysis.authorization === "Bearer analysis-only" && analysis.model === "separate",
+    "an independent analysis provider must use its own credentials")
+  await rejects(callCompanion("fixture", "fixture-truncated"), /did not complete/)
+  await rejects(callCompanion("fixture", "fixture-header-only"), /did not complete/)
+  await rejects(callCompanion("fixture", "fixture-blank"), /empty response/)
 }
 
 async function verifyTelegramHermesContract(): Promise<void> {
@@ -280,11 +340,11 @@ async function verifyTelegramHermesContract(): Promise<void> {
   const { handleConversationEvent } = await import("./conversation.js")
   const { ConversationExecutionError } = await import("./conversation-jobs.js")
   const { getHermesConversationSession } = await import("../domain/conversation-job/hermes-session-store.js")
-  const { queryOne, run } = await import("../infra/db/pool.js")
+  const { queryOne } = await import("../infra/db/pool.js")
+  const { getConversationHistory } = await import("./conversations.js")
 
   const chatId = -Number(String(Date.now()).slice(-9))
   const conversationId = `telegram:${chatId}`
-  const sessionId = `persona-${conversationId}`
   const firstText = `${contractTag}-telegram-first`
   const secondText = `${contractTag}-telegram-second`
   const retryText = `${contractTag}-telegram-retry`
@@ -298,15 +358,14 @@ async function verifyTelegramHermesContract(): Promise<void> {
   }).event
 
   const firstEvent = makeEvent(firstText, 71001)
-  sourceEventIds.push(firstEvent.id!)
   const firstCallIndex = calls.length
   const first = await handleConversationEvent(firstEvent, { ai: { backgroundAnalysis: false } })
+  const sessionId = sessionAt(firstCallIndex)
   assert(first.event.source === "telegram", "Telegram input must remain a Persona Telegram Event")
   assert(first.replyEvent?.type === "companion_reply", "Telegram turn must persist a Persona reply Event")
   assertRequest(firstCallIndex, { sessionId, eventId: first.event.id, userText: firstText })
 
   const secondEvent = makeEvent(secondText, 71002)
-  sourceEventIds.push(secondEvent.id!)
   const secondCallIndex = calls.length
   const second = await handleConversationEvent(secondEvent, { ai: { backgroundAnalysis: false } })
   assertRequest(secondCallIndex, { sessionId, eventId: second.event.id, userText: secondText })
@@ -325,7 +384,6 @@ async function verifyTelegramHermesContract(): Promise<void> {
   )
 
   const retryEvent = makeEvent(retryText, 71003)
-  sourceEventIds.push(retryEvent.id!)
   let retryFailure: { jobId: string } | null = null
   try {
     await handleConversationEvent(retryEvent, { ai: { backgroundAnalysis: false } })
@@ -339,7 +397,7 @@ async function verifyTelegramHermesContract(): Promise<void> {
     "failed Telegram turns must not advance the successful session mapping",
   )
   assert(
-    !queryOne("SELECT id FROM events WHERE type = 'companion_reply' AND json_extract(payload, '$.in_reply_to') = ?", [retryEvent.id]),
+    !queryOne("SELECT id FROM events WHERE type = 'companion_reply' AND json_valid(payload) AND json_extract(payload, '$.in_reply_to') = ?", [retryEvent.id]),
     "failed Telegram turns must not create a reply Event before retry succeeds",
   )
 
@@ -359,7 +417,7 @@ async function verifyTelegramHermesContract(): Promise<void> {
 
   const inputRows = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM events WHERE id = ?", [retryEvent.id])
   const replyRows = queryOne<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM events WHERE type = 'companion_reply' AND json_extract(payload, '$.in_reply_to') = ?",
+    "SELECT COUNT(*) AS count FROM events WHERE type = 'companion_reply' AND json_valid(payload) AND json_extract(payload, '$.in_reply_to') = ?",
     [retryEvent.id],
   )
   assert(inputRows?.count === 1 && replyRows?.count === 1, "Telegram retry must leave exactly one input and one reply Event")
@@ -367,7 +425,68 @@ async function verifyTelegramHermesContract(): Promise<void> {
     getHermesConversationSession(conversationId)?.last_event_id === retryEvent.id,
     "successful Telegram retry must advance the Persona-to-Hermes session mapping",
   )
-  run("DELETE FROM hermes_conversation_sessions WHERE conversation_id = ?", [conversationId])
+  const telegramHistory = getConversationHistory({ source: "telegram", conversationId })
+  assert(telegramHistory.items.length === 3 && telegramHistory.items.some((item) => item.sourceEventId === retryEvent.id),
+    "Telegram history must be scoped using the Telegram chat ID")
+}
+
+async function verifyMobileHermesContract(): Promise<void> {
+  const { createWorkspaceEvent } = await import("../domain/event/types.js")
+  const { handleConversationEvent } = await import("./conversation.js")
+  const { executeAnalysisJobForStoredEvent } = await import("./analysis-jobs.js")
+  const { drainBackgroundTasks } = await import("./background-tasks.js")
+  const { getConversationHistory } = await import("./conversations.js")
+  const deviceA = randomUUID()
+  const deviceB = randomUUID()
+  const send = (mobileDeviceId: string, suffix: string) => handleConversationEvent(
+    createWorkspaceEvent({ text: `${contractTag}-${suffix}`, page: "android" }, { mobileDeviceId, conversationId: conversationA }),
+    { ai: { backgroundAnalysis: false } },
+  )
+  const start = calls.length
+  const first = await send(deviceA, "phone-a-first")
+  await send(deviceB, "phone-b")
+  const second = await send(deviceA, "phone-a-second")
+  assert(sessionAt(start) === sessionAt(start + 2) && sessionAt(start) !== sessionAt(start + 1),
+    "Hermes sessions must follow authenticated mobile device IDs")
+  assert(!calls.slice(start).some((request) => stringField(request.messages[0]?.content).includes(contractTag)),
+    "mobile prompts must not include another device or Workspace conversation")
+  const mobileHistory = getConversationHistory({ conversationId: `mobile:${deviceA}` })
+  assert(mobileHistory.items.length === 2 && mobileHistory.items.some((item) => item.sourceEventId === first.event.id),
+    "scoped mobile history must contain just the device's turns")
+
+  let replayContext = ""
+  executeAnalysisJobForStoredEvent(second.event, {
+    callAnalysis: async (_system, _user, history) => {
+      replayContext = history ?? ""
+      return {
+        research: { core_points: [], hidden_assumptions: [], open_questions: [] },
+        critic: { confidence: 0, counter_examples: [], evidence_gaps: [] },
+        memory_patch: { profile_updates: [], topic_updates: [], timeline_events: [] },
+      }
+    },
+  })
+  await drainBackgroundTasks()
+  assert(replayContext.includes("phone-a-first") && !/phone-b|phone-a-second|telegram-/.test(replayContext),
+    "replayed analysis must respect the input's scope and turn boundary")
+
+  let unscopedPrompt = ""
+  const legacy = await handleConversationEvent(createWorkspaceEvent({ text: "older client" }), {
+    ai: {
+      backgroundAnalysis: false,
+      callCompanion: async (system) => {
+        unscopedPrompt = system
+        return "ok"
+      },
+    },
+  })
+  assert(legacy.companionReply === "ok" && !unscopedPrompt.includes(contractTag),
+    "requests from older clients must not fall back to global conversation history")
+}
+
+function sessionAt(index: number): string {
+  const id = calls[index]?.sessionId
+  assert(id && /^persona-[0-9a-f]{32}$/.test(id), "session IDs must be opaque and safe as file names")
+  return id
 }
 
 async function recordRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -424,11 +543,28 @@ async function recordRequest(req: IncomingMessage, res: ServerResponse): Promise
       res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "hermes-partial-retry-succeeded" } }] }))
       return
     }
-    const content = request.userText.endsWith("-retry") ? "hermes-retry-succeeded" : `hermes-reply-${calls.length}`
+    if (request.userText === "fixture-header-only") res.setHeader("X-Hermes-Partial", "true")
+    if (request.userText === "fixture-truncated") {
+      res.end(JSON.stringify({ choices: [{ message: { content: "partial" }, finish_reason: "length" }] }))
+      return
+    }
+    const content = fixtureContent(request) ?? (request.userText.endsWith("-retry") ? "hermes-retry-succeeded" : `hermes-reply-${calls.length}`)
     res.writeHead(200, { "Content-Type": "application/json" })
     res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }))
   } finally {
     activeBySession.set(sessionId, Math.max(0, (activeBySession.get(sessionId) ?? 1) - 1))
+  }
+}
+
+function fixtureContent(request: FakeRequest): string | undefined {
+  if (request.userText === "fixture-blank") return "   "
+  if (request.userText === "fixture-analysis") return JSON.stringify({
+    research: { core_points: [], hidden_assumptions: [], open_questions: [] },
+    critic: { confidence: 0.9, counter_examples: [], evidence_gaps: [] },
+    memory_patch: { profile_updates: [], topic_updates: [], timeline_events: [] },
+  })
+  if (request.messages[0]?.content === "summary fixture") {
+    return JSON.stringify({ summary: "summary", highlights: [], topic_distribution: {} })
   }
 }
 

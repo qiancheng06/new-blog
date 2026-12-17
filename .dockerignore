@@ -1,8 +1,16 @@
 .git
 .github
+.workbuddy
+apps/android
+apps/desktop
+apps/workspace/projects
+apps/workspace/legacy
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+!**/.env.example
 node_modules
 dist
 data

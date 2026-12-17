@@ -3,7 +3,7 @@ import { query, queryOne, run } from "../../infra/db/pool.js"
 import type { EventRow } from "../event/store.js"
 import { normalizeTodoDueDate, normalizeTodoTitle } from "./validation.js"
 
-export type TodoStatus = "open" | "done" | "cancelled"
+export type TodoStatus = "open" | "waiting" | "done" | "cancelled"
 
 export interface TodoRow {
   id: string
@@ -33,6 +33,7 @@ export interface TodoListOptions {
 
 export interface TodoStats {
   open: number
+  waiting: number
   done: number
   cancelled: number
   overdue: number
@@ -89,7 +90,7 @@ export function listTodos(options: TodoListOptions = {}): TodoRow[] {
     `SELECT * FROM todos
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
      ORDER BY
-       CASE status WHEN 'open' THEN 0 WHEN 'done' THEN 1 ELSE 2 END,
+       CASE status WHEN 'open' THEN 0 WHEN 'waiting' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
        CASE WHEN due_date IS NULL THEN 1 ELSE 0 END,
        due_date ASC, created_at DESC
      LIMIT ? OFFSET ?`,
@@ -98,7 +99,7 @@ export function listTodos(options: TodoListOptions = {}): TodoRow[] {
 }
 
 export function getTodoStats(today: string): TodoStats {
-  const stats: TodoStats = { open: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
+  const stats: TodoStats = { open: 0, waiting: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
   for (const row of query<{ status: TodoStatus; count: number }>(
     "SELECT status, COUNT(*) AS count FROM todos GROUP BY status",
   )) {

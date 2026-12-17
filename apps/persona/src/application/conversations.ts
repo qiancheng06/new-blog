@@ -6,6 +6,7 @@ import {
   type ConversationHistorySource,
 } from "../domain/conversation-job/history.js"
 import type { ConversationJobStatus } from "../domain/conversation-job/store.js"
+import { isWebConversationId } from "../domain/event/store.js"
 
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
@@ -39,13 +40,13 @@ export function getConversationHistory(options: {
     throw new ConversationHistoryValidationError("conversation time range is invalid")
   }
   const conversationId = normalizeConversationId(options.conversationId)
-  const ownsLegacyWorkspaceHistory = options.source === "web"
-    && conversationId?.startsWith("workspace:") === true
-    && claimLegacyWorkspaceHistoryForConversation(conversationId)
+  const legacyThroughEventId = conversationId && options.source !== "telegram"
+    ? claimLegacyWorkspaceHistoryForConversation(conversationId)
+    : undefined
   const items = listConversationHistoryRecords({
     source: options.source,
     conversationId,
-    includeLegacyWorkspace: ownsLegacyWorkspaceHistory,
+    legacyThroughEventId,
     status: options.status,
     query,
     since,
@@ -63,10 +64,10 @@ export function getConversationHistory(options: {
 function normalizeConversationId(value: string | undefined): string | undefined {
   const conversationId = value?.trim()
   if (!conversationId) return undefined
-  if (conversationId.length > 140 || !/^(workspace|telegram):[A-Za-z0-9._:-]{1,128}$/.test(conversationId)) {
+  if (!isWebConversationId(conversationId) && !/^telegram:-?\d{1,16}$/.test(conversationId)) {
     throw new ConversationHistoryValidationError("conversation id is invalid")
   }
-  return conversationId
+  return conversationId.toLowerCase()
 }
 
 export function getConversationHistoryItem(idValue: string): ConversationHistoryRecord {

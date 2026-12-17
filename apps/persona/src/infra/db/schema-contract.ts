@@ -264,6 +264,14 @@ try {
     "Persona Snapshot runs must reject unknown statuses",
   )
 
+  db.prepare(`INSERT INTO events (id, source, type, payload, timestamp, metadata)
+    VALUES ('waiting-event', 'web', 'todo', '{}', datetime('now'), '{}')`).run()
+  db.prepare("INSERT INTO todos (id, source_event_id, title, status) VALUES ('waiting-todo', 'waiting-event', 'Waiting contract', 'waiting')").run()
+  assertConstraintRejects(
+    () => db.prepare("UPDATE todos SET status = 'waiting', completed_at = datetime('now') WHERE id = 'waiting-todo'").run(),
+    "waiting Todos must not retain terminal timestamps",
+  )
+
   verifyLegacyProjectTodoMigration(schema)
 
   const integrity = db.pragma("integrity_check", { simple: true })
@@ -301,7 +309,7 @@ function verifyLegacyProjectTodoMigration(currentSchema: string): void {
         source_event_id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE,
         title TEXT NOT NULL,
         due_date TEXT,
-        status TEXT NOT NULL DEFAULT 'open',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'cancelled')),
         state_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
         state_reason TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -344,6 +352,13 @@ function verifyLegacyProjectTodoMigration(currentSchema: string): void {
     assert(
       legacy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_todos_project_status'").get(),
       "legacy Todo migration must create relationship index",
+    )
+    legacy.prepare("UPDATE todos SET status = 'waiting' WHERE id = 'legacy-todo'").run()
+    const migratedTodo = legacy.prepare("SELECT status FROM todos WHERE id = 'legacy-todo'").get() as { status?: string }
+    assert(migratedTodo.status === "waiting", "legacy Todo migration must enable the waiting status")
+    assert(
+      (legacy.pragma("foreign_key_check") as unknown[]).length === 0,
+      "legacy Todo migration must preserve foreign-key integrity",
     )
   } finally {
     legacy.close()

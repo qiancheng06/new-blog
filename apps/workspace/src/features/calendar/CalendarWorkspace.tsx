@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
+  Filter,
   LoaderCircle,
   Pencil,
   Plus,
@@ -101,6 +102,8 @@ export function CalendarWorkspace() {
   const [apiOnline, setApiOnline] = useState(false)
   const [saving, setSaving] = useState(false)
   const [query, setQuery] = useState("")
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [agendaAll, setAgendaAll] = useState(false)
   const [hiddenTagIds, setHiddenTagIds] = useState<Set<string>>(() => new Set())
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null)
@@ -155,6 +158,13 @@ export function CalendarWorkspace() {
     [selectedDate, visibleEvents],
   )
   const monthCount = useMemo(() => allEvents.filter((event) => event.start.startsWith(monthKey(cursor))).length, [allEvents, cursor])
+  const periodDates = view === "month" ? monthCells(cursor) : view === "week" ? weekDates(cursor) : [cursor]
+  const periodEvents = visibleEvents.filter(event => eventDateKey(event) >= dateKey(periodDates[0]) && eventDateKey(event) <= dateKey(periodDates[periodDates.length - 1]))
+  const agendaEvents = agendaAll ? periodEvents : selectedEvents
+  const rhythmDates = weekDates(selectedDate)
+  const rhythmMinutes = rhythmDates.map(date => allEvents.filter(event => !event.allDay && eventDateKey(event) === dateKey(date)).reduce((total, event) => total + Math.max(0, (new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000), 0))
+  const rhythmTotal = rhythmMinutes.reduce((total, minutes) => total + minutes, 0)
+  const rhythmMax = Math.max(60, ...rhythmMinutes)
 
   async function refreshCalendar(): Promise<void> {
     const result = await getCalendarRange(range.from, range.to)
@@ -170,11 +180,13 @@ export function CalendarWorkspace() {
       : addDays(cursor, offset * (view === "week" ? 7 : 1))
     setCursor(next)
     setSelectedDate(next)
+    setAgendaAll(false)
   }
 
   function jumpToday() {
     setCursor(today)
     setSelectedDate(today)
+    setAgendaAll(false)
   }
 
   function chooseDate(date: Date) {
@@ -188,6 +200,7 @@ export function CalendarWorkspace() {
   function selectDateFromCalendar(date: Date) {
     const next = startOfDay(date)
     setSelectedDate(next)
+    setAgendaAll(false)
   }
 
   function openCreate(date = selectedDate, hour = 9) {
@@ -356,36 +369,34 @@ export function CalendarWorkspace() {
   }
 
   return (
-    <main className="calendar-page">
-      <header className="calendar-page-header">
+    <main className="calendar-page demo-calendar-page">
+      <header className="page-heading compact-page-heading">
         <div>
-          <span className="module-kicker"><CalendarDays size={14} />日历</span>
-          <h1>日程安排</h1>
+          <p className="eyebrow">工作区 / 日历</p>
+          <h1>日历</h1>
+          <p className="heading-subtitle">把重要的会议和工作段放在同一个节奏里。</p>
         </div>
-        <button className="calendar-primary-action" type="button" disabled={!apiOnline} onClick={() => openCreate()}><Plus size={16} />新建日程</button>
+        <div className="heading-actions"><button className="quiet-button" type="button" onClick={jumpToday}><CalendarDays size={15} />今天</button><button className="primary-button page-action" type="button" disabled={!apiOnline} onClick={() => openCreate()}><Plus size={15} />新事件</button></div>
       </header>
 
-      <div className="calendar-toolbar">
-        <div className="calendar-navigation">
-          <button type="button" title="上一时段" aria-label="上一时段" onClick={() => moveCursor(-1)}><ChevronLeft size={17} /></button>
-          <button className="calendar-today-button" type="button" onClick={jumpToday}>今天</button>
-          <button type="button" title="下一时段" aria-label="下一时段" onClick={() => moveCursor(1)}><ChevronRight size={17} /></button>
-          <strong>{formatCursorTitle(cursor, view)}</strong>
-        </div>
-        <label className="calendar-search">
-          <Search size={15} />
-          <input value={query} placeholder="搜索日程" aria-label="搜索日程" onChange={(event) => setQuery(event.target.value)} />
-          {query ? <button type="button" title="清空搜索" aria-label="清空搜索" onClick={() => setQuery("")}><X size={14} /></button> : null}
-        </label>
-        <div className="calendar-view-switch" role="group" aria-label="日历视图">
+      <div className="page-toolbar calendar-demo-toolbar">
+        <div className="segmented-control" role="group" aria-label="日历视图">
           {VIEW_OPTIONS.map((option) => (
             <button key={option.value} type="button" className={view === option.value ? "active" : ""} aria-pressed={view === option.value} onClick={() => setView(option.value)}>{option.label}</button>
           ))}
         </div>
+        <button type="button" className="outline-button" aria-expanded={filtersOpen} aria-controls="calendar-filter-panel" onClick={() => setFiltersOpen(current => !current)}><Filter size={14} />过滤{hiddenTagIds.size || query ? <span className="calendar-filter-count">已启用</span> : null}</button>
       </div>
-
-      <div className="calendar-workspace">
-        <section className="calendar-surface" aria-label={`${formatCursorTitle(cursor, view)}日历`}>
+      {filtersOpen && <section id="calendar-filter-panel" className="module-card calendar-demo-filters" aria-label="日历过滤与标签管理">
+        <label className="inline-search"><Search size={15} /><input value={query} placeholder="搜索日程" aria-label="搜索日程" onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" type="button" aria-label="清空搜索" onClick={() => setQuery("")}><X size={14} /></button>}</label>
+        <TagManager tags={tags} events={allEvents} hiddenTagIds={hiddenTagIds} writable={apiOnline} onToggle={toggleTag} onAdd={addTag} onUpdate={updateTag} onDelete={deleteTag} />
+      </section>}
+      {calendarError && <p className="calendar-demo-notice" role="status"><CircleAlert size={14} />{calendarError}</p>}
+      {todoError && <p className="calendar-demo-notice" role="status"><CircleAlert size={14} />{todoError}</p>}
+      <div className="calendar-demo-layout"><div className="calendar-page-grid">
+        <article className={`module-card calendar-large-card ${view !== "month" ? "calendar-schedule-card" : ""}`}>
+          <div className="module-title"><div><p className="eyebrow">{formatCursorTitle(cursor, view)}</p><h3>{view === "month" ? `${cursor.getMonth()+1}月日程` : view === "week" ? "本周日程" : "当天日程"}</h3></div><div className="calendar-navigation"><button className="icon-button" type="button" aria-label="上一时段" onClick={() => moveCursor(-1)}><ChevronLeft size={16} /></button><button className="icon-button" type="button" aria-label="下一时段" onClick={() => moveCursor(1)}><ChevronRight size={16} /></button></div></div>
+        <section className="calendar-demo-surface" aria-label={`${formatCursorTitle(cursor, view)}日历`}>
           {!dataReady ? <div className="calendar-loading"><LoaderCircle className="spinning" size={18} />正在载入日历</div> : null}
           {dataReady && view === "month" ? (
             <MonthView
@@ -393,9 +404,7 @@ export function CalendarWorkspace() {
               selectedDate={selectedDate}
               today={today}
               events={visibleEvents}
-              tags={tags}
               onSelectDate={selectDateFromCalendar}
-              onOpenEvent={openEvent}
             />
           ) : null}
           {dataReady && view === "week" ? (
@@ -405,37 +414,13 @@ export function CalendarWorkspace() {
             <TimeView dates={[startOfDay(cursor)]} today={today} events={visibleEvents} tags={tags} onSelect={chooseDate} onSelectDate={selectDateFromCalendar} onCreate={openCreate} onOpenEvent={openEvent} />
           ) : null}
         </section>
-
-        <aside className="calendar-inspector">
-          <section className="calendar-inspector-section calendar-agenda">
-            <header>
-              <div><span>{selectedDate.toLocaleDateString("zh-CN", { weekday: "long" })}</span><strong>{selectedDate.toLocaleDateString("zh-CN", { month: "long", day: "numeric" })}</strong></div>
-              <button type="button" title="在选中日期新建" aria-label="在选中日期新建" disabled={!apiOnline} onClick={() => openCreate(selectedDate)}><Plus size={15} /></button>
-            </header>
-            <div className="calendar-agenda-list">
-              {selectedEvents.length === 0 ? <p>这一天还没有日程</p> : selectedEvents.map((event) => <AgendaItem key={event.id} event={event} tags={tags} onOpen={openEvent} />)}
-            </div>
-          </section>
-
-          <TagManager
-            tags={tags}
-            events={allEvents}
-            hiddenTagIds={hiddenTagIds}
-            writable={apiOnline}
-            onToggle={toggleTag}
-            onAdd={addTag}
-            onUpdate={updateTag}
-            onDelete={deleteTag}
-          />
-
-          <section className="calendar-inspector-section calendar-summary">
-            <div><span>本月日程</span><strong>{monthCount}</strong></div>
-            <div><span>服务端日程</span><strong>{localEvents.length}</strong></div>
-          </section>
-          {calendarError ? <p className="calendar-sync-error" role="status"><CircleAlert size={14} />{calendarError}</p> : null}
-          {todoError ? <p className="calendar-sync-error"><CircleAlert size={14} />{todoError}</p> : null}
-        </aside>
-      </div>
+        </article>
+        <article className="module-card agenda-card"><div className="module-title"><div><p className="eyebrow">{sameDay(selectedDate, today) ? "今天" : selectedDate.toLocaleDateString("zh-CN", {weekday:"long"})} · {selectedDate.getMonth()+1} 月 {selectedDate.getDate()} 日</p><h3>{agendaAll ? "全部日程" : sameDay(selectedDate,today) ? "接下来" : "当天日程"}</h3></div><button type="button" className="text-button" aria-pressed={agendaAll} onClick={() => setAgendaAll(current => !current)}>{agendaAll ? "选中日期" : "全部"}<ChevronRight size={14} /></button></div>
+          <div className="calendar-demo-agenda" aria-live="polite">{!dataReady ? <p className="heading-subtitle">正在读取日程…</p> : agendaEvents.length === 0 ? <div className="calendar-agenda-empty"><Clock3 size={20} /><p>{agendaAll ? "当前视图暂无日程" : "这一天还没有日程"}</p><span>留一点空间，给重要的事情。</span></div> : agendaEvents.map(event => <AgendaItem key={event.id} event={event} tags={tags} onOpen={openEvent} showDate={agendaAll} />)}</div>
+          <button className="module-link" type="button" disabled={!apiOnline} onClick={() => openCreate(selectedDate)}><Plus size={15} />添加日程</button>
+        </article>
+      </div></div>
+      <article className="activity-module calendar-note"><div className="module-title"><div><p className="eyebrow">工作节奏 · 所选周</p><h3>{apiOnline ? rhythmTotal ? `已安排 ${Number((rhythmTotal / 60).toFixed(1))} 小时` : "本周暂无计时日程" : "本周日程概览"}</h3><p className="calendar-rhythm-copy">{monthCount} 项本月已加载日程 · {localEvents.length} 项已加载服务端日程 · 按开始日汇总，全天事项不计时长</p></div><span className="status-label"><span className={`status-dot ${apiOnline ? "blue" : ""}`} />{!dataReady ? "同步中" : apiOnline ? "已同步" : "服务未连接"}</span></div><div className="rhythm-bars" role="img" aria-label={rhythmMinutes.map((minutes,index)=>`星期${WEEKDAYS[index]} ${minutes} 分钟`).join("，")}>{rhythmMinutes.map((minutes,index)=><div key={dateKey(rhythmDates[index])} className="rhythm-column" title={`${dateKey(rhythmDates[index])} · ${minutes} 分钟`}><i className={minutes ? "" : "empty"} style={{height:`${minutes ? Math.max(4, minutes / rhythmMax * 64) : 2}px`}} /><span>{WEEKDAYS[index]}</span></div>)}</div></article>
 
       {dialogOpen ? (
         <EventDialog
@@ -454,40 +439,34 @@ export function CalendarWorkspace() {
   )
 }
 
-function MonthView({ cursor, selectedDate, today, events, tags, onSelectDate, onOpenEvent }: {
+function MonthView({ cursor, selectedDate, today, events, onSelectDate }: {
   cursor: Date
   selectedDate: Date
   today: Date
   events: CalendarEvent[]
-  tags: CalendarTag[]
   onSelectDate: (date: Date) => void
-  onOpenEvent: (event: CalendarEvent) => void
 }) {
   const cells = useMemo(() => monthCells(cursor), [cursor])
   const eventsByDay = useMemo(() => groupEventsByDay(events), [events])
   return (
-    <div className="calendar-month-view">
-      <div className="calendar-month-weekdays">{WEEKDAYS.map((day) => <span key={day}>{day}</span>)}</div>
-      <div className="calendar-month-grid">
+    <div className="large-calendar">
+      <div className="calendar-week">{WEEKDAYS.map((day) => <span key={day}>{day}</span>)}</div>
+      <div className="calendar-days">
         {cells.map((date) => {
           const key = dateKey(date)
           const dayEvents = eventsByDay.get(key) ?? []
           return (
-            <section
+            <button
               key={key}
-              className={`calendar-month-cell ${date.getMonth() === cursor.getMonth() ? "" : "outside"} ${sameDay(date, today) ? "today" : ""} ${sameDay(date, selectedDate) ? "selected" : ""}`}
-              role="button"
-              tabIndex={0}
-              aria-label={`打开${date.toLocaleDateString("zh-CN")}`}
+              type="button"
+              className={`calendar-demo-day ${date.getMonth() === cursor.getMonth() ? "" : "muted-day"} ${sameDay(date, today) ? "today" : ""} ${sameDay(date, selectedDate) ? "selected" : ""}`}
+              aria-label={`打开${date.toLocaleDateString("zh-CN")}${dayEvents.length ? `，${dayEvents.length} 项日程` : ""}`}
+              aria-pressed={sameDay(date, selectedDate)}
               onClick={() => onSelectDate(date)}
-              onKeyDown={(keyEvent) => { if (keyEvent.key === "Enter" || keyEvent.key === " ") onSelectDate(date) }}
             >
-              <span className="calendar-day-number">{date.getDate()}</span>
-              <div className="calendar-month-events">
-                {dayEvents.slice(0, 3).map((event) => <EventChip key={event.id} event={event} tags={tags} onOpen={onOpenEvent} />)}
-                {dayEvents.length > 3 ? <span className="calendar-more-events">还有 {dayEvents.length - 3} 项</span> : null}
-              </div>
-            </section>
+              <span className="calendar-demo-number">{date.getDate()}</span>
+              <span className="calendar-demo-dots" aria-hidden="true">{dayEvents.slice(0,3).map(event=><i key={event.id} className={event.completed ? "completed" : ""} />)}</span>
+            </button>
           )
         })}
       </div>
@@ -506,7 +485,7 @@ function TimeView({ dates, today, events, tags, onSelect, onSelectDate, onCreate
   onOpenEvent: (event: CalendarEvent) => void
 }) {
   const byDay = useMemo(() => groupEventsByDay(events), [events])
-  const columns = `54px repeat(${dates.length}, minmax(${dates.length === 1 ? "420px" : "116px"}, 1fr))`
+  const columns = `54px repeat(${dates.length}, minmax(${dates.length === 1 ? "0" : "116px"}, 1fr))`
   return (
     <div className={`calendar-time-view ${dates.length === 1 ? "single" : "week"}`}>
       <div className="calendar-time-header" style={{ gridTemplateColumns: columns }}>
@@ -555,12 +534,15 @@ function EventChip({ event, tags, onOpen }: { event: CalendarEvent; tags: Calend
   )
 }
 
-function AgendaItem({ event, tags, onOpen }: { event: CalendarEvent; tags: CalendarTag[]; onOpen: (event: CalendarEvent) => void }) {
+function AgendaItem({ event, tags, onOpen, showDate = false }: { event: CalendarEvent; tags: CalendarTag[]; onOpen: (event: CalendarEvent) => void; showDate?: boolean }) {
   const tag = getEventTag(event, tags)
+  const duration = Math.max(0, Math.round((new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000))
   return (
-    <button type="button" className={event.completed ? "completed" : ""} onClick={() => onOpen(event)}>
-      <span className={`calendar-agenda-mark ${tag.tone}`} />
-      <span><strong>{event.title}</strong><small>{event.allDay ? "全天" : formatEventTime(event)} · {tag.label}</small></span>
+    <button type="button" className={`agenda-row ${event.completed ? "completed" : ""}`} onClick={() => onOpen(event)}>
+      <span className={`agenda-dot ${event.completed || event.source === "todo" ? "muted" : "blue"}`} />
+      <time>{event.allDay ? "全天" : event.start.slice(11,16)}</time>
+      <div><strong>{event.title}</strong><span>{showDate ? `${event.start.slice(5,10).replace("-","月")}日 · ` : ""}{event.allDay ? "全天事项" : `${duration} 分钟`} · {tag.label}{event.completed ? " · 已完成" : ""}</span></div>
+      <ChevronRight size={15} />
     </button>
   )
 }
@@ -888,7 +870,9 @@ function calendarRange(cursor: Date, view: CalendarView): { from: string; to: st
     const dates = weekDates(cursor)
     return { from: dateKey(dates[0]), to: dateKey(dates[dates.length - 1]) }
   }
-  return { from: dateKey(cursor), to: dateKey(cursor) }
+  // Day view also loads the surrounding week for the work-rhythm summary.
+  const dates = weekDates(cursor)
+  return { from: dateKey(dates[0]), to: dateKey(dates[dates.length - 1]) }
 }
 
 function getEventTag(event: CalendarEvent, tags: CalendarTag[]): CalendarTag {

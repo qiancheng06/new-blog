@@ -151,9 +151,9 @@ export function updateProjectStatus(options: {
   return result.changes === 1 ? getProjectById(options.id) : null
 }
 
-export function countOpenTodosForProject(projectId: string): number {
+export function countUnresolvedTodosForProject(projectId: string): number {
   return Number(queryOne<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM todos WHERE project_id = ? AND status = 'open'",
+    "SELECT COUNT(*) AS count FROM todos WHERE project_id = ? AND status IN ('open', 'waiting')",
     [projectId],
   )?.count ?? 0)
 }

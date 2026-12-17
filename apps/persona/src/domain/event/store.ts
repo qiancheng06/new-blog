@@ -57,50 +57,87 @@ export function getRecentEvents(limit = 50, offset = 0): EventRow[] {
   )
 }
 
+export function isWebConversationId(id: string): boolean {
+  return /^(workspace|mobile):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+}
+
+export function getEventConversationId(event: EventRow): string | undefined {
+  if (event.source === "web") {
+    const id = readMetadataConversationId(event.metadata)
+    return id && isWebConversationId(id) ? id.toLowerCase() : undefined
+  }
+  if (event.source !== "telegram") return undefined
+  try {
+    const { chat_id } = JSON.parse(event.payload)
+    return Number.isSafeInteger(chat_id) ? `telegram:${chat_id}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Both the history API and prompt builder scope each turn by its input Event.
+// Replies do not carry conversation IDs, and Telegram uses payload.chat_id.
+export function conversationInputFilter(conversationId: string, legacyThroughEventId?: string) {
+  if (conversationId.startsWith("telegram:")) {
+    return {
+      sql: `input.source = 'telegram' AND CASE WHEN json_valid(input.payload) THEN
+        json_type(input.payload, '$.chat_id') = 'integer'
+        AND CAST(json_extract(input.payload, '$.chat_id') AS TEXT) = ? END`,
+      params: [conversationId.slice("telegram:".length)],
+    }
+  }
+  const legacy = legacyThroughEventId && conversationId.startsWith("workspace:")
+    ? `OR (json_type(input.metadata, '$.conversation_id') IS NULL
+       AND json_extract(input.payload, '$.page') IS NOT 'android'
+       AND input.rowid <= (SELECT rowid FROM events WHERE id = ?))`
+    : ""
+  return {
+    sql: `input.source = 'web' AND CASE WHEN json_valid(input.metadata) AND json_valid(input.payload) THEN
+      json_type(input.metadata) = 'object'
+      AND (json_extract(input.metadata, '$.conversation_id') = ? COLLATE NOCASE ${legacy}) END`,
+    params: legacy ? [conversationId, legacyThroughEventId] : [conversationId],
+  }
+}
+
+function visibleEvent(alias: "input" | "event"): string {
+  return `CASE WHEN json_valid(${alias}.metadata) AND json_valid(${alias}.payload) THEN
+    json_type(${alias}.metadata) = 'object'
+    AND (json_type(${alias}.metadata, '$.visibility') IS NULL
+      OR json_extract(${alias}.metadata, '$.visibility') = 'user') END`
+}
+
 export function getEventsForConversation(
   conversationId: string,
   limit = 50,
   beforeEventId?: string,
-  includeLegacyWorkspace = false,
+  legacyThroughEventId?: string,
 ): EventRow[] {
-  const telegramChatId = conversationId.startsWith("telegram:")
-    ? conversationId.slice("telegram:".length)
-    : null
-  const beforeClause = beforeEventId ? "AND event.rowid < (SELECT rowid FROM events WHERE id = ?)" : ""
+  const scope = conversationInputFilter(conversationId, legacyThroughEventId)
+  // The next input can be persisted while the previous turn is still running.
+  // Order by the input even if its reply arrives later.
+  const beforeClause = beforeEventId ? "AND input.rowid < (SELECT rowid FROM events WHERE id = ?)" : ""
+  const eventLimit = normalizeEventLimit(limit)
   return query<EventRow>(
-    `SELECT event.*
-     FROM events AS event
-     LEFT JOIN events AS source_event
-       ON event.type = 'companion_reply'
-       AND json_extract(event.payload, '$.in_reply_to') = source_event.id
-     WHERE event.type IN ('message', 'companion_reply')
-       AND (
-         json_extract(event.metadata, '$.conversation_id') = ?
-         OR json_extract(source_event.metadata, '$.conversation_id') = ?
-        OR (? IS NOT NULL AND (
-           (event.source = 'telegram' AND CAST(json_extract(event.payload, '$.chat_id') AS TEXT) = ?)
-           OR (source_event.source = 'telegram' AND CAST(json_extract(source_event.payload, '$.chat_id') AS TEXT) = ?)
-          ))
-        OR (? = 1 AND (
-          (event.source = 'web' AND event.type = 'message'
-           AND json_extract(event.metadata, '$.conversation_id') IS NULL)
-          OR (event.type = 'companion_reply' AND source_event.source = 'web'
-              AND source_event.type = 'message'
-              AND json_extract(source_event.metadata, '$.conversation_id') IS NULL)
-        ))
-        )
-        ${beforeClause}
-      ORDER BY event.rowid DESC
-      LIMIT ?`,
+    `WITH inputs AS (
+       SELECT input.id, input.rowid AS position
+       FROM events AS input
+       WHERE input.type = 'message' AND ${scope.sql}
+         AND ${visibleEvent("input")} ${beforeClause}
+       ORDER BY input.rowid DESC LIMIT ?
+     )
+     SELECT event.*
+     FROM inputs
+     LEFT JOIN events AS reply ON reply.source = 'system' AND reply.type = 'companion_reply'
+       AND json_valid(reply.payload)
+       AND CAST(json_extract(reply.payload, '$.in_reply_to') AS TEXT) = inputs.id
+     JOIN events AS event ON event.id IN (inputs.id, reply.id)
+     WHERE ${visibleEvent("event")}
+     ORDER BY inputs.position DESC, event.rowid DESC LIMIT ?`,
     [
-      conversationId,
-      conversationId,
-      telegramChatId,
-      telegramChatId,
-      telegramChatId,
-      includeLegacyWorkspace ? 1 : 0,
+      ...scope.params,
       ...(beforeEventId ? [beforeEventId] : []),
-      normalizeEventLimit(limit),
+      eventLimit,
+      eventLimit,
     ],
   )
 }

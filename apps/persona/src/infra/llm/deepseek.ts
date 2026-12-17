@@ -79,7 +79,7 @@ const jsonValueSchema: z.ZodType<unknown> = z.lazy(() => z.union([
   z.boolean(),
   z.null(),
   z.array(jsonValueSchema),
-  z.record(jsonValueSchema),
+  z.record(z.string(), jsonValueSchema),
 ]))
 
 const textArraySchema = z.array(z.string().max(16_000)).max(100)
@@ -117,7 +117,7 @@ const analysisResultSchema = z.object({
 const dailySummaryResultSchema = z.object({
   summary: z.string().trim().min(1).max(16_000),
   highlights: z.array(z.string().trim().min(1).max(4_000)).max(50),
-  topic_distribution: z.record(z.number().int().nonnegative().max(10_000)),
+  topic_distribution: z.record(z.string(), z.number().int().nonnegative().max(10_000)),
 })
 
 async function post(
@@ -135,6 +135,7 @@ async function post(
     headers,
     body,
     signal: AbortSignal.timeout(timeout),
+    redirect: "error",
   })
 
   const data = await response.text()
@@ -182,11 +183,11 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
     data = result.data
     hermesCompleted = result.hermesCompleted
     hermesPartial = result.hermesPartial
-  } catch (err) {
-    throw new Error(`LLM provider request failed: ${err instanceof Error ? err.message : String(err)}`)
+  } catch {
+    throw new Error("LLM provider request failed")
   }
 
-  if (status !== 200) throw new Error(`LLM provider API ${status}: ${sanitizeProviderError(data, apiKey)}`)
+  if (status !== 200) throw new Error(`LLM provider API ${status}`)
 
   let parsed: {
     choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }>
@@ -197,18 +198,19 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
   } catch {
     throw new Error("LLM provider returned non-JSON response")
   }
+  const choice = parsed?.choices?.[0]
   if (usesHermes && (
     hermesCompleted?.toLowerCase() === "false"
     || hermesPartial?.toLowerCase() === "true"
-    || parsed.hermes?.completed === false
-    || parsed.hermes?.partial === true
-    || parsed.hermes?.failed === true
-    || parsed.choices?.[0]?.finish_reason === "error"
+    || parsed?.hermes?.completed === false
+    || parsed?.hermes?.partial === true
+    || parsed?.hermes?.failed === true
+    || (choice?.finish_reason != null && choice.finish_reason !== "stop")
   )) {
     throw new Error("Hermes Agent run did not complete; the Persona job can be retried.")
   }
-  const content = parsed.choices?.[0]?.message?.content
-  if (!content) throw new Error("LLM returned empty response")
+  const content = choice?.message?.content
+  if (typeof content !== "string" || !content.trim()) throw new Error("LLM returned empty response")
 
   return content
 }
@@ -218,7 +220,7 @@ export async function callCompanion(
   userMessage: string,
   options: CompanionCompletionOptions = {},
 ): Promise<string> {
-  if (config.llmProvider === "mock" && !options.endpoint) {
+  if (config.llmProvider === "mock") {
     return `[mock companion] ${userMessage}`
   }
 
@@ -244,7 +246,7 @@ export async function callAnalysis(
   history?: string,
   connection: Pick<CompanionCompletionOptions, "endpoint" | "apiKey" | "model"> = {},
 ): Promise<AnalysisResult> {
-  if (config.llmProvider === "mock" && !connection.endpoint) {
+  if (config.llmProvider === "mock") {
     return createMockAnalysisResult(userMessage, history)
   }
 
@@ -326,14 +328,6 @@ export function parseDailySummaryResult(input: unknown): DailySummaryResult {
 
   const paths = [...new Set(result.error.issues.map((issue) => issue.path.join(".") || "root"))]
   throw new Error(`LLM daily summary response failed schema validation at: ${paths.slice(0, 8).join(", ")}`)
-}
-
-function sanitizeProviderError(data: string, requestApiKey?: string): string {
-  let sanitized = data
-  for (const secret of [requestApiKey, config.openaiApiKey, config.analysisApiKey]) {
-    if (secret) sanitized = sanitized.replaceAll(secret, "[redacted]")
-  }
-  return sanitized.slice(0, 200)
 }
 
 function createMockAnalysisResult(userMessage: string, history?: string): AnalysisResult {

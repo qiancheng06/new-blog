@@ -26,6 +26,21 @@ assert(mockConfig.dailySummaryTime === "00:05", "Daily Summary schedule default 
 assert(validateRuntimeConfig(mockConfig).length === 0, "mock config should pass without real keys")
 assertRuntimeConfig(mockConfig, { requireLlm: false, requireTelegram: false })
 
+const offline = loadRuntimeConfig({
+  LLM_PROVIDER: "mock",
+  TELEGRAM_TOKEN: "123456:fixture",
+  TELEGRAM_ALLOWED_CHAT_IDS: "123456",
+  PERSONA_ANALYSIS_ENDPOINT: "https://provider.example/v1/chat/completions",
+  PERSONA_ANALYSIS_API_KEY: "fixture-analysis-key",
+  OPENAI_API_KEY: "fixture-model-key",
+  HERMES_API_ENDPOINT: "http://invalid.example",
+  HERMES_API_KEY: "fixture-hermes-api-key",
+})
+assert(!offline.hermesApiEndpoint && !offline.hermesApiKey, "mock must ignore the Hermes connection")
+assert(!offline.analysisEndpoint && !offline.analysisApiKey && !offline.openaiApiKey, "mock must ignore server model connections")
+assert(!offline.telegramToken && offline.telegramAllowedChatIds.length === 0, "mock must disable Telegram")
+assertRuntimeConfig(offline)
+
 const defaultConfig = loadRuntimeConfig({})
 assert(defaultConfig.llmProvider === "deepseek", "missing LLM_PROVIDER should default to deepseek")
 assert(defaultConfig.apiPort === 3001, "missing API_PORT should default to 3001")
@@ -65,7 +80,7 @@ assert(
 )
 
 const missingTelegramToken = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   TELEGRAM_TOKEN: "your_bot_token_here",
 })
@@ -75,7 +90,7 @@ assert(
 )
 
 const missingTelegramAllowlist = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   TELEGRAM_TOKEN: "123456:realistic-test-token",
 })
@@ -86,7 +101,7 @@ assert(
 )
 
 const telegramConfig = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   TELEGRAM_TOKEN: "123456:realistic-test-token",
   TELEGRAM_ALLOWED_CHAT_IDS: "12345, -98765,12345",
@@ -96,6 +111,23 @@ assert(
   validateRuntimeConfig(telegramConfig, { requireTelegram: true }).length === 0,
   "Telegram startup should accept a valid token and chat allowlist",
 )
+
+const hermes = loadRuntimeConfig({ LLM_PROVIDER: "hermes", HERMES_API_KEY: "fixture-hermes-api-key", HERMES_MODEL: "test-hermes" })
+assertRuntimeConfig(hermes, { requireLlm: true })
+assert(hermes.analysisModel === "test-hermes", "server analysis must follow the active Hermes model")
+for (const hermesApiEndpoint of ["https://provider.example/v1/chat/completions", "http://hermes-agent:8642/v1/chat/completions"]) {
+  assertRuntimeConfig({ ...hermes, hermesApiEndpoint })
+}
+for (const hermesApiEndpoint of [
+  "invalid", "http://external.example", "ftp://hermes-agent", "https://u:p@example.org", "https://example.org/?key=bad", "https://example.org/#bad",
+]) {
+  assert(validateRuntimeConfig({ ...hermes, hermesApiEndpoint }).some(error => error.includes("HERMES_API_ENDPOINT")),
+    "invalid Hermes endpoint should fail validation")
+}
+for (const hermesApiKey of ["", "too-short", "replace-with-a-random-secret", "invalid key with spaces"]) {
+  assert(validateRuntimeConfig({ ...hermes, hermesApiKey }).some(error => error.includes("HERMES_API_KEY")),
+    "unsafe Hermes keys should fail validation")
+}
 
 const hermesGatewayConfig = loadRuntimeConfig({
   LLM_PROVIDER: "hermes",
@@ -109,7 +141,7 @@ assert(
 )
 
 const invalidTelegramAllowlist = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   TELEGRAM_ALLOWED_CHAT_IDS: "not-a-chat-id",
 })
@@ -129,7 +161,7 @@ assert(
 )
 
 const genericAnalysis = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   PERSONA_ANALYSIS_ENDPOINT: "https://provider.example/v1/chat/completions",
   PERSONA_ANALYSIS_MODEL: "portable-model",
@@ -139,7 +171,7 @@ assert(genericAnalysis.analysisModel === "portable-model", "dedicated analysis m
 assert(validateRuntimeConfig(genericAnalysis).length === 0, "generic HTTPS analysis provider should be accepted")
 
 const insecureAnalysis = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   PERSONA_ANALYSIS_ENDPOINT: "http://provider.example/v1/chat/completions",
   PERSONA_ANALYSIS_API_KEY: "server-analysis-key",
@@ -150,7 +182,7 @@ assert(
 )
 
 const missingAnalysisKey = loadRuntimeConfig({
-  LLM_PROVIDER: "mock",
+  LLM_PROVIDER: "deepseek",
   API_PORT: "3001",
   OPENAI_API_KEY: "",
   PERSONA_ANALYSIS_ENDPOINT: "https://provider.example/v1/chat/completions",

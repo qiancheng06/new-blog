@@ -15,6 +15,9 @@ CREATE INDEX IF NOT EXISTS idx_events_telegram_identity ON events(
   json_extract(payload, '$.chat_id'),
   json_extract(payload, '$.message_id')
 ) WHERE source = 'telegram';
+CREATE INDEX IF NOT EXISTS idx_events_companion_reply
+  ON events(CAST(json_extract(payload, '$.in_reply_to') AS TEXT))
+  WHERE source = 'system' AND type = 'companion_reply' AND json_valid(payload);
 
 CREATE TABLE IF NOT EXISTS conversation_jobs (
   id TEXT PRIMARY KEY,
@@ -44,6 +47,7 @@ CREATE TABLE IF NOT EXISTS hermes_conversation_sessions (
 CREATE TABLE IF NOT EXISTS workspace_history_migrations (
   migration_key TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL,
+  last_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -125,7 +129,7 @@ CREATE TABLE IF NOT EXISTS todos (
   project_reason TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 500),
   due_date TEXT,
-  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'cancelled')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'waiting', 'done', 'cancelled')),
   state_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
   state_reason TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -135,6 +139,7 @@ CREATE TABLE IF NOT EXISTS todos (
   CHECK (due_date IS NULL OR due_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
   CHECK (
     (status = 'open' AND completed_at IS NULL AND cancelled_at IS NULL) OR
+    (status = 'waiting' AND completed_at IS NULL AND cancelled_at IS NULL) OR
     (status = 'done' AND completed_at IS NOT NULL AND cancelled_at IS NULL) OR
     (status = 'cancelled' AND completed_at IS NULL AND cancelled_at IS NOT NULL)
   )
@@ -258,6 +263,7 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   series_id TEXT,
   occurrence_date TEXT,
   completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+  reminder TEXT NOT NULL DEFAULT '{"kind":"none"}',
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -273,6 +279,49 @@ CREATE INDEX IF NOT EXISTS idx_calendar_events_active_range
   ON calendar_events(deleted_at, all_day, start_date, start_at);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_tag
   ON calendar_events(tag_id, deleted_at);
+
+-- Mobile credentials are intentionally separate from browser sessions. Only
+-- SHA-256 hashes of pairing, refresh, and access tokens are persisted.
+CREATE TABLE IF NOT EXISTS mobile_pairing_codes (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_pairing_codes_expiry
+  ON mobile_pairing_codes(expires_at, used_at);
+
+CREATE TABLE IF NOT EXISTS mobile_devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT 'Android device',
+  platform TEXT NOT NULL DEFAULT 'android',
+  app_version TEXT NOT NULL DEFAULT '',
+  revoked_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_seen_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_devices_active ON mobile_devices(revoked_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS mobile_refresh_tokens (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES mobile_devices(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  rotated_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_refresh_tokens_device ON mobile_refresh_tokens(device_id, revoked_at);
+
+CREATE TABLE IF NOT EXISTS mobile_access_tokens (
+  token_hash TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES mobile_devices(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_access_tokens_expiry ON mobile_access_tokens(expires_at);
+
 CREATE TABLE IF NOT EXISTS background_jobs (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL CHECK (type IN ('memory_analysis')),

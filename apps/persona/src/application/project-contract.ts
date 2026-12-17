@@ -120,6 +120,17 @@ try {
   assertAuditEvent(unassigned.event.id, "todo_project_unassigned", `${contractTag} unassign task`)
   assignTodoProject({ id: todo.todo.id, projectId: created.project.id, reason: `${contractTag} restore task` })
 
+  changeTodoStatus({ id: todo.todo.id, status: "waiting", reason: `${contractTag} awaiting confirmation` })
+  assertThrows(
+    () => changeProjectStatus({
+      id: created.project.id,
+      status: "done",
+      reason: `${contractTag} premature while waiting`,
+    }),
+    ProjectConflictError,
+    "Project completion must reject waiting Todos",
+  )
+  changeTodoStatus({ id: todo.todo.id, status: "open", reason: `${contractTag} resume after confirmation` })
   changeTodoStatus({ id: todo.todo.id, status: "done", reason: `${contractTag} finish task` })
   const completed = changeProjectStatus({
     id: created.project.id,

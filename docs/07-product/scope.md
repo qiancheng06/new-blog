@@ -13,8 +13,11 @@
 - 记忆：Topic / Profile / Timeline 投影；Memory Proposal 治理（接受/拒绝）；
   SQLite FTS5 检索；抑制/归档/恢复。
 - 工作：Project / Todo / Working State / Calendar（服务端投影 + API）。
+  Todo 运行状态包含 open / waiting / done / cancelled；等待说明通过审计原因保存。
 - 输出：Companion（唯一用户可见出口）；公开博客 `:5175`；Obsidian Daily Note
   与 Persona Snapshot 归档。
+- 本机博客工作流：Workspace 通过限定的 loopback 接口维护 Vault 草稿，并以
+  `draft → published → archived` 状态控制公开索引；没有远程发布 API。
 - 前端：Next.js 工作台 `:5173`、独立博客 `:5175`、VitePress 私人内容站 `:5174`。
 
 ### 明确排除
@@ -29,4 +32,3 @@
 
 - P16 real-mode 验收：Telegram 端到端、浏览器真实后端、cleanup 应用决策、
   Obsidian 范围、长跑可靠性。
-- "工作台挑选发布 → 博客"的发布流程与状态机（draft → published → archived）。

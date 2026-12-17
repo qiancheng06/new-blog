@@ -40,23 +40,24 @@ function optional(key: string): string {
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
   const obsidianVaultPath = env.OBSIDIAN_VAULT_PATH?.trim() || ""
   const llmProvider = env.LLM_PROVIDER?.trim() || "deepseek"
+  const mock = llmProvider === "mock"
+  const llmModel = env.LLM_MODEL?.trim() || "deepseek-chat"
   const hermesModel = env.HERMES_MODEL?.trim() || "hermes-agent"
+  const analysisEndpoint = mock ? "" : env.PERSONA_ANALYSIS_ENDPOINT?.trim() || ""
   return {
-    telegramToken: env.TELEGRAM_TOKEN?.trim() || "",
-    telegramAllowedChatIds: parseNumberList(env.TELEGRAM_ALLOWED_CHAT_IDS),
+    telegramToken: mock ? "" : env.TELEGRAM_TOKEN?.trim() || "",
+    telegramAllowedChatIds: mock ? [] : parseNumberList(env.TELEGRAM_ALLOWED_CHAT_IDS),
     telegramIngressMode: env.TELEGRAM_INGRESS_MODE?.trim() || "persona",
-    openaiApiKey: env.OPENAI_API_KEY?.trim() || "",
+    openaiApiKey: mock ? "" : env.OPENAI_API_KEY?.trim() || "",
     llmProvider,
-    llmModel: env.LLM_MODEL?.trim() || "deepseek-chat",
-    hermesApiEndpoint: env.HERMES_API_ENDPOINT?.trim() || "http://127.0.0.1:8642/v1/chat/completions",
-    hermesApiKey: env.HERMES_API_KEY?.trim() || "",
+    llmModel,
+    hermesApiEndpoint: mock ? "" : env.HERMES_API_ENDPOINT?.trim() || "http://127.0.0.1:8642/v1/chat/completions",
+    hermesApiKey: mock ? "" : env.HERMES_API_KEY?.trim() || "",
     hermesModel,
-    analysisEndpoint: env.PERSONA_ANALYSIS_ENDPOINT?.trim() || "",
-    analysisApiKey: env.PERSONA_ANALYSIS_API_KEY?.trim() || "",
+    analysisEndpoint,
+    analysisApiKey: mock ? "" : env.PERSONA_ANALYSIS_API_KEY?.trim() || "",
     analysisModel: env.PERSONA_ANALYSIS_MODEL?.trim()
-      || (llmProvider === "hermes" && !env.PERSONA_ANALYSIS_ENDPOINT?.trim()
-        ? hermesModel
-        : env.LLM_MODEL?.trim() || "deepseek-chat"),
+      || (llmProvider === "hermes" && !analysisEndpoint ? hermesModel : llmModel),
     apiPort: Number(env.API_PORT || 3001),
     apiHost: env.API_HOST?.trim() || "127.0.0.1",
     allowedOrigins: parseTextList(env.PERSONA_ALLOWED_ORIGINS, [
@@ -117,10 +118,10 @@ export function validateRuntimeConfig(
   if (runtimeConfig.llmProvider === "hermes") {
     const endpointError = validateHermesEndpoint(runtimeConfig.hermesApiEndpoint)
     if (endpointError) errors.push(`HERMES_API_ENDPOINT ${endpointError}`)
-    if (isPlaceholderOrEmpty(runtimeConfig.hermesApiKey)) {
+    if (isPlaceholderOrEmpty(runtimeConfig.hermesApiKey) || /replace|placeholder|change-?me/i.test(runtimeConfig.hermesApiKey)) {
       errors.push("HERMES_API_KEY is required when LLM_PROVIDER=hermes.")
-    } else if (runtimeConfig.hermesApiKey.length < 16) {
-      errors.push("HERMES_API_KEY must be at least 16 characters for the Hermes API Server.")
+    } else if (!/^[\x21-\x7E]{16,}$/.test(runtimeConfig.hermesApiKey)) {
+      errors.push("HERMES_API_KEY must have at least 16 printable ASCII characters without whitespace.")
     }
     if (!runtimeConfig.hermesModel) errors.push("HERMES_MODEL must not be empty.")
   }
@@ -234,7 +235,8 @@ function validateHermesEndpoint(value: string): string | undefined {
   try {
     const parsed = new URL(value)
     if (parsed.username || parsed.password) return "must not include credentials."
-    if (parsed.protocol === "https:" || isLocalHttpEndpoint(value) || parsed.hostname === "hermes-agent") return undefined
+    if (parsed.search || parsed.hash) return "must not include a query string or fragment."
+    if (parsed.protocol === "https:" || isLocalHttpEndpoint(value) || (parsed.protocol === "http:" && parsed.hostname === "hermes-agent")) return undefined
     return "must use HTTPS, except for localhost or the private Hermes Compose service."
   } catch {
     return "must be a valid URL."

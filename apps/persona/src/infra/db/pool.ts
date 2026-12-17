@@ -47,6 +47,7 @@ export function initializeDb(): void {
 
   _db.exec(sql)
 
+  migrateWorkspaceHistory()
   migrateProjectionState()
   migrateProjectTodoSchema(_db)
   migrateDailyNotes()
@@ -54,6 +55,18 @@ export function initializeDb(): void {
   rebuildMemorySearchIndex()
 
   console.log("database initialized")
+}
+
+function migrateWorkspaceHistory(): void {
+  withTransaction(() => {
+    if (!ensureColumn("workspace_history_migrations", "last_event_id", "TEXT REFERENCES events(id) ON DELETE SET NULL")) return
+    // Earlier mappings have only second-precision timestamps. Do not attach
+    // messages from the same second if their order cannot be established.
+    _db.exec(`UPDATE workspace_history_migrations SET last_event_id = (
+      SELECT id FROM events WHERE events.created_at < workspace_history_migrations.created_at
+      ORDER BY rowid DESC LIMIT 1
+    )`)
+  })
 }
 
 function migrateProjectionState(): void {
@@ -84,6 +97,7 @@ function migrateDailyNotes(): void {
 function migrateCalendarSchema(): void {
   ensureColumn("calendar_events", "series_id", "TEXT")
   ensureColumn("calendar_events", "occurrence_date", "TEXT")
+  ensureColumn("calendar_events", "reminder", "TEXT NOT NULL DEFAULT '{\"kind\":\"none\"}'")
   _db.exec("CREATE INDEX IF NOT EXISTS idx_calendar_events_series ON calendar_events(series_id, occurrence_date, deleted_at);")
 }
 
@@ -121,13 +135,14 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "profile" | "topics" | "daily_notes" | "calendar_events",
+  tableName: "profile" | "topics" | "daily_notes" | "calendar_events" | "workspace_history_migrations",
   columnName: string,
   definition: string,
-): void {
+): boolean {
   const columns = _db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>
-  if (columns.some((column) => column.name === columnName)) return
+  if (columns.some((column) => column.name === columnName)) return false
   _db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition};`)
+  return true
 }
 
 function resolveSchemaPath(): string {

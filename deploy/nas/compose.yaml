@@ -1,5 +1,8 @@
 name: persona-nas
 
+networks:
+  inference: {}
+
 x-persona-image: &persona-image
   image: ${PERSONA_IMAGE:-persona-nas:local}
   build:
@@ -8,10 +11,12 @@ x-persona-image: &persona-image
     args:
       NEXT_PUBLIC_PERSONA_API_BASE: /persona-api
       NEXT_PUBLIC_PERSONA_RUNTIME_MODE: external
+      NEXT_PUBLIC_VIDEO_NOTES_URL: ${NEXT_PUBLIC_VIDEO_NOTES_URL:-http://127.0.0.1:43827}
 
 services:
   persona-api:
     <<: *persona-image
+    networks: [default, inference]
     command: ["node", "dist/index.js"]
     restart: unless-stopped
     init: true
@@ -53,6 +58,8 @@ services:
 
   hermes-agent:
     image: ${HERMES_RUNTIME_IMAGE:-persona-hermes-agent:local}
+    pull_policy: never
+    networks: [inference]
     build:
       context: ./hermes-agent
       args:

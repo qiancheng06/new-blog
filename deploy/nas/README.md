@@ -38,7 +38,7 @@ Do not use an SMB or NFS mount for the live SQLite directory.
 ```bash
 docker compose --env-file deploy/nas/.env \
   -f deploy/nas/compose.yaml \
-  -f deploy/nas/compose.existing-tunnel.yaml config
+  -f deploy/nas/compose.existing-tunnel.yaml config --quiet
 docker compose --env-file deploy/nas/.env \
   -f deploy/nas/compose.yaml \
   -f deploy/nas/compose.existing-tunnel.yaml build
@@ -52,6 +52,13 @@ docker compose --env-file deploy/nas/.env \
 
 The first start creates an empty `persona-os.db`. Open
 `https://app.<your-domain>/calendar` and complete Cloudflare Access login.
+
+The Workspace's **工具 → 视频知识提炼器** entry points to a separate Docker
+service; it is not bundled into the Persona image. Set
+`NEXT_PUBLIC_VIDEO_NOTES_URL` in `deploy/nas/.env` to that service's user-reachable
+HTTPS URL, protect the host with Cloudflare Access, then rebuild the Workspace
+image so the configured URL is included in the browser app. The compose default
+`http://127.0.0.1:43827` is only for local development and is not a NAS URL.
 
 ## 4. Backup and upgrade
 
@@ -83,10 +90,20 @@ Browser custom API keys remain session-only and are not written to SQLite.
 
 To route Persona's chat and background analysis through Hermes, follow
 [`docs/02-persona/hermes-migration.md`](../../docs/02-persona/hermes-migration.md).
-The Hermes service is behind the `hermes` Compose profile and has no published
-port. Compose builds a small derived image pinned to a release image digest.
-Its s6 init hook runs before Hermes restores its profile, disables Hermes
-memory, limits the API Server toolset, excludes MCP servers, and disables the
-Telegram platform. Persona remains the only Telegram receiver and creates all
-source Events and memory proposals. Hermes only serves Persona's private model
-requests; its API key and port are not exposed through Caddy.
+The optional `hermes` profile runs Hermes on a separate Docker network shared
+only with Persona API. No port is published. Hermes can reach its configured
+upstream model. Keep its profile directory private and dedicated to Persona.
+Generate a random `HERMES_API_KEY` with `openssl rand -hex 32` and keep it in the
+protected Compose env file. Use `config --quiet` to avoid printing credentials.
+
+Compose builds a derived image from a pinned release digest. Its s6 init hook
+disables Hermes memory, auxiliary title generation, API tools, MCP and Telegram
+before startup. A failed hook stops the container. Persona receives Telegram
+updates and creates source Events and memory proposals.
+
+VM releases pull the Persona image and run Compose with `--no-build`. Before
+switching the VM provider, build and start `hermes-agent` on that VM using
+the release's Compose project, files and env file. Follow the setup steps in
+the migration guide, then verify a chat request. Rebuild the local image when
+the Hermes base image or startup script changes. Compose skips pulling this
+image during CD. Leave the profile disabled for the default DeepSeek deployment.

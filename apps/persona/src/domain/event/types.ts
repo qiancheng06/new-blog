@@ -12,9 +12,9 @@ export const EventSchema = z.object({
   id: z.string().uuid().optional(),
   source: EventSource,
   type: z.string(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
   timestamp: z.string(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 })
 export type Event = z.infer<typeof EventSchema>
 
@@ -203,13 +203,16 @@ export interface WorkspacePayload {
 
 export function createWorkspaceEvent(
   payload: WorkspacePayload,
-  options: { requestId?: string; conversationId?: string } = {},
+  options: { requestId?: string; conversationId?: string; mobileDeviceId?: string } = {},
 ): Event {
+  const conversationId = options.mobileDeviceId
+    ? `mobile:${options.mobileDeviceId}`
+    : options.conversationId ? `workspace:${options.conversationId}` : undefined
   const metadata = {
     ...(payload.evaluationRunId?.trim()
       ? { purpose: "real_mode_evaluation", run_id: payload.evaluationRunId.trim() }
       : {}),
-    ...(options.conversationId ? { conversation_id: `workspace:${options.conversationId}` } : {}),
+    ...(conversationId ? { conversation_id: conversationId } : {}),
   }
 
   return {
@@ -301,16 +304,21 @@ export function createWebTodoEvent(payload: WebTodoPayload): Event {
 export interface TodoStateChangePayload {
   todo_id: string
   source_event_id: string
-  status: "open" | "done" | "cancelled"
+  status: "open" | "waiting" | "done" | "cancelled"
+  previous_status?: "open" | "waiting" | "done" | "cancelled"
   reason: string
 }
 
 export function createTodoStateChangeEvent(payload: TodoStateChangePayload): Event {
-  const type = payload.status === "done"
-    ? "todo_completed"
-    : payload.status === "cancelled"
-      ? "todo_cancelled"
-      : "todo_reopened"
+  const type = payload.status === "waiting"
+    ? "todo_waiting"
+    : payload.status === "done"
+      ? "todo_completed"
+      : payload.status === "cancelled"
+        ? "todo_cancelled"
+        : payload.previous_status === "waiting"
+          ? "todo_waiting_cleared"
+          : "todo_reopened"
   return {
     source: "web",
     type,

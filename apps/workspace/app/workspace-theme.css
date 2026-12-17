@@ -65,7 +65,7 @@ body {
   place-items: center;
   border-radius: 8px;
   color: #fff;
-  background: #8eb9a9;
+  background: var(--accent);
 }
 
 .offline-page p { margin: 8px 0 0; color: var(--green); font-size: .66rem; font-weight: 800; }
@@ -513,6 +513,12 @@ a.workspace-switcher { text-decoration: none; color: inherit; }
 .daily-note-date { width: 142px; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; outline: 0; color: var(--text); background: var(--surface); font-size: .7rem; }
 .daily-note-generate button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 6px; color: #fff; background: var(--green); cursor: pointer; font-size: .7rem; font-weight: 750; }
 .daily-note-generate button:disabled { cursor: default; opacity: .48; }
+.daily-note-archive-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 9px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.daily-note-archive-action button { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel); cursor: pointer; font-size: .67rem; font-weight: 700; }
+.daily-note-archive-action button:disabled { cursor: wait; opacity: .55; }
+.daily-note-archive-action > span,
+.daily-note-archive-action > p { margin: 0; color: var(--muted-2); font-size: .64rem; }
+.daily-note-archive-action > p.error-state { color: var(--red); }
 .daily-note-alert { margin: 0; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: .68rem; }
 .daily-note-alert.error-state { color: var(--red); }
 .daily-note-body { min-height: 260px; display: grid; grid-template-columns: minmax(0, 1fr) 260px; }

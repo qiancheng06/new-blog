@@ -2,9 +2,17 @@
 
 import { BrainCircuit, ClipboardCheck, Database, History, RefreshCw, Search, Tag } from "lucide-react"
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react"
-import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
+import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 
-type MemoryTab = "topics" | "profile" | "timeline" | "proposals"
+const memoryTabs = [
+  ["topics", "主题"],
+  ["profile", "画像"],
+  ["timeline", "时间线"],
+  ["sources", "来源审阅"],
+  ["proposals", "待审核"],
+] as const
+
+type MemoryTab = typeof memoryTabs[number][0]
 
 interface MemoryProposal {
   id: string
@@ -22,6 +30,37 @@ interface MemoryOverview {
   topics: Array<{ id: string; name: string; summary: string; message_count: number; state: string; last_active_at: string }>
   profile: Array<{ id: string; key: string; value: string; state: string; updated_at: string }>
   timelineEvents: Array<{ id: string; date: string; type: string; summary: string; created_at: string }>
+}
+
+interface MemorySourceCounts {
+  profileWithSource: number
+  profileMissingSource: number
+  timelineWithSource: number
+  timelineMissingSource: number
+}
+
+interface ProfileSourceItem {
+  id: string
+  key: string
+  value: string
+  state: string
+  source_event_id: string | null
+}
+
+interface TimelineSourceItem {
+  id: string
+  date: string
+  type: string
+  summary: string
+  source_event_id: string | null
+}
+
+interface EventSourceRecord {
+  id: string
+  type: string
+  timestamp: string
+  preview: string
+  purpose: string | null
 }
 
 const emptyMemory: MemoryOverview = {
@@ -46,6 +85,16 @@ export function AiMemoryPage() {
   const [proposalReasons, setProposalReasons] = useState<Record<string, string>>({})
   const [proposalErrors, setProposalErrors] = useState<Record<string, string>>({})
   const [reviewingProposalId, setReviewingProposalId] = useState<string | null>(null)
+  const [reviewStatus, setReviewStatus] = useState("")
+  const [sourceCounts, setSourceCounts] = useState<MemorySourceCounts | null>(null)
+  const [sourceProfile, setSourceProfile] = useState<ProfileSourceItem[]>([])
+  const [sourceTimeline, setSourceTimeline] = useState<TimelineSourceItem[]>([])
+  const [sourcesLoading, setSourcesLoading] = useState(false)
+  const [sourcesLoaded, setSourcesLoaded] = useState(false)
+  const [sourcesError, setSourcesError] = useState("")
+  const [sourceEvents, setSourceEvents] = useState<Record<string, EventSourceRecord | null>>({})
+  const [expandedSourceEvents, setExpandedSourceEvents] = useState<Record<string, boolean>>({})
+  const [sourceEventLoading, setSourceEventLoading] = useState<string | null>(null)
 
   async function loadMemory() {
     setLoading(true)
@@ -86,12 +135,17 @@ export function AiMemoryPage() {
   }
 
   async function refreshAll() {
-    await Promise.all([loadMemory(), loadProposals()])
+    await Promise.all([
+      loadMemory(),
+      loadProposals(),
+      ...(sourcesLoaded || tab === "sources" ? [loadSources()] : []),
+    ])
   }
 
   useEffect(() => { void refreshAll() }, [])
 
   async function reviewProposal(proposal: MemoryProposal, decision: "accept" | "reject") {
+    setReviewStatus("")
     const reason = (proposalReasons[proposal.id] ?? "").trim()
     if (!reason) {
       setProposalErrors((current) => ({ ...current, [proposal.id]: "请填写审核原因。" }))
@@ -102,19 +156,67 @@ export function AiMemoryPage() {
     setProposalErrors((current) => ({ ...current, [proposal.id]: "" }))
     try {
       await postPersonaJson(`/api/memory/proposals/${encodeURIComponent(proposal.id)}/review`, { decision, reason })
-      setProposalReasons((current) => {
-        const next = { ...current }
-        delete next[proposal.id]
-        return next
-      })
-      await Promise.all([loadProposals(), loadMemory()])
+      setReviewStatus(decision === "accept" ? "已接受提案并写入画像。" : "已拒绝提案。")
     } catch (reviewError) {
-      setProposalErrors((current) => ({
-        ...current,
-        [proposal.id]: reviewError instanceof Error ? reviewError.message : "审核失败，请稍后重试。",
-      }))
+      if (!(reviewError instanceof PersonaApiError) || (reviewError.status !== 409 && reviewError.status !== 404)) {
+        setProposalErrors((current) => ({ ...current, [proposal.id]: "审核失败，请检查服务后重试。" }))
+        setReviewingProposalId(null)
+        return
+      }
+      setReviewStatus("这条提案已被审核或已移除。")
+    }
+
+    setProposalReasons((current) => {
+      const next = { ...current }
+      delete next[proposal.id]
+      return next
+    })
+    try {
+      await refreshAll()
     } finally {
       setReviewingProposalId(null)
+    }
+  }
+
+  async function loadSources() {
+    setSourcesLoading(true)
+    setSourcesError("")
+    try {
+      const [counts, profile, timeline] = await Promise.all([
+        getPersonaJson<MemorySourceCounts>("/api/memory/sources"),
+        getPersonaJson<{ items: ProfileSourceItem[] }>("/api/memory/profile?limit=100&offset=0&state=all"),
+        getPersonaJson<{ items: TimelineSourceItem[] }>("/api/memory/timeline?limit=100&offset=0"),
+      ])
+      setSourceCounts(counts)
+      setSourceProfile(profile.items)
+      setSourceTimeline(timeline.items)
+      setSourcesLoaded(true)
+    } catch {
+      setSourcesError("来源审阅数据暂不可用，请确认 Persona API 在线后重试。")
+    } finally {
+      setSourcesLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "sources" && !sourcesLoaded && !sourcesLoading && !sourcesError && !reviewingProposalId) void loadSources()
+  }, [tab, sourcesLoaded, sourcesLoading, sourcesError, reviewingProposalId])
+
+  async function inspectSource(id: string) {
+    if (sourceEventLoading) return
+    if (sourceEvents[id]) {
+      setExpandedSourceEvents(current => ({ ...current, [id]: !current[id] }))
+      return
+    }
+    setSourceEventLoading(id)
+    setExpandedSourceEvents(current => ({ ...current, [id]: true }))
+    try {
+      const response = await getPersonaJson<{ event: EventSourceRecord }>(`/api/events/${encodeURIComponent(id)}`)
+      setSourceEvents(current => ({ ...current, [id]: response.event }))
+    } catch {
+      setSourceEvents(current => ({ ...current, [id]: null }))
+    } finally {
+      setSourceEventLoading(null)
     }
   }
 
@@ -131,7 +233,7 @@ export function AiMemoryPage() {
           <span className="ai-page-kicker"><Database size={14} />记忆</span>
           <h1>AI 记忆检查</h1>
         </div>
-        <button className="ai-secondary-button" type="button" disabled={loading || proposalsLoading || proposalsLoadingMore || reviewingProposalId !== null} onClick={() => void refreshAll()}><RefreshCw size={15} />刷新</button>
+        <button className="ai-secondary-button" type="button" disabled={loading || sourcesLoading || proposalsLoading || proposalsLoadingMore || reviewingProposalId !== null} onClick={() => void refreshAll()}><RefreshCw size={15} />刷新</button>
       </header>
 
       <section className="ai-memory-metrics" aria-label="记忆统计">
@@ -143,10 +245,17 @@ export function AiMemoryPage() {
       <section className="ai-memory-browser">
         <header>
           <div className="ai-memory-tabs" role="tablist" aria-label="记忆类型">
-            <button id="memory-tab-topics" data-memory-tab="topics" type="button" role="tab" aria-controls="memory-panel" aria-selected={tab === "topics"} tabIndex={tab === "topics" ? 0 : -1} className={tab === "topics" ? "active" : ""} onKeyDown={(event) => handleTabKeyDown(event, setTab)} onClick={() => setTab("topics")}>主题</button>
-            <button id="memory-tab-profile" data-memory-tab="profile" type="button" role="tab" aria-controls="memory-panel" aria-selected={tab === "profile"} tabIndex={tab === "profile" ? 0 : -1} className={tab === "profile" ? "active" : ""} onKeyDown={(event) => handleTabKeyDown(event, setTab)} onClick={() => setTab("profile")}>画像</button>
-            <button id="memory-tab-timeline" data-memory-tab="timeline" type="button" role="tab" aria-controls="memory-panel" aria-selected={tab === "timeline"} tabIndex={tab === "timeline" ? 0 : -1} className={tab === "timeline" ? "active" : ""} onKeyDown={(event) => handleTabKeyDown(event, setTab)} onClick={() => setTab("timeline")}>时间线</button>
-            <button id="memory-tab-proposals" data-memory-tab="proposals" type="button" role="tab" aria-controls="memory-panel" aria-selected={tab === "proposals"} tabIndex={tab === "proposals" ? 0 : -1} className={tab === "proposals" ? "active" : ""} onKeyDown={(event) => handleTabKeyDown(event, setTab)} onClick={() => setTab("proposals")}>待审核 <span className="ai-memory-tab-count">{proposalsHasMore ? `${proposals.length}+` : proposals.length}</span></button>
+            {memoryTabs.map(([key, label]) => (
+              <button key={key} id={`memory-tab-${key}`} data-memory-tab={key} type="button" role="tab"
+                aria-controls="memory-panel" aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
+                className={tab === key ? "active" : ""} onKeyDown={(event) => handleTabKeyDown(event, setTab)}
+                onClick={() => setTab(key)}>
+                {label}
+                {key === "proposals" && !proposalsLoading && !proposalsError ? (
+                  <span className="ai-memory-tab-count">{proposals.length}{proposalsHasMore ? "+" : ""}</span>
+                ) : null}
+              </button>
+            ))}
           </div>
           <label className="ai-memory-search">
             <Search size={15} />
@@ -156,8 +265,9 @@ export function AiMemoryPage() {
 
         <div id="memory-panel" className="ai-memory-list" role="tabpanel" aria-labelledby={`memory-tab-${tab}`} tabIndex={0}>
           {tab === "proposals" ? <>
+            {reviewStatus ? <p className="ai-memory-review-status" role="status">{reviewStatus}</p> : null}
             {proposalsLoading ? <div className="ai-memory-state">正在读取待审核提案</div> : null}
-            {!proposalsLoading && proposalsError ? <div className="ai-memory-state error">{proposalsError}</div> : null}
+            {!proposalsLoading && proposalsError ? <div className="ai-memory-state error" role="alert">{proposalsError}</div> : null}
             {!proposalsLoading && !proposalsError && visibleProposals.map((item) => (
               <article key={item.id} className="ai-memory-proposal">
                 <header className="ai-memory-proposal-header">
@@ -183,7 +293,7 @@ export function AiMemoryPage() {
                     aria-describedby={proposalErrors[item.id] ? `proposal-error-${item.id}` : undefined}
                     value={proposalReasons[item.id] ?? ""}
                     placeholder="说明接受或拒绝的依据"
-                    disabled={reviewingProposalId !== null || proposalsLoadingMore}
+                    disabled={reviewingProposalId !== null || proposalsLoadingMore || sourcesLoading}
                     onChange={(event) => {
                       setProposalReasons((current) => ({ ...current, [item.id]: event.target.value }))
                       setProposalErrors((current) => ({ ...current, [item.id]: "" }))
@@ -191,10 +301,10 @@ export function AiMemoryPage() {
                   />
                   {proposalErrors[item.id] ? <p id={`proposal-error-${item.id}`} className="ai-memory-proposal-error" role="alert">{proposalErrors[item.id]}</p> : null}
                   <div className="ai-memory-proposal-actions">
-                    <button className="ai-primary-button" type="button" disabled={reviewingProposalId !== null || proposalsLoadingMore} onClick={() => void reviewProposal(item, "accept")}>
+                    <button className="ai-primary-button" type="button" disabled={reviewingProposalId !== null || proposalsLoadingMore || sourcesLoading} onClick={() => void reviewProposal(item, "accept")}>
                       {reviewingProposalId === item.id ? "提交中…" : "接受提案"}
                     </button>
-                    <button className="ai-danger-button" type="button" disabled={reviewingProposalId !== null || proposalsLoadingMore} onClick={() => void reviewProposal(item, "reject")}>拒绝提案</button>
+                    <button className="ai-danger-button" type="button" disabled={reviewingProposalId !== null || proposalsLoadingMore || sourcesLoading} onClick={() => void reviewProposal(item, "reject")}>拒绝提案</button>
                   </div>
                 </div>
               </article>
@@ -209,8 +319,8 @@ export function AiMemoryPage() {
               </div>
             ) : null}
           </> : <>
-          {loading ? <div className="ai-memory-state">正在读取记忆</div> : null}
-          {!loading && error ? <div className="ai-memory-state error">{error}</div> : null}
+          {tab !== "sources" && loading ? <div className="ai-memory-state">正在读取记忆</div> : null}
+          {tab !== "sources" && !loading && error ? <div className="ai-memory-state error">{error}</div> : null}
           {!loading && !error && tab === "topics" ? visibleTopics.map((item) => (
             <article key={item.id} className="ai-memory-row">
               <span className="ai-memory-row-icon topic"><Tag size={15} /></span>
@@ -232,6 +342,24 @@ export function AiMemoryPage() {
               <div className="ai-memory-row-meta"><time>{item.date}</time></div>
             </article>
           )) : null}
+          {tab === "sources" ? <>
+            {sourcesLoading ? <div className="ai-memory-state">正在读取记忆来源</div> : null}
+            {!sourcesLoading && sourcesError ? <div className="ai-memory-state error" role="alert">{sourcesError}<button type="button" className="source-retry" onClick={() => void loadSources()}>重试</button></div> : null}
+            {!sourcesLoading && !sourcesError && sourceCounts ? <div className="memory-source-review">
+              <div className="memory-source-counts" aria-label="来源覆盖统计">
+                <div><strong>{sourceCounts.profileWithSource}</strong><span>画像已关联来源</span><small>{sourceCounts.profileMissingSource} 条缺少来源</small></div>
+                <div><strong>{sourceCounts.timelineWithSource}</strong><span>时间线已关联来源</span><small>{sourceCounts.timelineMissingSource} 条缺少来源</small></div>
+              </div>
+              <p className="memory-source-caption">显示最近最多 100 条画像与时间线记录；来源详情来自隐私安全的 Event Feed。</p>
+              <h3>画像来源</h3>
+              {sourceProfile.filter(item => `${item.key} ${item.value}`.toLowerCase().includes(normalizedQuery)).map(item => <SourceRow key={`profile-${item.id}`} title={item.key} description={formatMemoryValue(item.value)} sourceId={item.source_event_id} event={item.source_event_id && expandedSourceEvents[item.source_event_id] ? sourceEvents[item.source_event_id] : undefined} loading={sourceEventLoading === item.source_event_id} onInspect={inspectSource} />)}
+              {sourceProfile.length === 0 ? <p className="ai-memory-state">没有画像记录。</p> : null}
+              <h3>时间线来源</h3>
+              {sourceTimeline.filter(item => `${item.type} ${item.summary} ${item.date}`.toLowerCase().includes(normalizedQuery)).map(item => <SourceRow key={`timeline-${item.id}`} title={`${timelineLabel(item.type)} · ${item.date}`} description={item.summary} sourceId={item.source_event_id} event={item.source_event_id && expandedSourceEvents[item.source_event_id] ? sourceEvents[item.source_event_id] : undefined} loading={sourceEventLoading === item.source_event_id} onInspect={inspectSource} />)}
+              {sourceTimeline.length === 0 ? <p className="ai-memory-state">没有时间线记录。</p> : null}
+              {sourceProfile.length + sourceTimeline.length > 0 && sourceProfile.filter(item => `${item.key} ${item.value}`.toLowerCase().includes(normalizedQuery)).length + sourceTimeline.filter(item => `${item.type} ${item.summary} ${item.date}`.toLowerCase().includes(normalizedQuery)).length === 0 ? <p className="ai-memory-state">没有匹配的来源记录。</p> : null}
+            </div> : null}
+          </> : null}
           {!loading && !error && currentCount(tab, visibleTopics.length, visibleProfile.length, visibleTimeline.length) === 0 ? <div className="ai-memory-state">没有匹配的记忆</div> : null}
           </>}
         </div>
@@ -261,7 +389,18 @@ function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, setTab: (tab:
 }
 
 function currentCount(tab: MemoryTab, topics: number, profile: number, timeline: number): number {
-  return tab === "topics" ? topics : tab === "profile" ? profile : timeline
+  return tab === "topics" ? topics : tab === "profile" ? profile : tab === "timeline" ? timeline : -1
+}
+
+function SourceRow({ title, description, sourceId, event, loading, onInspect }: { title: string; description: string; sourceId: string | null; event: EventSourceRecord | null | undefined; loading: boolean; onInspect: (id: string) => void }) {
+  return <article className="ai-memory-row memory-source-row">
+    <span className="ai-memory-row-icon profile"><Database size={15} /></span>
+    <div><div className="ai-memory-row-title"><strong>{title}</strong></div><p>{description}</p>
+      {event ? <div className="memory-event-preview"><span>{event.type} · {formatDate(event.timestamp)}</span><p>{event.preview || "此事件没有可展示的安全摘要。"}</p></div> : null}
+      {sourceId && event === null ? <p className="memory-source-error" role="status">来源事件暂不可读取，请再次尝试。</p> : null}
+    </div>
+    <div className="ai-memory-row-meta">{sourceId ? <button className="source-review-button" type="button" disabled={loading} onClick={() => onInspect(sourceId)}>{loading ? "读取中…" : event ? "收起来源" : "查看来源"}</button> : <span className="source-missing">缺少来源</span>}</div>
+  </article>
 }
 
 function stateLabel(value: string): string {

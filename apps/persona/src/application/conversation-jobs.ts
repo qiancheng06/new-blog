@@ -15,7 +15,7 @@ import {
   type ConversationJobRow,
   type ConversationJobStatus,
 } from "../domain/conversation-job/store.js"
-import { getEventById, insertEvent, type EventRow } from "../domain/event/store.js"
+import { getEventById, getEventConversationId, insertEvent, type EventRow } from "../domain/event/store.js"
 import {
   createCompanionReplyEvent,
   createConversationRetryRequestedEvent,
@@ -91,7 +91,7 @@ export function executeConversationJob(
   let companionGenerated = false
   const task = (async () => {
     try {
-      return await withHermesConversationTurn(sourceEvent, dependencies, async () => {
+      return await withHermesConversationTurn(sourceEvent, async () => {
         const processed = await processMessage(sourceEvent, {
           ...dependencies,
           hermesAttemptNumber: attempt.attempt_count,
@@ -147,20 +147,18 @@ export function executeConversationJob(
 
 async function withHermesConversationTurn<T>(
   sourceEvent: EventRow,
-  dependencies: ProcessMessageOptions,
   action: () => Promise<T>,
 ): Promise<T> {
-  if (dependencies.callCompanion || dependencies.endpoint || config.llmProvider !== "hermes") {
-    return action()
-  }
-  const conversationId = readConversationId(sourceEvent)
+  if (config.llmProvider !== "hermes") return action()
+  // Include custom endpoint turns so a following Hermes rebuild sees their replies.
+  const conversationId = getEventConversationId(sourceEvent)
   if (!conversationId) return action()
 
-  const previous = conversationExecutionTails.get(conversationId) ?? Promise.resolve()
+  const previous = conversationExecutionTails.get(conversationId)
   let release!: () => void
   const current = new Promise<void>((resolve) => { release = resolve })
   conversationExecutionTails.set(conversationId, current)
-  await previous
+  if (previous) await previous
   try {
     return await action()
   } finally {
@@ -169,26 +167,6 @@ async function withHermesConversationTurn<T>(
       conversationExecutionTails.delete(conversationId)
     }
   }
-}
-
-function readConversationId(sourceEvent: EventRow): string | undefined {
-  try {
-    const metadata = JSON.parse(sourceEvent.metadata) as Record<string, unknown>
-    const value = metadata.conversation_id
-    if (typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value)) return value
-  } catch {
-    // Legacy Events may not have valid JSON metadata; Telegram still has a stable chat ID.
-  }
-  if (sourceEvent.source !== "telegram") return undefined
-  try {
-    const payload = JSON.parse(sourceEvent.payload) as Record<string, unknown>
-    if (typeof payload.chat_id === "number" && Number.isSafeInteger(payload.chat_id)) {
-      return `telegram:${payload.chat_id}`
-    }
-  } catch {
-    // Invalid legacy payloads cannot be assigned a safe conversation queue.
-  }
-  return undefined
 }
 
 export function retryConversationJob(
