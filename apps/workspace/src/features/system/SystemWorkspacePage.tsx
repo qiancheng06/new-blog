@@ -12,6 +12,7 @@ import {
   Database,
   Layers3,
   PlugZap,
+  Radio,
   RefreshCw,
   Server,
   Settings2,
@@ -21,6 +22,7 @@ import {
 import { AiConsoleProvider, useOptionalAiConsole } from "@/features/ai-console/AiConsoleShell"
 import { AiModelsPage } from "@/features/ai-console/AiModelsPage"
 import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
+import { fetchOrcaSnapshot, type OrcaSnapshotResponse } from "@/features/orca/orcaSnapshotApi"
 import { getPersonaJson, PERSONA_API_BASE, postPersonaJson } from "@/shared/api/personaApi"
 import { contentUrl } from "@/shared/data/workspaceSources"
 import {
@@ -59,6 +61,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [readyPayload, setReadyPayload] = useState<PersonaReadyPayload | null>(null)
   const [healthPayload, setHealthPayload] = useState<PersonaHealthPayload | null>(null)
   const [failedJobs, setFailedJobs] = useState<FailedBackgroundJob[]>([])
+  const [orcaSnapshot, setOrcaSnapshot] = useState<OrcaSnapshotResponse | null>(null)
   const [retryingJobId, setRetryingJobId] = useState("")
   const [retryError, setRetryError] = useState("")
 
@@ -75,11 +78,12 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const loadSystemStatus = useCallback(async () => {
     setLoading(true)
     setRetryError("")
-    const [statusResult, readyResult, healthResult, jobsResult] = await Promise.allSettled([
+    const [statusResult, readyResult, healthResult, jobsResult, orcaResult] = await Promise.allSettled([
       getPersonaJson<PersonaStatusPayload>("/api/status"),
       getPersonaJson<PersonaReadyPayload>("/ready"),
       getPersonaJson<PersonaHealthPayload>("/health"),
       getPersonaJson<{ items?: FailedBackgroundJob[] }>("/api/background-jobs?status=failed&limit=10"),
+      fetchOrcaSnapshot(),
     ])
 
     setStatusPayload(statusResult.status === "fulfilled" ? statusResult.value : null)
@@ -90,6 +94,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
         ? jobsResult.value.items
         : [],
     )
+    setOrcaSnapshot(orcaResult.status === "fulfilled" ? orcaResult.value : null)
     setLoading(false)
   }, [])
 
@@ -105,8 +110,9 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       readyPayload,
       healthPayload,
       failedJobs,
+      orcaSnapshot,
     }),
-    [workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs],
+    [workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs, orcaSnapshot],
   )
 
   async function retryJob(id: string) {
@@ -247,6 +253,23 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                 </div>
               </section>
             </div>
+
+            <section className="system-section" aria-label="Orca 同步状态">
+              <div className="system-list">
+                <div className="system-list-row">
+                  <div>
+                    <strong className="system-orca-title">
+                      <Radio size={13} aria-hidden="true" />
+                      <span>Orca 同步</span>
+                    </strong>
+                    <small>{snapshot.orcaSync.detail}</small>
+                  </div>
+                  <span className={`system-badge tone-${snapshot.orcaSync.tone}`}>
+                    {snapshot.orcaSync.badge}
+                  </span>
+                </div>
+              </div>
+            </section>
 
             {snapshot.failedJobs.length > 0 || retryError ? (
               <section className="system-section" aria-label="失败的后台任务">
