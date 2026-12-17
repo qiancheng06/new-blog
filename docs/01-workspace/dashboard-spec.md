@@ -10,7 +10,7 @@
 
 | 序号 | 侧栏入口 | 主路由 | 核心内容 | 高亮匹配路由 |
 | --- | --- | --- | --- | --- |
-| 1 | **今日** | `/` | 总览 + `TodayFocus` + 页内可新建/勾选的今日待办 + 今日/即将开始日程 + 活跃运行项目 + 每日总结与快捷访问 | `/`、`/focus` |
+| 1 | **今日** | `/` | 一屏紧凑总览：单行抬头（日期 + 统计）+ 快捷新建待办 & `TodayFocus` 专注条 + 3 列核心网格（今日待办 / 纯 SQLite 日程 / 活跃项目）+ 底部每日总结摘要 & 快捷入口 | `/`、`/focus` |
 | 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
 | 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉）/ 记忆与提案（`/ai/memory`）/ 每日复盘（`/ai/review`、`/review`） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
@@ -48,6 +48,26 @@
 | 跨午夜日期刷新（`P1-05`） | `WorkspaceOverview.tsx`、`TodayFocus.tsx`、`CalendarWorkspace.tsx` 仅挂载时读一次 `new Date()` | 新增 `useLocalNow` Hook：本地午夜定时器 + `visibilitychange`/`focus` 跨日检测，跨 00:00 自动更新日期并重拉数据 |
 | 系统多端口健康拓扑 | `/tools` 仅显示 4 项基础指标，未整合模型/设置与多端口状态 | `SystemWorkspacePage` + `systemStatus.ts` 一屏展示 Workspace、Persona API、SQLite、LLM/Hermes、Telegram、定时调度器与后台队列，精准对接 `/api/status` 扩展字段（`runtime`/`llm`/`telegram`/`schedulers`/`queues`）且兼容旧响应优雅降级 |
 
+## 紧凑排版与桌面一屏规范（Sprint 1 二轮精修）
+
+### 1. 排版与间距基线
+
+| 元素 | 规范值 | 说明 |
+| --- | --- | --- |
+| 页面主标题 `h1` | `19px` / `line-height: 1.2` / `font-weight: 600` | 取消巨幅 hero 标题与冗余 eyebrow |
+| 模块 / 卡片标题 | `13.5–14px` / `font-weight: 600` | 仅保留名词 + 计数 / 必要操作 |
+| 正文与列表项 | `12.5–13px` / `line-height: 1.45–1.55` | 单行截断或克制换行，避免撑高卡片 |
+| 时间 / 标签 / 辅助元数据 | `11–11.5px` | 柔和浅灰，降低视觉噪音 |
+| 框架与间距 | 顶栏 `44px`，左右栏 `200px / 310px`，中间栏内边距 `12px 18px 16px`，网格 gap `10px`，卡片内边距 `10–14px` | 细边框 + 轻量浅底色，去除厚重阴影与多层卡片嵌套 |
+
+### 2. 首页 `/` 与主页面桌面首屏核对（`1366×768` & `1440×900`）
+
+- **`/`（今日）**：单行抬头（`28px`）+ 快速新建待办条与 `TodayFocus` 专注条并排（`30px`）+ 3 列核心网格（今日待办 / 迷你月历与近期日程 / 活跃项目，卡片内轻滚动，满载高度 `~312px`）+ 底部 2 列（紧凑版 `DailySummaryPanel` + `HomeQuickActions`，满载高度 `~217px`）。在 `1366×768`（中间栏可用高 `724px`）与 `1440×900`（可用高 `856px`）下实测 `overflowY = 0`，无需页面级垂直滚动。
+- **`/plan`（计划）**：标题与 4 Tab 栏合并单行，移除说明段落与重复统计条；项目卡片改为 2 列紧凑网格，待办条目收紧行高。
+- **`/calendar`（日历）**：标题、月/周/日切换、「今天」「过滤」「新事件」合并单行顶栏；月历格高收紧，底部周工作节奏压缩为紧凑条，`1366×768` 整页 `overflowY = 0`。
+- **`/ai`（复盘与记忆）**：对话页移除重复页面抬头，会话区自适应视口高度 `calc(100dvh - 124px)`；记忆页将三项统计内联至单行抬头；每日复盘移除重复导航按钮。
+- **`/system`（系统）**：标题与 3 Tab 栏合并单行，服务拓扑 3 列紧凑卡片、定时任务与后台队列 2 列并排、扩展入口 4 列单行卡片，移除冗余原理说明与子 Tab 重复大标题，`1366×768` 整页 `overflowY = 0`。
+
 ## 独立表面（多端口拓扑保持不变）
 
 | 表面 | 端口 | 状态 | 说明 |
@@ -61,7 +81,7 @@
 ## 回退基线与一键回退记录
 
 - **基线分支 / SHA**：`develop` @ `1ccc1b3`（`1ccc1b370cbcbd2008f4bc42845b032a0b7bf46b`）
-- **开发话题分支**：`feat/sprint1-workspace-simplify`（未合并至 `develop` / `master`，未推送远端）
+- **开发话题分支**：`feat/sprint1-workspace-simplify`（最新 UI 精修提交 `563ef11`，未合并至 `develop` / `master`，未推送远端）
 - **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
 
 ### 一键回退命令
