@@ -22,7 +22,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 常读文档
 
-- [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计和只读系统状态。
+- [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
 - [Sprint 2 接口草案](sprint-2-api-draft.md) 记录顶部随手记、对话动作确认和晚间复盘的拟议接口，尚未实现。
 - [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销与数据接口。
 
@@ -80,6 +80,13 @@ History 都只返回安全投影，不暴露原始 payload、metadata、页面/�
 Telegram 标识。Application 负责收敛查询边界，不让 Workspace 直接读取
 Memory、DB 或 Infra 适配器。
 
+Orca 层级 2 只展示本机脚本已脱敏的摘要。脚本可直连后端或经受保护的反向代理向
+`POST /api/orca/snapshot` 推送，两种方式都须携带 `ORCA_SYNC_TOKEN` 作为 Bearer
+凭据，且不带浏览器 `Origin`。SQLite 只保留最后一次成功接收的快照。
+工作台通过 `GET /api/orca/snapshot` 读取，无需同步令牌。默认接收满 900 秒
+标记过期。该缓存不属于业务输入，不产生 Event、Memory、Profile 更新或后台
+任务，不触发 Companion、Orca 操作或 Obsidian 导出。
+
 Working State 通过 `GET/POST /api/working-state` 进入 Application。写入必须
 携带原因并先追加审计 Event；Project 进入 done/archived 时，Application 会在
 同一事务内清除对应的当前 Project。该状态只作为私有 Prompt 工作上下文，
@@ -112,6 +119,7 @@ Analysis 执行状态本身持久化在 `analysis_jobs`。Workspace 可通过
 ## 验证
 
 ```bash
+npm.cmd run contract:db-schema
 npm.cmd run contract:api
 npm.cmd run contract:runtime-health
 npm.cmd run smoke:api

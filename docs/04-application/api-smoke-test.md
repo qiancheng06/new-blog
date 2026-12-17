@@ -335,6 +335,84 @@ type Queue = { pending: number | null, failed: number | null }
 
 状态摘要的 `recent_events[].preview` 保留字符串字段并固定为空，事件正文按原有权限从 Event Feed 读取。状态和探针响应均不回显密钥、Token、Telegram 标识、私有路径、厂商输出和原始异常。
 
+### Orca 快照
+
+`/api/orca/snapshot` 只缓存 Orca 层级 2 的展示摘要。`initializeDb()` 在新旧 SQLite 库上执行 `schema.sql`，按需创建 `orca_snapshot` 表，首次为空。每次成功接收用一条 UPSERT 原子替换 `id = 1` 的 `payload_json`、`generated_at`、`received_at`、`source_host`。按成功写入顺序保留一份，不对 `generatedAt` 排序。失败时保留原行。读写都不触发业务动作，不写 Event、Memory 或 Profile。
+
+#### 本机脚本推送
+
+在本机运行的脚本可直连 `POST /api/orca/snapshot`，也可通过受保护的反向代理推送到 NAS 上的后端。带 `Origin` 的推送一律返回 `403`，工作台也不能推送。远程部署沿用现有 HTTPS 和网关鉴权边界，禁止将 Persona API 端口直接暴露到公网。
+
+代理须透传 `Authorization`。例如通过 Cloudflare Access 时，脚本可按网关要求另带 `CF-Access-Client-Id` 和 `CF-Access-Client-Secret`。后端不依赖对端 IP，也不要求或信任 `Forwarded`、`X-Forwarded-For` 等转发头或 Cloudflare 头来鉴权。直连和代理请求都必须通过相同的 Bearer 校验。
+
+在后端和脚本中设置同一份私有随机 `ORCA_SYNC_TOKEN`，至少 16 个 UTF-8 字节，不能含空白、控制字符或示例占位符。建议使用可直接写入请求头的随机 ASCII 串。后端启动时读取配置，脚本仅通过 `Authorization: Bearer <token>` 发送。不要放进 URL、请求体、前端配置或日志。来源检查后先鉴权，令牌等长时使用 `crypto.timingSafeEqual` 比较字节，再读取 `Content-Type: application/json` 的请求体。请求体最多 64 KiB（65,536 字节，含空白）。
+
+`OrcaSnapshotPayload` 的完整示例如下。
+
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-17T21:50:00.000Z",
+  "sourceHost": "local-pc",
+  "summary": {
+    "botsTotal": 8, "itemsOpen": 2, "needsYou": 1, "inProgress": 0,
+    "waiting": 1, "planned": 1, "activeWorkers": 1
+  },
+  "bots": [
+    {"name": "架构师", "agent": "antigravity", "paused": false, "openItems": 2, "needsYou": 1, "activeWorkers": 0}
+  ],
+  "items": [
+    {"number": 6, "botName": "架构师", "title": "Sprint 1 统筹：...", "status": "needs_you", "needsDecision": true, "updatedAt": "2026-12-17T21:28:39.000Z"}
+  ]
+}
+```
+
+- 每层对象均由 Zod 严格校验。示例字段全部必填，禁止任何额外字段，包括 `description`、对话正文和客户端 `receivedAt`。
+- `schemaVersion` 固定为数字 `1`。`generatedAt` 和 `updatedAt` 为有效的 ISO 8601 日期时间，带 `Z` 或时区偏移。全部计数和 `number` 为非负安全整数，`paused`、`needsDecision` 为布尔值。
+- `bots` 最多 50 条，`items` 最多 100 条，均可为空。`status` 仅允许 `needs_you`、`in_progress`、`waiting`、`planned`。`summary` 由上游统计，可与截断后的数组长度、状态小计不同。
+- `sourceHost`、`name`、`agent`、`botName` 最多 64 个 Unicode 码点，`title` 最多 160 个。均须单行且不能全为空白，支持中文。上游必须使用安全的主机别名、名称和标题，移除对话、路径、账号、凭据和其他私人内容。后端拒收常见本机路径、密钥格式、令牌赋值和已配置的密钥值，无法识别所有自然语言隐私、任意编码或拆分的秘密。
+
+成功返回 `200`，其中 `receivedAt` 是服务端 UTC 时间，`summary` 为通过校验的摘要对象。
+
+```json
+{
+  "ok": true,
+  "receivedAt": "2026-12-17T21:50:02.000Z",
+  "summary": {
+    "botsTotal": 8, "itemsOpen": 2, "needsYou": 1, "inProgress": 0,
+    "waiting": 1, "planned": 1, "activeWorkers": 1
+  }
+}
+```
+
+| HTTP | 失败原因 |
+| --- | --- |
+| `503` | 同步令牌缺失或无效，返回 `{"error":"orca_sync_disabled"}`，不影响服务启动 |
+| `401` | 缺少、重复或错误的 Bearer 凭据，返回 `{"error":"unauthorized"}` |
+| `415` / `413` | 非 JSON 媒体类型或请求体超限 |
+| `400` | 非法 JSON、非对象、字段不合约或包含可识别的敏感内容 |
+| `500` | 存储失败或读取时数据校验失败，仅返回 `{"error":"internal error"}` |
+
+#### 工作台读取
+
+`GET /api/orca/snapshot` 沿用工作台网关和同源访问边界，无需同步令牌。请求未带 `Origin` 时可读取，带此头时须精确匹配 `PERSONA_ALLOWED_ORIGINS`，否则返回 `403`。来源限制无法替代网关鉴权。两个接口均设置 `Cache-Control: no-store`。服务端对已存快照和接收时间重新校验，响应不包含令牌、环境变量、未校验的字段或原始错误。
+
+`200` 响应形状如下。
+
+```ts
+{
+  configured: boolean,
+  stale: boolean,
+  staleAfterSeconds: number,
+  receivedAt: string | null,
+  snapshot: OrcaSnapshotPayload | null
+}
+```
+
+`configured` 仅表示写入令牌配置有效，停用同步后仍可读取已保存的合法快照。空库时 `receivedAt`、`snapshot` 均为 `null`，`stale` 为 `false`。有数据时按服务端时间计算，`当前毫秒时间 − receivedAt 毫秒时间 >= staleAfterSeconds × 1000` 即过期。达到边界即为 `true`，仍返回快照。上游的 `generatedAt` 不影响过期判定。`ORCA_SNAPSHOT_STALE_SECONDS` 接受无前导零的十进制正整数，换算为毫秒须为安全整数，缺省或非法均回退到 900 秒。
+
+`npm.cmd run contract:db-schema` 检查新旧库、单行约束和重复初始化。`npm.cmd run contract:api` 通过隔离临时库、本地 HTTP 与虚构数据验证直连和模拟代理推送、来源、鉴权、字段与字节边界、脱敏、覆盖、失败保留及过期判定。两项均已纳入 `npm.cmd run verify:local`。
+
 ### Capture API
 
 Capture 是不可变的 `note`、`idea` 或 `journal` Event。它没有可编辑的投影，也从不产生 Companion 回复。

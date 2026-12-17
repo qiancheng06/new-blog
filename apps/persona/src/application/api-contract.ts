@@ -12,10 +12,13 @@ process.env.TELEGRAM_TOKEN = ""
 process.env.OBSIDIAN_VAULT_PATH = ""
 process.env.PERSONA_ANALYSIS_ENDPOINT = `http://127.0.0.1:${fakeProviderPort}/v1/chat/completions`
 process.env.OPENAI_API_KEY = ""
+delete process.env.ORCA_SYNC_TOKEN
+delete process.env.ORCA_SNAPSHOT_STALE_SECONDS
 
 const { config } = await import("../infra/config/index.js")
 const { initializeDb, queryOne, run } = await import("../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
+const { verifyOrcaSnapshot } = await import("./orca-snapshot-contract.js")
 const { applyMemoryPatch } = await import("../domain/memory/store.js")
 const { randomUUID } = await import("crypto")
 
@@ -41,6 +44,7 @@ try {
   await verifyOptions(port)
   await verifyHealth(port)
   await verifyReady(port)
+  await verifyOrcaSnapshot(port, contractTag)
   await verifyStatusSignals(port)
   await verifyNotFound(port)
   await verifyInvalidChat(port)
@@ -77,7 +81,7 @@ try {
   await verifyListPagination(port)
   await verifyLongTodo(port)
   assert(Number(fakeProviderRequests.length) === 3, "mock background analysis must ignore the configured endpoint")
-  assert(!leaked, "runtime logs must not contain chat, provider error, or memory contents")
+  assert(!leaked, "runtime logs must not contain Orca secrets, chat, provider errors, or memory contents")
   originalLog("api contract ok")
 } finally {
   console.log = originalLog
