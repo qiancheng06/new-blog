@@ -227,6 +227,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - [sqlite-backup-restore.md](sqlite-backup-restore.md)（P0-03 SQLite 备份、隔离恢复演练证据与回滚步骤）
 - [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查与最终清单）
 - [deployment.md](deployment.md)（架构安全边界与局域网/替代部署）
+- [orca-sync.md](orca-sync.md)（Orca Level-2 只读快照本地脱敏、推送配置与 Windows 定时任务指南）
 - [cd-options.md](cd-options.md)（CD 方案决策） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../00-overview/deployment-and-client-architecture.md](../00-overview/deployment-and-client-architecture.md)
