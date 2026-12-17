@@ -18,6 +18,7 @@ export interface MemoryProposalRow {
   created_at: string
   reviewed_at: string | null
   updated_at: string
+  source_text: string | null
 }
 
 export interface MemoryProposalListOptions {
@@ -32,6 +33,27 @@ export interface MemoryProposalStats {
   accepted: number
   rejected: number
 }
+
+const MEMORY_PROPOSAL_SELECT = `
+  SELECT proposal.*,
+    CASE WHEN source_event.source IN ('telegram', 'web') AND source_event.type = 'message' THEN
+      CASE WHEN json_valid(source_event.metadata) THEN
+        CASE WHEN json_valid(source_event.payload) THEN
+          CASE WHEN json_type(source_event.metadata) = 'object' AND (
+            json_type(source_event.metadata, '$.visibility') IS NULL
+            OR (
+              json_type(source_event.metadata, '$.visibility') = 'text'
+              AND json_extract(source_event.metadata, '$.visibility') = 'user'
+            )
+          ) AND json_type(source_event.payload, '$.text') = 'text'
+          THEN substr(json_extract(source_event.payload, '$.text'), 1, 16000)
+          ELSE NULL END
+        ELSE NULL END
+      ELSE NULL END
+    ELSE NULL END AS source_text
+  FROM memory_proposals AS proposal
+  LEFT JOIN events AS source_event ON source_event.id = proposal.source_event_id
+`
 
 export function createCoolingProfileProposals(
   updates: ProfileUpdate[],
@@ -60,9 +82,9 @@ export function createCoolingProfileProposals(
       [randomUUID(), sourceEventId, candidate.key, candidate.value, candidate.confidence],
     )
     const row = queryOne<MemoryProposalRow>(
-      `SELECT * FROM memory_proposals
-       WHERE source_event_id = ? AND proposal_type = 'profile'
-         AND proposal_key = ? AND proposed_value = ?`,
+      `${MEMORY_PROPOSAL_SELECT}
+       WHERE proposal.source_event_id = ? AND proposal.proposal_type = 'profile'
+         AND proposal.proposal_key = ? AND proposal.proposed_value = ?`,
       [sourceEventId, candidate.key, candidate.value],
     )
     if (!row) throw new Error("memory proposal was not persisted")
@@ -72,26 +94,26 @@ export function createCoolingProfileProposals(
 }
 
 export function getMemoryProposalById(id: string): MemoryProposalRow | null {
-  return queryOne<MemoryProposalRow>("SELECT * FROM memory_proposals WHERE id = ?", [id])
+  return queryOne<MemoryProposalRow>(`${MEMORY_PROPOSAL_SELECT} WHERE proposal.id = ?`, [id])
 }
 
 export function listMemoryProposals(options: MemoryProposalListOptions = {}): MemoryProposalRow[] {
   const where: string[] = []
   const params: unknown[] = []
   if (options.status) {
-    where.push("status = ?")
+    where.push("proposal.status = ?")
     params.push(options.status)
   }
   if (options.sourceEventId?.trim()) {
-    where.push("source_event_id = ?")
+    where.push("proposal.source_event_id = ?")
     params.push(options.sourceEventId.trim())
   }
   params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
 
   return query<MemoryProposalRow>(
-    `SELECT * FROM memory_proposals
+    `${MEMORY_PROPOSAL_SELECT}
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY created_at DESC, rowid DESC
+     ORDER BY proposal.created_at DESC, proposal.rowid DESC
      LIMIT ? OFFSET ?`,
     params,
   )

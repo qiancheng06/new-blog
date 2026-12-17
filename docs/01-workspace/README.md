@@ -5,6 +5,7 @@ Persona OS 的前端桥接。
 
 ## 当前状态
 
+- AI 对话和 Companion 共用浏览器会话。可在 `/ai/memory` 查看提案来源，填写原因后接受或拒绝。服务端配置见 [Hermes 集成](../02-persona/hermes-migration.md)。
 - 主应用：`apps/workspace/` 下的 Next.js。
 - Windows 桌面壳：`apps/desktop/` 下的 Tauri 2 客户端，复用受保护的 Workspace HTTPS 页面。
 - 主入口：`http://127.0.0.1:5173/`，通过 `npm.cmd run dev` 启动。

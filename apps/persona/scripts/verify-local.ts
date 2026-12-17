@@ -29,6 +29,7 @@ const steps: Step[] = [
   { name: "Process Message ordering contract test", script: "contract:process-ordering" },
   { name: "Durable Analysis job contract test", script: "contract:analysis-jobs" },
   { name: "Recoverable Conversation job contract test", script: "contract:conversation-jobs" },
+  { name: "Hermes conversation session contract test", script: "contract:hermes-sessions" },
   { name: "Component runtime health contract test", script: "contract:runtime-health" },
   { name: "No-network runtime burst contract test", script: "contract:runtime-burst" },
   { name: "No-network Persona runtime startup contract test", script: "contract:runtime-startup" },

@@ -1,6 +1,6 @@
 # Persona Workspace 部署与多终端架构
 
-> 更新时间：2026-10-04
+> 更新时间：2026-12-17
 >
 > 本文补充 `current-architecture.md`，专门说明部署后如何支持桌面浏览器、移动端、Windows App、博客和 Obsidian。文中标记为“当前”的内容对应仓库现状，标记为“目标”的内容是为了多设备和公网部署预留的架构。
 
@@ -54,6 +54,7 @@ flowchart TB
     blog["Blog Next.js<br/>内部 :5175"]
     content["VitePress Content<br/>内部 :5174，私人访问"]
     api["Persona API<br/>内部 :3001"]
+    hermes["Hermes Agent API<br/>内部 :8642（可选）"]
     sync["Vault Sync Agent<br/>Windows 或家用服务器"]
     worker["Background Worker<br/>Daily Summary / Memory Analysis"]
   end
@@ -63,6 +64,7 @@ flowchart TB
     vault[("Obsidian Vault<br/>knowledge / todo / blog / daily notes")]
     readmodel[("生成读模型<br/>JSON / Markdown / Blog Build")]
     object[("目标对象存储或备份盘<br/>附件 / 导出 / 备份")]
+    hermesdata[("Hermes 专用持久目录<br/>Agent transcript")]
     llm["DeepSeek 或其他<br/>OpenAI-compatible LLM"]
   end
 
@@ -84,7 +86,11 @@ flowchart TB
   api --> worker
   api --> db
   worker --> db
-  worker -->|"AI 请求只从服务端发起"| llm
+  worker -->|"LLM_PROVIDER=hermes"| hermes
+  hermes --> llm
+  worker -->|"LLM_PROVIDER=deepseek"| llm
+  api -->|"LLM_PROVIDER=hermes"| hermes
+  hermes --> hermesdata
   worker -->|"每日笔记归档"| sync
   db --> object
   vault --> object
@@ -100,6 +106,7 @@ flowchart TB
 | `http://127.0.0.1:5175/` | 独立 Blog Next.js | 公开博客首页、文章和标签 |
 | `http://127.0.0.1:5174/` | VitePress | 私人 Obsidian 内容站 |
 | `http://127.0.0.1:3001/` | Persona API | 对话、记忆、每日总结、状态 |
+| `http://127.0.0.1:8642/` | Hermes Agent API | 可选内部服务；仅供 Persona API 调用，不代理到公网 |
 
 开发命令：
 
@@ -113,7 +120,7 @@ npm run dev:content       # VitePress :5174
 
 ### 当前可行的单机部署
 
-单机部署可以把四个 Node 进程放在同一台 Windows 主机、家用服务器或 VPS：
+单机部署可以把四个 Node 进程放在同一台 Windows 主机、家用服务器或 VPS；启用 Hermes 时，再运行一个内部 Agent API 服务：
 
 ```mermaid
 flowchart LR
@@ -121,9 +128,12 @@ flowchart LR
   proxy --> workspace["Workspace :5173"]
   proxy --> blog["Blog :5175"]
   proxy --> api["Persona API :3001"]
+  api -. "LLM_PROVIDER=hermes" .-> hermes["Hermes Agent API :8642（可选）"]
+  hermes --> llm["模型 Provider"]
+  api -. "LLM_PROVIDER=deepseek" .-> llm
   proxy -. "受保护的私人入口" .-> content["VitePress :5174"]
   api --> sqlite[("data/persona-os.db")]
-  api --> llm["LLM Provider"]
+  hermes --> hermesvolume[("Hermes transcript volume")]
   sync["sync-projects + Vault Sync"] --> vault[("Obsidian Vault")]
   sync --> workspace
   sync --> blog

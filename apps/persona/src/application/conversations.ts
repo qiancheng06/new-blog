@@ -1,10 +1,12 @@
 import {
+  claimLegacyWorkspaceHistoryForConversation,
   getConversationHistoryRecordById,
   listConversationHistoryRecords,
   type ConversationHistoryRecord,
   type ConversationHistorySource,
 } from "../domain/conversation-job/history.js"
 import type { ConversationJobStatus } from "../domain/conversation-job/store.js"
+import { isWebConversationId } from "../domain/event/store.js"
 
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
@@ -21,6 +23,7 @@ export class ConversationHistoryNotFoundError extends Error {}
 
 export function getConversationHistory(options: {
   source?: ConversationHistorySource
+  conversationId?: string
   status?: ConversationJobStatus
   query?: string
   since?: string
@@ -36,19 +39,35 @@ export function getConversationHistory(options: {
   if (since && before && since >= before) {
     throw new ConversationHistoryValidationError("conversation time range is invalid")
   }
+  const conversationId = normalizeConversationId(options.conversationId)
+  const legacyThroughEventId = conversationId && options.source !== "telegram"
+    ? claimLegacyWorkspaceHistoryForConversation(conversationId)
+    : undefined
+  const items = listConversationHistoryRecords({
+    source: options.source,
+    conversationId,
+    legacyThroughEventId,
+    status: options.status,
+    query,
+    since,
+    before,
+    limit,
+    offset,
+  })
   return {
-    items: listConversationHistoryRecords({
-      source: options.source,
-      status: options.status,
-      query,
-      since,
-      before,
-      limit,
-      offset,
-    }),
+    items,
     limit,
     offset,
   }
+}
+
+function normalizeConversationId(value: string | undefined): string | undefined {
+  const conversationId = value?.trim()
+  if (!conversationId) return undefined
+  if (!isWebConversationId(conversationId) && !/^telegram:-?\d{1,16}$/.test(conversationId)) {
+    throw new ConversationHistoryValidationError("conversation id is invalid")
+  }
+  return conversationId.toLowerCase()
 }
 
 export function getConversationHistoryItem(idValue: string): ConversationHistoryRecord {

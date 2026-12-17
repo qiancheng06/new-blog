@@ -5,6 +5,7 @@ Memory 是系统自动沉淀的记忆域，负责 Event、Topic、Profile、Time
 ## 本域职责
 
 - Event 作为不可变事实源
+- [Hermes](../02-persona/hermes-migration.md) 只保留对话上下文。提案由 Persona 关联到来源 Event，接受和拒绝都记录审核原因。
 - Topic/Profile/Timeline/Daily Note 的模型和更新规则
 - 记忆合并、遗忘、冷却窗口和来源追溯
 - 为 Context 和 Persona 提供可检索材料

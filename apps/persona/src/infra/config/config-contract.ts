@@ -33,7 +33,10 @@ const offline = loadRuntimeConfig({
   PERSONA_ANALYSIS_ENDPOINT: "https://provider.example/v1/chat/completions",
   PERSONA_ANALYSIS_API_KEY: "fixture-analysis-key",
   OPENAI_API_KEY: "fixture-model-key",
+  HERMES_API_ENDPOINT: "http://invalid.example",
+  HERMES_API_KEY: "fixture-hermes-api-key",
 })
+assert(!offline.hermesApiEndpoint && !offline.hermesApiKey, "mock must ignore the Hermes connection")
 assert(!offline.analysisEndpoint && !offline.analysisApiKey && !offline.openaiApiKey, "mock must ignore server model connections")
 assert(!offline.telegramToken && offline.telegramAllowedChatIds.length === 0, "mock must disable Telegram")
 assertRuntimeConfig(offline)
@@ -42,6 +45,7 @@ const defaultConfig = loadRuntimeConfig({})
 assert(defaultConfig.llmProvider === "deepseek", "missing LLM_PROVIDER should default to deepseek")
 assert(defaultConfig.apiPort === 3001, "missing API_PORT should default to 3001")
 assert(defaultConfig.telegramAllowedChatIds.length === 0, "Telegram allowlist should default to empty")
+assert(defaultConfig.telegramIngressMode === "persona", "Telegram ingress should preserve Grammy mode by default")
 
 const badProvider = loadRuntimeConfig({ LLM_PROVIDER: "unknown", API_PORT: "3001" })
 assert(
@@ -106,6 +110,34 @@ assert(telegramConfig.telegramAllowedChatIds.length === 2, "Telegram allowlist s
 assert(
   validateRuntimeConfig(telegramConfig, { requireTelegram: true }).length === 0,
   "Telegram startup should accept a valid token and chat allowlist",
+)
+
+const hermes = loadRuntimeConfig({ LLM_PROVIDER: "hermes", HERMES_API_KEY: "fixture-hermes-api-key", HERMES_MODEL: "test-hermes" })
+assertRuntimeConfig(hermes, { requireLlm: true })
+assert(hermes.analysisModel === "test-hermes", "server analysis must follow the active Hermes model")
+for (const hermesApiEndpoint of ["https://provider.example/v1/chat/completions", "http://hermes-agent:8642/v1/chat/completions"]) {
+  assertRuntimeConfig({ ...hermes, hermesApiEndpoint })
+}
+for (const hermesApiEndpoint of [
+  "invalid", "http://external.example", "ftp://hermes-agent", "https://u:p@example.org", "https://example.org/?key=bad", "https://example.org/#bad",
+]) {
+  assert(validateRuntimeConfig({ ...hermes, hermesApiEndpoint }).some(error => error.includes("HERMES_API_ENDPOINT")),
+    "invalid Hermes endpoint should fail validation")
+}
+for (const hermesApiKey of ["", "too-short", "replace-with-a-random-secret", "invalid key with spaces"]) {
+  assert(validateRuntimeConfig({ ...hermes, hermesApiKey }).some(error => error.includes("HERMES_API_KEY")),
+    "unsafe Hermes keys should fail validation")
+}
+
+const hermesGatewayConfig = loadRuntimeConfig({
+  LLM_PROVIDER: "hermes",
+  TELEGRAM_INGRESS_MODE: "hermes_gateway",
+  TELEGRAM_ALLOWED_CHAT_IDS: "12345,-98765",
+  HERMES_API_KEY: "a-random-hermes-api-key-with-32-characters",
+})
+assert(
+  validateRuntimeConfig(hermesGatewayConfig).some((error) => error.includes("Hermes Gateway admission hooks fail open")),
+  "Hermes Gateway mode must be rejected while its admission hook can bypass Persona Event provenance",
 )
 
 const invalidTelegramAllowlist = loadRuntimeConfig({

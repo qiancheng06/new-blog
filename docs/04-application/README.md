@@ -67,7 +67,7 @@ Telegram 文本到 Event 的纯转换逻辑位于
 本地 Workspace 的 Companion chat 入口默认连接 Application API
 `http://127.0.0.1:3001`。在线检查使用 `GET /health`，聊天请求使用
 `POST /api/chat`；`/api/chat` 会进入 Conversation Flow，并可能按当前 LLM
-配置触发真实模型调用。
+配置触发真实模型调用。浏览器在请求体提交随机 UUID 格式的 `conversationId`，查询同一历史时使用 `GET /api/conversations?source=web&conversationId=workspace:<UUID>`。该参数仅筛选上下文，访问权限仍由工作台网关控制。
 
 Workspace 可观测面板如果需要展示后端在线状态、事件概览或运行摘要，应通过
 Application 的只读接口读取：`GET /health` 用于进程与计数健康检查，

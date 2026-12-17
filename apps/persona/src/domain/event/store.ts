@@ -35,7 +35,7 @@ export function insertEventOnce(event: Event): EventInsertResult {
   const metadata = JSON.stringify(event.metadata)
   const existingExternalEvent = findExistingExternalEvent(event)
   if (existingExternalEvent) {
-    assertIdentityContent(existingExternalEvent, event.source, event.type, payload)
+    assertIdentityContent(existingExternalEvent, event)
     return { event: existingExternalEvent, inserted: false }
   }
   const result = run(
@@ -46,7 +46,7 @@ export function insertEventOnce(event: Event): EventInsertResult {
   )
   const saved = queryOne<EventRow>("SELECT * FROM events WHERE id = ?", [id])
   if (!saved) throw new Error("event insert did not produce a stored row")
-  if (result.changes === 0) assertIdentityContent(saved, event.source, event.type, payload)
+  if (result.changes === 0) assertIdentityContent(saved, event)
   return { event: saved, inserted: result.changes === 1 }
 }
 
@@ -54,6 +54,91 @@ export function getRecentEvents(limit = 50, offset = 0): EventRow[] {
   return query<EventRow>(
     `SELECT * FROM events ORDER BY "timestamp" DESC LIMIT ? OFFSET ?`,
     [limit, offset]
+  )
+}
+
+export function isWebConversationId(id: string): boolean {
+  return /^(workspace|mobile):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+}
+
+export function getEventConversationId(event: EventRow): string | undefined {
+  if (event.source === "web") {
+    const id = readMetadataConversationId(event.metadata)
+    return id && isWebConversationId(id) ? id.toLowerCase() : undefined
+  }
+  if (event.source !== "telegram") return undefined
+  try {
+    const { chat_id } = JSON.parse(event.payload)
+    return Number.isSafeInteger(chat_id) ? `telegram:${chat_id}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Both the history API and prompt builder scope each turn by its input Event.
+// Replies do not carry conversation IDs, and Telegram uses payload.chat_id.
+export function conversationInputFilter(conversationId: string, legacyThroughEventId?: string) {
+  if (conversationId.startsWith("telegram:")) {
+    return {
+      sql: `input.source = 'telegram' AND CASE WHEN json_valid(input.payload) THEN
+        json_type(input.payload, '$.chat_id') = 'integer'
+        AND CAST(json_extract(input.payload, '$.chat_id') AS TEXT) = ? END`,
+      params: [conversationId.slice("telegram:".length)],
+    }
+  }
+  const legacy = legacyThroughEventId && conversationId.startsWith("workspace:")
+    ? `OR (json_type(input.metadata, '$.conversation_id') IS NULL
+       AND json_extract(input.payload, '$.page') IS NOT 'android'
+       AND input.rowid <= (SELECT rowid FROM events WHERE id = ?))`
+    : ""
+  return {
+    sql: `input.source = 'web' AND CASE WHEN json_valid(input.metadata) AND json_valid(input.payload) THEN
+      json_type(input.metadata) = 'object'
+      AND (json_extract(input.metadata, '$.conversation_id') = ? COLLATE NOCASE ${legacy}) END`,
+    params: legacy ? [conversationId, legacyThroughEventId] : [conversationId],
+  }
+}
+
+function visibleEvent(alias: "input" | "event"): string {
+  return `CASE WHEN json_valid(${alias}.metadata) AND json_valid(${alias}.payload) THEN
+    json_type(${alias}.metadata) = 'object'
+    AND (json_type(${alias}.metadata, '$.visibility') IS NULL
+      OR json_extract(${alias}.metadata, '$.visibility') = 'user') END`
+}
+
+export function getEventsForConversation(
+  conversationId: string,
+  limit = 50,
+  beforeEventId?: string,
+  legacyThroughEventId?: string,
+): EventRow[] {
+  const scope = conversationInputFilter(conversationId, legacyThroughEventId)
+  // The next input can be persisted while the previous turn is still running.
+  // Order by the input even if its reply arrives later.
+  const beforeClause = beforeEventId ? "AND input.rowid < (SELECT rowid FROM events WHERE id = ?)" : ""
+  const eventLimit = normalizeEventLimit(limit)
+  return query<EventRow>(
+    `WITH inputs AS (
+       SELECT input.id, input.rowid AS position
+       FROM events AS input
+       WHERE input.type = 'message' AND ${scope.sql}
+         AND ${visibleEvent("input")} ${beforeClause}
+       ORDER BY input.rowid DESC LIMIT ?
+     )
+     SELECT event.*
+     FROM inputs
+     LEFT JOIN events AS reply ON reply.source = 'system' AND reply.type = 'companion_reply'
+       AND json_valid(reply.payload)
+       AND CAST(json_extract(reply.payload, '$.in_reply_to') AS TEXT) = inputs.id
+     JOIN events AS event ON event.id IN (inputs.id, reply.id)
+     WHERE ${visibleEvent("event")}
+     ORDER BY inputs.position DESC, event.rowid DESC LIMIT ?`,
+    [
+      ...scope.params,
+      ...(beforeEventId ? [beforeEventId] : []),
+      eventLimit,
+      eventLimit,
+    ],
   )
 }
 
@@ -119,8 +204,28 @@ function findExistingExternalEvent(event: Event): EventRow | null {
   )
 }
 
-function assertIdentityContent(row: EventRow, source: string, type: string, payload: string): void {
-  if (row.source !== source || row.type !== type || row.payload !== payload) {
+function assertIdentityContent(row: EventRow, event: Event): void {
+  const contentChanged = row.source !== event.source
+    || row.type !== event.type
+    || row.payload !== JSON.stringify(event.payload)
+  const workspaceConversationChanged = event.source === "web"
+    && event.type === "message"
+    && readMetadataConversationId(row.metadata) !== readMetadataConversationId(JSON.stringify(event.metadata))
+  if (contentChanged || workspaceConversationChanged) {
     throw new EventIdentityConflictError(`event identity conflict: ${row.id}`)
   }
+}
+
+function readMetadataConversationId(metadata: string): string | undefined {
+  try {
+    const value = (JSON.parse(metadata) as Record<string, unknown>).conversation_id
+    return typeof value === "string" ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function normalizeEventLimit(value: number): number {
+  if (!Number.isFinite(value)) return 1
+  return Math.min(100, Math.max(1, Math.floor(value)))
 }

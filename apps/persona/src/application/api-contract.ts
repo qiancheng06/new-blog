@@ -1668,15 +1668,17 @@ async function verifyMemoryProposals(portNumber: number): Promise<void> {
   const rejectedKey = `contract_proposal_reject_${contractTag}`
   const acceptedSourceEventId = randomUUID()
   const rejectedSourceEventId = randomUUID()
+  const nonObjectMetadataSourceEventId = randomUUID()
 
-  for (const [id, text] of [
-    [acceptedSourceEventId, `${contractTag}-proposal-accept-source`],
-    [rejectedSourceEventId, `${contractTag}-proposal-reject-source`],
+  for (const [id, text, metadata] of [
+    [acceptedSourceEventId, `${contractTag}-proposal-accept-source`, "{}"],
+    [rejectedSourceEventId, `${contractTag}-proposal-reject-source`, JSON.stringify({ visibility: "private" })],
+    [nonObjectMetadataSourceEventId, `${contractTag}-proposal-non-object-metadata-source`, "null"],
   ]) {
     run(
       `INSERT INTO events (id, source, type, payload, timestamp, metadata)
-       VALUES (?, 'web', 'message', ?, datetime('now'), '{}')`,
-      [id, JSON.stringify({ text })],
+       VALUES (?, 'web', 'message', ?, datetime('now'), ?)`,
+      [id, JSON.stringify({ text }), metadata],
     )
   }
 
@@ -1700,11 +1702,23 @@ async function verifyMemoryProposals(portNumber: number): Promise<void> {
     topic_updates: [],
     timeline_events: [],
   }, { sourceEventId: rejectedSourceEventId })
+  const nonObjectMetadataWrite = applyMemoryPatch({
+    profile_updates: [{
+      key: `contract_proposal_metadata_${contractTag}`,
+      value: `hidden-${contractTag}`,
+      confidence: 0.61,
+      cooling_required: true,
+    }],
+    topic_updates: [],
+    timeline_events: [],
+  }, { sourceEventId: nonObjectMetadataSourceEventId })
 
   const acceptedProposal = acceptedWrite.proposals[0]
   const rejectedProposal = rejectedWrite.proposals[0]
+  const nonObjectMetadataProposal = nonObjectMetadataWrite.proposals[0]
   assert(acceptedProposal?.status === "pending", "cooled Profile update must create a pending proposal")
   assert(rejectedProposal?.status === "pending", "second cooled Profile update must create a pending proposal")
+  assert(nonObjectMetadataProposal?.status === "pending", "non-object metadata fixture must create a pending proposal")
   assert(acceptedWrite.profile.length === 0, "pending proposal must not write Profile")
   assert(!queryOne("SELECT id FROM profile WHERE key = ?", [acceptedKey]), "pending value must stay outside Profile")
   const beforeReviewSearch = await getJson<{
@@ -1716,7 +1730,7 @@ async function verifyMemoryProposals(portNumber: number): Promise<void> {
   )
 
   const pending = await getJson<{
-    items?: Array<{ id?: string; source_event_id?: string; status?: string; proposal_key?: string }>
+    items?: Array<{ id?: string; source_event_id?: string; source_text?: string | null; status?: string; proposal_key?: string }>
     limit?: number
     offset?: number
   }>(
@@ -1726,6 +1740,24 @@ async function verifyMemoryProposals(portNumber: number): Promise<void> {
   assert(
     pending.items?.some((item) => item.id === acceptedProposal.id && item.proposal_key === acceptedKey),
     "pending proposal API must filter by source Event",
+  )
+  assert(
+    pending.items?.find((item) => item.id === acceptedProposal.id)?.source_text === `${contractTag}-proposal-accept-source`,
+    "pending proposal API must provide readable source text for review",
+  )
+  const privateSourceProposal = await getJson<{
+    items?: Array<{ id?: string; source_text?: string | null }>
+  }>(`http://127.0.0.1:${portNumber}/api/memory/proposals?status=pending&sourceEventId=${rejectedSourceEventId}`)
+  assert(
+    privateSourceProposal.items?.find((item) => item.id === rejectedProposal.id)?.source_text === null,
+    "pending proposal API must not disclose private source text",
+  )
+  const nonObjectMetadataProposalResult = await getJson<{
+    items?: Array<{ id?: string; source_text?: string | null }>
+  }>(`http://127.0.0.1:${portNumber}/api/memory/proposals?status=pending&sourceEventId=${nonObjectMetadataSourceEventId}`)
+  assert(
+    nonObjectMetadataProposalResult.items?.find((item) => item.id === nonObjectMetadataProposal.id)?.source_text === null,
+    "pending proposal API must not disclose source text when metadata is not a JSON object",
   )
 
   const invalidStatus = await fetch(`http://127.0.0.1:${portNumber}/api/memory/proposals?status=running`)

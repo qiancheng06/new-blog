@@ -196,6 +196,7 @@ export function AiSettingsDrawer({ open, value, onChange, onClose }: AiSettingsD
             step={1}
             onChange={(historyLimit) => onChange({ ...value, historyLimit })}
           />
+          <p className="ai-analysis-note">输入和回复各算一条。Hermes 只在首次导入 Persona 历史时应用此限制，不会因此截短已有会话。</p>
         </section>
 
         <section className="ai-settings-group" aria-labelledby="memory-settings">

@@ -198,6 +198,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
   const parsed = await readJsonObject<{
     text?: string
     page?: string
+    conversationId?: unknown
     evaluationRunId?: string
     requestId?: unknown
     ai?: unknown
@@ -206,6 +207,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
 
   const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
+  const conversationId = parseWorkspaceConversationId(mobileDeviceId ? undefined : parsed.conversationId)
+  if (typeof conversationId === "string") return json(res, 400, { error: conversationId })
   const ai = parseChatAiParameters(mobileDeviceId ? undefined : parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
@@ -219,7 +222,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
 
   const event = createWorkspaceEvent(
     mobileDeviceId ? { text, page: "android" } : { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
-    { requestId: scopedRequestId(requestId, mobileDeviceId) },
+    { requestId: scopedRequestId(requestId, mobileDeviceId), conversationId: conversationId.value, mobileDeviceId },
   )
 
   try {
@@ -420,6 +423,7 @@ function handleConversations(url: URL, res: ServerResponse) {
   try {
     json(res, 200, getConversationHistory({
       source: parseConversationHistorySource(readText(url, "source")),
+      conversationId: readText(url, "conversationId"),
       status: parseConversationHistoryStatus(readText(url, "status")),
       query: readText(url, "q"),
       since: readText(url, "since"),
@@ -1305,6 +1309,16 @@ function readMediaType(req: IncomingMessage): string {
 
 class RequestBodyTooLargeError extends Error {}
 class ChatRequestValidationError extends Error {}
+
+function parseWorkspaceConversationId(input: unknown): { value?: string } | string {
+  if (input === undefined) return {}
+  if (typeof input !== "string") return "conversationId must be a UUID"
+  const value = input.trim()
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    return "conversationId must be a UUID"
+  }
+  return { value: value.toLowerCase() }
+}
 
 function handleMemoryWriteError(err: unknown, res: ServerResponse): void {
   if (err instanceof MemoryValidationError) {

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
+import { createChatRequest, getWorkspaceConversationId } from "../src/features/chat/conversationId.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -161,8 +162,26 @@ assert(!workspaceSidebar.includes('href: "/ai/settings"'), "Workspace sidebar mu
 assert(aiShell.includes("ApplicationFrame"), "AI shell must use the persistent workspace frame")
 
 const aiChat = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiChatPage.tsx"), "utf-8")
-assert(aiChat.includes('postPersonaJson<{ reply?: string }>("/api/chat"'), "AI conversation must use the Persona chat API")
-assert(aiChat.includes("buildAiRequest"), "AI conversation must forward governed model settings")
+const workspaceChat = readFileSync(join(workspaceRoot, "src", "features", "chat", "useWorkspaceChat.ts"), "utf-8")
+assert(aiChat.includes("useWorkspaceChat(settings)") && workspaceChat.includes('postPersonaJson<{ reply?: unknown }>("/api/chat"'), "AI conversation must use the Persona chat API")
+assert(workspaceChat.includes("buildAiRequest(settings)"), "AI conversation must forward governed model settings")
+assert(workspaceChat.includes('workspace:${id}') && workspaceChat.includes("/api/conversations?source=web&conversationId=") && workspaceChat.includes("currentConversation()"), "History must be scoped to this browser's web conversation")
+assert(workspaceChat.includes('"Idempotency-Key": request.requestId') && workspaceChat.includes("...request,"), "Chat must send the same request ID in the header and body")
+const browserStorage = new Map<string, string>()
+const storage = {
+  getItem: (key: string) => browserStorage.get(key) ?? null,
+  setItem: (key: string, value: string) => { browserStorage.set(key, value) },
+}
+const initialId = getWorkspaceConversationId(storage)
+assert(getWorkspaceConversationId(storage) === initialId, "Workspace chat must reuse the browser conversation across views")
+browserStorage.clear()
+assert(getWorkspaceConversationId(storage) !== initialId, "Clearing browser storage must start a new conversation")
+const first = createChatRequest("hello", "/ai", "session-a", null)
+const retry = createChatRequest("hello", "/calendar", "session-a", first)
+assert(retry.requestId === first.requestId && retry.page === first.page, "A failed request must retain its idempotency key and original page on retry")
+assert(createChatRequest("hello", "/ai", "session-a", null).requestId !== first.requestId, "Repeating a successful message must start a new request")
+assert(createChatRequest("hello", "/ai", "session-b", first).requestId !== first.requestId, "A different conversation must never reuse the failed request")
+assert(createChatRequest("edited", "/ai", "session-a", first).requestId !== first.requestId, "Editing the message must generate a new request ID")
 
 const aiModels = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiModelsPage.tsx"), "utf-8")
 assert(aiModels.includes('postPersonaJson<{ reply?: string; latencyMs?: number }>("/api/ai/test"'), "AI models must expose a non-persisting connection test")
@@ -187,6 +206,10 @@ assert(personaApiServer.includes("isLoopbackAddress"), "Persona API shutdown mus
 const aiMemory = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiMemoryPage.tsx"), "utf-8")
 assert(aiMemory.includes('getPersonaJson<MemoryOverview>("/api/memory'), "AI memory must use the governed memory API")
 assert(aiMemory.includes('"/api/memory/sources"') && aiMemory.includes("/api/events/${encodeURIComponent(id)}"), "AI memory must let users review provenance through privacy-safe APIs")
+
+assert(aiMemory.includes("/api/memory/proposals?status=pending") && aiMemory.includes("/api/memory/proposals/${encodeURIComponent(proposal.id)}/review"), "Memory review must list pending proposals and post to the governed review endpoint")
+assert(aiMemory.includes('reviewProposal(item, "accept")') && aiMemory.includes('reviewProposal(item, "reject")') && aiMemory.includes("if (!reason)") && aiMemory.includes("{ decision, reason }"), "Both review decisions require an explicit reason")
+assert(!aiMemory.includes("reviewError.message"), "Review failures must not expose raw service errors")
 
 const aiStyles = readFileSync(join(workspaceRoot, "app", "ai-console.css"), "utf-8")
 assert(aiStyles.includes(".application-frame.ai-console-frame"), "AI module must align with the shared desktop frame")
@@ -231,8 +254,8 @@ assert(toolsPage.includes("/retry"), "Tools page must expose durable job retry")
 assert(toolsPage.includes("DailySummaryPanel"), "Tools page must expose the working Daily Summary tool")
 
 const chatDock = readFileSync(join(workspaceRoot, "src", "features", "chat", "ChatDock.tsx"), "utf-8")
-assert(chatDock.includes("CHAT_REQUEST_TIMEOUT_MS") && chatDock.includes("EmptyChatReplyError"), "Companion must report timeouts and empty replies instead of fabricating success")
-assert(chatDock.includes("recovery =") && chatDock.includes('aria-label="给 Companion 发送消息"'), "Companion must expose a clear recovery path and accessible composer")
+assert(chatDock.includes("useWorkspaceChat(aiSettings, setOnline)") && workspaceChat.includes("CHAT_REQUEST_TIMEOUT_MS") && workspaceChat.includes("EmptyChatReplyError"), "Companion must report timeouts and empty replies instead of fabricating success")
+assert(workspaceChat.includes("recovery =") && workspaceChat.includes("current.trim() ? current : text") && chatDock.includes('aria-label="给 Companion 发送消息"'), "Companion must expose a clear recovery path and accessible composer")
 
 const calendarApi = readFileSync(join(workspaceRoot, "src", "features", "calendar", "calendarApi.ts"), "utf-8")
 assert(calendarApi.includes("/api/calendar/events"), "Calendar adapter must expose event APIs")
@@ -243,7 +266,7 @@ const nextConfig = readFileSync(join(workspaceRoot, "next.config.mjs"), "utf-8")
 assert(nextConfig.includes("devIndicators: false"), "Workspace must hide the mobile-obstructing Next.js development indicator")
 
 const blogAdapter = readFileSync(join(blogRoot, "src", "blogData.server.ts"), "utf-8")
-assert(blogAdapter.includes("public", "Blog data must read generated public data") && blogAdapter.includes("blog-posts.json"), "Blog data must use the generated manifest")
+assert(blogAdapter.includes("public") && blogAdapter.includes("blog-posts.json"), "Blog data must use the generated public manifest")
 assert(!blogAdapter.includes("OBSIDIAN_VAULT_PATH"), "Blog adapter must not read the Obsidian vault")
 assert(blogAdapter.includes('status: "missing"') && blogAdapter.includes('status: "ready"') && blogAdapter.includes('status: "invalid"'), "Blog reader must distinguish unavailable manifests from a valid empty index")
 

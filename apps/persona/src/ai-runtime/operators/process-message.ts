@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto"
 import { callAnalysis, callCompanion } from "../../infra/llm/deepseek.js"
-import { getRecentEvents, type EventRow } from "../../domain/event/store.js"
+import type { EventRow } from "../../domain/event/store.js"
 import { reserveOrderedMemoryCommit } from "../../application/ordered-memory-commit.js"
 import { scheduleAnalysisForEvent } from "../../application/analysis-jobs.js"
-import { buildPrompts } from "../prompts/prompt-builder.js"
+import { buildCompanionSystemPrompt, buildPrompts } from "../prompts/prompt-builder.js"
+import { config } from "../../infra/config/index.js"
+import { getHermesConversationSession } from "../../domain/conversation-job/hermes-session-store.js"
+import { getConversationContext } from "../../domain/conversation-job/history.js"
 
 export interface ProcessMessageDependencies {
   callCompanion?: typeof callCompanion
@@ -17,6 +21,7 @@ export interface ProcessMessageOptions extends ProcessMessageDependencies {
   topP?: number
   maxTokens?: number
   historyLimit?: number
+  hermesAttemptNumber?: number
   memoryEnabled?: boolean
   backgroundAnalysis?: boolean
   instructions?: string
@@ -25,19 +30,45 @@ export interface ProcessMessageOptions extends ProcessMessageDependencies {
 export async function processMessage(
   eventRow: EventRow,
   options: ProcessMessageOptions = {},
-): Promise<{ companionReply: string; historyEventIds: string[] }> {
+): Promise<{
+  companionReply: string
+  historyEventIds: string[]
+  hermesSession?: { conversationId: string; sessionId: string }
+}> {
   const payload = JSON.parse(eventRow.payload) as Record<string, unknown>
   const userText = (payload.text as string) || ""
-  const historyLimit = options.historyLimit ?? 10
-  const recentEvents = historyLimit > 0
-    ? getRecentEvents(historyLimit * 2 + 1).filter((event) => event.id !== eventRow.id)
-    : []
+  const { conversationId, previousInputEventId, recentEvents } = getConversationContext(eventRow, options.historyLimit)
+  const usesHermesSession = !options.callCompanion
+    && config.llmProvider === "hermes"
+    && !options.endpoint
+    && Boolean(conversationId)
+  const storedHermesSession = usesHermesSession && conversationId
+    ? getHermesConversationSession(conversationId)
+    : null
+  const hermesSession = storedHermesSession?.last_event_id === previousInputEventId
+    ? storedHermesSession
+    : null
+  // The first input of a transcript provides a stable retry key. A later
+  // rebuild starts with a distinct ID and never sends raw chat or device IDs.
+  const hermesSessionId = usesHermesSession && conversationId
+    ? hermesSession?.hermes_session_id
+      ?? `persona-${createHash("sha256").update(`${conversationId}:${eventRow.id}`).digest("hex").slice(0, 32)}`
+    : undefined
   const prompts = buildPrompts({
     recentEvents,
     memoryQuery: userText,
     ...(options.memoryEnabled === false ? { memoryText: "" } : {}),
   })
-  const companionSystemPrompt = appendUserInstructions(prompts.companionSystemPrompt, options.instructions)
+  const baseCompanionSystemPrompt = hermesSession
+    ? buildCompanionSystemPrompt(
+        prompts.memoryText,
+        "",
+        prompts.todoText,
+        prompts.projectText,
+        prompts.workingStateText,
+      )
+    : prompts.companionSystemPrompt
+  const companionSystemPrompt = appendUserInstructions(baseCompanionSystemPrompt, options.instructions)
   const memoryCommit = options.callAnalysis ? reserveOrderedMemoryCommit() : null
 
   try {
@@ -50,6 +81,10 @@ export async function processMessage(
           temperature: options.temperature,
           topP: options.topP,
           maxTokens: options.maxTokens,
+          ...(hermesSessionId ? { sessionId: hermesSessionId } : {}),
+          ...(usesHermesSession
+            ? { idempotencyKey: `persona-event-${eventRow.id}-attempt-${options.hermesAttemptNumber ?? 1}` }
+            : {}),
         })
 
     // Explicit Analysis dependencies belong to governed/recovery flows. Normal
@@ -67,6 +102,9 @@ export async function processMessage(
     return {
       companionReply,
       historyEventIds: recentEvents.map((event) => event.id),
+      ...(usesHermesSession && conversationId && hermesSessionId
+        ? { hermesSession: { conversationId, sessionId: hermesSessionId } }
+        : {}),
     }
   } catch (err) {
     memoryCommit?.cancel()

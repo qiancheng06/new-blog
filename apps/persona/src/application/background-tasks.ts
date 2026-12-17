@@ -354,7 +354,7 @@ function toSummary(row: BackgroundJobRow): BackgroundJobSummary {
 
 function sanitizeJobError(error: unknown): string {
   let message = error instanceof Error ? error.message : String(error)
-  for (const secret of [config.analysisApiKey, config.openaiApiKey]) {
+  for (const secret of [config.analysisApiKey, config.openaiApiKey, config.hermesApiKey]) {
     if (secret) message = message.replaceAll(secret, "[redacted]")
   }
   return message.slice(0, 1_000)

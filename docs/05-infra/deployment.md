@@ -14,7 +14,7 @@
 | `http://127.0.0.1:5173/` | Workspace 主入口 | 本地开发/预览 | 由 Next.js dev server 提供 |
 | `http://127.0.0.1:5175/` | 公开博客 | 独立 Next.js Blog 应用 | 文章来自同步生成物 |
 | `apps/workspace/legacy/*.html` | Legacy standalone HTML assets | 不公网部署 | 仅用于迁移兼容/历史参考，不作为当前主入口 |
-| `apps/persona/` | Persona OS 后台 | 当前本地运行 | API、Telegram Bot、认知流程，默认端口 `3001` |
+| `apps/persona/` | Persona OS 后台 | 当前本地运行 | API、Telegram ingress bridge、认知流程，默认端口 `3001` |
 | `data/` | Persona 本地数据 | 不部署到静态站 | 当前包含 `persona-os.db`、WAL/SHM 等运行数据 |
 | Obsidian vault | 仓库外部内容源 | 不入仓、不直接部署 | 当前路径由同步脚本读取，例如 `C:\Users\33831\OneDrive\obsidian\obsidian\` |
 | `docs/` | 项目文档 | 默认不发布 | 作为仓库内协作文档 |

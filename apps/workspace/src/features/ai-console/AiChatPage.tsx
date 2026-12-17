@@ -2,22 +2,10 @@
 
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
-import { FormEvent, useEffect, useRef, useState } from "react"
+import { FormEvent, useEffect, useRef } from "react"
 import { Bot, Eraser, MessageSquareText, Send, Settings2, Sparkles, UserRound } from "lucide-react"
-import { buildAiRequest, getAiSettingsError } from "@/features/chat/aiSettings"
-import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
+import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { useAiConsole } from "./AiConsoleShell"
-
-interface ChatMessage {
-  id: string
-  role: "user" | "assistant"
-  text: string
-  time: string
-}
-
-interface EventsResponse {
-  events?: Array<{ id: string; type: string; payload: string; timestamp: string }>
-}
 
 const quickPrompts = [
   "总结今天最值得推进的三件事",
@@ -27,59 +15,17 @@ const quickPrompts = [
 
 export function AiChatPage() {
   const { settings, setSettings, online } = useAiConsole()
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [input, setInput] = useState("")
-  const [loading, setLoading] = useState(false)
-  const [historyLoading, setHistoryLoading] = useState(true)
+  const { messages, input, setInput, loading, historyLoading, clearMessages, send: sendChat } = useWorkspaceChat(settings)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    async function loadHistory() {
-      try {
-        const data = await getPersonaJson<EventsResponse>("/api/events")
-        if (!cancelled) setMessages(eventsToMessages(data.events ?? []))
-      } catch {
-        if (!cancelled) setMessages([])
-      } finally {
-        if (!cancelled) setHistoryLoading(false)
-      }
-    }
-    void loadHistory()
-    return () => { cancelled = true }
-  }, [])
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
   }, [messages, loading])
 
   async function send(event: FormEvent) {
-    event.preventDefault()
-    const text = input.trim()
-    if (!text || loading) return
-    const settingsError = getAiSettingsError(settings)
-    if (settingsError) {
-      setMessages((current) => [...current, createMessage("assistant", `模型连接未完成：${settingsError}`)])
-      return
-    }
-
-    setInput("")
-    setMessages((current) => [...current, createMessage("user", text)])
-    setLoading(true)
-    try {
-      const data = await postPersonaJson<{ reply?: string }>("/api/chat", {
-        text,
-        page: "/ai",
-        ai: buildAiRequest(settings),
-      })
-      setMessages((current) => [...current, createMessage("assistant", data.reply || "我在。")])
-    } catch {
-      setMessages((current) => [...current, createMessage("assistant", "请求失败，请检查 Persona API 与模型连接。")])
-    } finally {
-      setLoading(false)
-      window.requestAnimationFrame(() => textareaRef.current?.focus())
-    }
+    await sendChat(event)
+    window.requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
   return (
@@ -103,7 +49,7 @@ export function AiChatPage() {
               <strong>当前会话</strong>
               <span>{settings.connectionMode === "custom" ? settings.model || "自定义模型" : "服务端模型"}</span>
             </div>
-            <button type="button" title="清空当前视图" aria-label="清空当前视图" onClick={() => setMessages([])}>
+            <button type="button" title="清空当前视图" aria-label="清空当前视图" disabled={loading} onClick={clearMessages}>
               <Eraser size={16} />
             </button>
           </header>
@@ -122,7 +68,7 @@ export function AiChatPage() {
               </div>
             ) : null}
             {messages.map((message) => (
-              <article key={message.id} className={`ai-message ${message.role}`}>
+              <article key={message.id} role={message.error ? "alert" : undefined} className={`ai-message ${message.role}`}>
                 <span className="ai-message-avatar">
                   {message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}
                 </span>
@@ -154,7 +100,7 @@ export function AiChatPage() {
               aria-label="输入 AI 消息"
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
                   void send(event)
                 }
@@ -176,6 +122,7 @@ export function AiChatPage() {
           <RangeControl label="采样范围" value={settings.topP} output={settings.topP.toFixed(2)} min={0.1} max={1} step={0.05} onChange={(topP) => setSettings({ ...settings, topP })} />
           <RangeControl label="最长回复" value={settings.maxTokens} output={`${settings.maxTokens}`} min={128} max={4096} step={128} onChange={(maxTokens) => setSettings({ ...settings, maxTokens })} />
           <RangeControl label="最近对话" value={settings.historyLimit} output={`${settings.historyLimit} 条`} min={0} max={10} step={1} onChange={(historyLimit) => setSettings({ ...settings, historyLimit })} />
+          <p className="ai-analysis-note">输入和回复各算一条。Hermes 只在首次导入 Persona 历史时应用此限制，不会因此截短已有会话。</p>
           <div className="ai-inspector-divider" />
           <SwitchControl label="使用长期记忆" checked={settings.memoryEnabled} onChange={(memoryEnabled) => setSettings({ ...settings, memoryEnabled })} />
           <SwitchControl label="后台记忆分析" checked={settings.backgroundAnalysis} onChange={(backgroundAnalysis) => setSettings({ ...settings, backgroundAnalysis })} />
@@ -201,36 +148,4 @@ function SwitchControl({ label, checked, onChange }: { label: string; checked: b
       <button type="button" role="switch" aria-label={label} aria-checked={checked} className={checked ? "on" : ""} onClick={() => onChange(!checked)}><span /></button>
     </div>
   )
-}
-
-function eventsToMessages(events: NonNullable<EventsResponse["events"]>): ChatMessage[] {
-  return events
-    .filter((event) => event.type === "message" || event.type === "companion_reply")
-    .slice(0, 16)
-    .reverse()
-    .map((event) => {
-      let text = ""
-      try {
-        const payload = JSON.parse(event.payload) as { text?: unknown }
-        text = typeof payload.text === "string" ? payload.text : ""
-      } catch {
-        text = ""
-      }
-      return {
-        id: event.id,
-        role: (event.type === "companion_reply" ? "assistant" : "user") as ChatMessage["role"],
-        text,
-        time: formatTime(event.timestamp),
-      }
-    })
-    .filter((message) => message.text.length > 0)
-}
-
-function createMessage(role: ChatMessage["role"], text: string): ChatMessage {
-  return { id: `${role}-${Date.now()}-${Math.random()}`, role, text, time: formatTime(new Date().toISOString()) }
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? "刚刚" : date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
 }

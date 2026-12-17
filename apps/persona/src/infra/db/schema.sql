@@ -15,6 +15,9 @@ CREATE INDEX IF NOT EXISTS idx_events_telegram_identity ON events(
   json_extract(payload, '$.chat_id'),
   json_extract(payload, '$.message_id')
 ) WHERE source = 'telegram';
+CREATE INDEX IF NOT EXISTS idx_events_companion_reply
+  ON events(CAST(json_extract(payload, '$.in_reply_to') AS TEXT))
+  WHERE source = 'system' AND type = 'companion_reply' AND json_valid(payload);
 
 CREATE TABLE IF NOT EXISTS conversation_jobs (
   id TEXT PRIMARY KEY,
@@ -32,6 +35,21 @@ CREATE TABLE IF NOT EXISTS conversation_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_conversation_jobs_status_updated
   ON conversation_jobs(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS hermes_conversation_sessions (
+  conversation_id TEXT PRIMARY KEY,
+  hermes_session_id TEXT NOT NULL UNIQUE,
+  last_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS workspace_history_migrations (
+  migration_key TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  last_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 CREATE TABLE IF NOT EXISTS analysis_jobs (
   id TEXT PRIMARY KEY,

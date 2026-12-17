@@ -39,7 +39,8 @@ export function ensureConversationJob(sourceEventId: string): ConversationJobRow
     `SELECT id FROM events
      WHERE source = 'system'
        AND type = 'companion_reply'
-       AND json_extract(payload, '$.in_reply_to') = ?
+       AND json_valid(payload)
+       AND CAST(json_extract(payload, '$.in_reply_to') AS TEXT) = ?
      ORDER BY created_at ASC
      LIMIT 1`,
     [sourceEventId],

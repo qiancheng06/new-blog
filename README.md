@@ -155,4 +155,5 @@ Persona OS:
 - SQLite through `better-sqlite3`.
 - Local Application API on port `3001`.
 - DeepSeek/OpenAI-compatible LLM provider configuration.
+- Optional [Hermes Agent integration](docs/02-persona/hermes-migration.md) for chat, memory analysis and daily summaries. Persona retains message provenance and review decisions.
 - Telegram integration when `TELEGRAM_TOKEN` is configured.

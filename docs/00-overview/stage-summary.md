@@ -1,6 +1,6 @@
 # 阶段总结（Stage Summary）
 
-> 更新时间：2026-08-21
+> 更新时间：2026-12-17
 >
 > 本文是 Persona Workspace 进入架构稳定期后的里程碑总结，记录当前已达成的
 > 能力、遗留缺口和下一步方向。架构事实以 `current-architecture.md` 为准；
@@ -49,6 +49,7 @@ Obsidian 作为人工可读归档层，Vault 内容经 `sync-projects.js` 单向
 - Companion 是唯一用户可见输出；Research / Critic / Memory Patch 默认隐藏。
 - 对话回复同步返回，后台分析由 SQLite 持久化任务执行，进程重启后继续。
 - 任务使用租约、幂等键和最多三次退避重试；记忆写入与任务完成同事务提交。
+- 服务端可选用 Hermes Agent API 执行对话、记忆分析和每日总结。Telegram 仍由 Persona 收件。浏览器会话、Telegram 聊天和已配对的 Android 设备分别维护对话历史。
 
 ### 3.3 记忆体系
 
@@ -58,6 +59,7 @@ Obsidian 作为人工可读归档层，Vault 内容经 `sync-projects.js` 单向
 - 记忆检索：SQLite FTS5（trigram）覆盖 Profile / Topic / Timeline / Daily
   Note，抑制/归档/提案数据不进入检索。
 - 有序提交：并发分析按输入保留顺序提交，避免旧分析覆盖新状态。
+- Workspace AI Memory 页可以查看待审核提案、来源原文并填写理由后接受或拒绝；private 来源不返回原文。
 
 ### 3.4 工作与内容
 
@@ -93,6 +95,7 @@ Obsidian 作为人工可读归档层，Vault 内容经 `sync-projects.js` 单向
 
 - **P16 real-mode 验收**：Telegram 端到端、Workspace 浏览器真实后端、cleanup
   review/apply 决策、Obsidian 范围、长跑可靠性（真实网络/人工验证）。
+- [Hermes](../02-persona/hermes-migration.md) 已通过本地容器的鉴权和工具限制检查，真实 API Server 已用本地测试模型联调。生产 VM 尚未切换，实际模型的回答质量和费用未验证。
 - 公开博客的"工作台挑选发布"流程尚未实现（当前是 vault 博客目录单向同步）。
 - 离线写入队列未建立（离线只允许查看本次已加载视图）。
 - 上下文检索基于近期 Event、结构化记忆与 FTS5，没有向量检索或完整 RAG。

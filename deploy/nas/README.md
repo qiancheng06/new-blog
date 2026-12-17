@@ -38,7 +38,7 @@ Do not use an SMB or NFS mount for the live SQLite directory.
 ```bash
 docker compose --env-file deploy/nas/.env \
   -f deploy/nas/compose.yaml \
-  -f deploy/nas/compose.existing-tunnel.yaml config
+  -f deploy/nas/compose.existing-tunnel.yaml config --quiet
 docker compose --env-file deploy/nas/.env \
   -f deploy/nas/compose.yaml \
   -f deploy/nas/compose.existing-tunnel.yaml build
@@ -85,3 +85,25 @@ corresponding model/key fields.
 
 Obsidian Snapshot can remain disabled until a NAS-local Vault is mounted.
 Browser custom API keys remain session-only and are not written to SQLite.
+
+## 6. Optional Hermes Agent runtime
+
+To route Persona's chat and background analysis through Hermes, follow
+[`docs/02-persona/hermes-migration.md`](../../docs/02-persona/hermes-migration.md).
+The optional `hermes` profile runs Hermes on a separate Docker network shared
+only with Persona API. No port is published. Hermes can reach its configured
+upstream model. Keep its profile directory private and dedicated to Persona.
+Generate a random `HERMES_API_KEY` with `openssl rand -hex 32` and keep it in the
+protected Compose env file. Use `config --quiet` to avoid printing credentials.
+
+Compose builds a derived image from a pinned release digest. Its s6 init hook
+disables Hermes memory, auxiliary title generation, API tools, MCP and Telegram
+before startup. A failed hook stops the container. Persona receives Telegram
+updates and creates source Events and memory proposals.
+
+VM releases pull the Persona image and run Compose with `--no-build`. Before
+switching the VM provider, build and start `hermes-agent` on that VM using
+the release's Compose project, files and env file. Follow the setup steps in
+the migration guide, then verify a chat request. Rebuild the local image when
+the Hermes base image or startup script changes. Compose skips pulling this
+image during CD. Leave the profile disabled for the default DeepSeek deployment.

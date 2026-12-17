@@ -50,7 +50,7 @@
 |------|------|
 | **Database** | 当前实现为 SQLite（WAL + 外键 + FTS5）；长期目标可迁移 PostgreSQL。 |
 | **API Server** | HTTP 服务（`:3001`），浏览器直接请求，Next.js 运行时路由负责本地进程启停。 |
-| **Telegram Bot** | 基于 grammy 的消息入口，支持命令前缀 (`/n`, `/t`, `/i`, `/j`)，允许 chat ID 白名单。 |
+| **Telegram ingress** | 由 Persona Grammy Bot 独占接收；Persona 负责 chat allowlist、来源 Event 与记忆治理，Hermes 只作为后端模型服务。 |
 | **Sync** | `sync-projects.js` / `watch.js`：Obsidian Vault 与项目 Markdown → 前端读模型（JSON + 博客 Markdown 副本）的单向同步管道。 |
 | **Scheduler** | Daily Summary 与 Persona Snapshot 的持久化调度器（单飞、恢复、退避重试）。 |
 

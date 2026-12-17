@@ -101,9 +101,13 @@ try {
   })
   assert.deepEqual(allDay.event.reminder, allDayReminder)
 
-  const chat = { text: "mobile chat", requestId: "mobile-chat-1" }
+  const chat = { text: "mobile chat", requestId: "mobile-chat-1", conversationId: "telegram:1" }
+  const chatScope = (eventId: string) => queryOne<{ scope: string }>(
+    "SELECT json_extract(metadata, '$.conversation_id') AS scope FROM events WHERE id = ?", [eventId],
+  )?.scope
   const first = await request<{ eventId: string; reply: string }>("/v1/chat", { token, body: chat })
   assert(first.reply)
+  assert.equal(chatScope(first.eventId), `mobile:${session.deviceId}`)
   const replay = await request<{ eventId: string }>("/v1/chat", { token, body: chat })
   assert.equal(first.eventId, replay.eventId)
   await request("/v1/captures", { token, body: { type: "note", text: "mobile note" }, expected: 201 })
@@ -122,6 +126,9 @@ try {
   await refresh(rotated.refreshToken, 401)
   await request(devicePath, { method: "DELETE", expected: 404 })
   const second = await pair((await pairingCode()).code)
+  const other = await request<{ eventId: string }>("/v1/chat", { token: second.accessToken, body: chat })
+  assert.notEqual(other.eventId, first.eventId)
+  assert.equal(chatScope(other.eventId), `mobile:${second.deviceId}`)
   run("UPDATE mobile_refresh_tokens SET expires_at = ? WHERE device_id = ?", [past, second.deviceId])
   await refresh(second.refreshToken, 401)
   await request("/devices/" + second.deviceId, { method: "DELETE" })

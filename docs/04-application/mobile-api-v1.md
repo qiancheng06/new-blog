@@ -29,7 +29,7 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 - `GET /bootstrap?from=YYYY-MM-DD&to=YYYY-MM-DD` 返回 `deviceId`、`calendar` 和最近的 `captures`。
 - `GET /calendar?from=...&to=...` 返回 `events`、`tags` 和 `timeZone`。
 - `POST /calendar/events`、`PATCH /calendar/events/:id`、`DELETE /calendar/events/:id` 复用 Calendar 应用服务。更新和删除须携带 `version`，冲突返回 409。
-- `POST /chat` 接收 `{text, requestId?}`，返回 `reply`、`eventId` 等字段，仅使用服务端配置的模型。
+- `POST /chat` 接收 `{text, requestId?}`，返回 `reply`、`eventId` 等字段，仅使用服务端配置的模型。服务端用已认证的设备 ID 隔离会话和重复请求。客户端传入的 `conversationId` 不生效，重新配对会建立新会话。
 - `GET /captures` 支持 `limit` 和 `offset`。`POST /captures` 接收 `{type, text, requestId?}`，类型可为 `note`、`idea` 或 `journal`。聊天和速记均沿用 Event 流程，幂等键按设备和操作隔离。
 
 日程的 `reminder` 默认是 `{"kind":"none"}`。定时事件支持 `{"kind":"before","minutes":15}`，分钟数可选 0、5、15、30、60 或 1440。全天事件支持 `{"kind":"allDayAt","time":"08:15"}`，采用本地 24 小时制。修改日程类型时需同时提交兼容的提醒或显式关闭提醒。
