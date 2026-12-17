@@ -6,7 +6,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 - Conversation Flow（对话流程）
 - Capture（笔记/想法/日记摄入）
-- Project / Todo / Working State / Calendar 的业务流程
+- Project / Todo / Working State / Calendar 的业务流程（Todo 等待状态包含审计原因）
 - Memory 编排：写回、提案、检索、治理入口
 - Daily Summary 与 Obsidian Snapshot 调度
 - 后台任务（Background Job）与事件查询出口

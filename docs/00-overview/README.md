@@ -37,6 +37,7 @@
 - `apps/persona/src/ai-runtime/`
 - `apps/persona/src/infra/`
 - `apps/workspace/app/`、`apps/workspace/src/`（Next.js 工作台）
+- `apps/desktop/`（Windows Tauri 客户端；说明见 [`apps/desktop/README.md`](../../apps/desktop/README.md)）
 - `apps/blog/`（独立公开博客）
 - `apps/workspace/scripts/`（同步脚本）
 - `apps/workspace/.vitepress/`（私人内容站）

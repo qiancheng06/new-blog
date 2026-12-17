@@ -58,6 +58,7 @@ the public internet without an authentication layer.
 | `http://127.0.0.1:5175/` | `npm.cmd run dev:blog` | Standalone public Next.js blog, synced from `vault/blog/*.md` |
 | `http://127.0.0.1:5174/` | `npm.cmd run dev:content` | VitePress/Obsidian content site |
 | `http://127.0.0.1:3001/` | `npm.cmd run dev:backend` or `npm.cmd run dev:backend:mock` | Persona Application API |
+| `http://127.0.0.1:43827/` | Start the Video Notes Docker service separately | Video summarization tool linked from Workspace → Tools |
 | `apps/workspace/legacy/*.html` | none | Legacy reference assets only |
 
 Do not open `apps/workspace/index.html` as the app entrypoint. The current

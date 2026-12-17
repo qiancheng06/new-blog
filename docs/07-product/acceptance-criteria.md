@@ -151,7 +151,7 @@ npm.cmd run dev:mock
 
 Expected result:
 
-- VitePress routes under `http://127.0.0.1:5173/` load.
+- VitePress routes under `http://127.0.0.1:5174/` load.
 - Workspace chat panel connects to `http://127.0.0.1:3001/api/chat`.
 - Workspace Persona OS status panel reads `http://127.0.0.1:3001/api/status`.
 - Messages produce a mock Companion reply and a Memory patch.
