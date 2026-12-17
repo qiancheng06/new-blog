@@ -31,6 +31,7 @@
     "diagnose:runtime": "tsx apps/persona/src/infra/diagnostics/runtime-diagnostics.ts",
     "contract:runtime": "node apps/persona/scripts/run-contract.mjs apps/persona/src/infra/diagnostics/runtime-diagnostics-contract.ts",
     "contract:api": "node apps/persona/scripts/run-contract.mjs apps/persona/src/application/api-contract.ts",
+    "contract:mobile": "node apps/persona/scripts/run-contract.mjs apps/persona/src/interface/api/mobile-contract.ts",
     "contract:telegram": "node apps/persona/scripts/run-contract.mjs apps/persona/src/interface/telegram/telegram-contract.ts",
     "contract:telegram-idempotency": "node apps/persona/scripts/run-contract.mjs apps/persona/src/application/telegram-idempotency-contract.ts",
     "contract:todos": "node apps/persona/scripts/run-contract.mjs apps/persona/src/application/todo-contract.ts",

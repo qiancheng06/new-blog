@@ -22,6 +22,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 常读文档
 
+- [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销与数据接口。
+
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../03-memory/event-schema.md](../03-memory/event-schema.md)
 - [../03-memory/data-model.md](../03-memory/data-model.md)

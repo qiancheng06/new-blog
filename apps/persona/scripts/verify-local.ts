@@ -18,6 +18,7 @@ const steps: Step[] = [
   { name: "Fresh database schema contract test", script: "contract:db-schema" },
   { name: "No-network API smoke test", script: "smoke:api" },
   { name: "No-network API contract test", script: "contract:api" },
+  { name: "Mobile pairing and device management contract test", script: "contract:mobile" },
   { name: "No-network Telegram contract test", script: "contract:telegram" },
   { name: "Telegram durable idempotency contract test", script: "contract:telegram-idempotency" },
   { name: "Todo lifecycle contract test", script: "contract:todos" },
