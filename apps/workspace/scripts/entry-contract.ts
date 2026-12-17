@@ -169,6 +169,8 @@ assert(aiModels.includes('postPersonaJson<{ reply?: string; latencyMs?: number }
 
 const aiSettings = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiSettingsPage.tsx"), "utf-8")
 assert(aiSettings.includes("<MobileDevicesPanel"), "Settings must mount mobile device management")
+const devicePanel = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "MobileDevicesPanel.tsx"), "utf-8")
+assert(!/window\.(prompt|confirm)\(/.test(devicePanel), "Device controls must work in embedded browsers without native dialogs")
 assert(aiSettings.includes('fetch("/api/persona/runtime", { method: "POST" })'), "AI settings must expose the local Persona API launcher")
 assert(aiSettings.includes('fetch("/api/persona/runtime", { method: "DELETE" })'), "AI settings must expose the local Persona API stop control")
 

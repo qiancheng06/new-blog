@@ -699,8 +699,13 @@
 .mobile-device-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--green); background: color-mix(in oklab, var(--green) 10%, var(--surface)); }
 .mobile-device-copy { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .mobile-device-copy strong, .mobile-device-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-device-action { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mobile-device-action span { flex: 1 1 14rem; overflow-wrap: anywhere; font-size: .85rem; }
+.mobile-device-action input { flex: 1 1 10rem; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); }
 
 @media (max-width: 560px) {
   .mobile-pairing-actions { align-items: flex-start; flex-direction: column; }
+  .mobile-pairing-code { flex-wrap: wrap; }
+  .mobile-device-action input, .mobile-device-action span { flex-basis: 100%; }
   .mobile-pairing-code strong { font-size: 1.25rem; }
 }
