@@ -9,7 +9,7 @@
 | P0-01 | 待评估 | 公开仓库的旧提交仍含历史同步数据与本机路径。现有同步脚本已停止写入受跟踪的旧 HTML。 | 在私下确认历史暴露范围，处理发现的有效凭据，记录仓库可见性与历史保留决定。重写历史、变更仓库可见性须单独确认。 |
 | P0-02 | 待验证 | Android 调试包默认连接模拟器，设备令牌不替代生产网关认证。 | 通过受保护的 HTTPS 网关在真机验证配对、会话刷新、日历同步和撤销。确认设备无法调用管理接口。 |
 | P0-03 | 隔离演练已通过（待生产维护窗口复核） | [发布流程](https://github.com/qiancheng06/new-blog/actions/runs/50015139402)完成了 SQLite 备份与健康检查，部署无自动回滚。2026-12-17 已在 `$env:TEMP` 隔离目录完成 WAL 在线备份（`deploy/nas/backup-sqlite.mjs`，`167.30 ms`）、干净目录恢复（`1.85 ms`）、`PRAGMA integrity_check = ok` / `foreign_key_check = 0`（`6.39 ms`）、真实 Persona API 拉起并读取 9 个核心接口全 `200`（`1193.00 ms`，总恢复验证 `1201.24 ms`）与回滚归档完整性校验（`8.21 ms`），临时目录已清理。详见 [SQLite 备份、恢复与回滚手册](../05-infra/sqlite-backup-restore.md)。 | 隔离目录备份、恢复、完整性、服务读取与回滚步骤已完成并落文档；待后续生产维护窗口按手册在目标 VM 做一次只读备份校验/旧版镜像回退复核后最终关闭。 |
-| P0-04 | 就绪待合入 `master` 发布 | 构建和依赖审计发现 [Next.js](https://github.com/advisories/GHSA-2464-fhr4-w9xw)、[Vite](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) 及解析模型输出的 [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) 受安全公告影响。2026-12-17 在 `develop` (`1ccc1b3`) 核验：`package-lock.json` 与实装版本一致锁定 Next.js `16.4.6`、Vite `6.4.6`、Zod `4.6.7`（semver `7.8.6`）；`npm.cmd audit` 与 `npm.cmd audit --offline` 均为 `0` 漏洞；`npm.cmd run build:content`（`8.70s`）、`Dockerfile`（Node 22 + `npm ci` + 端口/健康检查边界）与 Compose 配置全部通过。详见 [发布前就绪核查报告](../05-infra/release-readiness.md)。 | `develop` 已满足合并 `master` 条件；待通过 PR 合入 `master`、打 `v*` tag 完成 VM 部署后，在容器内核对实际运行的 `next`/`vite`/`zod` 版本即可关闭。 |
+| P0-04 | 就绪待合入 `master` 发布 | 构建和依赖审计发现 [Next.js](https://github.com/advisories/GHSA-2464-fhr4-w9xw)、[Vite](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) 及解析模型输出的 [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) 受安全公告影响。2026-12-17 在 `develop`（基线已同步至 `aad8866`）核验：`package-lock.json` 与实装版本一致锁定 Next.js `16.4.6`、Vite `6.4.6`、Zod `4.6.7`（semver `7.8.6`）；`npm.cmd audit` 与 `npm.cmd audit --offline` 均为 `0` 漏洞；`npm.cmd run build:content`、`Dockerfile` 与 Compose 配置全部通过；`deploy/vm/deploy-release.sh` 已支持部署成功后自动打印容器内 `next`/`vite`/`zod` 实装版本。详见 [发布前就绪核查报告](../05-infra/release-readiness.md)。 | `develop` 已满足合并 `master` 条件；待通过 PR 合入 `master`、打 `v*` tag 完成 VM 部署后，核对 `deploy-release.sh` 输出的容器内 `next`/`vite`/`zod` 版本即可关闭。 |
 
 ## 影响日常使用
 
@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | P2-01 | 数据来源与统计 | 标明 Vault、SQLite、客户端缓存各自读写范围和冲突处理，验证离线再连接后状态一致。 |
 | P2-02 | Hermes 迁移 | 本地已验收，生产未切换。上线前按 [部署与验收](../02-persona/hermes-migration.md) 在目标 VM 配置专用实例，用无敏感信息的消息验证实际模型和回退。 |
-| P2-03 | GitHub Actions 运行环境警告 | 更新受影响的 action 后，双平台验证、镜像构建与 Android 打包通过且不再提示旧 Node 运行环境。 |
+| P2-03 | GitHub Actions 运行环境警告（已升级至 Node 24，待 PR CI 复验关闭） | 已于 `develop`（`aad8866` 之后）将 `.github/workflows/ci.yml` 与 `.github/workflows/android.yml` 全部官方 Actions 升级至经验证的 Node 24 主版本（`actions/checkout@v7`、`actions/setup-node@v7`、`actions/setup-java@v6`、`actions/upload-artifact@v7`、`docker/setup-buildx-action@v4`、`docker/login-action@v4`、`docker/metadata-action@v6`、`docker/build-push-action@v7`、`gradle/actions/setup-gradle@v6`、`android-actions/setup-android@v4`），并由 `check:deploy` 契约锁定。待 PR 触发双平台验证、镜像构建与 Android 打包通过且确认无旧 Node 20 运行环境警告后正式关闭。 |
 | P2-04 | 客户端交付 | Windows 安装包缺少正式构建和安装验收，Android CI 尚缺模拟器交互测试。以独立的安装、启动和配对测试验证。 |
 | P2-05 | 部署手册与历史分支 | 部署手册部分已完成收敛：统一权威入口见 [deploy.md](../../deploy.md)，已清理 `docs/05-infra/` 过时/冲突描述并补齐 `check:ops` 一键自检。剩余事项：归档前核对远端旧 Android 分支（`origin/feature/android-client`）中的独有变更。 |
 

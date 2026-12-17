@@ -15,6 +15,7 @@ if (!npmCli) throw new Error("Verification must be started through npm run")
 const steps: Step[] = [
   { name: "Backend TypeScript build", script: "build:backend" },
   { name: "NAS deployment and PWA contract test", script: "check:deploy" },
+  { name: "Orca snapshot sync unit test", script: "test:orca-sync" },
   { name: "Fresh database schema contract test", script: "contract:db-schema" },
   { name: "No-network API smoke test", script: "smoke:api" },
   { name: "No-network API contract test", script: "contract:api" },
@@ -174,6 +175,9 @@ function runRootStructureCheck(): void {
     "deploy/nas/.env.example",
     "deploy/nas/backup-sqlite.mjs",
     "deploy/nas/README.md",
+    "deploy/vm/deploy-release.sh",
+    "deploy/orca-sync.mjs",
+    "deploy/orca-sync.test.mjs",
     "apps/workspace/app/manifest.ts",
     "apps/workspace/public/sw.js",
     "docs/00-overview/current-architecture.md",

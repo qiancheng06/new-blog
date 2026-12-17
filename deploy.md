@@ -187,7 +187,36 @@ node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env
 
 ---
 
-## 5. 专题文档索引
+## 5. 新域名到手 3 步切换上线清单
+
+> `deploy/nas/Caddyfile` 仅监听容器内 `:80`（域名无关），`Dockerfile` 使用同源相对路径 `NEXT_PUBLIC_PERSONA_API_BASE=/persona-api`（域名无关），因此**更换公网域名无需重建 Docker 镜像**。
+
+1. **配置隧道与访问控制**：在现有 Cloudflare Tunnel（iKuai 复用隧道）将 `https://<新域名>` 指向 PVE VM 固定内网 IP 的 `:8080`；并在 Cloudflare Zero Trust Access 为 `<新域名>` 配置 Self-hosted 访问策略（如使用本机 Orca 公网推送，同步放行对应 Service Auth Token）。
+2. **更新 VM 运行时环境文件**：登录 PVE VM 编辑 `/opt/persona/deploy/nas/.env`（权限保持 `600`）：
+   - 将 `PERSONA_ALLOWED_ORIGINS=https://<新域名>` 更新为精确公网来源（无通配符、无尾部斜杠）；
+   - 按需确认 `LLM_PROVIDER`（`deepseek` 或先按上方方案三拉起 `hermes-agent` 后再设 `hermes`）与 `ORCA_SYNC_TOKEN`。
+3. **触发上线（或热切换）并更新本机 Orca 推送目标**：
+   - **随新版本自动发版上线**：确认 PR 已合入 `master` 后，在 `master` 最新提交打 `v1.0.7` 带注释 tag 并推送，触发 `.github/workflows/ci.yml` 构建不可变镜像并在审批后部署 VM（`deploy/vm/deploy-release.sh` 会自动完成 `pre-v1.0.7` SQLite 备份、全链路内部健康探针与 P0-04 包版本输出）：
+     ```bash
+     git checkout master && git pull origin master
+     git tag -a v1.0.7 -m "release v1.0.7"
+     git push origin v1.0.7
+     ```
+   - **已上线环境仅切换域名（立即生效，不重建镜像）**：编辑完 `/opt/persona/deploy/nas/.env` 后直接在 VM `/opt/persona` 重建 `persona-api`：
+     ```bash
+     docker compose --project-name persona-nas --env-file /opt/persona/deploy/nas/.env \
+       -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml \
+       up -d --no-build --force-recreate --wait persona-api
+     ```
+   - **更新本机 Orca 快照推送目标**：将本机配置文件（如 `%USERPROFILE%\.config\persona-orca-sync.env`）中的 `ORCA_SYNC_TARGET_URL` 更新为新域名并单次验证推送：
+     ```powershell
+     $env:ORCA_SYNC_TARGET_URL = "https://<新域名>/persona-api/api/orca/snapshot"
+     npm.cmd run sync:orca
+     ```
+
+---
+
+## 6. 专题文档索引
 
 | 主题 | 文档路径 |
 | --- | --- |

@@ -1,12 +1,12 @@
 # 发布前就绪核查报告与清单（P0-04）
 
-本文记录在 `develop` 基线（`1ccc1b3`）上对安全补丁依赖、离线审计与容器构建配置的核查结论，以及合并 `master` 并打 `v*` tag 前的最终检查清单。
+本文记录在 `develop` 基线（`aad8866` + CI/CD 交付加固）上对安全补丁依赖、离线审计、CI/CD 门禁与容器构建配置的核查结论，以及合并 `master`、切换新域名并打 `v*` tag 前的最终检查清单。
 
 > **治理提醒**：本仓库严禁直推 `master`；生产部署仅由 **`master` 上的 `v*` tag** 触发（`.github/workflows/ci.yml` → GHCR 镜像 → PVE VM）。纯安卓交付不要打 `v*` tag。
 
 ---
 
-## 1. 基线核查结果（2026-12-17，基线 `1ccc1b3`）
+## 1. 基线核查结果（2026-12-17，基线 `aad8866`）
 
 ### 1.1 锁文件与已安装版本一致性
 
@@ -33,7 +33,9 @@
 | **运行用户与端口边界** | `USER node`（UID 1000），预建 `/app/data` 与 `/app/backups` 并授权 `node:node`；`EXPOSE 3001 5173`；`deploy/nas/compose.yaml` **不发布任何宿主机端口**，仅 `compose.existing-tunnel.yaml` 将 Caddy `:80` 映射至 `${PERSONA_GATEWAY_BIND_IP}:${PERSONA_GATEWAY_PORT:-8080}` | **通过** |
 | **健康检查配置** | 单镜像复用于 `persona-api` / `workspace` / `backup`，因此在 `compose.yaml` 按角色分别配置健康检查：`persona-api`（`:3001/health`）、`workspace`（`:5173/calendar`）、`gateway`（`:80/healthz`）、`hermes-agent`（`:8642/health`）；`depends_on` 均要求 `condition: service_healthy` | **通过** |
 | **Hermes 派生镜像** | `deploy/nas/hermes-agent/Dockerfile` 固定上游多架构摘要 `nousresearch/hermes-agent:v0.21.6@sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909`，与 `compose.yaml` 和 `deploy/nas/.env.example` 一致；设置 `S6_BEHAVIOUR_IF_STAGE2_FAILS=2` 实现加固失败即阻断启动 | **通过** |
-| **Compose 语法校验** | `docker compose --env-file deploy/nas/.env.example -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml config --quiet`（含与不含 `--profile hermes`）均返回退出码 `0` | **通过** |
+| **Compose 语法校验** | `docker compose --env-file deploy/nas/.env.example -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml config --quiet`（含与不含 `--profile hermes`）均返回退出码 `0`，且已接入 `.github/workflows/ci.yml` `nas-image` 门禁 | **通过** |
+| **域名无关设计** | `deploy/nas/Caddyfile` 监听 `:80`、`Dockerfile` 使用相对路径 `NEXT_PUBLIC_PERSONA_API_BASE=/persona-api`，切换公网域名无需重建镜像 | **通过** |
+| **Actions 运行时与自动部署加固** | `ci.yml` / `android.yml` 全部官方 Actions 已升级至 Node 24 主版本（收敛 P2-03）；`verify:ci` 已纳入 `test:orca-sync`；`deploy/vm/deploy-release.sh` 已补齐 `prev_image` 回滚指引、`LLM_PROVIDER=hermes` 强门禁、7 路内部 HTTP 探针及上线后自动输出 `next`/`vite`/`zod` 版本 | **通过** |
 
 > **已知非阻塞提示**：`Dockerfile` 的 `runtime` 阶段通过 `COPY --from=builder /app /app` 保留了完整依赖树（未做 `npm prune --omit=dev`），当前不影响安全与功能，后续如需进一步缩减镜像体积可作为独立优化项评估。
 
@@ -41,7 +43,7 @@
 
 ## 2. 结论
 
-**`develop` (`1ccc1b3` 及其运维收敛提交) 已达到合并 `master` 的代码与构建就绪条件（Ready for PR to `master`）**；正式上线关闭 P0-04 仍需在合并 `master`、CI 构建并推送 GHCR 不可变镜像后，于目标 PVE VM 核对实际运行容器内的包版本。
+**`develop` (`aad8866` 及其 CI/CD 与运维收敛提交) 已达到合并 `master` 的代码与构建就绪条件（Ready for PR to `master`）**；正式上线关闭 P0-04 与 P2-03 只需在 PR 合入 `master`、观察 GitHub Actions 绿色通过且无旧 Node 警告，并打 `v*` tag 完成 VM 部署后核对 `deploy-release.sh` 自动打印的容器包版本即可。
 
 ---
 
@@ -55,11 +57,33 @@
 - [ ] **合并与回灌**：PR 合入 `master` 后，本地将 `master` 回灌 `develop`。
 - [ ] **打版与审批部署**：在 `master` 最新提交打 `vX.Y.Z` 带注释 tag 并推送；核对 CI 产出的不可变镜像 tag 与 digest 后，在 GitHub `production` Environment 批准部署。
 - [ ] **发布前备份确认**：确认 `deploy/vm/deploy-release.sh` 自动生成的 `pre-vX-Y-Z` SQLite 备份落盘；回滚预案见 [sqlite-backup-restore.md](sqlite-backup-restore.md)。
-- [ ] **上线后容器版本核对（关闭 P0-04 最后一步）**：在目标 VM 执行以下命令确认运行中镜像的实际版本与健康状态：
+- [ ] **上线后容器版本核对（关闭 P0-04 最后一步）**：`deploy/vm/deploy-release.sh` 在部署成功时已自动输出 `Installed package versions (P0-04): next=... vite=... zod=...`；也可在目标 VM 手动复验容器版本与健康状态：
   ```bash
   docker compose --project-name persona-nas --env-file /opt/persona/deploy/nas/.env \
     -f /opt/persona/deploy/nas/compose.yaml -f /opt/persona/deploy/nas/compose.existing-tunnel.yaml \
     exec -T workspace node -e "const r=p=>require('./node_modules/'+p+'/package.json').version; console.log({next:r('next'),vite:r('vite'),zod:r('zod')})"
   node /opt/persona/deploy/ops-health.mjs --mode nas --env-file /opt/persona/deploy/nas/.env
   ```
-- [ ] **公网与端到端复验**：通过 Cloudflare Access 打开 `https://workbench.knotcloud.site/calendar` 与 `/ai`，确认页面、API 与重启持久化正常。
+- [ ] **公网与端到端复验**：通过 Cloudflare Access 打开 `https://<新域名>/`、`/calendar`、`/system` 与 `/ai`，确认页面、API 与重启持久化正常。
+
+---
+
+## 4. 新域名到手 3 步切换上线清单
+
+> 已验证 `deploy/nas/Caddyfile`（`:80`）与 `Dockerfile`（`NEXT_PUBLIC_PERSONA_API_BASE=/persona-api`）完全域名无关，切换域名**无需重建镜像**。
+
+1. **Cloudflare 路由与 Access 保护**：在 iKuai 复用 Cloudflare Tunnel 将 `https://<新域名>` 指向 PVE VM 固定内网 IP 的 `:8080`，并为新域名启用 Cloudflare Access 保护（如需 Orca 公网同步，同时放行对应的 Service Auth Token）。
+2. **更新 VM `.env`**：编辑 VM `/opt/persona/deploy/nas/.env`，将 `PERSONA_ALLOWED_ORIGINS=https://<新域名>` 设为新域名，并按需确认 `LLM_PROVIDER` 与 `ORCA_SYNC_TOKEN`。
+3. **发版上线（或热生效）并切换本机 Orca 推送目标**：
+   - **新版本发布上线**：在 `master` 打 `v1.0.7` tag 并推送，触发 `ci.yml` 自动构建镜像与 VM 部署；
+   - **已上线环境仅切换域名（立即生效）**：在 VM `/opt/persona` 执行：
+     ```bash
+     docker compose --project-name persona-nas --env-file /opt/persona/deploy/nas/.env \
+       -f deploy/nas/compose.yaml -f deploy/nas/compose.existing-tunnel.yaml \
+       up -d --no-build --force-recreate --wait persona-api
+     ```
+   - **更新本机 Orca 推送目标**（同时更新 `%USERPROFILE%\.config\persona-orca-sync.env` 中的 `ORCA_SYNC_TARGET_URL`）：
+     ```powershell
+     $env:ORCA_SYNC_TARGET_URL = "https://<新域名>/persona-api/api/orca/snapshot"
+     npm.cmd run sync:orca
+     ```
