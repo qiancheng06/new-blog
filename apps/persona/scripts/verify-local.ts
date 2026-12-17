@@ -1,6 +1,5 @@
 import { spawn } from "child_process"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "fs"
-import { tmpdir } from "os"
+import { existsSync, readdirSync, readFileSync, statSync } from "fs"
 import { extname, join } from "path"
 
 interface Step {
@@ -48,22 +47,17 @@ const steps: Step[] = [
   { name: "Real-mode cleanup contract test", script: "contract:cleanup" },
   { name: "Workspace sync", script: "sync", localOnly: true },
   { name: "Workspace entrypoint contract test", script: "check:workspace" },
+  { name: "Workspace local blog publishing contract test", script: "contract:workspace-blog" },
   { name: "Workspace production build", script: "build" },
   { name: "Blog production build", script: "build:blog" },
 ]
 
-const ciDataRoot = isCi ? mkdtempSync(join(tmpdir(), "persona-verify-ci-")) : null
+runRootStructureCheck()
+runCurrentDocCheck()
 
-try {
-  runRootStructureCheck()
-  runCurrentDocCheck()
-
-  for (const step of steps) {
-    if (step.localOnly && isCi) continue
-    await runStep(step, ciDataRoot)
-  }
-} finally {
-  if (ciDataRoot) rmSync(ciDataRoot, { recursive: true, force: true })
+for (const step of steps) {
+  if (step.localOnly && isCi) continue
+  await runStep(step)
 }
 
 console.log(`\nverify:${isCi ? "ci" : "local"} ok`)
@@ -108,6 +102,7 @@ function runRootStructureCheck(): void {
     "apps/workspace/src/features/pwa/PwaRegister.tsx",
     "apps/workspace/src/features/pwa/pwaMetadata.ts",
     "apps/workspace/scripts/entry-contract.ts",
+    "apps/workspace/scripts/blog-publishing-contract.ts",
     "apps/workspace/scripts/sync-projects.js",
     "apps/persona/src/index.ts",
     "apps/persona/src/main/index.ts",
@@ -265,7 +260,7 @@ function listSearchableFiles(entry: string): string[] {
   if (!stats.isDirectory()) return []
 
   return readdirSync(entry, { withFileTypes: true }).flatMap((child) => {
-    if (child.name === "node_modules" || child.name === ".next" || child.name === "dist") return []
+    if (["node_modules", ".next", "dist", ".gradle", ".kotlin", ".idea", "target", "build"].includes(child.name)) return []
     const childPath = join(entry, child.name)
     if (childPath.endsWith(join("apps", "workspace", "public", "data"))) return []
     if (child.isDirectory()) return listSearchableFiles(childPath)
@@ -274,11 +269,8 @@ function listSearchableFiles(entry: string): string[] {
   })
 }
 
-async function runStep(step: Step, isolatedDataRoot: string | null): Promise<void> {
+async function runStep(step: Step): Promise<void> {
   console.log(`\n==> ${step.name}`)
-  const isolatedDataDir = isolatedDataRoot
-    ? join(isolatedDataRoot, step.script.replace(/[^a-z0-9_-]+/gi, "-"))
-    : process.env.PERSONA_DATA_DIR
   const result = await new Promise<number | null>((resolve, reject) => {
     const child = spawn(process.execPath, [npmCli, "run", step.script], {
       cwd: process.cwd(),
@@ -287,7 +279,6 @@ async function runStep(step: Step, isolatedDataRoot: string | null): Promise<voi
       env: {
         ...process.env,
         CI: isCi ? "true" : process.env.CI,
-        ...(isolatedDataDir ? { PERSONA_DATA_DIR: isolatedDataDir } : {}),
       },
     })
     child.on("error", reject)
