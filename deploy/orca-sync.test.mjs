@@ -488,3 +488,299 @@ test("status, timestamp, and title helper edge cases", () => {
   assert.equal(sanitizeTitle("line1\n\tline2"), "line1 line2")
   assert.equal(sanitizeTitle("x".repeat(200)).length, 160)
 })
+
+const STRICT_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+const FORBIDDEN_CTRL_RE = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u
+
+test("boundary 1: caps name, agent, botName, and sourceHost to <= 64 UTF-16 chars while keeping aggregation consistent", () => {
+  const longBotName = "名".repeat(65)
+  const longAgent = "a".repeat(65)
+  const longHost = "机".repeat(65)
+  const emojiAgent = "🚀".repeat(33) // 66 UTF-16 code units, 33 codepoints
+
+  const snapshot = buildOrcaSnapshot({
+    botsPayload: {
+      ok: true,
+      result: {
+        bots: [
+          { name: longBotName, agent: longAgent, paused: false },
+          { name: "emoji-bot", agent: emojiAgent, paused: false },
+          { name: "fallback-bot", agent: "   ", paused: false },
+        ],
+      },
+    },
+    itemsPayload: {
+      ok: true,
+      result: {
+        items: [
+          {
+            uid: "long-bot-item",
+            number: 1,
+            botName: longBotName,
+            title: "Verify truncated botName matches bot entry",
+            status: "needs_you",
+            updatedAt: "2026-12-17T14:00:00.000Z",
+          },
+        ],
+      },
+    },
+    workPayload: {
+      ok: true,
+      result: {
+        items: [{ id: "w-long", botName: longBotName, state: "working" }],
+      },
+    },
+    generatedAt: "2026-12-17T14:05:00.000Z",
+    sourceHost: longHost,
+  })
+
+  assert.equal(snapshot.sourceHost.length, 64)
+  assert.ok(snapshot.sourceHost.endsWith("…"))
+  assert.equal(FORBIDDEN_CTRL_RE.test(snapshot.sourceHost), false)
+
+  const truncatedBot = snapshot.bots[0]
+  assert.equal(truncatedBot.name.length, 64)
+  assert.ok(truncatedBot.name.endsWith("…"))
+  assert.equal(truncatedBot.agent.length, 64)
+  assert.ok(truncatedBot.agent.endsWith("…"))
+  assert.equal(truncatedBot.openItems, 1)
+  assert.equal(truncatedBot.needsYou, 1)
+  assert.equal(truncatedBot.activeWorkers, 1)
+
+  assert.equal(snapshot.items[0].botName, truncatedBot.name)
+  assert.equal(snapshot.items[0].botName.length, 64)
+
+  const emojiBot = snapshot.bots.find((b) => b.name === "emoji-bot")
+  assert.ok(emojiBot)
+  assert.ok(emojiBot.agent.length <= 64, `Expected emoji agent UTF-16 length <= 64, got ${emojiBot.agent.length}`)
+  assert.ok([...emojiBot.agent].length <= 64)
+  assert.equal(FORBIDDEN_CTRL_RE.test(emojiBot.agent), false, "Emoji truncation must not split surrogate pairs")
+
+  const fallbackBot = snapshot.bots.find((b) => b.name === "fallback-bot")
+  assert.equal(fallbackBot.agent, "unknown")
+
+  const fallbackHostSnapshot = buildOrcaSnapshot({
+    botsPayload: { ok: true, result: { bots: [] } },
+    sourceHost: "   \t\n  ",
+  })
+  assert.equal(fallbackHostSnapshot.sourceHost, "localhost")
+  assert.ok(fallbackHostSnapshot.sourceHost.length <= 64)
+})
+
+test("boundary 2: caps bots array to <= 50 entries sorted by importance with original-order tie-breaker", () => {
+  const rawBots = Array.from({ length: 51 }, (_, idx) => ({
+    name: `bot-${String(idx + 1).padStart(2, "0")}`,
+    agent: "codex",
+    paused: false,
+  }))
+
+  const snapshot = buildOrcaSnapshot({
+    botsPayload: { ok: true, result: { bots: rawBots } },
+    itemsPayload: {
+      ok: true,
+      result: {
+        items: [
+          // bot-51 gets needs_you -> must rank #1
+          { uid: "i-51", number: 51, botName: "bot-51", title: "Needs decision", status: "needs_you", updatedAt: 1765980000000 },
+          // bot-50 gets 2 openItems -> must rank #2
+          { uid: "i-50a", number: 501, botName: "bot-50", title: "Open A", status: "in_progress", updatedAt: 1765980000000 },
+          { uid: "i-50b", number: 502, botName: "bot-50", title: "Open B", status: "waiting", updatedAt: 1765980000000 },
+        ],
+      },
+    },
+    workPayload: {
+      ok: true,
+      result: {
+        items: [
+          // bot-49 gets activeWorkers=1 -> must rank #3
+          { id: "w-49", botName: "bot-49", state: "running" },
+        ],
+      },
+    },
+    generatedAt: "2026-12-17T14:10:00.000Z",
+    sourceHost: "workstation",
+  })
+
+  assert.equal(snapshot.bots.length, 50)
+  assert.equal(snapshot.summary.botsTotal, 51)
+  assert.equal(snapshot.bots[0].name, "bot-51")
+  assert.equal(snapshot.bots[1].name, "bot-50")
+  assert.equal(snapshot.bots[2].name, "bot-49")
+  // Remaining 47 slots preserve original order: bot-01 .. bot-47 kept, bot-48 dropped
+  assert.equal(snapshot.bots[3].name, "bot-01")
+  assert.equal(snapshot.bots[49].name, "bot-47")
+  assert.equal(snapshot.bots.some((b) => b.name === "bot-48"), false)
+})
+
+test("boundary 3: missing, empty, or invalid updatedAt falls back to generatedAt", () => {
+  const generatedAt = "2026-12-17T14:30:00.000Z"
+  const snapshot = buildOrcaSnapshot({
+    botsPayload: { ok: true, result: { bots: [{ name: "ts-bot", agent: "codex", paused: false }] } },
+    itemsPayload: {
+      ok: true,
+      result: {
+        items: [
+          { uid: "t-1", number: 1, botName: "ts-bot", title: "Missing updatedAt", status: "in_progress" },
+          { uid: "t-2", number: 2, botName: "ts-bot", title: "Empty updatedAt", status: "in_progress", updatedAt: "   " },
+          { uid: "t-3", number: 3, botName: "ts-bot", title: "Invalid updatedAt", status: "in_progress", updatedAt: "not-a-date" },
+          { uid: "t-4", number: 4, botName: "ts-bot", title: "Overflow timestamp", status: "in_progress", updatedAt: 9999999999999999 },
+          {
+            uid: "t-5",
+            number: 5,
+            botName: "ts-bot",
+            title: "Invalid updatedAt with valid createdAt",
+            status: "in_progress",
+            updatedAt: "invalid-iso",
+            createdAt: "2026-12-17T14:15:00.000Z",
+          },
+        ],
+      },
+    },
+    generatedAt,
+    sourceHost: "workstation",
+  })
+
+  const byNum = new Map(snapshot.items.map((item) => [item.number, item]))
+  assert.equal(byNum.get(1).updatedAt, generatedAt)
+  assert.equal(byNum.get(2).updatedAt, generatedAt)
+  assert.equal(byNum.get(3).updatedAt, generatedAt)
+  assert.equal(byNum.get(4).updatedAt, generatedAt)
+  assert.equal(byNum.get(5).updatedAt, "2026-12-17T14:15:00.000Z")
+
+  for (const item of snapshot.items) {
+    assert.match(item.updatedAt, STRICT_ISO_RE)
+  }
+
+  // Invalid generatedAt itself still produces a valid ISO8601 fallback
+  const badGenSnapshot = buildOrcaSnapshot({
+    botsPayload: { ok: true, result: { bots: [] } },
+    generatedAt: "not-a-timestamp",
+  })
+  assert.match(badGenSnapshot.generatedAt, STRICT_ISO_RE)
+})
+
+test("boundary 4: whitespace-only, control-only, missing, or secret-only titles never emit empty or unsafe title", () => {
+  const snapshot = buildOrcaSnapshot({
+    botsPayload: { ok: true, result: { bots: [{ name: "title-bot", agent: "codex", paused: false }] } },
+    itemsPayload: {
+      ok: true,
+      result: {
+        items: [
+          { uid: "e-1", number: 11, botName: "title-bot", title: "   \t\r\n  ", status: "in_progress", updatedAt: 1765980005000 },
+          { uid: "e-2", number: 12, botName: "title-bot", title: "\u0000\u0007\u2028\u2029\uD800", status: "in_progress", updatedAt: 1765980004000 },
+          { uid: "e-3", number: 13, botName: "title-bot", title: "", status: "in_progress", updatedAt: 1765980003000 },
+          { uid: "e-4", number: 0, botName: "title-bot", title: null, status: "in_progress", updatedAt: 1765980002000 },
+          { uid: "e-5", number: 14, botName: "title-bot", title: "Bearer secret-token-999999", status: "in_progress", updatedAt: 1765980001000 },
+          { uid: "e-6", number: 15, botName: "title-bot", title: "密钥：super-secret-value", status: "in_progress", updatedAt: 1765980000000 },
+        ],
+      },
+    },
+    generatedAt: "2026-12-17T14:40:00.000Z",
+    sourceHost: "workstation",
+  })
+
+  const byNum = new Map(snapshot.items.map((item) => [item.number, item]))
+  assert.equal(byNum.get(11).title, "未命名事项 #11")
+  assert.equal(byNum.get(12).title, "未命名事项 #12")
+  assert.equal(byNum.get(13).title, "未命名事项 #13")
+  assert.equal(byNum.get(0).title, "未命名事项")
+  assert.equal(byNum.get(14).title, "[redacted-token]")
+  assert.equal(byNum.get(15).title, "[redacted-secret]")
+
+  const serialized = JSON.stringify(snapshot)
+  assert.equal(serialized.includes("secret-token-999999"), false)
+  assert.equal(serialized.includes("super-secret-value"), false)
+  for (const item of snapshot.items) {
+    assert.ok(item.title.trim().length > 0)
+    assert.ok(item.title.length <= 160)
+    assert.equal(FORBIDDEN_CTRL_RE.test(item.title), false)
+  }
+})
+
+test("boundary 5: enforces UTF-8 serialized payload < 64 KiB even with 100 max-length CJK items and 50 max-length CJK bots", async () => {
+  const cjkBotName = "名".repeat(64)
+  const cjkTitle = "标".repeat(160)
+
+  // Case A: 1 bot + 100 worst-case CJK items (untrimmed would be ~79 KiB)
+  const rawItems = []
+  for (let i = 1; i <= 95; i += 1) {
+    rawItems.push({
+      uid: `cjk-ip-${i}`,
+      number: i,
+      botName: cjkBotName,
+      title: cjkTitle,
+      status: "in_progress",
+      updatedAt: 1765980000000 + i * 1000,
+    })
+  }
+  for (let i = 1; i <= 5; i += 1) {
+    rawItems.push({
+      uid: `cjk-ny-${i}`,
+      number: 1000 + i,
+      botName: cjkBotName,
+      title: cjkTitle,
+      status: "needs_you",
+      updatedAt: 1765970000000 + i * 1000,
+    })
+  }
+
+  const snapshot = buildOrcaSnapshot({
+    botsPayload: {
+      ok: true,
+      result: {
+        bots: [{ name: cjkBotName, agent: "代".repeat(64), paused: false }],
+      },
+    },
+    itemsPayload: { ok: true, result: { items: rawItems } },
+    generatedAt: "2026-12-17T14:50:00.000Z",
+    sourceHost: "主".repeat(64),
+  })
+
+  const byteLength = Buffer.byteLength(JSON.stringify(snapshot), "utf8")
+  assert.ok(byteLength <= 60_000, `Expected payload <= 60000 UTF-8 bytes, got ${byteLength}`)
+  assert.ok(byteLength < 65_536, `Expected payload < 65536 UTF-8 bytes, got ${byteLength}`)
+  assert.ok(snapshot.items.length > 0 && snapshot.items.length < 100, `Expected tail trimming, got ${snapshot.items.length} items`)
+  assert.equal(snapshot.summary.itemsOpen, 100)
+  assert.equal(snapshot.summary.needsYou, 5)
+  assert.equal(snapshot.summary.inProgress, 95)
+
+  // All 5 highest-priority needs_you items must be retained at the front (updatedAt desc)
+  assert.deepEqual(
+    snapshot.items.slice(0, 5).map((item) => item.number),
+    [1005, 1004, 1003, 1002, 1001],
+  )
+  // Next item must be the newest in_progress (#95); oldest tail item (#1) was trimmed
+  assert.equal(snapshot.items[5].number, 95)
+  assert.equal(snapshot.items.some((item) => item.number === 1), false)
+
+  // Case B: 50 worst-case CJK bots + 100 worst-case CJK items (~102 KiB untrimmed)
+  const heavyBots = Array.from({ length: 50 }, (_, idx) => ({
+    name: `${String(idx + 1).padStart(2, "0")}${"名".repeat(62)}`,
+    agent: "代".repeat(64),
+    paused: false,
+  }))
+  const heavySnapshot = buildOrcaSnapshot({
+    botsPayload: { ok: true, result: { bots: heavyBots } },
+    itemsPayload: { ok: true, result: { items: rawItems } },
+    generatedAt: "2026-12-17T14:50:00.000Z",
+    sourceHost: "主".repeat(64),
+  })
+  const heavyBytes = Buffer.byteLength(JSON.stringify(heavySnapshot), "utf8")
+  assert.equal(heavySnapshot.bots.length, 50)
+  assert.ok(heavyBytes <= 60_000, `Expected 50-bot + 100-item CJK payload <= 60000 bytes, got ${heavyBytes}`)
+  assert.ok(heavyBytes < 65_536, `Expected 50-bot + 100-item CJK payload < 65536 bytes, got ${heavyBytes}`)
+
+  // Case C: pushOrcaSnapshot also guarantees serialized request body < 64 KiB
+  let pushedBody = ""
+  await pushOrcaSnapshot(heavySnapshot, {
+    env: {
+      ORCA_SYNC_TARGET_URL: "http://127.0.0.1:3001/api/orca/snapshot",
+      ORCA_SYNC_TOKEN: "test-token-1234567890",
+    },
+    fetchImpl: async (_url, init) => {
+      pushedBody = String(init.body ?? "")
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    },
+  })
+  assert.ok(Buffer.byteLength(pushedBody, "utf8") < 65_536)
+})

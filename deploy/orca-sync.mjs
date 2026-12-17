@@ -8,9 +8,13 @@ import { promisify } from "node:util"
 const execFileAsync = promisify(execFile)
 
 const SCHEMA_VERSION = 1
+const MAX_BOTS = 50
 const MAX_ITEMS = 100
 const MAX_TITLE_LENGTH = 160
-const MAX_LABEL_LENGTH = 80
+const MAX_LABEL_LENGTH = 64
+const MAX_PAYLOAD_BYTES = 60_000
+const HARD_MAX_PAYLOAD_BYTES = 65_536
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const CLI_TIMEOUT_MS = 15_000
 const CLI_MAX_BUFFER_BYTES = 10 * 1024 * 1024
 const HTTP_TIMEOUT_MS = 10_000
@@ -50,22 +54,26 @@ export function normalizeItemStatus(rawStatus) {
   return OPEN_STATUS_MAP.get(key) ?? null
 }
 
+function formatValidIso(date) {
+  if (!Number.isFinite(date.getTime())) return null
+  const iso = date.toISOString()
+  if (!ISO_DATETIME_RE.test(iso)) return null
+  return { iso, ms: date.getTime() }
+}
+
 /**
  * Normalize epoch ms, epoch seconds, Date, or ISO string to an ISO8601 string and epoch ms.
  * @param {unknown} value
  * @returns {{ iso: string, ms: number }}
  */
 export function normalizeTimestamp(value) {
-  if (value instanceof Date && Number.isFinite(value.getTime())) {
-    return { iso: value.toISOString(), ms: value.getTime() }
+  if (value instanceof Date) {
+    return formatValidIso(value) ?? { iso: "", ms: 0 }
   }
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     // Treat 10-digit numbers as epoch seconds; 13-digit numbers as epoch ms.
     const ms = value < 1e11 ? Math.trunc(value * 1000) : Math.trunc(value)
-    const d = new Date(ms)
-    if (Number.isFinite(d.getTime())) {
-      return { iso: d.toISOString(), ms: d.getTime() }
-    }
+    return formatValidIso(new Date(ms)) ?? { iso: "", ms: 0 }
   }
   if (typeof value === "string") {
     const trimmed = value.trim()
@@ -75,36 +83,129 @@ export function normalizeTimestamp(value) {
     }
     const parsed = Date.parse(trimmed)
     if (Number.isFinite(parsed)) {
-      return { iso: new Date(parsed).toISOString(), ms: parsed }
+      return formatValidIso(new Date(parsed)) ?? { iso: "", ms: 0 }
     }
   }
   return { iso: "", ms: 0 }
 }
 
 /**
- * Strip control characters, defensively redact accidental secrets or local paths, and cap title length <= 160.
+ * Truncate text without splitting surrogate pairs while guaranteeing UTF-16 `.length <= maxLength`
+ * (and therefore Unicode codepoint count <= maxLength as well).
+ * @param {string} text
+ * @param {number} maxLength
+ * @returns {string}
+ */
+function truncateUtf16Safe(text, maxLength) {
+  if (maxLength <= 0) return ""
+  if (text.length <= maxLength) return text
+  if (maxLength === 1) return "…"
+  const budget = maxLength - 1
+  let out = ""
+  for (const ch of text) {
+    if (out.length + ch.length > budget) break
+    out += ch
+  }
+  return `${out.trimEnd()}…`
+}
+
+/**
+ * Strip control characters, defensively redact accidental secrets or local paths, and cap length <= maxLength.
  * @param {unknown} rawTitle
  * @param {number} [maxLength]
  * @returns {string}
  */
 export function sanitizeTitle(rawTitle, maxLength = MAX_TITLE_LENGTH) {
   let text = typeof rawTitle === "string" ? rawTitle : ""
-  text = text.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim()
-  // Defense-in-depth against accidental secrets or local file paths inside a title.
+  // Strip lone surrogates, control characters, and Unicode line/paragraph separators.
   text = text
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, "[redacted-token]")
-    .replace(/\b(sk-[A-Za-z0-9_-]{6,})\b/g, "[redacted-key]")
-    .replace(/\b[A-Za-z]:\\(?:Users|Windows|Program Files|ProgramData)\\[^\s"'<>]+/gi, "[redacted-path]")
-    .replace(/(?:\/Users\/|\/home\/)[^\s"'<>]+/g, "[redacted-path]")
-  if (text.length > maxLength) {
-    text = `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`
-  }
-  return text
+    .replace(/[\p{Cs}]+/gu, "")
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  // Defense-in-depth against accidental secrets or local file paths inside a title/label.
+  text = text
+    .replace(/\bBearer\s+\S+/gi, "[redacted-token]")
+    .replace(/-----BEGIN\s+[^-]*PRIVATE\s+KEY[\s\S]*/gi, "[redacted-key]")
+    .replace(/:\/\/[^/\s]+@/g, "://[redacted-auth]/")
+    .replace(
+      /(^|[^A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|eyJ[\w-]+\.)[\w.-]{6,}/gi,
+      "$1[redacted-key]",
+    )
+    .replace(/\b\d{6,}:[\w-]{20,}\b/g, "[redacted-key]")
+    .replace(
+      /(?:[A-Za-z0-9_.-]*(?:token|secret|password|(?:api|secret|private)[-_ ]?key|authorization)|密钥|密码|令牌)["']?\s*[:=：＝]\s*\S+/gi,
+      "[redacted-secret]",
+    )
+    .replace(/file:\/\/?[^\s"'<>]+/gi, "[redacted-path]")
+    .replace(/\b[A-Za-z]:\\[^\s"'<>]*/gi, "[redacted-path]")
+    .replace(/\b[A-Za-z]:\/(?!\/)[^\s"'<>]*/gi, "[redacted-path]")
+    .replace(/(?:~|\.\.?)\/[^\s"'<>]*/g, "[redacted-path]")
+    .replace(/(^|\s)\/\/[^\s"'<>]*/g, "$1[redacted-path]")
+    .replace(
+      /\/(?:users|home|root|tmp|var|etc|opt|mnt|usr|volumes|private|workspaces?|srv|data)\/[^\s"'<>]*/gi,
+      "[redacted-path]",
+    )
+    .replace(/\\+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  return truncateUtf16Safe(text, maxLength)
 }
 
 function sanitizeLabel(raw, fallback = "unknown") {
   const cleaned = sanitizeTitle(typeof raw === "string" ? raw : "", MAX_LABEL_LENGTH)
-  return cleaned || fallback
+  if (cleaned) return cleaned
+  return fallback ? truncateUtf16Safe(fallback, MAX_LABEL_LENGTH) : ""
+}
+
+function sanitizeItemTitle(rawTitle, number) {
+  const cleaned = sanitizeTitle(rawTitle, MAX_TITLE_LENGTH)
+  if (cleaned) return cleaned
+  const fallback = number > 0 ? `未命名事项 #${number}` : "未命名事项"
+  return truncateUtf16Safe(fallback, MAX_TITLE_LENGTH)
+}
+
+function resolveItemTimestamp(rawItem) {
+  const candidates = [
+    rawItem.updatedAt,
+    rawItem.updated_at,
+    rawItem.lastActivityAt,
+    rawItem.last_activity_at,
+    rawItem.createdAt,
+    rawItem.created_at,
+  ]
+  for (const candidate of candidates) {
+    const ts = normalizeTimestamp(candidate)
+    if (ts.iso) return ts
+  }
+  return { iso: "", ms: 0 }
+}
+
+/**
+ * Trim lowest-priority items from the tail of `payload.items` until the UTF-8
+ * serialized JSON payload stays within `maxBytes` (strictly below the 64 KiB server limit).
+ * @param {ReturnType<typeof buildOrcaSnapshot>} payload
+ * @param {number} [maxBytes]
+ */
+function enforcePayloadByteBudget(payload, maxBytes = MAX_PAYLOAD_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload
+  }
+  const allItems = Array.isArray(payload.items) ? payload.items : []
+  let low = 0
+  let high = allItems.length - 1
+  let best = 0
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const candidate = { ...payload, items: allItems.slice(0, mid) }
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxBytes) {
+      best = mid
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
+  }
+  return { ...payload, items: allItems.slice(0, best) }
 }
 
 function unwrapEnvelope(raw) {
@@ -181,9 +282,9 @@ function resolveItemBotName(rawItem, fallbackBotName) {
     fallbackBotName,
   ]
   for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate.trim()) {
-      return sanitizeLabel(candidate, "unknown")
-    }
+    if (typeof candidate !== "string") continue
+    const sanitized = sanitizeLabel(candidate, "")
+    if (sanitized) return sanitized
   }
   return "unknown"
 }
@@ -196,9 +297,9 @@ function resolveWorkBotName(rawWork, fallbackBotName) {
     fallbackBotName,
   ]
   for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate.trim()) {
-      return sanitizeLabel(candidate, "unknown")
-    }
+    if (typeof candidate !== "string") continue
+    const sanitized = sanitizeLabel(candidate, "")
+    if (sanitized) return sanitized
   }
   return ""
 }
@@ -233,16 +334,18 @@ function isActiveWorker(rawWork) {
 export function buildOrcaSnapshot(input = {}) {
   const generated = normalizeTimestamp(input.generatedAt ?? new Date())
   const generatedAt = generated.iso || new Date().toISOString()
-  const sourceHost = sanitizeLabel(input.sourceHost ?? hostname(), "unknown-host")
+  const sourceHost = sanitizeLabel(input.sourceHost ?? hostname(), "localhost")
 
-  // 1. Normalize bots via strict allowlist.
+  // 1. Normalize bots via strict allowlist (preserving original order for sort tie-breaking).
   const rawBots = extractBotsArray(input.botsPayload)
   const botsByName = new Map()
+  let botOrder = 0
   for (const rawBot of rawBots) {
     if (!rawBot || typeof rawBot !== "object") continue
     const name = sanitizeLabel(rawBot.name, "")
     if (!name || botsByName.has(name)) continue
     botsByName.set(name, {
+      order: botOrder++,
       name,
       agent: sanitizeLabel(rawBot.agent, "unknown"),
       paused: Boolean(rawBot.paused),
@@ -273,25 +376,18 @@ export function buildOrcaSnapshot(input = {}) {
 
     const botName = resolveItemBotName(rawItem, fallbackBotName)
     const rawNum = Number(rawItem.number)
-    const number = Number.isFinite(rawNum) && rawNum >= 0 ? Math.trunc(rawNum) : 0
-    const ts = normalizeTimestamp(
-      rawItem.updatedAt ??
-        rawItem.updated_at ??
-        rawItem.lastActivityAt ??
-        rawItem.last_activity_at ??
-        rawItem.createdAt ??
-        rawItem.created_at,
-    )
+    const number = Number.isFinite(rawNum) && rawNum >= 0 && rawNum <= Number.MAX_SAFE_INTEGER ? Math.trunc(rawNum) : 0
+    const ts = resolveItemTimestamp(rawItem)
     const needsDecision =
       status === "needs_you" || rawItem.needsDecision === true || hasQuestionSignal(rawItem.question)
 
     const sanitizedItem = {
       number,
       botName,
-      title: sanitizeTitle(rawItem.title),
+      title: sanitizeItemTitle(rawItem.title, number),
       status,
       needsDecision,
-      updatedAt: ts.iso,
+      updatedAt: ts.iso || generatedAt,
     }
 
     const dedupeKey =
@@ -369,22 +465,24 @@ export function buildOrcaSnapshot(input = {}) {
     }
   }
 
-  // 6. Finalize allowlisted bots and capped items arrays.
-  const bots = [...botsByName.values()]
-    .sort((a, b) => {
-      if (a.needsYou !== b.needsYou) return b.needsYou - a.needsYou
-      if (a.openItems !== b.openItems) return b.openItems - a.openItems
-      if (a.activeWorkers !== b.activeWorkers) return b.activeWorkers - a.activeWorkers
-      return a.name.localeCompare(b.name)
-    })
-    .map((bot) => ({
-      name: bot.name,
-      agent: bot.agent,
-      paused: bot.paused,
-      openItems: bot.openItems,
-      needsYou: bot.needsYou,
-      activeWorkers: bot.activeWorkers,
-    }))
+  // 6. Finalize allowlisted bots (capped <= 50) and items (capped <= 100, then UTF-8 byte budget <= 60000).
+  // Note: summary.botsTotal and summary.itemsOpen reflect total discovered counts before capping,
+  // matching Persona's /api/orca/snapshot contract.
+  const sortedBots = [...botsByName.values()].sort((a, b) => {
+    if (a.needsYou !== b.needsYou) return b.needsYou - a.needsYou
+    if (a.openItems !== b.openItems) return b.openItems - a.openItems
+    if (a.activeWorkers !== b.activeWorkers) return b.activeWorkers - a.activeWorkers
+    return a.order - b.order
+  })
+
+  const bots = sortedBots.slice(0, MAX_BOTS).map((bot) => ({
+    name: bot.name,
+    agent: bot.agent,
+    paused: bot.paused,
+    openItems: bot.openItems,
+    needsYou: bot.needsYou,
+    activeWorkers: bot.activeWorkers,
+  }))
 
   const items = allOpenEntries.slice(0, MAX_ITEMS).map(({ item }) => ({
     number: item.number,
@@ -395,12 +493,12 @@ export function buildOrcaSnapshot(input = {}) {
     updatedAt: item.updatedAt,
   }))
 
-  return {
+  const payload = {
     schemaVersion: SCHEMA_VERSION,
     generatedAt,
     sourceHost,
     summary: {
-      botsTotal: bots.length,
+      botsTotal: sortedBots.length,
       itemsOpen: allOpenEntries.length,
       needsYou,
       inProgress,
@@ -411,6 +509,8 @@ export function buildOrcaSnapshot(input = {}) {
     bots,
     items,
   }
+
+  return enforcePayloadByteBudget(payload, MAX_PAYLOAD_BYTES)
 }
 
 async function mapWithConcurrency(list, concurrency, worker) {
@@ -681,12 +781,19 @@ export async function pushOrcaSnapshot(snapshot, options = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? HTTP_TIMEOUT_MS
 
+  const boundedSnapshot = enforcePayloadByteBudget(snapshot, MAX_PAYLOAD_BYTES)
+  const serializedBody = JSON.stringify(boundedSnapshot)
+  const byteLength = Buffer.byteLength(serializedBody, "utf8")
+  if (byteLength >= HARD_MAX_PAYLOAD_BYTES) {
+    throw new Error(`Orca snapshot payload exceeds 64 KiB limit (${byteLength} bytes)`)
+  }
+
   let response
   try {
     response = await fetchImpl(targetUrl, {
       method: "POST",
       headers,
-      body: JSON.stringify(snapshot),
+      body: serializedBody,
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {

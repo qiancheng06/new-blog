@@ -8,9 +8,10 @@
 
 - **单向只读采集**：脚本仅调用本机只读命令（`orca bot list --json`、按 bot 作用域的 `orca bot item list --bot <name> --everyone --limit 100 --json` 与可选的 `orca bot work list --bot <name> --json`）；当 `work list` 不可用或出错时自动降级为 `activeWorkers: 0`，不阻塞主同步。
 - **严格本地白名单构造**：仅保留以下字段，绝不透传原始 CLI 对象：
-  - 顶层：`schemaVersion`（`1`）、`generatedAt`、`sourceHost`、`summary`、`bots`、`items`
-  - `bots[]`：`name`、`agent`、`paused`、`openItems`、`needsYou`、`activeWorkers`
-  - `items[]`：`number`、`botName`、`title`（截断 `<= 160` 字符）、`status`（仅保留 `needs_you | in_progress | waiting | planned`，按 `needs_you` 优先再按 `updatedAt` 降序，上限 `100` 条）、`needsDecision`（布尔值）、`updatedAt`（ISO8601）
+  - 顶层：`schemaVersion`（`1`）、`generatedAt`（ISO8601）、`sourceHost`（截断 `<= 64` 字符，空值回退 `localhost`）、`summary`（汇总未截断前发现的总数 `botsTotal` / `itemsOpen` 等）、`bots`、`items`
+  - `bots[]`（按 `needsYou`、`openItems`、`activeWorkers` 降序并保持原序，上限 `50` 条）：`name`（`<= 64` 字符）、`agent`（`<= 64` 字符，空值回退 `unknown`）、`paused`、`openItems`、`needsYou`、`activeWorkers`
+  - `items[]`（上限 `100` 条）：`number`、`botName`（`<= 64` 字符，与 `bots[].name` 同步截断）、`title`（非空且 `<= 160` 字符，空值/纯控制符回退 `未命名事项 #<number>`）、`status`（仅保留 `needs_you | in_progress | waiting | planned`，按 `needs_you` 优先再按 `updatedAt` 降序）、`needsDecision`（布尔值）、`updatedAt`（合法 ISO8601，缺失或非法时回退 `generatedAt`）
+- **体积与协议护栏**：序列化前校验 UTF-8 字节长度并控制在 `<= 60,000` 字节（严格低于服务端 `64 KiB` / `65,536` 字节上限）；超限时从 `items[]` 尾部裁剪最低优先级条目并保留 `summary` 总数。
 - **严格禁止外传**：`description`、`doneMeans`、`question` / `question.text`、对话记录、本机文件路径、任何密钥或 Token；脚本报错日志与 HTTP 失败输出同样不打印任何凭证或请求头。
 
 ---
