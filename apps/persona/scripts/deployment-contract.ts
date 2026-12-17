@@ -60,7 +60,7 @@ assert(serviceWorker.includes('url.pathname.startsWith("/api/")'), "Service Work
 assert(serviceWorker.includes('caches.match("/offline")'), "Service Worker offline navigation fallback is missing")
 
 const manifest = read("apps/workspace/app/manifest.ts")
-assert(manifest.includes('start_url: "/calendar"'), "Installed Persona PWA must open the calendar")
+assert(manifest.includes('start_url: "/"'), "Installed Persona PWA must open the Workspace overview")
 assert(manifest.includes('purpose: "maskable"'), "PWA maskable icon is missing")
 
 for (const layout of ["(workspace)", "(modules)", "(ai)"]) {

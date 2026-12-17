@@ -1,112 +1,60 @@
 "use client"
 
-import {
-  BookOpen,
-  BrainCircuit,
-  CalendarDays,
-  Check,
-  ChevronDown,
-  LayoutDashboard,
-  Plus,
-  Settings2,
-  Sparkles,
-  Wrench,
-} from "lucide-react"
+import { Archive, Bell, BookOpen, BrainCircuit, CalendarDays, Check, ChevronDown, FolderKanban, Home, Inbox, Layers3, PenLine, Plus, Settings, Tags, Wrench } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useState } from "react"
 import { suggestedSidebarFavorites, useSidebarFavorites } from "./sidebarFavorites"
+import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
-/**
- * 全站共用的工作区侧栏：核心模块保持稳定，细分功能在固定入口中呈现。
- */
+const navItems = [
+  { href: "/", label: "总览", icon: Home },
+  { href: "/focus", label: "专注", icon: Layers3 },
+  { href: "/projects", label: "项目", icon: FolderKanban },
+  { href: "/calendar", label: "日历", icon: CalendarDays },
+  { href: "/knowledge", label: "知识库", icon: BookOpen },
+]
+
+/** Navigation structure recovered from the approved demo, with actual destinations. */
 export function WorkspaceSidebar() {
   const pathname = usePathname()
+  const { todos, categories, loading } = useWorkspaceSnapshot()
   const [pickerOpen, setPickerOpen] = useState(false)
   const { favorites, toggleFavorite, isFavorite, isFull } = useSidebarFavorites()
-  const homeHref = pathname === "/" ? "#overview" : "/#overview"
-  const moduleLinks = [
-    { href: homeHref, label: "总览", icon: LayoutDashboard },
-    { href: "/calendar", label: "日程", icon: CalendarDays },
-    { href: "/ai", label: "AI 中心", icon: BrainCircuit },
-    { href: "/knowledge", label: "知识库", icon: BookOpen },
-    { href: "/tools", label: "工具", icon: Wrench },
+  const utilityItems = [
+    { href: "/inbox", label: "收件箱", icon: Inbox, count: categories.filter(category => category.category === "inbox").reduce((sum, category) => sum + category.pages.reduce((n, page) => n + (page.count ?? 1), 0), 0) },
+    { href: "/actions", label: "行动", icon: Check, count: todos.filter(todo => !todo.done).length },
+    { href: "/waiting", label: "等待中", icon: Bell },
+    { href: "/archive", label: "归档", icon: Archive, count: todos.filter(todo => todo.done).length },
   ]
-
-  return (
-    <div className="workspace-sidebar">
-      <Link className="workspace-switcher sidebar-card" href="/" aria-label="返回工作台首页" title="工作台首页">
-        <div className="persona-avatar" role="img" aria-label="Persona 头像"><Sparkles size={20} /></div>
-        <div><strong>Persona</strong><small>我的工作台</small></div>
-        <ChevronDown size={16} className="switcher-chevron" />
-      </Link>
-
-      <section className="sidebar-card workspace-module-nav">
-        <div className="sidebar-section-heading"><span>工作区</span></div>
-        <nav aria-label="工作区模块">
-          {moduleLinks.map((item) => (
-            <Link key={item.href} className={isModuleActive(pathname, item.href) ? "active" : ""} href={item.href}>
-              <item.icon size={15} />
-              <span>{item.label}</span>
-            </Link>
-          ))}
-        </nav>
-      </section>
-
-      <section className="sidebar-card sidebar-favorites">
-        <div className="sidebar-section-heading">
-          <span>固定</span>
-          <button type="button" title="管理固定入口" aria-label="管理固定入口" aria-expanded={pickerOpen} onClick={() => setPickerOpen((current) => !current)}>
-            <Plus size={14} />
-          </button>
-        </div>
-        {pickerOpen ? (
-          <div className="sidebar-favorite-picker" aria-label="可固定入口">
-            {suggestedSidebarFavorites.map((item) => {
-              const pinned = isFavorite(item.id)
-              return (
-                <button key={item.id} type="button" className={pinned ? "active" : ""} disabled={!pinned && isFull} onClick={() => toggleFavorite(item)}>
-                  <span>{item.label}</span>
-                  {pinned ? <Check size={13} /> : null}
-                </button>
-              )
-            })}
-          </div>
-        ) : null}
-        <nav aria-label="固定入口">
-          {favorites.map((item) => (
-            item.href.startsWith("http") ? (
-              <a key={item.id} href={item.href} target="_blank" rel="noreferrer"><FavoriteMark kind={item.kind} /><span>{item.label}</span></a>
-            ) : (
-              <Link key={item.id} className={isFavoriteActive(pathname, item.href) ? "active" : ""} href={item.href}><FavoriteMark kind={item.kind} /><span>{item.label}</span></Link>
-            )
-          ))}
-        </nav>
-      </section>
-
-      <div className="sidebar-footer">
-        <Link className={pathname.startsWith("/ai/settings") ? "active" : ""} href="/ai/settings">
-          <span className="sidebar-settings-icon"><Settings2 size={16} /></span>
-          <span className="sidebar-settings-copy"><strong>设置</strong></span>
-        </Link>
-      </div>
-
+  return <aside className="sidebar left-sidebar workspace-sidebar" aria-label="主导航">
+    <Link href="/" className="brand-mark" aria-label="返回工作台首页"><span className="brand-dot" /><span>PERSONA<br />WORKSPACE</span></Link>
+    <div className="sidebar-scroll">
+      <nav className="nav-group" aria-label="工作区模块">{navItems.map(({ href, label, icon: Icon }) => (
+        <Link key={href} href={href} className={`nav-item ${pathname === href ? "active" : ""}`}><Icon size={18} strokeWidth={1.7} /><span>{label}</span></Link>
+      ))}</nav>
+      <div className="nav-divider" />
+      <nav className="nav-group" aria-label="行动工作流">{utilityItems.map(item => {
+        const Icon = item.icon
+        const countDescription = item.href === "/inbox" ? "待整理索引条目" : item.href === "/actions" ? "未完成的同步待办" : "已完成的同步待办"
+        const accessibleLabel = !loading && typeof item.count === "number" ? `${item.label}，${item.count} ${countDescription}` : item.label
+        return <Link key={item.href} href={item.href} aria-label={accessibleLabel} title={accessibleLabel} className={`nav-item ${pathname === item.href ? "active" : ""}`}><Icon size={18} strokeWidth={1.7} /><span>{item.label}</span>{!loading && typeof item.count === "number" && <span className="nav-count" aria-hidden="true">{item.count}</span>}</Link>
+      })}</nav>
+      <div className="nav-divider" />
+      <nav className="nav-group" aria-label="工作区管理">
+        <Link href="/tags" className={`nav-item ${pathname === "/tags" ? "active" : ""}`}><Tags size={18} strokeWidth={1.7} /><span>标签</span></Link>
+        <Link href="/blog" className={`nav-item ${pathname === "/blog" ? "active" : ""}`}><PenLine size={18} strokeWidth={1.7} /><span>博客发布</span></Link>
+        <Link href="/ai/settings" className={`nav-item sidebar-footer ${pathname === "/ai/settings" ? "active" : ""}`}><Settings size={18} strokeWidth={1.7} /><span>设置</span></Link>
+        <Link href="/ai" className={`nav-item ${pathname === "/ai" ? "active" : ""}`}><BrainCircuit size={18} strokeWidth={1.7} /><span>AI 中心</span></Link>
+        <Link href="/tools" className={`nav-item ${pathname === "/tools" ? "active" : ""}`}><Wrench size={18} strokeWidth={1.7} /><span>工具</span></Link>
+      </nav>
+      <div className="nav-divider" />
+      <div className="nav-group-heading"><span>固定入口</span><button type="button" className="context-toggle" aria-label="管理固定入口" aria-expanded={pickerOpen} onClick={() => setPickerOpen(current => !current)}><Plus size={14} /></button></div>
+      {pickerOpen && <div className="favorite-manager">{suggestedSidebarFavorites.map(item => <button key={item.id} type="button" disabled={!isFavorite(item.id) && isFull} aria-pressed={isFavorite(item.id)} onClick={() => toggleFavorite(item)}>{item.label}{isFavorite(item.id) ? " · 已固定" : ""}</button>)}</div>}
+      <nav className="nav-group" aria-label="固定入口">{favorites.map(item => item.href.startsWith("http")
+        ? <a key={item.id} className="nav-item" href={item.href} target="_blank" rel="noreferrer"><BookOpen size={16} /><span>{item.label}</span></a>
+        : <Link key={item.id} className={`nav-item ${pathname === item.href ? "active" : ""}`} href={item.href}><BookOpen size={16} /><span>{item.label}</span></Link>)}</nav>
     </div>
-  )
-}
-
-function FavoriteMark({ kind }: { kind: "ai" | "knowledge" | "tool" | "content" }) {
-  if (kind === "knowledge" || kind === "content") return <BookOpen size={14} />
-  if (kind === "tool") return <Wrench size={14} />
-  return <BrainCircuit size={14} />
-}
-
-function isModuleActive(pathname: string, href: string): boolean {
-  if (href.includes("#overview")) return pathname === "/"
-  return pathname === href || pathname.startsWith(`${href}/`)
-}
-
-function isFavoriteActive(pathname: string, href: string): boolean {
-  const path = href.split("#")[0]
-  return pathname === path
+    <Link href="/ai/settings" className="profile-card"><div className="avatar">我</div><div><strong>个人工作区</strong><span>Persona Workspace</span></div><ChevronDown size={16} /></Link>
+  </aside>
 }

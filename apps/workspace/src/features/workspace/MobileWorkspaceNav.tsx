@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 
-export function MobileWorkspaceNav() {
+export function MobileWorkspaceNav({ compact = false }: { compact?: boolean }) {
   const pathname = usePathname()
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -25,9 +25,12 @@ export function MobileWorkspaceNav() {
 
     document.body.style.overflow = "hidden"
     window.addEventListener("keydown", closeOnEscape)
-    requestAnimationFrame(() => closeRef.current?.focus())
+    let focusFrame = requestAnimationFrame(() => {
+      focusFrame = requestAnimationFrame(() => closeRef.current?.focus())
+    })
 
     return () => {
+      cancelAnimationFrame(focusFrame)
       document.body.style.overflow = previousOverflow
       window.removeEventListener("keydown", closeOnEscape)
     }
@@ -40,7 +43,7 @@ export function MobileWorkspaceNav() {
 
   return (
     <>
-      <header className="mobile-workspace-nav">
+      {compact ? <button ref={triggerRef} type="button" className="mobile-menu" aria-label="打开导航" aria-controls="mobile-workspace-drawer" aria-expanded={open} onClick={() => setOpen(true)}><Menu size={19} /></button> : <header className="mobile-workspace-nav">
         <Link className="mobile-workspace-home" href="/" aria-label="返回工作台首页">
           <span className="mobile-workspace-mark" aria-hidden="true"><Sparkles size={17} /></span>
           <span><strong>Persona</strong><small>工作台</small></span>
@@ -57,7 +60,7 @@ export function MobileWorkspaceNav() {
         >
           <Menu size={20} />
         </button>
-      </header>
+      </header>}
 
       <button
         className={`mobile-workspace-backdrop ${open ? "open" : ""}`}

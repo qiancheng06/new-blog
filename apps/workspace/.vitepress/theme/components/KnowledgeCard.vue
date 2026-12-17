@@ -1,36 +1,21 @@
 <template>
-  <a v-if="link" :href="link" class="knowledge-card" :class="[category]">
+  <article class="knowledge-card" :class="[category]">
     <div class="card-top">
       <span class="category-badge">{{ categoryLabel }}</span>
       <span class="count-badge" v-if="count">{{ count }} 项</span>
     </div>
-    <h3>{{ title }}</h3>
+    <h3><a v-if="link" :href="link">{{ title }}</a><template v-else>{{ title }}</template></h3>
     <p>{{ description }}</p>
     <ul v-if="items" class="card-items">
       <li v-for="item in items" :key="item.text">
-        <a :href="item.link">{{ item.text }}</a>
+        <a v-if="item.link" :href="item.link">{{ item.text }}</a>
+        <span v-else>{{ item.text }}</span>
       </li>
     </ul>
     <div v-if="tags" class="tags">
       <span v-for="tag in tags" :key="tag" class="tag">{{ tag }}</span>
     </div>
-  </a>
-  <div v-else class="knowledge-card" :class="[category]">
-    <div class="card-top">
-      <span class="category-badge">{{ categoryLabel }}</span>
-      <span class="count-badge" v-if="count">{{ count }} 项</span>
-    </div>
-    <h3>{{ title }}</h3>
-    <p>{{ description }}</p>
-    <ul v-if="items" class="card-items">
-      <li v-for="item in items" :key="item.text">
-        <a :href="item.link">{{ item.text }}</a>
-      </li>
-    </ul>
-    <div v-if="tags" class="tags">
-      <span v-for="tag in tags" :key="tag" class="tag">{{ tag }}</span>
-    </div>
-  </div>
+  </article>
 </template>
 
 <script setup lang="ts">
@@ -78,6 +63,10 @@ const categoryLabel = computed(() =>
   transform: translateY(-2px);
   box-shadow: 0 8px 24px rgba(0,0,0,0.1);
 }
+
+.knowledge-card h3 a { color: inherit; text-decoration: none; }
+.knowledge-card h3 a:focus-visible,
+.card-items a:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 3px; border-radius: 2px; }
 
 .knowledge-card::before {
   content: '';

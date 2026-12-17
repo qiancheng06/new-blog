@@ -10,7 +10,7 @@ export const WORKSPACE_APPEARANCE_KEY = "persona-workspace-appearance"
 
 export const defaultWorkspaceAppearance: WorkspaceAppearanceConfig = {
   theme: "light",
-  accentHue: 165,
+  accentHue: 260,
   motion: true,
 }
 
@@ -21,7 +21,7 @@ export function parseWorkspaceAppearance(value: string | null): WorkspaceAppeara
     const parsed = JSON.parse(value) as Partial<WorkspaceAppearanceConfig>
     return {
       theme: parsed.theme === "dark" || parsed.theme === "system" ? parsed.theme : "light",
-      accentHue: clamp(Number(parsed.accentHue ?? defaultWorkspaceAppearance.accentHue), 120, 220),
+      accentHue: clamp(Number(parsed.accentHue) >= 250 ? Number(parsed.accentHue) : defaultWorkspaceAppearance.accentHue, 250, 270),
       motion: parsed.motion !== false,
     }
   } catch {

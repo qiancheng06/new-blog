@@ -61,6 +61,7 @@ export function AiConsoleShell({ children }: { children: ReactNode }) {
     window.localStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(persistedSettings))
     if (apiKey) window.sessionStorage.setItem(AI_API_KEY_SESSION_KEY, apiKey)
     else window.sessionStorage.removeItem(AI_API_KEY_SESSION_KEY)
+    window.dispatchEvent(new Event("persona-ai-settings-change"))
   }, [settings, settingsReady])
 
   const refreshHealth = useCallback(async () => {

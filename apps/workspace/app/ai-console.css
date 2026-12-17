@@ -570,6 +570,29 @@
 .ai-memory-row-meta span,
 .ai-memory-row-meta time { color: var(--muted-2); font-size: .61rem; }
 .ai-memory-state.error { color: var(--red); }
+.memory-source-review { padding: 14px 16px; }
+.memory-source-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.memory-source-counts > div { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 3px 9px; padding: 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.memory-source-counts strong { grid-row: span 2; color: var(--text); font-size: 1.05rem; }
+.memory-source-counts span { color: var(--muted); font-size: .67rem; }
+.memory-source-counts small { color: var(--muted-2); font-size: .61rem; }
+.memory-source-caption { margin: 12px 0 16px; color: var(--muted-2); font-size: .63rem; }
+.memory-source-review > h3 { margin: 16px 0 3px; color: var(--muted-2); font-size: .67rem; }
+.memory-source-review > .ai-memory-row { margin: 0 -16px; }
+.memory-source-row { align-items: start; }
+.memory-source-row > div:nth-child(2) { min-width: 0; }
+.memory-source-row > div:nth-child(2) > p { white-space: normal; overflow-wrap: anywhere; }
+.memory-event-preview { margin-top: 8px; padding: 9px 10px; border-left: 2px solid var(--blue); border-radius: 0 5px 5px 0; background: var(--surface); }
+.memory-event-preview > span { color: var(--muted-2); font-size: .6rem; }
+.memory-event-preview > p { margin: 5px 0 0; color: var(--text); font-size: .67rem; line-height: 1.5; white-space: pre-wrap; }
+.source-review-button,
+.source-retry { min-height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--surface); cursor: pointer; font-size: .61rem; }
+.source-review-button:disabled { cursor: wait; opacity: .55; }
+.source-missing,.memory-source-error { color: var(--muted-2); font-size: .61rem; }
+.memory-source-error { color: var(--red) !important; }
+.ai-memory-tabs button:focus-visible,
+.source-review-button:focus-visible,
+.source-retry:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 :root[data-motion="off"] .ai-thinking i { animation: none; }
 
@@ -608,6 +631,7 @@
   .ai-chat-inspector { display: block; }
   .ai-memory-browser > header { align-items: stretch; flex-direction: column; }
   .ai-memory-search { width: 100%; }
+  .memory-source-counts { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 480px) {

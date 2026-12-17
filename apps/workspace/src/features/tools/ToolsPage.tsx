@@ -1,11 +1,12 @@
 "use client"
 
-import { Activity, ArrowRight, BrainCircuit, CalendarClock, Database, Pin, PlugZap, RefreshCw, Wrench } from "lucide-react"
+import { Activity, ArrowRight, BookOpen, BrainCircuit, CalendarClock, Database, Pin, PlugZap, RefreshCw, Video, Wrench } from "lucide-react"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import { useSidebarFavorites, type SidebarFavorite } from "@/features/workspace/sidebarFavorites"
 import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
+import { contentUrl } from "@/shared/data/workspaceSources"
 
 interface StatusResponse {
   status: string
@@ -27,11 +28,16 @@ interface BackgroundJobSummary {
 
 const runtimeFavorite: SidebarFavorite = { id: "tool-runtime", label: "运行诊断", href: "/tools#runtime", kind: "tool" }
 const dailyFavorite: SidebarFavorite = { id: "tool-daily-summary", label: "每日总结", href: "/tools#daily-summary", kind: "tool" }
+const videoNotesUrl = process.env.NEXT_PUBLIC_VIDEO_NOTES_URL?.replace(/\/+$/, "") || "http://127.0.0.1:43827"
+const publicBlogUrl = process.env.NEXT_PUBLIC_BLOG_BASE_URL?.replace(/\/+$/, "") || "http://127.0.0.1:5175"
 
 const toolLinks = [
-  { href: "/ai/models", label: "模型连接", description: "配置供应商、模型和 API Key，并执行无记忆写入的连接测试。", icon: PlugZap, tone: "blue" },
-  { href: "/ai/memory", label: "记忆检查", description: "查看主题、画像和时间线，确认长期记忆是否按预期工作。", icon: Database, tone: "green" },
-  { href: "/ai", label: "对话工作区", description: "使用当前模型与行为设置，直接进入完整 AI 对话。", icon: BrainCircuit, tone: "amber" },
+  { href: "/ai/models", label: "模型连接", description: "配置供应商、模型和 API Key，并执行无记忆写入的连接测试。", icon: PlugZap, tone: "blue", external: false },
+  { href: "/ai/memory", label: "记忆检查", description: "查看主题、画像和时间线，确认长期记忆是否按预期工作。", icon: Database, tone: "green", external: false },
+  { href: "/ai", label: "对话工作区", description: "使用当前模型与行为设置，直接进入完整 AI 对话。", icon: BrainCircuit, tone: "amber", external: false },
+  { href: contentUrl("/"), label: "私人内容站", description: "在本机 VitePress 内容站浏览项目、待办和知识库。", icon: BookOpen, tone: "green", external: true },
+  { href: publicBlogUrl, label: "公开博客", description: "打开由已发布 Markdown 文章生成的独立博客。", icon: BookOpen, tone: "blue", external: true },
+  { href: videoNotesUrl, label: "视频知识提炼器", description: "处理 YouTube、Bilibili 与抖音视频，提取字幕并整理成笔记。", icon: Video, tone: "blue", external: true },
 ]
 
 export function ToolsPage() {
@@ -81,8 +87,8 @@ export function ToolsPage() {
       <header className="module-page-header">
         <div>
           <span className="module-kicker"><Wrench size={14} />工具</span>
-          <h1>AI 操作中心</h1>
-          <p>把诊断、模型验证、记忆检查和每日总结集中到一个工作页面。</p>
+          <h1>工具与诊断</h1>
+          <p>集中访问运行诊断、每日总结、内容站和独立工具。</p>
         </div>
       </header>
 
@@ -114,10 +120,10 @@ export function ToolsPage() {
       </section>
 
       <section className="tool-launcher" aria-labelledby="tool-launcher-title">
-        <header className="module-section-header"><div><span className="module-section-icon blue"><PlugZap size={17} /></span><div><strong id="tool-launcher-title">常用工具</strong><small>直接进入已有闭环功能</small></div></div></header>
+        <header className="module-section-header"><div><span className="module-section-icon blue"><PlugZap size={17} /></span><div><strong id="tool-launcher-title">常用工具</strong><small>工作台功能与独立工具服务</small></div></div></header>
         <div className="tool-link-list">
           {toolLinks.map((tool) => (
-            <Link href={tool.href} key={tool.href}>
+            <Link href={tool.href} key={tool.href} target={tool.external ? "_blank" : undefined} rel={tool.external ? "noopener noreferrer" : undefined}>
               <span className={`tool-link-icon ${tool.tone}`}><tool.icon size={17} /></span>
               <span><strong>{tool.label}</strong><small>{tool.description}</small></span>
               <ArrowRight size={16} />

@@ -1,4 +1,4 @@
-const STATIC_CACHE = "persona-static-v1"
+const STATIC_CACHE = "persona-static-v2"
 const PRECACHE_URLS = [
   "/offline",
   "/icons/persona-192.png",
@@ -15,7 +15,11 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== STATIC_CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(
+        keys
+          .filter((key) => key.startsWith("persona-static-") && key !== STATIC_CACHE)
+          .map((key) => caches.delete(key)),
+      ))
       .then(() => self.clients.claim()),
   )
 })

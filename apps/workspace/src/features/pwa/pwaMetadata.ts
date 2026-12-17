@@ -21,7 +21,7 @@ export const pwaViewport: Viewport = {
   initialScale: 1,
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#eaf4ef" },
-    { media: "(prefers-color-scheme: dark)", color: "#111815" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f7f8" },
+    { media: "(prefers-color-scheme: dark)", color: "#0d1116" },
   ],
 }

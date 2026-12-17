@@ -1,7 +1,7 @@
 "use client"
 
 import { FormEvent, useEffect, useMemo, useState } from "react"
-import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
+import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 
 interface DailyNote {
   id: string
@@ -10,6 +10,9 @@ interface DailyNote {
   highlights: string[]
   topicDistribution: Record<string, number>
   sourceEventId: string | null
+  archivePath: string | null
+  archiveEventId: string | null
+  archivedAt: string | null
   createdAt: string
   updatedAt: string
 }
@@ -24,6 +27,13 @@ interface DailySummaryGenerationResponse {
   eventCount: number
 }
 
+interface DailySummaryArchiveResponse {
+  note: DailyNote
+  archiveEventId: string
+  relativePath: string
+  status: "created" | "updated" | "unchanged"
+}
+
 export function DailySummaryPanel() {
   const [date, setDate] = useState(today())
   const [notes, setNotes] = useState<DailyNote[]>([])
@@ -31,6 +41,9 @@ export function DailySummaryPanel() {
   const [eventCount, setEventCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
+  const [archiving, setArchiving] = useState(false)
+  const [archiveMessage, setArchiveMessage] = useState("")
+  const [archiveError, setArchiveError] = useState(false)
   const [error, setError] = useState("")
 
   const topics = useMemo(
@@ -77,6 +90,33 @@ export function DailySummaryPanel() {
     }
   }
 
+  async function archiveSelected() {
+    if (!selected || archiving) return
+    setArchiving(true)
+    setArchiveMessage("")
+    setArchiveError(false)
+    try {
+      const response = await postPersonaJson<DailySummaryArchiveResponse>(
+        `/api/daily-summaries/${encodeURIComponent(selected.date)}/archive`,
+        {},
+      )
+      setSelected(response.note)
+      setNotes(current => current.map(note => note.id === response.note.id ? response.note : note))
+      setArchiveMessage(`已归档到 ${response.relativePath}${response.status === "unchanged" ? "（内容未变化）" : ""}`)
+    } catch (cause) {
+      setArchiveError(true)
+      setArchiveMessage(cause instanceof PersonaApiError && cause.status === 409
+        ? "目标文件存在非受管内容，未覆盖。请在 Obsidian 中检查后再试。"
+        : cause instanceof PersonaApiError && cause.status === 503
+          ? "Obsidian vault 当前不可用，请确认本机 vault 配置和访问权限。"
+          : cause instanceof PersonaApiError && cause.status === 404
+            ? "这篇每日总结已不存在，请刷新列表后重试。"
+            : "归档失败，请确认 Persona API 在线后重试。")
+    } finally {
+      setArchiving(false)
+    }
+  }
+
   function selectNote(note: DailyNote) {
     setSelected(note)
     setDate(note.date)
@@ -103,6 +143,14 @@ export function DailySummaryPanel() {
           </button>
         </form>
       </header>
+
+      {selected ? <div className="daily-note-archive-action">
+        <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
+          {archiving ? "归档中…" : selected.archivedAt ? "更新 Obsidian 归档" : "归档到 Obsidian"}
+        </button>
+        {selected.archivedAt ? <span>已归档 {formatTimestamp(selected.archivedAt)}</span> : null}
+        {archiveMessage ? <p className={archiveError ? "error-state" : ""} role={archiveError ? "alert" : "status"}>{archiveMessage}</p> : null}
+      </div> : null}
 
       {error ? <p className="daily-note-alert error-state" role="alert">{error}</p> : null}
 

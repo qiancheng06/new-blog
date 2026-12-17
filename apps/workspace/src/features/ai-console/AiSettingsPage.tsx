@@ -29,8 +29,18 @@ export function AiSettingsPage() {
   const [runtimeError, setRuntimeError] = useState(false)
 
   useEffect(() => {
-    setAppearance(parseWorkspaceAppearance(window.localStorage.getItem(WORKSPACE_APPEARANCE_KEY)))
+    const syncAppearance = () => {
+      const next = parseWorkspaceAppearance(window.localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
+      setAppearance(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
+    }
+    syncAppearance()
     setAppearanceReady(true)
+    window.addEventListener("persona-appearance-change", syncAppearance)
+    window.addEventListener("storage", syncAppearance)
+    return () => {
+      window.removeEventListener("persona-appearance-change", syncAppearance)
+      window.removeEventListener("storage", syncAppearance)
+    }
   }, [])
 
   useEffect(() => {
@@ -44,8 +54,8 @@ export function AiSettingsPage() {
       root.style.setProperty("--accent-hue", String(appearance.accentHue))
       window.dispatchEvent(new Event("persona-appearance-change"))
     }
-    apply()
     window.localStorage.setItem(WORKSPACE_APPEARANCE_KEY, JSON.stringify(appearance))
+    apply()
     systemDark.addEventListener("change", apply)
     return () => systemDark.removeEventListener("change", apply)
   }, [appearance, appearanceReady])
@@ -136,8 +146,8 @@ export function AiSettingsPage() {
             ))}
           </div>
           <label className="ai-setting-range">
-            <span><b>主题色相</b><output>{appearance.accentHue}</output></span>
-            <input type="range" min="120" max="220" value={appearance.accentHue} onChange={(event) => setAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
+            <span><b>蓝色微调</b><output>{appearance.accentHue}</output></span>
+            <input type="range" min="250" max="270" value={appearance.accentHue} onChange={(event) => setAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
           </label>
           <SettingSwitch label="界面动效" checked={appearance.motion} onChange={(motion) => setAppearance({ ...appearance, motion })} />
           <button className="ai-secondary-button ai-settings-reset" type="button" onClick={() => setAppearance(defaultWorkspaceAppearance)}><RotateCcw size={15} />恢复外观默认值</button>
