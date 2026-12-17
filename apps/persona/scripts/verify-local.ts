@@ -65,6 +65,14 @@ console.log(`\nverify:${isCi ? "ci" : "local"} ok`)
 function runRootStructureCheck(): void {
   console.log("\n==> Repository structure check")
 
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> }
+  for (const { script } of steps) {
+    if (/^(contract:|smoke:|fixture:|inspect:)/.test(script) && script !== "contract:workspace-blog"
+      && !scripts[script]?.startsWith("node apps/persona/scripts/run-contract.mjs ")) {
+      throw new Error(`${script} must use a disposable contract database`)
+    }
+  }
+
   const requiredDirs = [
     "apps/blog/app",
     "apps/persona/src",

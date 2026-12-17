@@ -7,7 +7,6 @@ import { config as loadEnv } from "dotenv"
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(MODULE_DIR, "../../../..")
-const DEFAULT_VAULT_ROOT = "C:\\Users\\33831\\OneDrive\\obsidian\\obsidian"
 const PUBLIC_DATA_DIR = join(REPO_ROOT, "apps", "workspace", "public", "data")
 const BLOG_STATUSES = new Set(["draft", "published", "archived"])
 const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/
@@ -120,7 +119,8 @@ function normalizePublicSlug(value) {
 }
 
 function configuredVaultRoot() {
-  const value = process.env.OBSIDIAN_VAULT_PATH || DEFAULT_VAULT_ROOT
+  const value = process.env.OBSIDIAN_VAULT_PATH?.trim()
+  if (!value) throw new BlogPublishingError("请先配置本机 OBSIDIAN_VAULT_PATH。", 503)
   if (!isAbsolute(value)) throw new BlogPublishingError("博客 Vault 路径必须是绝对路径。", 503)
   return resolve(value)
 }

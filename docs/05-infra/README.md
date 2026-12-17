@@ -45,6 +45,10 @@ DeepSeek 适配器把 Analysis 响应解析为 JSON，并在返回 AI Runtime �
 设置 `LLM_PROVIDER=mock` 用于无网络 smoke 测试。mock 厂商返回确定性的
 Companion 回复与 Memory patch，同时保持与真实 DeepSeek 厂商相同的
 `callCompanion` / `callAnalysis` 接口。
+此模式忽略服务端分析地址、模型密钥、Telegram 配置和聊天请求中的自定义模型地址。
+自定义模型连接测试在 mock 下返回 `409`，避免把模拟回复当成连接成功。
+要验证真实连接，请显式启动真实模式。服务日志只记录运行状态、计数和错误类别，
+不打印聊天正文、回复、模型分析内容、记忆补丁、Telegram 标识或厂商错误正文。
 
 Daily Summary 的日期边界使用 `PERSONA_TIME_ZONE`（IANA 时区，默认
 `Asia/Shanghai`）。厂商只接收所选本地日期的受限上下文。mock 模式在无网络
@@ -57,8 +61,8 @@ Daily Summary 的日期边界使用 `PERSONA_TIME_ZONE`（IANA 时区，默认
 ## 本地后端入口
 
 - `npm run dev:backend`：在 3001 启动真实本地 Persona 运行时，包括 API 与 Telegram bot。
-- `npm run dev:backend:mock`：以 `LLM_PROVIDER=mock`、禁用 Telegram 的方式在 `http://127.0.0.1:3001` 启动相同 API 表面。用于无需真实模型的本地 Workspace demo。
-- `npm run dev:mock`：启动或复用两个本地 demo 服务：Workspace（`http://127.0.0.1:5173/`）与 Persona mock API（`http://127.0.0.1:3001`）。
+- `npm run dev:backend:mock` 在 `http://127.0.0.1:3001` 启动模拟后端，默认数据库为 `data/mock/persona-os.db`，可通过进程环境变量 `PERSONA_DATA_DIR` 指定独立目录。演示后端禁用 Telegram、Obsidian 写入与自动调度。
+- `npm run dev:mock` 启动 Workspace（`http://127.0.0.1:5173/`）、Blog（`http://127.0.0.1:5175/`）与 Persona mock API（`http://127.0.0.1:3001`）。仅复用确认处于演示模式的工作台及模拟后端。若已有普通工作台或真实后端占用端口，请先停止对应服务。
 - `apps/workspace/start-blog.bat`：同一 mock demo 流程的 Windows 启动器，等待 Workspace dev server 与 Persona mock API 后打开仪表盘。
 - 如果 3001 已被旧后端进程占用，先停止该进程/窗口再重启 `dev:backend` / `dev:backend:mock`。旧后端可能表现为 `http://127.0.0.1:3001/api/status` 返回 404。
 
@@ -195,11 +199,10 @@ Workspace 同步与 VitePress 从 `OBSIDIAN_VAULT_PATH` 读取外部 Obsidian va
 在仓库根 `.env` 中设置：
 
 ```text
-OBSIDIAN_VAULT_PATH=C:\Users\33831\OneDrive\obsidian\obsidian
+OBSIDIAN_VAULT_PATH=D:\Notes\Vault
 ```
 
-当前回退保留本机原始路径，但新机器与 AI worker 应把 `.env` / `.env.example`
-视为事实来源。vault 在仓库外，不得提交。
+未配置时，Workspace 同步与监听只处理本地项目，博客管理接口不会读写 Vault。vault 在仓库外，不得提交。
 
 Persona 把生成的 Daily Notes 归档到 `PERSONA_DAILY_NOTE_DIR` 下，默认
 `persona/daily-notes`。该值必须是相对目录，且不得包含 `.` 或 `..` 段。vault

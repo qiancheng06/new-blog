@@ -11,9 +11,9 @@ loadEnv({ path: join(REPO_ROOT, '.env') })
 const PUBLIC_DATA_DIR = join(ROOT, 'public', 'data')
 const PROJECTS_DIR = join(ROOT, 'projects')
 const PROJECTS_WEB_DIR = 'apps/workspace/projects'
-const VAULT_ROOT = process.env.OBSIDIAN_VAULT_PATH || 'C:\\Users\\33831\\OneDrive\\obsidian\\obsidian'
-const TODO_DIR = join(VAULT_ROOT, 'todo')
-const KNOWLEDGE_DIR = join(VAULT_ROOT, 'knowledge')
+const VAULT_ROOT = process.env.OBSIDIAN_VAULT_PATH?.trim()
+const TODO_DIR = VAULT_ROOT && join(VAULT_ROOT, 'todo')
+const KNOWLEDGE_DIR = VAULT_ROOT && join(VAULT_ROOT, 'knowledge')
 let projectsSourceAvailable = true
 let todosSourceAvailable = true
 let knowledgeSourceAvailable = true
@@ -106,7 +106,7 @@ function writeJsonIfAvailable(fileName, data, available) {
 // ── Todo parsing ──
 
 function loadTodos() {
-  if (!existsSync(TODO_DIR)) {
+  if (!TODO_DIR || !existsSync(TODO_DIR)) {
     todosSourceAvailable = false
     console.log('TODO_DIR not found, keeping existing synced todo data:', TODO_DIR)
     return []
@@ -159,7 +159,7 @@ function loadKnowledge() {
   const result = []
   const inboxFiles = []
 
-  if (!existsSync(KNOWLEDGE_DIR)) {
+  if (!KNOWLEDGE_DIR || !existsSync(KNOWLEDGE_DIR)) {
     knowledgeSourceAvailable = false
     console.log('KNOWLEDGE_DIR not found, keeping existing synced knowledge data:', KNOWLEDGE_DIR)
     return []
@@ -201,7 +201,7 @@ function loadKnowledge() {
 
 async function main() {
   if (process.argv.includes('--blog-only')) {
-    const updated = await syncBlogDirectory({ vaultRoot: VAULT_ROOT, publicDataDir: PUBLIC_DATA_DIR })
+    const updated = VAULT_ROOT && await syncBlogDirectory({ vaultRoot: VAULT_ROOT, publicDataDir: PUBLIC_DATA_DIR })
     if (updated) console.log('✅ Updated published blog index')
     else console.log('⚠️  Blog source directory not found; existing generated blog data was kept')
     return
@@ -215,7 +215,7 @@ async function main() {
   if (writeJsonIfAvailable('todos.json', todos, todosSourceAvailable)) updated = true
   if (writeJsonIfAvailable('knowledge.json', knowledge, knowledgeSourceAvailable)) updated = true
 
-  const blogUpdated = await syncBlogDirectory({ vaultRoot: VAULT_ROOT, publicDataDir: PUBLIC_DATA_DIR })
+  const blogUpdated = VAULT_ROOT && await syncBlogDirectory({ vaultRoot: VAULT_ROOT, publicDataDir: PUBLIC_DATA_DIR })
   console.log(updated || blogUpdated ? "Workspace data synchronized" : "No changes detected")
 }
 

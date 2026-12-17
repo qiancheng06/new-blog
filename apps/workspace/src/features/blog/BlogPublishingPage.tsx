@@ -18,7 +18,7 @@ interface BlogPost {
 }
 type Filter = "all" | BlogStatus
 
-const publicBlogUrl = process.env.NEXT_PUBLIC_BLOG_URL?.replace(/\/+$/, "") || "http://127.0.0.1:5175"
+const publicBlogUrl = (process.env.NEXT_PUBLIC_BLOG_BASE_URL || process.env.NEXT_PUBLIC_BLOG_URL)?.replace(/\/+$/, "") || "http://127.0.0.1:5175"
 
 export function BlogPublishingPage() {
   const [posts, setPosts] = useState<BlogPost[]>([])
