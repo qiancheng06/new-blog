@@ -402,7 +402,7 @@ Project 是用户管理的 Workspace 实体，在 Persona 内部由一个不可�
 
 `GET /api/projects` 返回 `{ items, limit, offset }`，接受 `status`、`topic`、`limit` 和 `offset`。`GET /api/projects/:id` 返回单个 Project。名称不区分大小写地唯一。
 
-`POST /api/projects/:id/details` 更改名称、摘要或主题，并要求人工填写 reason。`POST /api/projects/:id/state` 接受 `active`、`paused`、`done` 或 `archived` 以及 reason。完成或归档带有未完成关联 Todo 的 Project 返回 `409`；done/archived Project 只能回到 `active`。被接受的变更在与投影更新相同的事务中追加 `project_details_updated`、`project_paused`、`project_completed`、`project_archived` 或 `project_reactivated` Event。
+`POST /api/projects/:id/details` 更改名称、摘要或主题，并要求人工填写 reason。`POST /api/projects/:id/state` 接受 `active`、`paused`、`done` 或 `archived` 以及 reason。完成或归档带有未完成（open 或 waiting）关联 Todo 的 Project 返回 `409`；done/archived Project 只能回到 `active`。被接受的变更在与投影更新相同的事务中追加 `project_details_updated`、`project_paused`、`project_completed`、`project_archived` 或 `project_reactivated` Event。
 
 完成或归档当前的 Working State Project，还会在同一事务中追加 `working_state_project_cleared` 并清除 `current_project_id`。此时响应中包含 `workingStateEventId`；无关的 Project 转换则省略它。
 
@@ -422,19 +422,21 @@ Todo 是用户管理的 Workspace 实体，不是 Memory 投影。创建由一�
 { eventId: string, todo: Todo }
 ```
 
-`GET /api/todos` 返回 `{ items, limit, offset }`。可选查询参数为 `status=open|done|cancelled|all`、`projectId`、`dueBefore=YYYY-MM-DD`、`dueAfter=YYYY-MM-DD`、`limit` 和 `offset`。`GET /api/todos/:id` 返回单个 Todo 或 `404`。
+`GET /api/todos` 返回 `{ items, limit, offset }`。可选查询参数为 `status=open|waiting|done|cancelled|all`、`projectId`、`dueBefore=YYYY-MM-DD`、`dueAfter=YYYY-MM-DD`、`limit` 和 `offset`。`GET /api/todos/:id` 返回单个 Todo 或 `404`。
 
 `POST /api/todos/:id/state` 应用必须提供 reason 的状态转换:
 
 ```ts
 // request
-{ status: "open" | "done" | "cancelled", reason: string }
+{ status: "open" | "waiting" | "done" | "cancelled", reason: string }
 
 // response 200
 { eventId: string, todo: Todo }
 ```
 
-允许的转换为 `open -> done|cancelled` 和 `done|cancelled -> open`。重复当前状态或请求另一个终态返回 `409`。每个被接受的转换都会在更新投影之前，于同一事务中追加 `todo_completed`、`todo_cancelled` 或 `todo_reopened` 之一。
+允许的转换为 `open -> waiting|done|cancelled`、`waiting -> open|done|cancelled` 和 `done|cancelled -> open`。等待状态不是终态；进入等待时必须提供等待对象/条件作为变更原因，恢复时同样需要原因。重复当前状态或非法转换返回 `409`。每个被接受的转换都会在更新投影之前，于同一事务中追加对应审计事件：`todo_waiting`、`todo_waiting_cleared`、`todo_completed`、`todo_cancelled` 或 `todo_reopened`。等待中行动不进入 Companion 的待办上下文，也会阻止其关联项目被完成或归档。
+
+Todo 响应中的 `state_reason` 保存最近一次状态变更原因；Workspace 等待队列以此呈现等待对象/条件。运行状态只属于 Persona API/SQLite，不会写入 Obsidian 同步 JSON。
 
 `POST /api/todos/:id/project` 用 `{ projectId: string | null, reason: string }` 分配或取消分配 Todo。开放的 Todo 只能属于 active 或 paused Project。在 done/archived Project 中重新打开 Todo，或在那里创建新的开放 Todo，都会返回 `409`。关联的 Todo Prompt 上下文使用 Project 名称，绝不使用其内部 id。
 

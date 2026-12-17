@@ -51,9 +51,9 @@ export function TodosPanel() {
   return (
     <Panel
       id="todos"
-      eyebrow="待办"
-      title="待办流"
-      description="Obsidian 待办 Markdown 仍是数据源，Next.js 只读取同步后的 JSON 投影。"
+      eyebrow="Obsidian · 只读"
+      title="同步待办资料"
+      description="只读展示 Obsidian Markdown 同步内容；完成状态请在来源文件中维护。"
       stats={
         <>
           <span>{summary.open} 个待处理</span>

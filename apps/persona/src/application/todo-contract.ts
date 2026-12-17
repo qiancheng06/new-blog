@@ -40,13 +40,33 @@ try {
   assert(getTodosStatus().open === baseline.open + 1, "Todo stats must count the new open Todo")
   assertPromptIncludesTodo(created.todo.id, `${contractTag} web task`)
 
+  const waiting = changeTodoStatus({
+    id: created.todo.id,
+    status: "waiting",
+    reason: `${contractTag} waiting for review`,
+  })
+  assert(waiting.event.type === "todo_waiting", "marking a Todo waiting must append a dedicated audit Event")
+  assert(waiting.todo.status === "waiting" && waiting.todo.completed_at === null && waiting.todo.cancelled_at === null, "waiting Todo state must remain non-terminal")
+  assert(getTodosStatus().waiting === baseline.waiting + 1, "Todo stats must count waiting Todos")
+  assert(getTodos({ status: "waiting" }).items.some(todo => todo.id === created.todo.id), "waiting Todo must be filterable")
+  assertPromptExcludesTodo(`${contractTag} web task`)
+
   const completed = changeTodoStatus({
+    id: created.todo.id,
+    status: "open",
+    reason: `${contractTag} resumed`,
+  })
+  assert(completed.event.type === "todo_waiting_cleared", "resuming a waiting Todo must append a dedicated audit Event")
+  assert(completed.todo.status === "open", "resumed Todo must be open")
+  assertPromptIncludesTodo(created.todo.id, `${contractTag} web task`)
+
+  const finished = changeTodoStatus({
     id: created.todo.id,
     status: "done",
     reason: `${contractTag} completed`,
   })
-  assert(completed.event.type === "todo_completed", "completing a Todo must append an audit Event")
-  assert(completed.todo.completed_at !== null && completed.todo.cancelled_at === null, "completed Todo timestamps mismatch")
+  assert(finished.event.type === "todo_completed", "completing a Todo must append an audit Event")
+  assert(finished.todo.completed_at !== null && finished.todo.cancelled_at === null, "completed Todo timestamps mismatch")
   assert(getTodosStatus().done === baseline.done + 1, "Todo stats must count completed Todos")
   assertPromptExcludesTodo(`${contractTag} web task`)
   assertThrowsConflict(

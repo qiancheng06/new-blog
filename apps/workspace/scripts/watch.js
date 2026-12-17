@@ -9,10 +9,7 @@ const ROOT = join(__dirname, '..')
 const REPO_ROOT = join(ROOT, '..', '..')
 loadEnv({ path: join(REPO_ROOT, '.env') })
 const PROJECTS_DIR = join(ROOT, 'projects')
-const VAULT_ROOT = process.env.OBSIDIAN_VAULT_PATH || 'C:\\Users\\33831\\OneDrive\\obsidian\\obsidian'
-const TODO_DIR = join(VAULT_ROOT, 'todo')
-const KNOWLEDGE_DIR = join(VAULT_ROOT, 'knowledge')
-const BLOG_DIR = join(VAULT_ROOT, 'blog')
+const VAULT_ROOT = process.env.OBSIDIAN_VAULT_PATH?.trim()
 const SYNC_CMD = `node "${join(__dirname, 'sync-projects.js')}"`
 
 let syncing = false
@@ -29,54 +26,20 @@ function doSync() {
   })
 }
 
-// Watch projects
-try {
-  watch(PROJECTS_DIR, { recursive: true }, (event, filename) => {
-    if (filename && filename.endsWith('.md')) {
-      console.log(`📁 ${filename} changed → sync`)
-      doSync()
-    }
-  })
-  console.log('👀 Watching projects/*.md')
-} catch (e) {
-  console.error('Cannot watch projects:', e.message)
+function watchMarkdown(directory, label) {
+  try {
+    watch(directory, { recursive: true }, (_event, filename) => {
+      if (filename?.toLowerCase().endsWith('.md')) doSync()
+    })
+    console.log('Watching ' + label)
+  } catch {
+    console.error('Cannot watch ' + label)
+  }
 }
 
-// Watch vault todo
-try {
-  watch(TODO_DIR, { recursive: true }, (event, filename) => {
-    if (filename && filename.endsWith('.md')) {
-      console.log(`📁 todo/${filename} changed → sync`)
-      doSync()
-    }
-  })
-  console.log('👀 Watching vault/todo/*.md')
-} catch (e) {
-  console.error('Cannot watch todo:', e.message)
-}
-
-// Watch vault knowledge
-try {
-  watch(KNOWLEDGE_DIR, { recursive: true }, (event, filename) => {
-    if (filename && filename.endsWith('.md') && !filename.includes('inbox')) {
-      console.log(`📁 knowledge/${filename} changed → sync`)
-      doSync()
-    }
-  })
-  console.log('👀 Watching vault/knowledge/*.md')
-} catch (e) {
-  console.error('Cannot watch knowledge:', e.message)
-}
-
-// Watch vault blog
-try {
-  watch(BLOG_DIR, { recursive: true }, (event, filename) => {
-    if (filename && filename.endsWith('.md')) {
-      console.log(`📁 blog/${filename} changed → sync`)
-      doSync()
-    }
-  })
-  console.log('👀 Watching vault/blog/*.md')
-} catch (e) {
-  console.error('Cannot watch blog:', e.message)
+watchMarkdown(PROJECTS_DIR, 'projects')
+if (VAULT_ROOT) {
+  for (const folder of ['todo', 'knowledge', 'blog']) watchMarkdown(join(VAULT_ROOT, folder), folder)
+} else {
+  console.log('No Vault configured. Watching only local project files.')
 }

@@ -11,6 +11,7 @@ import {
   type WorkspaceAppearanceConfig,
   type WorkspaceTheme,
 } from "@/features/workspace/appearance"
+import { MobileDevicesPanel } from "./MobileDevicesPanel"
 import { useAiConsole } from "./AiConsoleShell"
 
 const themes: Array<{ value: WorkspaceTheme; label: string; icon: typeof Sun }> = [
@@ -29,8 +30,18 @@ export function AiSettingsPage() {
   const [runtimeError, setRuntimeError] = useState(false)
 
   useEffect(() => {
-    setAppearance(parseWorkspaceAppearance(window.localStorage.getItem(WORKSPACE_APPEARANCE_KEY)))
+    const syncAppearance = () => {
+      const next = parseWorkspaceAppearance(window.localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
+      setAppearance(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
+    }
+    syncAppearance()
     setAppearanceReady(true)
+    window.addEventListener("persona-appearance-change", syncAppearance)
+    window.addEventListener("storage", syncAppearance)
+    return () => {
+      window.removeEventListener("persona-appearance-change", syncAppearance)
+      window.removeEventListener("storage", syncAppearance)
+    }
   }, [])
 
   useEffect(() => {
@@ -44,8 +55,8 @@ export function AiSettingsPage() {
       root.style.setProperty("--accent-hue", String(appearance.accentHue))
       window.dispatchEvent(new Event("persona-appearance-change"))
     }
-    apply()
     window.localStorage.setItem(WORKSPACE_APPEARANCE_KEY, JSON.stringify(appearance))
+    apply()
     systemDark.addEventListener("change", apply)
     return () => systemDark.removeEventListener("change", apply)
   }, [appearance, appearanceReady])
@@ -125,6 +136,8 @@ export function AiSettingsPage() {
         {runtimeMessage ? <p className={`ai-runtime-message ${runtimeError ? "error" : "success"}`} role="status">{runtimeMessage}</p> : null}
       </section>
 
+      {online && <MobileDevicesPanel />}
+
       <div className="ai-settings-page-grid">
         <section className="ai-settings-panel">
           <header><Palette size={17} /><div><strong>工作台外观</strong><span>与现有前端共享主题配置</span></div></header>
@@ -136,8 +149,8 @@ export function AiSettingsPage() {
             ))}
           </div>
           <label className="ai-setting-range">
-            <span><b>主题色相</b><output>{appearance.accentHue}</output></span>
-            <input type="range" min="120" max="220" value={appearance.accentHue} onChange={(event) => setAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
+            <span><b>蓝色微调</b><output>{appearance.accentHue}</output></span>
+            <input type="range" min="250" max="270" value={appearance.accentHue} onChange={(event) => setAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
           </label>
           <SettingSwitch label="界面动效" checked={appearance.motion} onChange={(motion) => setAppearance({ ...appearance, motion })} />
           <button className="ai-secondary-button ai-settings-reset" type="button" onClick={() => setAppearance(defaultWorkspaceAppearance)}><RotateCcw size={15} />恢复外观默认值</button>

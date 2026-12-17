@@ -147,6 +147,11 @@ import {
   parseConversationHistorySource,
   parseConversationHistoryStatus,
 } from "../../application/conversations.js"
+import {
+  authenticateMobileDevice, createMobilePairingCode, listMobileDevices, pairMobileDevice,
+  renameMobileDevice, revokeMobileDevice, rotateMobileTokens,
+  MobileDeviceNotFoundError, MobileDeviceValidationError,
+} from "../../application/mobile-sessions.js"
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
@@ -189,7 +194,7 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   })
 }
 
-async function handleChat(req: IncomingMessage, res: ServerResponse) {
+async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDeviceId?: string) {
   const parsed = await readJsonObject<{
     text?: string
     page?: string
@@ -199,9 +204,9 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
   }>(req, res)
   if (!parsed) return
 
-  const text = parsed.text?.trim()
+  const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
-  const ai = parseChatAiParameters(parsed.ai)
+  const ai = parseChatAiParameters(mobileDeviceId ? undefined : parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
   let requestId: string | undefined
@@ -213,10 +218,9 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
   }
 
   const event = createWorkspaceEvent(
-    { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
-    { requestId },
+    mobileDeviceId ? { text, page: "android" } : { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
+    { requestId: scopedRequestId(requestId, mobileDeviceId) },
   )
-  console.log(`[web] ${text.slice(0, 60)}`)
 
   try {
     const result = await handleConversationEvent(event, {
@@ -244,7 +248,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
         conversationJobId: err.jobId,
       })
     }
-    console.error("[web error]", err instanceof Error ? err.message : err)
+    console.error("[web error] chat failed")
     return json(res, 500, { reply: CONVERSATION_FALLBACK_REPLY, error: "processing failed" })
   }
 }
@@ -255,10 +259,14 @@ async function handleAiConnectionTest(req: IncomingMessage, res: ServerResponse)
   const ai = parseChatAiParameters(parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
+  if (config.llmProvider === "mock" && ai.value.endpoint) {
+    return json(res, 409, { error: "custom model connection tests are disabled in mock mode" })
+  }
+
   try {
     json(res, 200, await testModelConnection(ai.value))
-  } catch (err) {
-    console.error("[ai connection test error]", err instanceof Error ? err.message : err)
+  } catch {
+    console.error("[ai connection test error] model connection failed")
     json(res, 502, { error: "model connection failed" })
   }
 }
@@ -797,7 +805,7 @@ function handleCaptureById(id: string, res: ServerResponse) {
   }
 }
 
-async function handleCaptureCreate(req: IncomingMessage, res: ServerResponse) {
+async function handleCaptureCreate(req: IncomingMessage, res: ServerResponse, mobileDeviceId?: string) {
   const parsed = await readJsonObject<{
     type?: unknown
     text?: unknown
@@ -817,9 +825,9 @@ async function handleCaptureCreate(req: IncomingMessage, res: ServerResponse) {
     const result = await createCapture({
       type: parsed.type,
       text: parsed.text,
-      requestId,
+      requestId: scopedRequestId(requestId, mobileDeviceId),
     })
-    json(res, result.duplicate ? 200 : 202, {
+    json(res, result.duplicate ? 200 : mobileDeviceId ? 201 : 202, {
       capture: result.capture,
       duplicate: result.duplicate,
     })
@@ -948,6 +956,97 @@ async function handleMemoryTopicState(req: IncomingMessage, res: ServerResponse)
   }
 }
 
+function scopedRequestId(key?: string, deviceId?: string): string | undefined {
+  return deviceId && key ? `mobile/${deviceId}/${key}` : key
+}
+
+const pairingAttempts = new Map<string, { count: number; resetAt: number }>()
+
+function allowPairingAttempt(address: string): boolean {
+  const now = Date.now()
+  for (const [key, entry] of pairingAttempts) {
+    if (entry.resetAt <= now) pairingAttempts.delete(key)
+  }
+  const entry = pairingAttempts.get(address) ?? { count: 0, resetAt: now + 5 * 60_000 }
+  if (entry.count >= 10) return false
+  entry.count++
+  pairingAttempts.set(address, entry)
+  return true
+}
+
+async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL) {
+  res.setHeader("Cache-Control", "no-store")
+  const path = url.pathname
+  const method = req.method
+  if (req.headers.origin && !config.allowedOrigins.includes(req.headers.origin)) {
+    return json(res, 403, { error: "origin not allowed" })
+  }
+  try {
+    // Management shares the protected Workspace boundary. A device token is not a web session.
+    if (!path.startsWith("/api/mobile/v1/")) {
+      if (req.headers.authorization) return json(res, 403, { error: "workspace access required" })
+      if (path === "/api/mobile/pairing-code" && method === "POST") {
+        return json(res, 201, createMobilePairingCode())
+      }
+      if (path === "/api/mobile/devices" && method === "GET") {
+        return json(res, 200, { devices: listMobileDevices() })
+      }
+      const device = /^\/api\/mobile\/devices\/([^/]+)$/.exec(path)
+      if (device && method === "PATCH") {
+        const input = await readJsonObject(req, res)
+        if (input) json(res, 200, { device: renameMobileDevice(device[1], input.name) })
+        return
+      }
+      if (device && method === "DELETE") return json(res, 200, revokeMobileDevice(device[1]))
+      return json(res, 404, { error: "not found" })
+    }
+
+    const route = path.slice("/api/mobile/v1".length)
+    if (route === "/pair" && method === "POST") {
+      if (!allowPairingAttempt(req.socket.remoteAddress ?? "unknown")) {
+        return json(res, 429, { error: "too many pairing attempts" })
+      }
+      const input = await readJsonObject(req, res)
+      if (!input) return
+      const issued = pairMobileDevice(input)
+      if (!issued) return json(res, 401, { error: "pairing code is invalid or expired" })
+      return json(res, 201, issued)
+    }
+    if (route === "/token/refresh" && method === "POST") {
+      const input = await readJsonObject(req, res)
+      if (!input) return
+      const issued = rotateMobileTokens(input.refreshToken)
+      if (!issued) return json(res, 401, { error: "refresh token is invalid or expired" })
+      return json(res, 200, issued)
+    }
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
+    const deviceId = token && authenticateMobileDevice(token)
+    if (!deviceId) return json(res, 401, { error: "valid mobile bearer token is required" })
+    if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
+    if (route === "/chat" && method === "POST") return await handleChat(req, res, deviceId)
+    if (route === "/captures" && method === "GET") return handleCaptures(url, res)
+    if (route === "/captures" && method === "POST") return await handleCaptureCreate(req, res, deviceId)
+    if ((route === "/bootstrap" || route === "/calendar") && method === "GET") {
+      const today = Date.now()
+      const calendar = getCalendar({
+        from: url.searchParams.get("from") ?? new Date(today - 30 * 86_400_000).toISOString().slice(0, 10),
+        to: url.searchParams.get("to") ?? new Date(today + 90 * 86_400_000).toISOString().slice(0, 10),
+      })
+      return json(res, 200, route === "/bootstrap" ? { deviceId, calendar, captures: getCaptures() } : calendar)
+    }
+    if (route === "/calendar/events" && method === "POST") return await handleCalendarEventCreate(req, res)
+    const event = /^\/calendar\/events\/([^/]+)$/.exec(route)
+    if (event && method === "PATCH") return await handleCalendarEventUpdate(req, event[1], res)
+    if (event && method === "DELETE") return await handleCalendarEventDelete(req, event[1], res)
+    return json(res, 404, { error: "not found" })
+  } catch (err) {
+    if (err instanceof MobileDeviceValidationError) return json(res, 400, { error: err.message })
+    if (err instanceof MobileDeviceNotFoundError) return json(res, 404, { error: err.message })
+    if (err instanceof CalendarValidationError) return handleCalendarError(err, res)
+    throw err
+  }
+}
+
 async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequest?: () => void) {
   applyCorsHeaders(req, res)
 
@@ -965,6 +1064,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequ
   const url = requestUrl.pathname
 
   try {
+    if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl)
     if (url === "/api/chat" && req.method === "POST") {
       return await handleChat(req, res)
     }
@@ -1148,8 +1248,8 @@ async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequ
       return handleDailySummaryByDate(dailySummaryMatch[1], res)
     }
     json(res, 404, { error: "not found" })
-  } catch (err) {
-    console.error("[api error]", err instanceof Error ? err.message : err)
+  } catch {
+    console.error("[api error] request failed")
     json(res, 500, { error: "internal error" })
   }
 }

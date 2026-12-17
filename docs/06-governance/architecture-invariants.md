@@ -1,6 +1,6 @@
 # 架构不变原则（Architecture Invariants）
 
-> 本文件是 Persona OS 最高优先级的架构约束。任何 Vibe Coding Agent 进入项目时，必须首先阅读并遵守以下 8 条不可违反原则。
+> 本文件是 Persona OS 最高优先级的架构约束。任何协作者进入项目时，必须首先阅读并遵守以下不可违反原则。
 
 ---
 
@@ -16,9 +16,9 @@
 
 Critic 的分析结果进入内部结构，不被直接展示。是否表达由 Companion 决定。
 
-## 4. Obsidian 是长期记忆主库
+## 4. Obsidian 是长期内容主库；Workspace 写入必须受限
 
-当前代码使用 SQLite 作为运行时主库；长期目标可迁移 PostgreSQL。Obsidian 是长期可视化、人工审计和不可变归档层。
+当前代码使用 SQLite 作为运行时主库；长期目标可迁移 PostgreSQL。Obsidian 是长期可视化、人工审计和不可变归档层。Workspace 不得由 React 页面直接访问 Vault；博客发布仅可通过本机 Next.js Node route 写入配置 Vault 的 `blog/` 直接子目录，且必须校验 loopback 同源请求、限制文件名并原子替换。草稿和归档不得进入公开生成读模型。该例外不扩大 Persona 的 Daily Note / Snapshot 写入契约，也不能触及知识或同步待办。
 
 ## 5. 原始事件不可修改
 
@@ -37,5 +37,9 @@ Workspace 可观测面板只能展示只读状态和事件摘要；它不能修�
 ## 8. 所有复杂能力必须建立在 MVP 闭环完成之后
 
 在 `Telegram → Event → Memory → Companion → Daily Summary → Obsidian` 链路稳定运行 30 天之前，不允许引入向量库、图数据库、多模型路由、Insight Engine 等进阶能力。
+
+## 9. Windows 桌面端保持为最小权限客户端壳
+
+`apps/desktop/` 只承载桌面窗口与受保护的 Workspace HTTPS 入口，不复制 Persona 业务逻辑、数据库或 Vault，也不持有服务端密钥。新增 Tauri 命令、插件、文件系统/系统能力或凭据存储前，必须先说明必要性、数据流和最小权限，并更新对应安全与架构文档；不得以桌面壳绕过服务端 API 和鉴权边界。
 
 新增可观测能力优先记录在 `docs/01-workspace/`（展示面板）、`docs/04-application/`（只读查询出口）、`docs/05-infra/`（运行信号、日志、健康检查）中；跨域边界或不可违反约束变化再同步到 `docs/06-governance/`。

@@ -108,11 +108,11 @@ export function AppearanceDrawer({ open, value, onChange, onClose }: AppearanceD
         </div>
 
         <label className="appearance-section range-control">
-          <span><b>主题色相</b><output>{value.accentHue}</output></span>
+          <span><b>蓝色微调</b><output>{value.accentHue}</output></span>
           <input
             type="range"
-            min="120"
-            max="220"
+            min="250"
+            max="270"
             value={value.accentHue}
             onChange={(event) => onChange({ ...value, accentHue: Number(event.target.value) })}
           />

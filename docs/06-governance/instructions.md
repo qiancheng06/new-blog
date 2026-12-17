@@ -27,9 +27,12 @@ npm run dev:blog   # 启动独立 Next.js Blog → http://127.0.0.1:5175
 npm run build      # 构建 Next.js Workspace
 npm run build:blog # 构建独立 Next.js Blog
 npm run dev:content # 同步并启动私人 VitePress 内容站 → http://127.0.0.1:5174
-npm run watch      # 后台监听文件变更，自动同步内嵌数据
+npm run watch      # 后台监听文件变更，刷新 public/data 下的本地读模型
 npm run sync       # 手动同步一次（解析 apps/workspace/projects/*.md + vault/todo/*.md + vault/knowledge/*.md）
 npm run dev:backend:mock # 本地 mock 后端，默认 http://127.0.0.1:3001，不连接 DeepSeek/Telegram
+npm.cmd run desktop:dev # Windows Tauri 桌面壳（静态连接页；需 Rust/MSVC）
+npm.cmd run desktop:build # 构建 Windows NSIS 安装包
+npm.cmd run contract:mobile # 在临时数据库验证配对、令牌轮换、移动数据和设备撤销
 npm run preview    # 预览构建结果
 npm run verify:local # 统一本地验证入口：后端构建 + API smoke + Workspace sync + 文档旧引用检查
 ```
@@ -50,11 +53,14 @@ Workspace 当前主入口是 `http://127.0.0.1:5173/`，通过 `npm.cmd run dev`
 npm.cmd run verify:local
 ```
 
-默认验证包含：
+后端的 npm 契约、冒烟测试、记忆检查和提示词样例统一通过 `apps/persona/scripts/run-contract.mjs` 运行。每项测试使用独立临时目录，忽略宿主的数据库路径、模型、Telegram 和 Vault 配置，子进程退出后清理。请使用 npm 脚本，避免用 tsx 直接执行会操作数据库的测试文件。
+
+默认验证覆盖以下内容。
 
 - `npm.cmd run build:backend`：TypeScript 编译，验证 Persona 后端类型和模块边界。
 - `npm.cmd run smoke:api`：无网络 API smoke，使用 mock LLM、临时本地端口，验证 `/api/chat`、事件写入、记忆补丁和 `/api/status`。
 - `npm.cmd run sync`：执行 Workspace 数据同步脚本，验证当前本机可解析项目、todo、knowledge、blog 数据源。
+- 工作台与博客契约测试及 Next.js 生产构建，涵盖草稿隔离和源文件并发编辑。
 - 当前文档旧引用检查：阻止旧根入口、旧 `localhost:*` 和旧数据库口径重新写回当前文档。
 
 以下检查不属于默认验证，只有任务明确涉及或验收人拥有本机环境时才执行：
@@ -86,8 +92,10 @@ npm.cmd run verify:local
 ```
 code/projects/blog/
 ├── apps/
+│   ├── android/           Kotlin / Compose，打包见 apps/android/README.md
 │   ├── workspace/         Next.js Workspace + VitePress 私人内容站
 │   ├── blog/              独立 Next.js 公开博客
+│   ├── desktop/           Windows Tauri 桌面客户端（远程 Workspace 外壳）
 │   └── persona/           Persona OS 后端
 ├── docs/                  项目文档（按架构域组织，入口见 docs/00-overview/README.md）
 ├── README.md              项目介绍
@@ -101,9 +109,10 @@ code/projects/blog/
 ```bash
 git status                    # 查看变更
 git diff                      # 查看具体改动
-git add .                     # 暂存所有
+git add -- <相关文件>           # 仅暂存本次改动
+git diff --cached --stat      # 核对提交范围
 git commit -m "feat: 描述"     # 提交
-git push origin main          # 推送到远程
+# 话题分支合回本地 develop，发布走 PR 到 master
 ```
 
 ### 不上传的内容
@@ -129,7 +138,7 @@ git push origin main          # 推送到远程
 ### 数据源边界
 
 - Obsidian Vault 与 `apps/workspace/projects/*.md` 是内容主库；Persona SQLite 是运行时事实源与投影。
-- `sync-projects.js` 将 Vault/项目 Markdown 单向生成前端读模型（JSON + 博客 Markdown 副本）。
+- `sync-projects.js` 仅向 Git 忽略的 `apps/workspace/public/data/` 生成 JSON 和博客 Markdown 副本。旧 HTML 的内嵌数组保持为空，不再包含私人内容。
 - Persona 只反向写 Obsidian 的 Daily Note 与 Persona Snapshot 托管块，不反向覆盖知识/待办/博客。
 
 ### 重置

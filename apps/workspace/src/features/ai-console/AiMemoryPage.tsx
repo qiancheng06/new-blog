@@ -4,13 +4,44 @@ import { BrainCircuit, Database, History, RefreshCw, Search, Tag } from "lucide-
 import { useEffect, useMemo, useState } from "react"
 import { getPersonaJson } from "@/shared/api/personaApi"
 
-type MemoryTab = "topics" | "profile" | "timeline"
+type MemoryTab = "topics" | "profile" | "timeline" | "sources"
 
 interface MemoryOverview {
   stats: { topics: number; profile: number; timelineEvents: number }
   topics: Array<{ id: string; name: string; summary: string; message_count: number; state: string; last_active_at: string }>
   profile: Array<{ id: string; key: string; value: string; state: string; updated_at: string }>
   timelineEvents: Array<{ id: string; date: string; type: string; summary: string; created_at: string }>
+}
+
+interface MemorySourceCounts {
+  profileWithSource: number
+  profileMissingSource: number
+  timelineWithSource: number
+  timelineMissingSource: number
+}
+
+interface ProfileSourceItem {
+  id: string
+  key: string
+  value: string
+  state: string
+  source_event_id: string | null
+}
+
+interface TimelineSourceItem {
+  id: string
+  date: string
+  type: string
+  summary: string
+  source_event_id: string | null
+}
+
+interface EventSourceRecord {
+  id: string
+  type: string
+  timestamp: string
+  preview: string
+  purpose: string | null
 }
 
 const emptyMemory: MemoryOverview = {
@@ -26,6 +57,15 @@ export function AiMemoryPage() {
   const [query, setQuery] = useState("")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
+  const [sourceCounts, setSourceCounts] = useState<MemorySourceCounts | null>(null)
+  const [sourceProfile, setSourceProfile] = useState<ProfileSourceItem[]>([])
+  const [sourceTimeline, setSourceTimeline] = useState<TimelineSourceItem[]>([])
+  const [sourcesLoading, setSourcesLoading] = useState(false)
+  const [sourcesLoaded, setSourcesLoaded] = useState(false)
+  const [sourcesError, setSourcesError] = useState("")
+  const [sourceEvents, setSourceEvents] = useState<Record<string, EventSourceRecord | null>>({})
+  const [expandedSourceEvents, setExpandedSourceEvents] = useState<Record<string, boolean>>({})
+  const [sourceEventLoading, setSourceEventLoading] = useState<string | null>(null)
 
   async function loadMemory() {
     setLoading(true)
@@ -41,6 +81,48 @@ export function AiMemoryPage() {
   }
 
   useEffect(() => { void loadMemory() }, [])
+
+  async function loadSources() {
+    setSourcesLoading(true)
+    setSourcesError("")
+    try {
+      const [counts, profile, timeline] = await Promise.all([
+        getPersonaJson<MemorySourceCounts>("/api/memory/sources"),
+        getPersonaJson<{ items: ProfileSourceItem[] }>("/api/memory/profile?limit=100&offset=0&state=all"),
+        getPersonaJson<{ items: TimelineSourceItem[] }>("/api/memory/timeline?limit=100&offset=0"),
+      ])
+      setSourceCounts(counts)
+      setSourceProfile(profile.items)
+      setSourceTimeline(timeline.items)
+      setSourcesLoaded(true)
+    } catch {
+      setSourcesError("来源审阅数据暂不可用，请确认 Persona API 在线后重试。")
+    } finally {
+      setSourcesLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "sources" && !sourcesLoaded && !sourcesLoading) void loadSources()
+  }, [tab, sourcesLoaded, sourcesLoading])
+
+  async function inspectSource(id: string) {
+    if (sourceEventLoading) return
+    if (sourceEvents[id]) {
+      setExpandedSourceEvents(current => ({ ...current, [id]: !current[id] }))
+      return
+    }
+    setSourceEventLoading(id)
+    setExpandedSourceEvents(current => ({ ...current, [id]: true }))
+    try {
+      const response = await getPersonaJson<{ event: EventSourceRecord }>(`/api/events/${encodeURIComponent(id)}`)
+      setSourceEvents(current => ({ ...current, [id]: response.event }))
+    } catch {
+      setSourceEvents(current => ({ ...current, [id]: null }))
+    } finally {
+      setSourceEventLoading(null)
+    }
+  }
 
   const normalizedQuery = query.trim().toLowerCase()
   const visibleTopics = useMemo(() => memory.topics.filter((item) => `${item.name} ${item.summary}`.toLowerCase().includes(normalizedQuery)), [memory.topics, normalizedQuery])
@@ -65,10 +147,11 @@ export function AiMemoryPage() {
 
       <section className="ai-memory-browser">
         <header>
-          <div className="ai-memory-tabs" role="tablist" aria-label="记忆类型">
-            <button type="button" role="tab" aria-selected={tab === "topics"} className={tab === "topics" ? "active" : ""} onClick={() => setTab("topics")}>主题</button>
-            <button type="button" role="tab" aria-selected={tab === "profile"} className={tab === "profile" ? "active" : ""} onClick={() => setTab("profile")}>画像</button>
-            <button type="button" role="tab" aria-selected={tab === "timeline"} className={tab === "timeline" ? "active" : ""} onClick={() => setTab("timeline")}>时间线</button>
+          <div className="ai-memory-tabs" role="group" aria-label="记忆类型">
+            <button type="button" aria-pressed={tab === "topics"} className={tab === "topics" ? "active" : ""} onClick={() => setTab("topics")}>主题</button>
+            <button type="button" aria-pressed={tab === "profile"} className={tab === "profile" ? "active" : ""} onClick={() => setTab("profile")}>画像</button>
+            <button type="button" aria-pressed={tab === "timeline"} className={tab === "timeline" ? "active" : ""} onClick={() => setTab("timeline")}>时间线</button>
+            <button type="button" aria-pressed={tab === "sources"} className={tab === "sources" ? "active" : ""} onClick={() => setTab("sources")}>来源审阅</button>
           </div>
           <label className="ai-memory-search">
             <Search size={15} />
@@ -100,6 +183,24 @@ export function AiMemoryPage() {
               <div className="ai-memory-row-meta"><time>{item.date}</time></div>
             </article>
           )) : null}
+          {tab === "sources" ? <>
+            {sourcesLoading ? <div className="ai-memory-state">正在读取记忆来源</div> : null}
+            {!sourcesLoading && sourcesError ? <div className="ai-memory-state error" role="alert">{sourcesError}<button type="button" className="source-retry" onClick={() => void loadSources()}>重试</button></div> : null}
+            {!sourcesLoading && !sourcesError && sourceCounts ? <div className="memory-source-review">
+              <div className="memory-source-counts" aria-label="来源覆盖统计">
+                <div><strong>{sourceCounts.profileWithSource}</strong><span>画像已关联来源</span><small>{sourceCounts.profileMissingSource} 条缺少来源</small></div>
+                <div><strong>{sourceCounts.timelineWithSource}</strong><span>时间线已关联来源</span><small>{sourceCounts.timelineMissingSource} 条缺少来源</small></div>
+              </div>
+              <p className="memory-source-caption">显示最近最多 100 条画像与时间线记录；来源详情来自隐私安全的 Event Feed。</p>
+              <h3>画像来源</h3>
+              {sourceProfile.filter(item => `${item.key} ${item.value}`.toLowerCase().includes(normalizedQuery)).map(item => <SourceRow key={`profile-${item.id}`} title={item.key} description={formatMemoryValue(item.value)} sourceId={item.source_event_id} event={item.source_event_id && expandedSourceEvents[item.source_event_id] ? sourceEvents[item.source_event_id] : undefined} loading={sourceEventLoading === item.source_event_id} onInspect={inspectSource} />)}
+              {sourceProfile.length === 0 ? <p className="ai-memory-state">没有画像记录。</p> : null}
+              <h3>时间线来源</h3>
+              {sourceTimeline.filter(item => `${item.type} ${item.summary} ${item.date}`.toLowerCase().includes(normalizedQuery)).map(item => <SourceRow key={`timeline-${item.id}`} title={`${timelineLabel(item.type)} · ${item.date}`} description={item.summary} sourceId={item.source_event_id} event={item.source_event_id && expandedSourceEvents[item.source_event_id] ? sourceEvents[item.source_event_id] : undefined} loading={sourceEventLoading === item.source_event_id} onInspect={inspectSource} />)}
+              {sourceTimeline.length === 0 ? <p className="ai-memory-state">没有时间线记录。</p> : null}
+              {sourceProfile.length + sourceTimeline.length > 0 && sourceProfile.filter(item => `${item.key} ${item.value}`.toLowerCase().includes(normalizedQuery)).length + sourceTimeline.filter(item => `${item.type} ${item.summary} ${item.date}`.toLowerCase().includes(normalizedQuery)).length === 0 ? <p className="ai-memory-state">没有匹配的来源记录。</p> : null}
+            </div> : null}
+          </> : null}
           {!loading && !error && currentCount(tab, visibleTopics.length, visibleProfile.length, visibleTimeline.length) === 0 ? <div className="ai-memory-state">没有匹配的记忆</div> : null}
         </div>
       </section>
@@ -108,7 +209,18 @@ export function AiMemoryPage() {
 }
 
 function currentCount(tab: MemoryTab, topics: number, profile: number, timeline: number): number {
-  return tab === "topics" ? topics : tab === "profile" ? profile : timeline
+  return tab === "topics" ? topics : tab === "profile" ? profile : tab === "timeline" ? timeline : -1
+}
+
+function SourceRow({ title, description, sourceId, event, loading, onInspect }: { title: string; description: string; sourceId: string | null; event: EventSourceRecord | null | undefined; loading: boolean; onInspect: (id: string) => void }) {
+  return <article className="ai-memory-row memory-source-row">
+    <span className="ai-memory-row-icon profile"><Database size={15} /></span>
+    <div><div className="ai-memory-row-title"><strong>{title}</strong></div><p>{description}</p>
+      {event ? <div className="memory-event-preview"><span>{event.type} · {formatDate(event.timestamp)}</span><p>{event.preview || "此事件没有可展示的安全摘要。"}</p></div> : null}
+      {sourceId && event === null ? <p className="memory-source-error" role="status">来源事件暂不可读取，请再次尝试。</p> : null}
+    </div>
+    <div className="ai-memory-row-meta">{sourceId ? <button className="source-review-button" type="button" disabled={loading} onClick={() => onInspect(sourceId)}>{loading ? "读取中…" : event ? "收起来源" : "查看来源"}</button> : <span className="source-missing">缺少来源</span>}</div>
+  </article>
 }
 
 function stateLabel(value: string): string {

@@ -84,13 +84,13 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
     telegramModulePromise = import("../interface/telegram/bot.js")
     void telegramModulePromise.then(({ startBot }) => {
       return startBot()
-    }).catch((err) => {
+    }).catch(() => {
       setTelegramRuntimeStatus("failed")
-      console.error("[telegram startup error]", err instanceof Error ? err.message : err)
+      console.error("[telegram startup error] polling failed")
     })
   } else {
     setTelegramRuntimeStatus("disabled")
-    console.log("TELEGRAM_TOKEN not set, skipping telegram bot")
+    console.log("telegram disabled")
   }
 
   let stopPromise: Promise<void> | null = null
@@ -121,8 +121,8 @@ if (process.env.PERSONA_MAIN_AUTOSTART !== "0") {
     console.log(`persona-os shutting down (${signal})...`)
     try {
       await runtime.stop()
-    } catch (err) {
-      console.error("[shutdown error]", err instanceof Error ? err.message : err)
+    } catch {
+      console.error("[shutdown error] runtime stop failed")
       process.exitCode = 1
     }
   }

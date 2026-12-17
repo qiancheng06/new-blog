@@ -25,8 +25,8 @@ interface QuickAction {
 const QUICK_ACTION_ORDER_KEY = "persona-home-quick-actions"
 
 const defaultActions: QuickAction[] = [
-  { id: "projects", label: "项目", href: "#projects", icon: FolderKanban },
-  { id: "todos", label: "待办", href: "#todos", icon: ListTodo },
+  { id: "projects", label: "项目", href: "/projects", icon: FolderKanban },
+  { id: "todos", label: "待办", href: "/actions", icon: ListTodo },
   { id: "calendar", label: "日历", href: "/calendar", icon: CalendarDays },
   { id: "memory", label: "记忆", href: "/ai/memory", icon: Database },
   { id: "daily-note", label: "日记", href: "#daily-note", icon: FileText },

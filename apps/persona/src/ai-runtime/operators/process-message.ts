@@ -51,7 +51,6 @@ export async function processMessage(
           topP: options.topP,
           maxTokens: options.maxTokens,
         })
-    console.log(`  -> companion: ${companionReply.slice(0, 60)}...`)
 
     // Explicit Analysis dependencies belong to governed/recovery flows. Normal
     // chat requests enqueue durable background work after the reply is persisted.

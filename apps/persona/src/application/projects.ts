@@ -7,7 +7,7 @@ import {
   createWebProjectEvent,
 } from "../domain/event/types.js"
 import {
-  countOpenTodosForProject,
+  countUnresolvedTodosForProject,
   ensureProjectForEvent,
   getProjectById,
   getProjectByName,
@@ -216,9 +216,9 @@ export function changeProjectStatus(input: {
     const current = getProjectById(id)
     if (!current) throw new ProjectNotFoundError("project not found")
     assertTransition(current.status, status)
-    const openTodoCount = countOpenTodosForProject(current.id)
-    if ((status === "done" || status === "archived") && openTodoCount > 0) {
-      throw new ProjectConflictError("project has open todos")
+    const unresolvedTodoCount = countUnresolvedTodosForProject(current.id)
+    if ((status === "done" || status === "archived") && unresolvedTodoCount > 0) {
+      throw new ProjectConflictError("project has unresolved todos")
     }
 
     const event = insertEvent(createProjectStateChangeEvent({

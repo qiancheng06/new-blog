@@ -6,12 +6,12 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Persona 工作台",
     short_name: "Persona",
     description: "Persona 的工作台、AI、知识与日历。",
-    start_url: "/calendar",
+    start_url: "/",
     scope: "/",
     display: "standalone",
     orientation: "any",
-    background_color: "#eaf4ef",
-    theme_color: "#8eb9a9",
+    background_color: "#f6f7f8",
+    theme_color: "#f6f7f8",
     categories: ["productivity", "utilities"],
     icons: [
       {

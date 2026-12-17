@@ -1,6 +1,6 @@
 # Persona Workspace 部署与多终端架构
 
-> 更新时间：2026-08-18
+> 更新时间：2026-10-04
 >
 > 本文补充 `current-architecture.md`，专门说明部署后如何支持桌面浏览器、移动端、Windows App、博客和 Obsidian。文中标记为“当前”的内容对应仓库现状，标记为“目标”的内容是为了多设备和公网部署预留的架构。
 
@@ -203,31 +203,30 @@ flowchart LR
 
 ### Windows App
 
-Windows App 推荐使用 Tauri，而不是把全部业务逻辑重新写一份：
+Windows 客户端使用 Tauri 2 作为最小权限桌面壳。当前仓库中的实现是已接入的客户端工程，不代表所有原生桌面能力均已实现：
 
 ```mermaid
 flowchart TB
-  exe["Persona.exe<br/>Tauri Windows Shell"]
-  webview["WebView<br/>复用 Workspace UI"]
-  secure["Windows Credential Manager<br/>登录凭据 / 设备密钥"]
-  cache["本地缓存<br/>SQLite 或 IndexedDB"]
-  endpoint["生产 HTTPS API"]
-  vault["本地 Obsidian Vault"]
-  agent["可选 Vault Sync Agent"]
-
-  exe --> webview
-  exe --> secure
-  webview --> cache
-  webview --> endpoint
-  exe --> agent --> vault
+  subgraph local["Windows 客户端"]
+    shell["Tauri 2 窗口壳"]
+    landing["本地静态连接页"]
+    shell --> landing
+  end
+  landing -->|"HTTPS 导航"| access["Cloudflare Access 登录"]
+  access --> workspace["远程 Workspace"]
+  workspace --> api["Persona API"]
+  api --> db[("服务端 SQLite")]
 ```
 
-Windows App 分两步：
+当前能力与限制：
 
-1. 第一阶段只是 Tauri 壳，加载与 Web 一致的 Workspace，使用远程 HTTPS API；登录凭据放 Windows Credential Manager，本地只存缓存。
-2. 第二阶段再增加本地 Vault Sync Agent、系统托盘、快捷键、通知和离线队列；这些属于桌面能力，不复制 Conversation、Memory 或 AI Prompt 逻辑。
+- `apps/desktop/` 配置 Windows NSIS 安装包；本地入口为 `npm.cmd run desktop:dev`，打包命令为 `npm.cmd run desktop:build`。详细先决条件与输出路径见 [`apps/desktop/README.md`](../../apps/desktop/README.md)。
+- 安装包内是本地静态连接页，不包含 Next.js Workspace、Persona API、SQLite 或 Obsidian Vault；它不会启动本地服务。连接页默认导航至 `https://workbench.knotcloud.site`，当前没有开发/局域网 endpoint 切换设置。
+- 连接页以不携带凭据的 HTTPS `HEAD` 请求做连通性探测，随后在 WebView 内打开 Workspace。探测不验证 Access 会话；Access 登录由用户在 WebView 内完成。连接失败可重试，不降级到 HTTP。
+- Tauri 未注册本地命令或插件，`capabilities` 为空。客户端不读取或导出登录密码，不配置本地业务数据库、Vault 文件访问或离线写入。
+- 仓库目前没有桌面安装包的 CI 发布、代码签名或自动更新通道。配置了 NSIS 打包目标不等于已有正式分发和升级机制。
 
-Windows App 不应直接把用户的 LLM API Key 写入前端配置。所有模型调用优先走 Persona API；如果允许用户自定义供应商，生产环境应使用服务端加密存储和用户级连接配置。
+未来若明确需要，再评估 Credential Manager 中的设备凭据、Vault Sync Agent、系统托盘、快捷键、通知或离线队列；这些能力都需要另行定义数据流、权限和安全恢复机制，不复制 Conversation、Memory 或 AI Prompt 逻辑。Windows 客户端不得把 LLM API Key 写入前端或安装包，模型调用仍走 Persona API。
 
 ## 5. Obsidian 与多设备同步
 
@@ -373,7 +372,7 @@ flowchart TB
 | Vault | Knowledge、Todo、Blog、每日笔记 Markdown | OneDrive/Git/版本化备份 | 先恢复 Vault，再运行 Sync Agent |
 | Object Storage/备份盘 | 附件、导出文件、构建归档 | 版本控制和生命周期策略 | 按对象版本恢复 |
 | CDN/构建目录 | Blog 和 Workspace 只读产物 | 不作为主备份 | 从 Markdown/读模型重新构建 |
-| Windows Credential Manager | Windows App 登录凭据和设备密钥 | 不复制到仓库 | 用户重新登录或撤销设备 |
+| Windows Credential Manager（未来可选） | 仅在设计并实现设备凭据后使用 | 不复制到仓库 | 不属于当前桌面端能力 |
 
 单机阶段至少要同时备份 `data/persona-os.db`、SQLite WAL 状态和 Obsidian Vault；只备份 `public/data` 没有意义，因为它不能恢复原始内容和 Persona 记忆。
 
@@ -385,7 +384,7 @@ flowchart TB
 | Workspace/Blog JSON | `apps/workspace/public/data/` | 构建产物、对象存储或 CDN | 可随时重建 |
 | Calendar 自建事件/标签 | SQLite `calendar_events`、`calendar_tags` | 保持 API 合同，数据库可替换 | 已可被桌面和手机共用 |
 | AI 连接配置 | 浏览器设置，Key 临时 `sessionStorage` | 用户级加密配置或服务端 Secret Manager | 不进入公开构建物 |
-| Windows 本地状态 | 暂无独立 App | Credential Manager + 本地缓存 | 缓存可清理，不是事实源 |
+| Windows 本地状态 | Tauri 外壳与静态连接页；无独立业务数据或凭据库 | 按需评估设备凭据和非事实缓存 | 当前没有桌面端事实源 |
 | 附件与备份 | 本机文件 | 对象存储、备份盘或版本化 Vault | 不放进前端静态目录 |
 
 ## 7. 鉴权、安全与运维要求
@@ -395,13 +394,13 @@ flowchart TB
 - 用户身份：OIDC、Cloudflare Access 或自建 Session；API 要验证用户身份和设备权限。
 - API 保护：反向代理负责 TLS、限流、请求体大小、审计日志和安全响应头。
 - CORS：生产优先同源请求；若使用独立 `api.example.com`，只允许明确的 Workspace、Blog、PWA 和 Windows App 来源。
-- 密钥：LLM、Telegram、数据库和同步 Agent 凭据只存在服务端 Secret Manager 或 Windows Credential Manager。
+- 密钥：LLM、Telegram、数据库和同步 Agent 凭据只保存在服务端 Secret Manager。Windows Credential Manager 仅可在后续确需设备级凭据时，经安全设计后用于该设备凭据，不能代替服务端保存这些密钥。
 - 数据库：每日备份、WAL/PITR 策略、迁移脚本和恢复演练必须独立于应用发布。
 - Vault：保留 OneDrive/Git/备份盘的历史版本，Sync Agent 需要冲突和回滚能力。
 - 观测：API、Worker、Sync Agent、Blog Build 分别记录健康状态、耗时、失败原因和最后成功时间。
 - 权限：博客可公开，Workspace/Memory/Knowledge/Content/Sync API 默认私有。
 
-当前代码仍是单用户 MVP，已经具备 NAS Compose、Cloudflare Access/Tunnel 网关和基础 PWA；尚未具备应用内账号系统、PostgreSQL、Tauri App 或 Vault Sync Agent。Cloudflare Access 是当前公网边界，不等同于多租户业务鉴权。
+当前代码仍是单用户 MVP，已经具备 NAS Compose、Cloudflare Access/Tunnel 网关、基础 PWA 和 Windows Tauri 外壳。Windows 外壳复用受保护的 Workspace HTTPS 页面，不复制 Persona 业务逻辑或数据库；当前仍未具备应用内账号系统、PostgreSQL 或 Vault Sync Agent。Cloudflare Access 是当前公网边界，不等同于多租户业务鉴权。
 
 ## 8. 演进顺序
 
@@ -410,11 +409,11 @@ flowchart LR
   mvp["MVP<br/>5173 Workspace<br/>5175 Blog<br/>3001 API<br/>SQLite"]
   single["单机可部署<br/>反向代理 + HTTPS<br/>持久化备份 + 鉴权"]
   pwa["移动访问<br/>响应式优化 + PWA<br/>离线读缓存"]
-  desktop["Windows App<br/>Tauri 壳 + Credential Manager"]
+  desktop["Windows App<br/>Tauri 壳 + 远程 Workspace HTTPS"]
   shared["多设备扩展<br/>按需 PostgreSQL + Auth<br/>保持现有 API"]
   sync["内容同步完善<br/>Vault Sync Agent<br/>Blog Build / CDN"]
 
   mvp --> single --> pwa --> desktop --> shared --> sync
 ```
 
-当前优先级是完成 NAS 与手机日历真机验收、稳定中心 SQLite 和 API；只有多用户、并发和高可用需求出现时才替换数据库并增加应用内账号体系。
+Tauri 窗口壳和远程 Workspace 连接现已进入代码；图中的桌面阶段不代表 Credential Manager、离线写入或 Vault Agent 已实现。当前优先级仍是稳定中心 SQLite/API 并完成 NAS 与手机日历验收；只有多用户、并发和高可用需求出现时才替换数据库并增加应用内账号体系。
