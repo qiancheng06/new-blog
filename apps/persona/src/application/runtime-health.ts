@@ -19,8 +19,8 @@ export interface RuntimeHealthComponents {
   database: { status: "ok" | "failed" }
   llm: {
     status: "ok" | "misconfigured"
-    provider: "mock" | "deepseek" | "unsupported"
-    mode: "mock" | "real" | "unknown"
+    provider: "mock" | "deepseek" | "hermes" | "unsupported"
+    mode: "mock" | "real" | "agent" | "unknown"
   }
   telegram: { status: TelegramRuntimeStatus }
   obsidian: { status: "disabled" | "ok" | "unavailable" }
@@ -133,10 +133,10 @@ function getDatabaseStatus(): RuntimeHealthComponents["database"] {
 
 function getLlmStatus(runtimeConfig: RuntimeConfig): RuntimeHealthComponents["llm"] {
   const provider = isSupportedProvider(runtimeConfig.llmProvider) ? runtimeConfig.llmProvider : "unsupported"
-  const mode = provider === "mock" ? "mock" : provider === "deepseek" ? "real" : "unknown"
-  const errors = validateRuntimeConfig(runtimeConfig, { requireLlm: provider === "deepseek" })
+  const mode = provider === "mock" ? "mock" : provider === "deepseek" ? "real" : provider === "hermes" ? "agent" : "unknown"
+  const errors = validateRuntimeConfig(runtimeConfig, { requireLlm: provider === "deepseek" || provider === "hermes" })
   const misconfigured = errors.some((error) => (
-    error.startsWith("LLM_PROVIDER") || error.startsWith("OPENAI_API_KEY")
+    error.startsWith("LLM_PROVIDER") || error.startsWith("OPENAI_API_KEY") || error.startsWith("HERMES_")
   ))
   return {
     status: misconfigured ? "misconfigured" : "ok",

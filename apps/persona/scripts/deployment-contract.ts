@@ -16,6 +16,8 @@ const requiredFiles = [
   "deploy/nas/.env.example",
   "deploy/nas/backup-sqlite.mjs",
   "deploy/nas/README.md",
+  "deploy/nas/hermes-agent/Dockerfile",
+  "deploy/nas/hermes-agent/persona-hardening.sh",
   "apps/workspace/app/manifest.ts",
   "apps/workspace/public/sw.js",
   "apps/workspace/public/icons/persona-192.png",
@@ -36,6 +38,13 @@ assert(compose.includes("PERSONA_ALLOWED_ORIGINS"), "Compose must inject the exa
 assert(compose.includes("/app/data"), "Persona SQLite directory must be a mounted data path")
 assert(compose.includes("PERSONA_DATA_DIR: /app/data"), "Persona must use the mounted SQLite directory")
 assert(compose.includes("condition: service_healthy"), "Dependent services must wait for health checks")
+assert(compose.includes("hermes-agent:"), "Compose must define the optional Hermes backend service")
+assert(compose.includes("v0.21.6@sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909"), "Compose must pin the Hermes backend image by digest")
+const hermesService = compose.split("  hermes-agent:")[1]?.split("\n  workspace:")[0] ?? ""
+assert(hermesService.length > 0, "Hermes service block must be present")
+assert(!/TELEGRAM|PERSONA_HERMES_GATEWAY/i.test(hermesService), "Hermes backend must not receive Telegram credentials or bridge settings")
+assert(!compose.includes("TELEGRAM_INGRESS_MODE"), "Compose must not expose the unsafe Hermes Gateway ingress mode")
+assert(!compose.includes("PERSONA_HERMES_GATEWAY_KEY"), "Compose must not configure the fail-open Telegram bridge")
 assert(existingTunnelCompose.includes("PERSONA_GATEWAY_PORT"), "Existing Tunnel mode must publish the configured gateway port")
 assert(existingTunnelCompose.includes('profiles: ["dedicated-tunnel"]'), "Existing Tunnel mode must disable the VM cloudflared connector")
 
@@ -48,6 +57,11 @@ const dockerfile = read("Dockerfile")
 assert(dockerfile.includes("FROM node:22-bookworm-slim"), "NAS image must use Node.js 22 on glibc Linux")
 assert(dockerfile.includes("NEXT_PUBLIC_PERSONA_API_BASE=/persona-api"), "Workspace image must use the same-origin API prefix")
 assert(dockerfile.includes("npm run build:backend") && dockerfile.includes("npm run build"), "NAS image must build both applications")
+
+const hermesHardening = read("deploy/nas/hermes-agent/persona-hardening.sh")
+assert(hermesHardening.includes("platforms.telegram.enabled false"), "Hermes backend must explicitly disable the Telegram platform")
+assert(hermesHardening.includes("platform_toolsets.telegram '[]'"), "Hermes backend must remove Telegram platform tools")
+assert(hermesHardening.includes("platform_toolsets.api_server '[no_mcp]'"), "Hermes API Server must not expose MCP tools")
 
 const dockerignore = read(".dockerignore")
 for (const protectedPath of [".env", "data", "apps/workspace/public/data"]) {

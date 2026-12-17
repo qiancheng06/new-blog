@@ -1,4 +1,4 @@
-import { query, queryOne } from "../../infra/db/pool.js"
+import { query, queryOne, run } from "../../infra/db/pool.js"
 import type { ConversationJobErrorCode, ConversationJobStatus } from "./store.js"
 
 export type ConversationHistorySource = "telegram" | "web"
@@ -37,12 +37,27 @@ export interface ConversationHistoryRecord {
 
 export interface ConversationHistoryListOptions {
   source?: ConversationHistorySource
+  conversationId?: string
+  includeLegacyWorkspace?: boolean
   status?: ConversationJobStatus
   query?: string
   since?: string
   before?: string
   limit?: number
   offset?: number
+}
+
+export function claimLegacyWorkspaceHistoryForConversation(conversationId: string): boolean {
+  if (!conversationId.startsWith("workspace:")) return false
+  run(
+    `INSERT INTO workspace_history_migrations (migration_key, conversation_id)
+     VALUES ('legacy_workspace_history', ?)
+     ON CONFLICT(migration_key) DO NOTHING`,
+    [conversationId],
+  )
+  return queryOne<{ conversation_id: string }>(
+    "SELECT conversation_id FROM workspace_history_migrations WHERE migration_key = 'legacy_workspace_history'",
+  )?.conversation_id === conversationId
 }
 
 const HISTORY_SELECT = `
@@ -87,6 +102,12 @@ export function listConversationHistoryRecords(
   if (options.source) {
     where.push("input.source = ?")
     params.push(options.source)
+  }
+  if (options.conversationId) {
+    where.push(options.includeLegacyWorkspace
+      ? "(json_extract(input.metadata, '$.conversation_id') = ? OR json_extract(input.metadata, '$.conversation_id') IS NULL)"
+      : "json_extract(input.metadata, '$.conversation_id') = ?")
+    params.push(options.conversationId)
   }
   if (options.status) {
     where.push("job.status = ?")

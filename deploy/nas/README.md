@@ -78,3 +78,15 @@ corresponding model/key fields.
 
 Obsidian Snapshot can remain disabled until a NAS-local Vault is mounted.
 Browser custom API keys remain session-only and are not written to SQLite.
+
+## 6. Optional Hermes Agent runtime
+
+To route Persona's chat and background analysis through Hermes, follow
+[`docs/02-persona/hermes-migration.md`](../../docs/02-persona/hermes-migration.md).
+The Hermes service is behind the `hermes` Compose profile and has no published
+port. Compose builds a small derived image pinned to a release image digest.
+Its s6 init hook runs before Hermes restores its profile, disables Hermes
+memory, limits the API Server toolset, excludes MCP servers, and disables the
+Telegram platform. Persona remains the only Telegram receiver and creates all
+source Events and memory proposals. Hermes only serves Persona's private model
+requests; its API key and port are not exposed through Caddy.

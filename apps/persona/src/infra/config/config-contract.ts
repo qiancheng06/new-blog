@@ -30,6 +30,7 @@ const defaultConfig = loadRuntimeConfig({})
 assert(defaultConfig.llmProvider === "deepseek", "missing LLM_PROVIDER should default to deepseek")
 assert(defaultConfig.apiPort === 3001, "missing API_PORT should default to 3001")
 assert(defaultConfig.telegramAllowedChatIds.length === 0, "Telegram allowlist should default to empty")
+assert(defaultConfig.telegramIngressMode === "persona", "Telegram ingress should preserve Grammy mode by default")
 
 const badProvider = loadRuntimeConfig({ LLM_PROVIDER: "unknown", API_PORT: "3001" })
 assert(
@@ -94,6 +95,17 @@ assert(telegramConfig.telegramAllowedChatIds.length === 2, "Telegram allowlist s
 assert(
   validateRuntimeConfig(telegramConfig, { requireTelegram: true }).length === 0,
   "Telegram startup should accept a valid token and chat allowlist",
+)
+
+const hermesGatewayConfig = loadRuntimeConfig({
+  LLM_PROVIDER: "hermes",
+  TELEGRAM_INGRESS_MODE: "hermes_gateway",
+  TELEGRAM_ALLOWED_CHAT_IDS: "12345,-98765",
+  HERMES_API_KEY: "a-random-hermes-api-key-with-32-characters",
+})
+assert(
+  validateRuntimeConfig(hermesGatewayConfig).some((error) => error.includes("Hermes Gateway admission hooks fail open")),
+  "Hermes Gateway mode must be rejected while its admission hook can bypass Persona Event provenance",
 )
 
 const invalidTelegramAllowlist = loadRuntimeConfig({

@@ -15,6 +15,8 @@ If `http://127.0.0.1:3001/api/status` returns 404, stop the old backend process 
 
 Current local demo rule: prefer `npm.cmd run dev:mock` for interactive Workspace testing. It starts or reuses `http://127.0.0.1:5173/`, `http://127.0.0.1:5175/`, and `http://127.0.0.1:3001`. The Windows launcher `apps/workspace/start-blog.bat` uses the same flow.
 
+要让真实聊天复用 Hermes Agent，按 [Hermes 迁移边界](../02-persona/hermes-migration.md)启动受限的 Hermes API Server，再把 Persona `.env` 的 `LLM_PROVIDER` 设为 `hermes`。默认 mock 与 DeepSeek 流程不变。
+
 ---
 
 ## 1. 快速命令
@@ -49,6 +51,8 @@ Workspace 当前主入口是 `http://127.0.0.1:5173/`，通过 `npm.cmd run dev`
 ```bash
 npm.cmd run verify:local
 ```
+
+依赖升级注意：VitePress 1.6.4 声明 Vite `^5.4.14`，但该版本范围仍命中 Windows 开发服务器路径绕过告警。根 `package.json` 将 override 限定在 VitePress 子树并固定到 Vite 6.4.3（修复版本）；改动该依赖时除默认门禁外，还要运行 `npm.cmd run build:content` 验证兼容性。
 
 默认验证包含：
 
@@ -101,10 +105,11 @@ code/projects/blog/
 ```bash
 git status                    # 查看变更
 git diff                      # 查看具体改动
-git add .                     # 暂存所有
+git add <本次改动文件>         # 只暂存本次任务文件
 git commit -m "feat: 描述"     # 提交
-git push origin main          # 推送到远程
 ```
+
+分支创建、合并、推送与发版严格按[分支与发版约定](./branching-and-release.md)执行：日常话题分支只合回本地 `develop`；`master` 只接受 PR 与 status check，禁止直推。阶段性发布时才推送 PR 分支并创建指向 `master` 的 PR。
 
 ### 不上传的内容
 - `node_modules/`

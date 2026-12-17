@@ -32,18 +32,19 @@ Event 没有公开预览或可搜索内容。Conversation History 遵循同一�
 
 ## LLM 边界
 
-`apps/persona/src/infra/llm/deepseek.ts` 是厂商适配器。它只负责把已组装好的
-消息翻译成 DeepSeek API 请求、发送并解析厂商响应。
+`apps/persona/src/infra/llm/deepseek.ts` 是 OpenAI-compatible provider 适配器。
+它只负责把已组装好的消息发送到 DeepSeek、自定义 endpoint 或 Hermes API Server，
+并解析响应；Hermes 请求可附带 Persona 生成的 session ID 与幂等键。
 
 Prompt 与上下文组装属于 AI runtime 的 prompt 层，当前位于
 `apps/persona/src/ai-runtime/prompts/prompt-builder.ts`。厂商不得添加
 "近期对话"、"记忆上下文"、"用户意图"或"分析指令"等域标签。
 
-DeepSeek 适配器把 Analysis 响应解析为 JSON，并在返回 AI Runtime 之前校验
+适配器把 Analysis 响应解析为 JSON，并在返回 AI Runtime 之前校验
 完整运行时形状。校验失败只报告 schema 路径；错误中不包含厂商输出与用户内容。
 
 设置 `LLM_PROVIDER=mock` 用于无网络 smoke 测试。mock 厂商返回确定性的
-Companion 回复与 Memory patch，同时保持与真实 DeepSeek 厂商相同的
+Companion 回复与 Memory patch，同时保持与真实 provider 相同的
 `callCompanion` / `callAnalysis` 接口。
 
 Daily Summary 的日期边界使用 `PERSONA_TIME_ZONE`（IANA 时区，默认
@@ -80,7 +81,7 @@ npm.cmd run diagnose:runtime
 vault 路径形状的脱敏就绪状态。它不会调用 DeepSeek、调用 Telegram、启动长驻
 服务、导入 DB pool 或初始化数据库。
 
-真实 DeepSeek 模式使用 `LLM_PROVIDER=deepseek` 并要求 `OPENAI_API_KEY`。
+真实 DeepSeek 模式使用 `LLM_PROVIDER=deepseek` 并要求 `OPENAI_API_KEY`。也可以用 `LLM_PROVIDER=hermes` 把 Persona 的 Agent 执行交给 Hermes API Server；该模式使用 `HERMES_API_ENDPOINT`、`HERMES_API_KEY` 和 `HERMES_MODEL`，并由 Persona 继续保存 Event 与审核记忆提案。配置步骤见 [Hermes 迁移边界](../02-persona/hermes-migration.md)。
 变量名保留兼容性，但当前适配器将其作为 bearer token 发送到
 `https://api.deepseek.com/v1/chat/completions`。
 
@@ -228,7 +229,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - `apps/persona/src/infra/db/pool.ts`
 - `apps/persona/src/infra/db/schema.sql`
 - `apps/persona/src/infra/config/index.ts`
-- `apps/persona/src/infra/llm/deepseek.ts`
+- `apps/persona/src/infra/llm/deepseek.ts`（DeepSeek 与 Hermes API Server 的 OpenAI-compatible 适配）
 - `apps/persona/src/interface/telegram/bot.ts`
 - `apps/workspace/scripts/sync-projects.js`
 - `apps/workspace/scripts/watch.js`

@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS conversation_jobs (
 CREATE INDEX IF NOT EXISTS idx_conversation_jobs_status_updated
   ON conversation_jobs(status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS hermes_conversation_sessions (
+  conversation_id TEXT PRIMARY KEY,
+  hermes_session_id TEXT NOT NULL UNIQUE,
+  last_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS workspace_history_migrations (
+  migration_key TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS analysis_jobs (
   id TEXT PRIMARY KEY,
   source_event_id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE,

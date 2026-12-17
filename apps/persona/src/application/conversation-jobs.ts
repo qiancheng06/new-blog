@@ -23,6 +23,8 @@ import {
 } from "../domain/event/types.js"
 import { withTransaction } from "../infra/db/pool.js"
 import { enqueueMemoryAnalysis } from "./background-tasks.js"
+import { rememberHermesConversationSession } from "../domain/conversation-job/hermes-session-store.js"
+import { config } from "../infra/config/index.js"
 
 export interface ConversationJob {
   id: string
@@ -61,6 +63,7 @@ export class ConversationExecutionError extends Error {
 }
 
 const activeExecutions = new Map<string, Promise<ConversationExecutionResult>>()
+const conversationExecutionTails = new Map<string, Promise<void>>()
 
 export function ensureConversationJobForEvent(sourceEventId: string): ConversationJob {
   return toConversationJob(ensureConversationJob(sourceEventId))
@@ -88,27 +91,38 @@ export function executeConversationJob(
   let companionGenerated = false
   const task = (async () => {
     try {
-      const processed = await processMessage(sourceEvent, dependencies)
-      companionGenerated = true
-      return withTransaction(() => {
-        const replyEvent = insertEvent(createCompanionReplyEvent({
-          text: processed.companionReply,
-          in_reply_to: sourceEvent.id,
-        }, parseMetadata(sourceEvent.metadata)))
-        const succeeded = markConversationJobSucceeded(attempt.id, attempt.attempt_count, replyEvent.id)
-        if (!succeeded) throw new ConversationJobStateError()
-        if (!dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
-          enqueueMemoryAnalysis({
-            sourceEventId: sourceEvent.id,
-            historyEventIds: processed.historyEventIds,
-            memoryEnabled: dependencies.memoryEnabled !== false,
-          })
-        }
-        return {
-          job: toConversationJob(getConversationJobById(attempt.id)!),
-          replyEvent,
-          companionReply: processed.companionReply,
-        }
+      return await withHermesConversationTurn(sourceEvent, dependencies, async () => {
+        const processed = await processMessage(sourceEvent, {
+          ...dependencies,
+          hermesAttemptNumber: attempt.attempt_count,
+        })
+        companionGenerated = true
+        return withTransaction(() => {
+          const replyEvent = insertEvent(createCompanionReplyEvent({
+            text: processed.companionReply,
+            in_reply_to: sourceEvent.id,
+          }, parseMetadata(sourceEvent.metadata)))
+          const succeeded = markConversationJobSucceeded(attempt.id, attempt.attempt_count, replyEvent.id)
+          if (!succeeded) throw new ConversationJobStateError()
+          if (processed.hermesSession) {
+            rememberHermesConversationSession({
+              ...processed.hermesSession,
+              eventId: sourceEvent.id,
+            })
+          }
+          if (!dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
+            enqueueMemoryAnalysis({
+              sourceEventId: sourceEvent.id,
+              historyEventIds: processed.historyEventIds,
+              memoryEnabled: dependencies.memoryEnabled !== false,
+            })
+          }
+          return {
+            job: toConversationJob(getConversationJobById(attempt.id)!),
+            replyEvent,
+            companionReply: processed.companionReply,
+          }
+        })
       })
     } catch (err) {
       const errorCode: Exclude<ConversationJobErrorCode, ""> = err instanceof ConversationJobStateError
@@ -129,6 +143,52 @@ export function executeConversationJob(
 
   activeExecutions.set(current.id, task)
   return task
+}
+
+async function withHermesConversationTurn<T>(
+  sourceEvent: EventRow,
+  dependencies: ProcessMessageOptions,
+  action: () => Promise<T>,
+): Promise<T> {
+  if (dependencies.callCompanion || dependencies.endpoint || config.llmProvider !== "hermes") {
+    return action()
+  }
+  const conversationId = readConversationId(sourceEvent)
+  if (!conversationId) return action()
+
+  const previous = conversationExecutionTails.get(conversationId) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolve) => { release = resolve })
+  conversationExecutionTails.set(conversationId, current)
+  await previous
+  try {
+    return await action()
+  } finally {
+    release()
+    if (conversationExecutionTails.get(conversationId) === current) {
+      conversationExecutionTails.delete(conversationId)
+    }
+  }
+}
+
+function readConversationId(sourceEvent: EventRow): string | undefined {
+  try {
+    const metadata = JSON.parse(sourceEvent.metadata) as Record<string, unknown>
+    const value = metadata.conversation_id
+    if (typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value)) return value
+  } catch {
+    // Legacy Events may not have valid JSON metadata; Telegram still has a stable chat ID.
+  }
+  if (sourceEvent.source !== "telegram") return undefined
+  try {
+    const payload = JSON.parse(sourceEvent.payload) as Record<string, unknown>
+    if (typeof payload.chat_id === "number" && Number.isSafeInteger(payload.chat_id)) {
+      return `telegram:${payload.chat_id}`
+    }
+  } catch {
+    // Invalid legacy payloads cannot be assigned a safe conversation queue.
+  }
+  return undefined
 }
 
 export function retryConversationJob(

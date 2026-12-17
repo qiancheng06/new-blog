@@ -38,6 +38,7 @@
     "contract:process-ordering": "tsx apps/persona/src/application/process-message-ordering-contract.ts",
     "contract:analysis-jobs": "tsx apps/persona/src/application/analysis-job-contract.ts",
     "contract:conversation-jobs": "tsx apps/persona/src/application/conversation-job-contract.ts",
+    "contract:hermes-sessions": "tsx apps/persona/src/application/hermes-conversation-contract.ts",
     "contract:runtime-health": "tsx apps/persona/src/application/runtime-health-contract.ts",
     "contract:runtime-burst": "tsx apps/persona/src/application/runtime-burst-contract.ts",
     "contract:runtime-startup": "tsx apps/persona/src/main/runtime-startup-contract.ts",
@@ -81,5 +82,10 @@
     "remark-gfm": "^4.0.1",
     "vue": "^3.5.35",
     "zod": "^3.24.0"
+  },
+  "overrides": {
+    "vitepress": {
+      "vite": "6.4.3"
+    }
   }
 }

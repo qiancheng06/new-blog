@@ -1,6 +1,6 @@
 # Persona Workspace 当前架构
 
-> 更新时间：2026-08-21
+> 更新时间：2026-10-08
 >
 > 当前形态：本地优先的模块化单体，Next.js 工作台与 Persona API 分进程运行，Obsidian 作为内容库和人工审阅层。
 
@@ -10,7 +10,8 @@
 flowchart LR
   user["用户浏览器"]
   telegram["Telegram"]
-  provider["OpenAI-compatible LLM<br/>DeepSeek 或自定义厂商"]
+  provider["模型 Provider<br/>DeepSeek 或自定义厂商"]
+  hermes["Hermes Agent API Server<br/>可选服务端运行时"]
 
   subgraph presentation["界面层"]
     next["Next.js Workspace :5173<br/>总览 / AI / 日历 / 知识库 / 工具"]
@@ -46,7 +47,8 @@ flowchart LR
   runtime -->|"受控启动与关闭"| api
   telegram --> tgAdapter --> app
   api --> app --> domain --> sqlite
-  app --> ai --> provider
+  app --> ai -->|LLM_PROVIDER=hermes| hermes --> provider
+  ai -->|LLM_PROVIDER=deepseek| provider
   ai --> domain
   app -->|"归档每日总结"| vault
   vault --> sync
@@ -62,6 +64,7 @@ flowchart LR
 - `:5175`：独立 Next.js 公开博客。
 - `:3001`：Persona OS API、AI 编排、记忆与 SQLite 持久化。
 - `:5174`：VitePress 私人内容站，按需启动。
+- `:8642`：仅在启用 Hermes 时运行的内部 Hermes Agent API Server；不对浏览器或公网开放。
 
 ## 2. 代码边界
 
@@ -75,7 +78,7 @@ flowchart LR
 | Persona 应用层 | `apps/persona/src/application/` | 对话恢复、事件/会话查询、Capture、项目、待办、工作状态、记忆、日历、每日总结和快照调度 |
 | Persona AI Runtime | `apps/persona/src/ai-runtime/` | Prompt、同步回复、异步分析、Memory Patch |
 | Persona 领域层 | `apps/persona/src/domain/` | Event、Conversation Job、Analysis Job、Project、Todo、Working State、Memory Proposal、Topic、Profile、Timeline 规则 |
-| Persona 基础设施 | `apps/persona/src/infra/` | SQLite、LLM、Obsidian 文件写入和环境配置 |
+| Persona 基础设施 | `apps/persona/src/infra/` | SQLite、DeepSeek/Hermes LLM adapter、Obsidian 文件写入和环境配置 |
 | 历史兼容资产 | `apps/workspace/legacy/` | 仅作迁移参考，不是当前入口 |
 
 ## 3. AI 与记忆闭环
@@ -86,20 +89,33 @@ sequenceDiagram
   participant API as Persona API
   participant DB as SQLite
   participant RT as AI Runtime
+  participant Agent as Hermes Agent API (可选)
   participant LLM as 模型厂商
 
   UI->>API: POST /api/chat
   API->>DB: 写入不可变 input Event
   API->>DB: 读取近期事件、Topic、Profile、Timeline
   API->>RT: 构建 Persona Prompt 与记忆上下文
-  RT->>LLM: Companion 同步回复
-  LLM-->>RT: 回复文本
+  alt LLM_PROVIDER=hermes
+    RT->>Agent: Chat completion + scoped Hermes session ID
+    Agent->>LLM: Agent 与模型调用
+    LLM-->>Agent: 模型回复
+    Agent-->>RT: 回复文本
+  else LLM_PROVIDER=deepseek
+    RT->>LLM: Companion 同步回复
+    LLM-->>RT: 回复文本
+  end
   API->>DB: 事务写入 reply Event 与 memory_analysis Job
   API-->>UI: 返回回复
 
   DB->>RT: Worker 领取持久化 Job
-  RT->>LLM: 使用服务端连接执行 Research + Critic + Memory Patch
-  LLM-->>RT: 结构化分析结果
+  alt LLM_PROVIDER=hermes
+    RT->>Agent: 使用服务端 provider 执行 Research + Critic + Memory Patch
+    Agent-->>RT: 结构化分析结果
+  else LLM_PROVIDER=deepseek
+    RT->>LLM: 使用服务端连接执行 Research + Critic + Memory Patch
+    LLM-->>RT: 结构化分析结果
+  end
   RT->>DB: 同一事务更新记忆并完成 Job
 ```
 
@@ -112,7 +128,8 @@ sequenceDiagram
 - 任务使用租约、幂等键和最多三次退避重试；记忆写入和任务完成状态在同一事务提交。
 - 记忆可以在前端查看、纠正、停用或恢复，修改操作仍保留来源 Event 审计关系。
 - `POST /api/ai/test` 只测试连接，不产生对话 Event，也不写记忆。
-- 服务端默认支持 DeepSeek 和 mock；网页自定义连接通过 OpenAI-compatible endpoint、model、API key 接入其他厂商。
+- 服务端默认支持 DeepSeek、Hermes Agent 和 mock；网页自定义连接通过 OpenAI-compatible endpoint、model、API key 接入其他厂商。
+- Hermes 是独立服务端 Agent 与 transcript 后端。Telegram 由 Persona Grammy 接收，Persona 调用 Hermes API 完成模型回合。Persona Event 与记忆提案仍是唯一事实源；Hermes 内置 Memory、API 工具集和 MCP 关闭。Hermes Gateway admission hook 当前 fail-open，不能作为来源 Event 的唯一入口。
 - 自定义 API key 只放当前标签会话的 `sessionStorage`，不写 `localStorage`、SQLite 或生成文件。
 - 后台记忆任务只使用 `PERSONA_ANALYSIS_*` 或服务端默认连接，不继承浏览器临时 Key。
 - Capture 等无需同步回复的输入使用可审计 `analysis_jobs`；有序提交守卫避免并发分析把较旧画像覆盖到较新状态。
@@ -217,7 +234,7 @@ SQLite 当前统一承载 Event、Conversation/Analysis Job、Project、Todo、W
 | `/` | 工作台总览、项目/待办摘要、快捷入口、日历摘要、知识摘要、每日总结 |
 | `/ai` | 与 Persona 对话、查看服务状态 |
 | `/ai/models` | 服务端或自定义厂商连接、模型参数、连接测试 |
-| `/ai/memory` | Topic、Profile、Timeline 和来源审阅 |
+| `/ai/memory` | Topic、Profile、Timeline、来源审阅和待审核提案处理 |
 | `/ai/settings` | 外观、AI 行为、本地 Persona API 启动与关闭 |
 | `/calendar` | 月/周/日视图、事件 CRUD、自定义标签、搜索过滤、Obsidian 待办投影 |
 | `/knowledge` | 独立知识库浏览页 |
@@ -237,7 +254,7 @@ SQLite 当前统一承载 Event、Conversation/Analysis Job、Project、Todo、W
 - Event 与会话：`GET /api/events`、`GET /api/conversations`
 - Capture、项目、待办与工作状态：对应资源的查询、创建和状态变更接口
 - 记忆：`GET /api/memory` 及 topics/profile/timeline/sources 子接口
-- 记忆治理：Profile correction/state、Topic state 接口
+- 记忆治理：Profile correction/state、Topic state、Proposal list/review 接口
 - 每日总结：创建、列表、按日期读取和归档接口
 - 日历：范围读取以及 Event/Tag 的创建、更新、软删除接口
 - 后台任务：`background_jobs`、`analysis_jobs`、`conversation_jobs` 的状态统计、隐私安全元数据查询和手动重试接口
@@ -283,7 +300,7 @@ SQLite 当前统一承载 Event、Conversation/Analysis Job、Project、Todo、W
 - Calendar 和记忆任务已服务端化；离线时保留本次已加载视图，但不接受离线写入队列。
 - Obsidian 到 Workspace 的知识、待办、博客链路是单向生成；Persona 只反向写 Daily Note。
 - 当前上下文检索基于近期 Event、结构化记忆与 SQLite FTS5，没有向量检索或完整 RAG。
-- 服务端默认 provider 配置仍是 DeepSeek/mock；多厂商能力通过每次请求的 OpenAI-compatible 自定义连接实现。
+- 服务端默认 provider 仍是 DeepSeek；可通过 `LLM_PROVIDER=hermes` 把 Agent 执行切到 Hermes API Server。Telegram 固定由 Persona Grammy 接收，避免 fail-open Gateway hook 绕过 Event 与记忆提案审核，见 [Hermes 迁移边界](../02-persona/hermes-migration.md)。
 - SQLite 适合当前单实例 NAS MVP；只有出现多用户、并发写入或高可用需求时，才需要评估 PostgreSQL。
 
 ## 12. 常用启动命令
@@ -302,5 +319,7 @@ npm run build:blog       # 构建独立 Blog
 npm run watch            # 监听 Markdown 并持续同步
 docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml up -d # NAS + Cloudflare
 ```
+
+启用 NAS Hermes profile 前，先按 [Hermes 迁移边界](../02-persona/hermes-migration.md) 设置独立 Hermes profile 和工具限制。
 
 当前 MVP 的最短闭环是：用户在网页或 Telegram 输入内容 -> Event 入 SQLite -> Persona 基于历史与记忆回复 -> 后台分析写回结构化记忆 -> 每日总结进入 SQLite -> 用户按需归档到 Obsidian。

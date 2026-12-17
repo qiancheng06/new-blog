@@ -149,6 +149,7 @@ export function AiSettingsPage() {
             <span><b>最近对话</b><output>{settings.historyLimit} 条</output></span>
             <input type="range" min="0" max="10" step="1" value={settings.historyLimit} onChange={(event) => setSettings({ ...settings, historyLimit: Number(event.target.value) })} />
           </label>
+          <p className="ai-analysis-note">使用 Hermes 时，已有会话会延续服务端 transcript；此项只限制首次导入的 Persona 对话历史。</p>
           <label className="ai-setting-range">
             <span><b>最长回复</b><output>{settings.maxTokens} tokens</output></span>
             <input type="range" min="128" max="4096" step="128" value={settings.maxTokens} onChange={(event) => setSettings({ ...settings, maxTokens: Number(event.target.value) })} />

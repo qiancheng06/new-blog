@@ -193,6 +193,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
   const parsed = await readJsonObject<{
     text?: string
     page?: string
+    conversationId?: unknown
     evaluationRunId?: string
     requestId?: unknown
     ai?: unknown
@@ -201,6 +202,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
 
   const text = parsed.text?.trim()
   if (!text) return json(res, 400, { error: "text is required" })
+  const conversationId = parseWorkspaceConversationId(parsed.conversationId)
+  if (typeof conversationId === "string") return json(res, 400, { error: conversationId })
   const ai = parseChatAiParameters(parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
@@ -214,7 +217,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse) {
 
   const event = createWorkspaceEvent(
     { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
-    { requestId },
+    { requestId, conversationId: conversationId.value },
   )
   console.log(`[web] ${text.slice(0, 60)}`)
 
@@ -412,6 +415,7 @@ function handleConversations(url: URL, res: ServerResponse) {
   try {
     json(res, 200, getConversationHistory({
       source: parseConversationHistorySource(readText(url, "source")),
+      conversationId: readText(url, "conversationId"),
       status: parseConversationHistoryStatus(readText(url, "status")),
       query: readText(url, "q"),
       since: readText(url, "since"),
@@ -1205,6 +1209,16 @@ function readMediaType(req: IncomingMessage): string {
 
 class RequestBodyTooLargeError extends Error {}
 class ChatRequestValidationError extends Error {}
+
+function parseWorkspaceConversationId(input: unknown): { value?: string } | string {
+  if (input === undefined) return {}
+  if (typeof input !== "string") return "conversationId must be a UUID"
+  const value = input.trim()
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    return "conversationId must be a UUID"
+  }
+  return { value: value.toLowerCase() }
+}
 
 function handleMemoryWriteError(err: unknown, res: ServerResponse): void {
   if (err instanceof MemoryValidationError) {

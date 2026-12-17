@@ -201,10 +201,16 @@ export interface WorkspacePayload {
   evaluationRunId?: string
 }
 
-export function createWorkspaceEvent(payload: WorkspacePayload, options: { requestId?: string } = {}): Event {
-  const metadata = payload.evaluationRunId?.trim()
-    ? { purpose: "real_mode_evaluation", run_id: payload.evaluationRunId.trim() }
-    : {}
+export function createWorkspaceEvent(
+  payload: WorkspacePayload,
+  options: { requestId?: string; conversationId?: string } = {},
+): Event {
+  const metadata = {
+    ...(payload.evaluationRunId?.trim()
+      ? { purpose: "real_mode_evaluation", run_id: payload.evaluationRunId.trim() }
+      : {}),
+    ...(options.conversationId ? { conversation_id: `workspace:${options.conversationId}` } : {}),
+  }
 
   return {
     id: options.requestId ? createWorkspaceEventId(options.requestId) : undefined,

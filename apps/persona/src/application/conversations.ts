@@ -1,4 +1,5 @@
 import {
+  claimLegacyWorkspaceHistoryForConversation,
   getConversationHistoryRecordById,
   listConversationHistoryRecords,
   type ConversationHistoryRecord,
@@ -21,6 +22,7 @@ export class ConversationHistoryNotFoundError extends Error {}
 
 export function getConversationHistory(options: {
   source?: ConversationHistorySource
+  conversationId?: string
   status?: ConversationJobStatus
   query?: string
   since?: string
@@ -36,19 +38,35 @@ export function getConversationHistory(options: {
   if (since && before && since >= before) {
     throw new ConversationHistoryValidationError("conversation time range is invalid")
   }
+  const conversationId = normalizeConversationId(options.conversationId)
+  const ownsLegacyWorkspaceHistory = options.source === "web"
+    && conversationId?.startsWith("workspace:") === true
+    && claimLegacyWorkspaceHistoryForConversation(conversationId)
+  const items = listConversationHistoryRecords({
+    source: options.source,
+    conversationId,
+    includeLegacyWorkspace: ownsLegacyWorkspaceHistory,
+    status: options.status,
+    query,
+    since,
+    before,
+    limit,
+    offset,
+  })
   return {
-    items: listConversationHistoryRecords({
-      source: options.source,
-      status: options.status,
-      query,
-      since,
-      before,
-      limit,
-      offset,
-    }),
+    items,
     limit,
     offset,
   }
+}
+
+function normalizeConversationId(value: string | undefined): string | undefined {
+  const conversationId = value?.trim()
+  if (!conversationId) return undefined
+  if (conversationId.length > 140 || !/^(workspace|telegram):[A-Za-z0-9._:-]{1,128}$/.test(conversationId)) {
+    throw new ConversationHistoryValidationError("conversation id is invalid")
+  }
+  return conversationId
 }
 
 export function getConversationHistoryItem(idValue: string): ConversationHistoryRecord {

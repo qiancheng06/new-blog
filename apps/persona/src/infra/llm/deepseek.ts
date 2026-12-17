@@ -19,6 +19,8 @@ interface ChatCompletionOptions {
   topP?: number
   maxTokens: number
   jsonResponse?: boolean
+  sessionId?: string
+  idempotencyKey?: string
 }
 
 export interface CompanionCompletionOptions {
@@ -28,6 +30,8 @@ export interface CompanionCompletionOptions {
   temperature?: number
   topP?: number
   maxTokens?: number
+  sessionId?: string
+  idempotencyKey?: string
 }
 
 export interface AnalysisResult {
@@ -119,11 +123,12 @@ const dailySummaryResultSchema = z.object({
 async function post(
   body: string,
   timeout: number,
-  connection: { endpoint?: string; apiKey?: string } = {},
-): Promise<{ status: number; data: string }> {
-  const apiKey = connection.apiKey ?? config.openaiApiKey
+  connection: { endpoint?: string; apiKey?: string; sessionId?: string; idempotencyKey?: string } = {},
+): Promise<{ status: number; data: string; hermesCompleted?: string; hermesPartial?: string }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" }
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+  if (connection.apiKey) headers.Authorization = `Bearer ${connection.apiKey}`
+  if (connection.sessionId) headers["X-Hermes-Session-Id"] = connection.sessionId
+  if (connection.idempotencyKey) headers["Idempotency-Key"] = connection.idempotencyKey
 
   const response = await fetch(connection.endpoint ?? API_URL, {
     method: "POST",
@@ -133,14 +138,28 @@ async function post(
   })
 
   const data = await response.text()
-  return { status: response.status, data }
+  return {
+    status: response.status,
+    data,
+    ...(response.headers.get("X-Hermes-Completed") ? { hermesCompleted: response.headers.get("X-Hermes-Completed")! } : {}),
+    ...(response.headers.get("X-Hermes-Partial") ? { hermesPartial: response.headers.get("X-Hermes-Partial")! } : {}),
+  }
 }
 
 async function createChatCompletion(options: ChatCompletionOptions): Promise<string> {
   if (!options.endpoint) assertRuntimeConfig(config, { requireLlm: true })
 
+  const usesHermes = !options.endpoint && config.llmProvider === "hermes"
+  const endpoint = options.endpoint ?? (usesHermes ? config.hermesApiEndpoint : API_URL)
+  const apiKey = options.endpoint
+    ? options.apiKey
+    : usesHermes
+      ? config.hermesApiKey
+      : config.openaiApiKey
+  const model = options.model ?? (usesHermes ? config.hermesModel : config.llmModel)
+
   const body = JSON.stringify({
-    model: options.model ?? config.llmModel,
+    model,
     messages: options.messages,
     temperature: options.temperature,
     ...(options.topP === undefined ? {} : { top_p: options.topP }),
@@ -150,21 +169,43 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
 
   let status: number
   let data: string
+  let hermesCompleted: string | undefined
+  let hermesPartial: string | undefined
   try {
-    const result = await post(body, 20000, { endpoint: options.endpoint, apiKey: options.apiKey })
+    const result = await post(body, usesHermes ? 120000 : 20000, {
+      endpoint,
+      apiKey,
+      ...(usesHermes && options.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(usesHermes && options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    })
     status = result.status
     data = result.data
+    hermesCompleted = result.hermesCompleted
+    hermesPartial = result.hermesPartial
   } catch (err) {
     throw new Error(`LLM provider request failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  if (status !== 200) throw new Error(`LLM provider API ${status}: ${sanitizeProviderError(data, options.apiKey)}`)
+  if (status !== 200) throw new Error(`LLM provider API ${status}: ${sanitizeProviderError(data, apiKey)}`)
 
-  let parsed: { choices?: Array<{ message?: { content?: string } }> }
+  let parsed: {
+    choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }>
+    hermes?: { completed?: boolean; partial?: boolean; failed?: boolean }
+  }
   try {
-    parsed = JSON.parse(data) as { choices?: Array<{ message?: { content?: string } }> }
+    parsed = JSON.parse(data) as typeof parsed
   } catch {
     throw new Error("LLM provider returned non-JSON response")
+  }
+  if (usesHermes && (
+    hermesCompleted?.toLowerCase() === "false"
+    || hermesPartial?.toLowerCase() === "true"
+    || parsed.hermes?.completed === false
+    || parsed.hermes?.partial === true
+    || parsed.hermes?.failed === true
+    || parsed.choices?.[0]?.finish_reason === "error"
+  )) {
+    throw new Error("Hermes Agent run did not complete; the Persona job can be retried.")
   }
   const content = parsed.choices?.[0]?.message?.content
   if (!content) throw new Error("LLM returned empty response")
@@ -192,6 +233,8 @@ export async function callCompanion(
     temperature: options.temperature ?? 0.8,
     topP: options.topP,
     maxTokens: options.maxTokens ?? 1000,
+    sessionId: options.sessionId,
+    idempotencyKey: options.idempotencyKey,
   })
 }
 
@@ -216,7 +259,7 @@ export async function callAnalysis(
 
   const content = await createChatCompletion({
     endpoint: connection.endpoint,
-    apiKey: connection.apiKey,
+    apiKey: connection.apiKey || config.openaiApiKey || undefined,
     model: connection.model,
     messages,
     temperature: 0.3,

@@ -196,6 +196,7 @@ export function AiSettingsDrawer({ open, value, onChange, onClose }: AiSettingsD
             step={1}
             onChange={(historyLimit) => onChange({ ...value, historyLimit })}
           />
+          <p className="ai-analysis-note">使用 Hermes 时，已有会话会延续服务端 transcript；此项只限制首次导入的 Persona 对话历史。</p>
         </section>
 
         <section className="ai-settings-group" aria-labelledby="memory-settings">

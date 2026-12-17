@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown"
 import { FormEvent, useEffect, useRef, useState } from "react"
 import { Bot, Eraser, MessageSquareText, Send, Settings2, Sparkles, UserRound } from "lucide-react"
 import { buildAiRequest, getAiSettingsError } from "@/features/chat/aiSettings"
+import { createWorkspaceUuid, getWorkspaceConversationId } from "@/features/chat/conversationId"
 import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
 import { useAiConsole } from "./AiConsoleShell"
 
@@ -15,8 +16,14 @@ interface ChatMessage {
   time: string
 }
 
-interface EventsResponse {
-  events?: Array<{ id: string; type: string; payload: string; timestamp: string }>
+interface ConversationHistoryResponse {
+  items?: Array<{
+    id: string
+    userText: string | null
+    assistantText: string | null
+    timestamp: string
+    replyTimestamp: string | null
+  }>
 }
 
 const quickPrompts = [
@@ -38,8 +45,9 @@ export function AiChatPage() {
     let cancelled = false
     async function loadHistory() {
       try {
-        const data = await getPersonaJson<EventsResponse>("/api/events")
-        if (!cancelled) setMessages(eventsToMessages(data.events ?? []))
+        const conversationId = encodeURIComponent(`workspace:${getWorkspaceConversationId()}`)
+        const data = await getPersonaJson<ConversationHistoryResponse>(`/api/conversations?source=web&conversationId=${conversationId}&limit=50`)
+        if (!cancelled) setMessages(conversationsToMessages(data.items ?? []))
       } catch {
         if (!cancelled) setMessages([])
       } finally {
@@ -68,11 +76,14 @@ export function AiChatPage() {
     setMessages((current) => [...current, createMessage("user", text)])
     setLoading(true)
     try {
+      const requestId = createWorkspaceUuid()
       const data = await postPersonaJson<{ reply?: string }>("/api/chat", {
         text,
         page: "/ai",
+        conversationId: getWorkspaceConversationId(),
+        requestId,
         ai: buildAiRequest(settings),
-      })
+      }, { headers: { "Idempotency-Key": requestId } })
       setMessages((current) => [...current, createMessage("assistant", data.reply || "我在。")])
     } catch {
       setMessages((current) => [...current, createMessage("assistant", "请求失败，请检查 Persona API 与模型连接。")])
@@ -176,6 +187,7 @@ export function AiChatPage() {
           <RangeControl label="采样范围" value={settings.topP} output={settings.topP.toFixed(2)} min={0.1} max={1} step={0.05} onChange={(topP) => setSettings({ ...settings, topP })} />
           <RangeControl label="最长回复" value={settings.maxTokens} output={`${settings.maxTokens}`} min={128} max={4096} step={128} onChange={(maxTokens) => setSettings({ ...settings, maxTokens })} />
           <RangeControl label="最近对话" value={settings.historyLimit} output={`${settings.historyLimit} 条`} min={0} max={10} step={1} onChange={(historyLimit) => setSettings({ ...settings, historyLimit })} />
+          <p className="ai-analysis-note">使用 Hermes 时，已有会话会延续服务端 transcript；此项只限制首次导入的 Persona 对话历史。</p>
           <div className="ai-inspector-divider" />
           <SwitchControl label="使用长期记忆" checked={settings.memoryEnabled} onChange={(memoryEnabled) => setSettings({ ...settings, memoryEnabled })} />
           <SwitchControl label="后台记忆分析" checked={settings.backgroundAnalysis} onChange={(backgroundAnalysis) => setSettings({ ...settings, backgroundAnalysis })} />
@@ -203,27 +215,25 @@ function SwitchControl({ label, checked, onChange }: { label: string; checked: b
   )
 }
 
-function eventsToMessages(events: NonNullable<EventsResponse["events"]>): ChatMessage[] {
-  return events
-    .filter((event) => event.type === "message" || event.type === "companion_reply")
-    .slice(0, 16)
+function conversationsToMessages(conversations: NonNullable<ConversationHistoryResponse["items"]>): ChatMessage[] {
+  return conversations
+    .slice(0, 50)
     .reverse()
-    .map((event) => {
-      let text = ""
-      try {
-        const payload = JSON.parse(event.payload) as { text?: unknown }
-        text = typeof payload.text === "string" ? payload.text : ""
-      } catch {
-        text = ""
-      }
-      return {
-        id: event.id,
-        role: (event.type === "companion_reply" ? "assistant" : "user") as ChatMessage["role"],
-        text,
-        time: formatTime(event.timestamp),
-      }
-    })
-    .filter((message) => message.text.length > 0)
+    .flatMap((conversation) => [
+      ...(conversation.userText ? [{
+        id: `${conversation.id}-user`,
+        role: "user" as const,
+        text: conversation.userText,
+        time: formatTime(conversation.timestamp),
+      }] : []),
+      ...(conversation.assistantText ? [{
+        id: `${conversation.id}-assistant`,
+        role: "assistant" as const,
+        text: conversation.assistantText,
+        time: formatTime(conversation.replyTimestamp ?? conversation.timestamp),
+      }] : []),
+    ])
+    .slice(-50)
 }
 
 function createMessage(role: ChatMessage["role"], text: string): ChatMessage {

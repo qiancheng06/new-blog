@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useRef, useState } from "react"
 import { MessageCircle, Send, X } from "lucide-react"
 import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
 import { buildAiRequest, defaultAiSettings, getAiSettingsError, type AiSettingsConfig } from "./aiSettings"
+import { createWorkspaceUuid, getWorkspaceConversationId } from "./conversationId"
 
 interface ChatMessage {
   role: "user" | "assistant"
@@ -15,6 +16,16 @@ interface ChatResponse {
   reply?: string
 }
 
+interface ChatHistoryResponse {
+  items?: Array<{
+    id: string
+    userText: string | null
+    assistantText: string | null
+    timestamp: string
+    replyTimestamp: string | null
+  }>
+}
+
 const quickPrompts = [
   "总结今天的工作台状态",
   "检查活跃项目的风险",
@@ -23,6 +34,13 @@ const quickPrompts = [
 
 function formatTime(date: Date): string {
   return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}`
+}
+
+function historyToMessages(items: NonNullable<ChatHistoryResponse["items"]>): ChatMessage[] {
+  return items.slice(0, 25).reverse().flatMap((item) => [
+    ...(item.userText ? [{ role: "user" as const, text: item.userText, time: formatTime(new Date(item.timestamp)) }] : []),
+    ...(item.assistantText ? [{ role: "assistant" as const, text: item.assistantText, time: formatTime(new Date(item.replyTimestamp ?? item.timestamp)) }] : []),
+  ]).slice(-50)
 }
 
 export function ChatDock({
@@ -42,16 +60,30 @@ export function ChatDock({
   const previousFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    async function checkHealth() {
+    let cancelled = false
+    async function loadInitialState() {
       try {
         await getPersonaJson("/health")
-        setOnline(true)
+        if (!cancelled) setOnline(true)
       } catch {
-        setOnline(false)
+        if (!cancelled) setOnline(false)
+      }
+
+      try {
+        const conversationId = encodeURIComponent(`workspace:${getWorkspaceConversationId()}`)
+        const history = await getPersonaJson<ChatHistoryResponse>(
+          `/api/conversations?source=web&conversationId=${conversationId}&limit=25`,
+        )
+        if (!cancelled) {
+          setMessages((current) => current.length > 0 ? current : historyToMessages(history.items ?? []))
+        }
+      } catch {
+        // Chat remains available when stored conversation history cannot be loaded.
       }
     }
 
-    void checkHealth()
+    void loadInitialState()
+    return () => { cancelled = true }
   }, [])
 
   useEffect(() => {
@@ -93,10 +125,15 @@ export function ChatDock({
     setLoading(true)
 
     try {
+      const requestId = createWorkspaceUuid()
       const data = await postPersonaJson<ChatResponse>("/api/chat", {
         text,
         page: globalThis.location?.pathname ?? "/",
+        conversationId: getWorkspaceConversationId(),
+        requestId,
         ai: buildAiRequest(aiSettings),
+      }, {
+        headers: { "Idempotency-Key": requestId },
       })
       setOnline(true)
       setMessages((current) => [
