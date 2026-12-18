@@ -32,7 +32,7 @@ Application 处理 Event、版本校验和持久化。
 | 能力 | 接口 | 客户端入口 |
 | --- | --- | --- |
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 输入配对码 |
-| 聊天 | `POST /chat` | Chat 页 |
+| 聊天与确认 | `POST /chat`、`POST /chat/actions/{actionId}/confirm` | Chat 回复及日程、待办和记忆提案卡片 |
 | 速记 | `POST /captures`、`GET /captures` | 中央 `+` 速记、Tools 最近速记 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Tools 新建、勾选和重新打开，Today 显示前三条未完成待办 |
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
@@ -53,6 +53,10 @@ Application 处理 Event、版本校验和持久化。
 ### Tools
 
 Today 刷新当前日历和待办，Tools 分别读取待办和最近速记。待办列表按 `limit/offset` 读取 `items`，截止日期使用 `due_date`。创建提交 `title` 和可选的 `dueDate`，勾选提交 `status`（`done` 或 `open`）和 `reason`。仅待办集合 GET 返回 404 时隐藏待办，手动刷新可重新发现支持该能力的服务。单条记录缺失和网络故障仍会提示。
+
+### Chat
+
+使用系统输入法输入或口述，不申请录音权限。可选的 `actions` 逐条解析，未知建议不影响回复。点「确认添加」才提交 `{requestId}`，同一动作重试复用原键。服务端返回 `{eventId,kind,targetId,duplicate}` 后锁定卡片，重复确认回执也按成功处理。日程跳到对应日期并重新读取，待办重新读取后优先显示确认的目标，记忆只生成待审核提案。「忽略」只在本地收起。旧服务无建议时仅显示聊天内容。
 
 ## 开发与验证
 

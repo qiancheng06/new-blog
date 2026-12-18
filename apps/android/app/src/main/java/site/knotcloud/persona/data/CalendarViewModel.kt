@@ -128,6 +128,11 @@ class CalendarViewModel(
     }
   }
 
+  fun confirmed(schedule: Schedule) {
+    val days = schedule.local().days
+    reloadAfterWrite(days, days.first, null)
+  }
+
   private fun reloadAfterWrite(days: CalendarRange, focus: LocalDate, saved: CachedCalendarEvent?) {
     val device = ui.value.deviceId ?: return
     val page = ui.value.page.select(focus)

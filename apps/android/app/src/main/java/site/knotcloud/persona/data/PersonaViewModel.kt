@@ -14,7 +14,9 @@ import kotlinx.coroutines.withContext
 import site.knotcloud.persona.BuildConfig
 import java.util.UUID
 
-data class ChatLine(val fromUser: Boolean, val text: String)
+data class ChatLine(val fromUser: Boolean, val text: String, val actions: List<ChatAction> = emptyList())
+
+enum class Operation { Chat, Capture, Connection }
 
 enum class ConnectionMode { Demo, Live }
 
@@ -23,6 +25,8 @@ data class PersonaUiState(
   val paired: Boolean = false,
   val deviceId: String? = null,
   val busy: Boolean = false,
+  val operation: Operation = Operation.Connection,
+  val chatInput: String = "",
   val error: String? = null,
   val chat: List<ChatLine> = emptyList(),
   val captures: List<CaptureRecord> = emptyList(),
@@ -39,6 +43,9 @@ class PersonaViewModel(
   private val _state = MutableStateFlow(PersonaUiState())
   val state: StateFlow<PersonaUiState> = _state
 
+  val cards = ActionCards()
+  private var chatRetry: ChatRequest? = null
+  private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   private var capturesJob: Job? = null
 
@@ -66,27 +73,48 @@ class PersonaViewModel(
     )
   }
 
-  fun sendChat(text: String) = launch {
-    val value = text.trim()
+  fun draft(value: String) {
+    _state.value = _state.value.copy(chatInput = value)
+  }
+
+  fun sendChat() = launch(Operation.Chat) {
+    val value = _state.value.chatInput.trim()
     if (value.isEmpty()) return@launch
-    _state.value = _state.value.copy(chat = _state.value.chat + ChatLine(true, value))
+    val retry = chatRetry?.takeIf { it.text == value }
+    val request = retry ?: ChatRequest(value, UUID.randomUUID().toString())
+    if (retry == null) _state.value = _state.value.copy(chat = _state.value.chat + ChatLine(true, value))
+    chatRetry = request
     val api = apiProvider()
-    if (api != null && session.isPaired()) {
-      val reply = api.chat(ChatRequest(text = value, requestId = UUID.randomUUID().toString()))
-      _state.value = _state.value.copy(chat = _state.value.chat + ChatLine(false, reply.reply))
-    } else {
-      _state.value = _state.value.copy(
-        chat = _state.value.chat + ChatLine(false, "我先记下来了。当前是本地演示模式；在设置中配对后即可连接 Persona API。"),
-      )
+    val line = if (api != null) {
+      val reply = api.chat(request)
+      ChatLine(false, reply.reply, reply.suggestions())
+    } else ChatLine(false, "本地演示，配对后即可对话。")
+    chatRetry = null
+    _state.value = _state.value.copy(chat = _state.value.chat + line, chatInput = "")
+  }
+
+  fun confirm(action: ChatAction, onCalendar: (Schedule) -> Unit) {
+    val api = apiProvider() ?: return
+    viewModelScope.launch {
+      cards.confirm(action, api::confirm) { result ->
+        when (result.kind) {
+          "calendar" -> action.draft.schedule?.let(onCalendar)
+          "todo" -> todos.refresh(result.targetId)
+        }
+      }
     }
   }
 
-  fun saveCapture(type: String, text: String) = launch {
+  fun saveCapture(type: String, text: String) = launch(Operation.Capture) {
     val value = text.trim()
     if (value.isEmpty()) return@launch
     val api = apiProvider()
     if (api != null && session.isPaired()) {
-      val result = api.capture(CaptureRequest(type = type, text = value, requestId = UUID.randomUUID().toString()))
+      val request = captureRetry?.takeIf { it.type == type && it.text == value }
+        ?: CaptureRequest(type, value, UUID.randomUUID().toString())
+      captureRetry = request
+      val result = api.capture(request)
+      captureRetry = null
       capturesJob?.cancel()
       _state.value = _state.value.copy(
         loadingCaptures = false,
@@ -120,6 +148,7 @@ class PersonaViewModel(
         appVersion = BuildConfig.VERSION_NAME,
       ),
     )
+    chatRetry = null
     session.save(tokens)
     _state.value = PersonaUiState(
       paired = true,
@@ -132,6 +161,9 @@ class PersonaViewModel(
     val api = apiProvider()
     val revoked = runCatching { api?.revoke() }.isSuccess
     capturesJob?.cancel()
+    chatRetry = null
+    captureRetry = null
+    cards.clear()
     todos.clear()
     session.clear()
     _state.value = PersonaUiState(error = if (revoked) null else "已断开本机连接。请在工作台确认设备已撤销。")
@@ -141,18 +173,13 @@ class PersonaViewModel(
     _state.value = _state.value.copy(error = null, captureSaved = false)
   }
 
-  private fun launch(work: suspend () -> Unit) {
+  private fun launch(operation: Operation = Operation.Connection, work: suspend () -> Unit) {
+    if (_state.value.busy) return
+    _state.value = _state.value.copy(busy = true, operation = operation, error = null, captureSaved = false)
     viewModelScope.launch {
-      _state.value = _state.value.copy(busy = true, error = null, captureSaved = false)
-      runCatching { work() }
-        .onFailure { error ->
-          val message = when ((error as? retrofit2.HttpException)?.code()) {
-            401 -> if (_state.value.paired) "设备授权已失效，请断开后重新配对。" else "配对码无效或已过期，请重新生成。"
-            429 -> "请求过于频繁，请稍后再试。"
-            else -> "无法完成请求，请检查网络和服务连接。"
-          }
-          _state.value = _state.value.copy(error = message)
-        }
+      runCatching { work() }.onFailure { error ->
+        _state.value = _state.value.copy(error = error.apiMessage(pairing = operation == Operation.Connection && !_state.value.paired))
+      }
       _state.value = _state.value.copy(busy = false)
     }
   }
