@@ -1,8 +1,10 @@
 "use client"
 
-import { Copy, KeyRound, LoaderCircle, Pencil, RefreshCw, Smartphone, Trash2 } from "lucide-react"
-import { useEffect, useState } from "react"
-import { deletePersonaJson, getPersonaJson, patchPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
+import { Check, Clock3, Copy, KeyRound, LoaderCircle, Pencil, RefreshCw, RotateCw, Smartphone, Trash2 } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { deletePersonaJson, getPersonaJson, patchPersonaJson, personaUrl, postPersonaJson } from "@/shared/api/personaApi"
+import { buildMobilePairingQrPayload, getPairingCountdownState } from "./mobilePairingQr"
+import { renderQrCodeSvg } from "./qrCodeEncoder"
 
 type MobileDevice = {
   id: string
@@ -16,15 +18,45 @@ type MobileDevice = {
 
 type PairingCode = { code: string; expiresAt: string }
 
+async function copyTextSafely(value: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return true
+    } catch {
+      // Fall back to execCommand when clipboard permission is unavailable.
+    }
+  }
+  if (typeof document === "undefined") return false
+  try {
+    const textarea = document.createElement("textarea")
+    textarea.value = value
+    textarea.setAttribute("readonly", "")
+    textarea.style.position = "fixed"
+    textarea.style.opacity = "0"
+    textarea.style.pointerEvents = "none"
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand("copy")
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
 export function MobileDevicesPanel() {
   const [devices, setDevices] = useState<MobileDevice[]>([])
   const [pairing, setPairing] = useState<PairingCode | null>(null)
+  const [nowMs, setNowMs] = useState<number>(() => Date.now())
+  const [copied, setCopied] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [action, setAction] = useState<{ id: string; type: "rename" | "revoke" } | null>(null)
   const [name, setName] = useState("")
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
+  const copiedTimerRef = useRef<number | null>(null)
 
   async function loadDevices() {
     setAction(null)
@@ -41,20 +73,64 @@ export function MobileDevicesPanel() {
     }
   }
 
-  useEffect(() => { void loadDevices() }, [])
+  useEffect(() => {
+    void loadDevices()
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     if (!pairing) return
-    const timer = window.setTimeout(() => setPairing(null), Math.max(0, Date.parse(pairing.expiresAt) - Date.now()))
-    return () => window.clearTimeout(timer)
+    const syncNow = () => setNowMs(Date.now())
+    syncNow()
+    const expiresAtMs = Date.parse(pairing.expiresAt)
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+      return
+    }
+    const interval = window.setInterval(syncNow, 1000)
+    const exactTimeout = window.setTimeout(syncNow, Math.max(0, expiresAtMs - Date.now()) + 25)
+    return () => {
+      window.clearInterval(interval)
+      window.clearTimeout(exactTimeout)
+    }
+  }, [pairing])
+
+  const countdown = useMemo(
+    () => (pairing ? getPairingCountdownState(pairing.expiresAt, nowMs) : null),
+    [pairing, nowMs],
+  )
+
+  const qrRender = useMemo(() => {
+    if (!pairing) return null
+    try {
+      const payload = buildMobilePairingQrPayload({
+        pairingCode: pairing.code,
+        apiBaseUrl: personaUrl("/"),
+        origin: typeof window !== "undefined" ? window.location.origin : undefined,
+      })
+      const svg = renderQrCodeSvg(payload, {
+        quietZone: 4,
+        pixelSize: 180,
+        label: "移动设备扫码配对二维码",
+      })
+      return { payload, svg }
+    } catch {
+      return null
+    }
   }, [pairing])
 
   async function createCode() {
     setBusy("pair")
     setError("")
     setMessage("")
+    setCopied(false)
     try {
-      setPairing(await postPersonaJson<PairingCode>("/api/mobile/pairing-code", {}))
+      const next = await postPersonaJson<PairingCode>("/api/mobile/pairing-code", {})
+      setNowMs(Date.now())
+      setPairing(next)
     } catch {
       setError("配对码生成失败，请稍后重试。")
     } finally {
@@ -106,23 +182,135 @@ export function MobileDevicesPanel() {
   }
 
   async function copyCode() {
-    if (!pairing) return
-    try {
-      await navigator.clipboard.writeText(pairing.code)
+    if (!pairing || countdown?.expired) return
+    const ok = await copyTextSafely(pairing.code)
+    if (ok) {
+      setCopied(true)
+      setError("")
       setMessage("配对码已复制")
-    } catch {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    } else {
       setError("无法复制，请手动输入配对码。")
     }
   }
 
   return (
     <section className="ai-settings-panel mobile-devices-panel">
-      <header><Smartphone size={17} /><div><strong>移动设备</strong><span>为 Persona Android 客户端生成独立配对凭据</span></div><button className="ai-icon-button" type="button" title="刷新设备列表" onClick={() => void loadDevices()} disabled={loading || busy !== null}><RefreshCw size={15} className={loading ? "spinning" : ""} /></button></header>
+      <header>
+        <Smartphone size={17} />
+        <div>
+          <strong>移动设备</strong>
+          <span>为 today 移动端生成扫码配对凭据</span>
+        </div>
+        <button
+          className="ai-icon-button"
+          type="button"
+          title="刷新设备列表"
+          onClick={() => void loadDevices()}
+          disabled={loading || busy !== null}
+        >
+          <RefreshCw size={15} className={loading ? "spinning" : ""} />
+        </button>
+      </header>
       <div className="mobile-pairing-actions">
-        <button className="ai-primary-button" type="button" onClick={() => void createCode()} disabled={busy !== null}>{busy === "pair" ? <LoaderCircle size={16} className="spinning" /> : <KeyRound size={16} />}生成五分钟配对码</button>
-        <span>在 Android 设置中输入，配对成功后即失效。</span>
+        <button
+          className="ai-primary-button"
+          type="button"
+          onClick={() => void createCode()}
+          disabled={busy !== null}
+        >
+          {busy === "pair" ? <LoaderCircle size={16} className="spinning" /> : <KeyRound size={16} />}
+          生成配对码
+        </button>
+        <span>5 分钟有效，配对成功后即失效。</span>
       </div>
-      {pairing ? <div className="mobile-pairing-code" role="status"><div><small>请在 Android App 中输入</small><strong>{pairing.code}</strong><span>有效期至 {new Date(pairing.expiresAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span></div><button className="ai-secondary-button" type="button" onClick={() => void copyCode()}><Copy size={15} />复制</button></div> : null}
+      {pairing && countdown ? (
+        <div
+          className={`mobile-pairing-code ${countdown.expired ? "is-expired" : ""}`}
+          role="status"
+          data-pairing-expired={countdown.expired ? "true" : "false"}
+        >
+          {qrRender ? (
+            <div className="mobile-pairing-qr-stage">
+              <div
+                className="mobile-pairing-qr-frame"
+                data-qr-version={qrRender.svg.version}
+                data-qr-quiet-zone={qrRender.svg.quietZone}
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox={`0 0 ${qrRender.svg.viewBoxSize} ${qrRender.svg.viewBoxSize}`}
+                  width={180}
+                  height={180}
+                  role="img"
+                  aria-label="移动设备扫码配对二维码"
+                  shapeRendering="crispEdges"
+                  className="mobile-pairing-qr-svg"
+                >
+                  <rect
+                    width={qrRender.svg.viewBoxSize}
+                    height={qrRender.svg.viewBoxSize}
+                    fill="#ffffff"
+                  />
+                  <path d={qrRender.svg.pathData} fill="#000000" />
+                </svg>
+              </div>
+              {countdown.expired ? (
+                <div className="mobile-pairing-qr-expired" role="alert">
+                  <span>二维码已过期</span>
+                  <button
+                    className="ai-primary-button mobile-pairing-regenerate-button"
+                    type="button"
+                    onClick={() => void createCode()}
+                    disabled={busy !== null}
+                  >
+                    {busy === "pair" ? <LoaderCircle size={14} className="spinning" /> : <RotateCw size={14} />}
+                    重新生成
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="mobile-pairing-info">
+            <p className="mobile-pairing-hint">打开手机 <code>today</code> App → 设置 → 扫码快速配对</p>
+            <div className="mobile-pairing-code-row">
+              <small>配对码</small>
+              <strong className="mobile-pairing-code-value">{pairing.code}</strong>
+            </div>
+            <div className={`mobile-pairing-countdown ${countdown.expired ? "is-expired" : ""}`}>
+              <Clock3 size={13} aria-hidden="true" />
+              {countdown.expired ? (
+                <span>二维码已过期 · 00:00</span>
+              ) : (
+                <span>剩余有效期 <time>{countdown.label}</time></span>
+              )}
+            </div>
+            <div className="mobile-pairing-button-row">
+              <button
+                className="ai-secondary-button"
+                type="button"
+                onClick={() => void copyCode()}
+                disabled={countdown.expired}
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                {copied ? "已复制" : "复制配对码"}
+              </button>
+              <button
+                className={countdown.expired ? "ai-primary-button" : "ai-secondary-button"}
+                type="button"
+                onClick={() => void createCode()}
+                disabled={busy !== null}
+              >
+                {busy === "pair" ? <LoaderCircle size={14} className="spinning" /> : <RotateCw size={14} />}
+                重新生成
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {error ? <p className="ai-runtime-message error" role="alert">{error}</p> : null}
       {message ? <p className="ai-runtime-message success" role="status">{message}</p> : null}
       <div className="mobile-devices-list">
