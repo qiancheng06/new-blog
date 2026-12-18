@@ -112,7 +112,7 @@ jobs:
   deploy-vm:
     name: Deploy production VM
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: nas-image
+    needs: [nas-image, build-android-release, build-windows-release]
     runs-on: [self-hosted, linux, x64, persona-vm-production]
     environment: production
     timeout-minutes: 30
@@ -136,9 +136,425 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Download Android release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: client-release-android
+          path: ${{ runner.temp }}/client-releases/android
+
+      - name: Download Windows release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: client-release-windows
+          path: ${{ runner.temp }}/client-releases/windows
+
       - name: Deploy immutable release to VM
         shell: bash
         env:
           PERSONA_IMAGE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/persona-nas
           PERSONA_RUNTIME_ENV_FILE: /opt/persona/deploy/nas/.env
-        run: bash deploy/vm/deploy-release.sh "${GITHUB_REF_NAME}"
+        run: |
+          set -euo pipefail
+          bash deploy/vm/deploy-release.sh "${GITHUB_REF_NAME}" \
+            --releases-staging-dir "${{ runner.temp }}/client-releases"
+
+      - name: Clean up client release staging directory
+        if: always()
+        shell: bash
+        run: rm -rf "${{ runner.temp }}/client-releases"
+
+  # Client release jobs depend on nas-image so they inherit its origin/master ancestry gate
+  # before accessing release signing secrets or publishing installers to deploy-vm.
+  build-android-release:
+    name: Build Android release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: nas-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Parse release version and changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const { execFileSync } = require("node:child_process")
+          const fs = require("node:fs")
+          const path = require("node:path")
+
+          const tag = process.env.GITHUB_REF_NAME || ""
+          const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)
+          if (!match) throw new Error(`Invalid release tag (expected vMAJOR.MINOR.PATCH): ${tag}`)
+          const major = Number(match[1])
+          const minor = Number(match[2])
+          const patch = Number(match[3])
+          if (minor >= 100 || patch >= 100) {
+            throw new Error(`Minor and patch versions must be < 100 for monotonic versionCode: ${tag}`)
+          }
+          const versionName = `${major}.${minor}.${patch}`
+          const versionCode = major * 10000 + minor * 100 + patch
+          if (!Number.isSafeInteger(versionCode) || versionCode <= 2) {
+            throw new Error(`Computed versionCode must be > 2, got ${versionCode}`)
+          }
+
+          const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
+          let changelog = ""
+          try {
+            if (git("for-each-ref", `refs/tags/${tag}`, "--format=%(objecttype)") === "tag") {
+              changelog = git("tag", "-l", "--format=%(contents)", tag)
+            }
+          } catch {}
+          if (!changelog) {
+            let prevTag = ""
+            try {
+              prevTag = git("describe", "--tags", "--abbrev=0", "--match", "v*", `${tag}^`)
+            } catch {}
+            const range = prevTag ? `${prevTag}..HEAD` : "HEAD"
+            try {
+              changelog = git("log", "--no-merges", "-n", "30", "--pretty=format:- %s", range)
+            } catch {}
+            if (!changelog) {
+              try {
+                changelog = git("log", "-n", "20", "--pretty=format:- %s", range)
+              } catch {}
+            }
+          }
+          changelog = (changelog || `Release ${tag}`).replace(/\r\n/g, "\n").trim()
+          if (changelog.length > 2000) changelog = `${changelog.slice(0, 1997)}...`
+
+          const publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-changelog.txt"), changelog, "utf8")
+          fs.appendFileSync(
+            process.env.GITHUB_ENV,
+            `APP_VERSION_NAME=${versionName}\nAPP_VERSION_CODE=${versionCode}\nPUBLISHED_AT=${publishedAt}\n`,
+            "utf8",
+          )
+          console.log(`Parsed Android release metadata: version=${versionName} versionCode=${versionCode}`)
+          NODE
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          # The default also requests the obsolete "tools" SDK package.
+          packages: platform-tools
+
+      - name: Install Android platform and build-tools
+        shell: bash
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode Android release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var_name:-}" ]]; then
+              echo "::error::Missing required GitHub Secret: ${var_name}"
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${RUNNER_TEMP}/today-release.jks"
+          test -s "${RUNNER_TEMP}/today-release.jks"
+
+      - name: Build signed Android release APK
+        working-directory: apps/android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/today-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease \
+            -PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/ \
+            -PappVersionName="${APP_VERSION_NAME}" \
+            -PappVersionCode="${APP_VERSION_CODE}" \
+            --no-daemon
+
+      - name: Package Android release artifact and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const crypto = require("node:crypto")
+          const fs = require("node:fs")
+          const path = require("node:path")
+
+          const versionName = process.env.APP_VERSION_NAME
+          const versionCode = Number(process.env.APP_VERSION_CODE)
+          const publishedAt = process.env.PUBLISHED_AT
+          const runnerTemp = process.env.RUNNER_TEMP
+
+          const sourceApk = path.join("apps", "android", "app", "build", "outputs", "apk", "release", "app-release.apk")
+          if (!fs.existsSync(sourceApk)) {
+            throw new Error(`Signed release APK not found at ${sourceApk}`)
+          }
+
+          const outDir = path.join(runnerTemp, "android-release-artifact")
+          fs.rmSync(outDir, { recursive: true, force: true })
+          fs.mkdirSync(outDir, { recursive: true })
+
+          const fileName = `today-android-v${versionName}.apk`
+          const targetApk = path.join(outDir, fileName)
+          fs.copyFileSync(sourceApk, targetApk)
+
+          const sizeBytes = fs.statSync(targetApk).size
+          const hash = crypto.createHash("sha256")
+          const fd = fs.openSync(targetApk, "r")
+          try {
+            const buf = Buffer.allocUnsafe(1024 * 1024)
+            let n = 0
+            while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0, n))
+          } finally {
+            fs.closeSync(fd)
+          }
+          const sha256 = hash.digest("hex")
+          const changelog = fs.readFileSync(path.join(runnerTemp, "release-changelog.txt"), "utf8")
+
+          const manifest = {
+            schemaVersion: 1,
+            platform: "android",
+            appName: "today",
+            version: versionName,
+            versionCode,
+            fileName,
+            contentType: "application/vnd.android.package-archive",
+            sizeBytes,
+            sha256,
+            publishedAt,
+            changelog,
+            minSupportedVersionCode: 1,
+          }
+          fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8")
+          console.log(`Packaged ${fileName}: sizeBytes=${sizeBytes} sha256=${sha256}`)
+          NODE
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: client-release-android
+          path: ${{ runner.temp }}/android-release-artifact/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up Android release keystore
+        if: always()
+        shell: bash
+        run: rm -f "${{ runner.temp }}/today-release.jks"
+
+  build-windows-release:
+    name: Build Windows release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: nas-image
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Parse release version, changelog, and sync desktop versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const { execFileSync } = require("node:child_process")
+          const fs = require("node:fs")
+          const path = require("node:path")
+
+          const tag = process.env.GITHUB_REF_NAME || ""
+          const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)
+          if (!match) throw new Error(`Invalid release tag (expected vMAJOR.MINOR.PATCH): ${tag}`)
+          const major = Number(match[1])
+          const minor = Number(match[2])
+          const patch = Number(match[3])
+          if (minor >= 100 || patch >= 100) {
+            throw new Error(`Minor and patch versions must be < 100 for monotonic versionCode: ${tag}`)
+          }
+          const versionName = `${major}.${minor}.${patch}`
+          const versionCode = major * 10000 + minor * 100 + patch
+          if (!Number.isSafeInteger(versionCode) || versionCode <= 2) {
+            throw new Error(`Computed versionCode must be > 2, got ${versionCode}`)
+          }
+
+          const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
+          let changelog = ""
+          try {
+            if (git("for-each-ref", `refs/tags/${tag}`, "--format=%(objecttype)") === "tag") {
+              changelog = git("tag", "-l", "--format=%(contents)", tag)
+            }
+          } catch {}
+          if (!changelog) {
+            let prevTag = ""
+            try {
+              prevTag = git("describe", "--tags", "--abbrev=0", "--match", "v*", `${tag}^`)
+            } catch {}
+            const range = prevTag ? `${prevTag}..HEAD` : "HEAD"
+            try {
+              changelog = git("log", "--no-merges", "-n", "30", "--pretty=format:- %s", range)
+            } catch {}
+            if (!changelog) {
+              try {
+                changelog = git("log", "-n", "20", "--pretty=format:- %s", range)
+              } catch {}
+            }
+          }
+          changelog = (changelog || `Release ${tag}`).replace(/\r\n/g, "\n").trim()
+          if (changelog.length > 2000) changelog = `${changelog.slice(0, 1997)}...`
+
+          const publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-changelog.txt"), changelog, "utf8")
+          fs.appendFileSync(
+            process.env.GITHUB_ENV,
+            `APP_VERSION_NAME=${versionName}\nAPP_VERSION_CODE=${versionCode}\nPUBLISHED_AT=${publishedAt}\n`,
+            "utf8",
+          )
+
+          const tauriConfPath = path.join("apps", "desktop", "src-tauri", "tauri.conf.json")
+          const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"))
+          tauriConf.version = versionName
+          fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + "\n", "utf8")
+
+          const cargoPath = path.join("apps", "desktop", "src-tauri", "Cargo.toml")
+          const cargoToml = fs.readFileSync(cargoPath, "utf8")
+          const updatedCargo = cargoToml.replace(
+            /(\[package\][\s\S]*?^version\s*=\s*")[^"]+(")/m,
+            `$1${versionName}$2`,
+          )
+          if (updatedCargo === cargoToml && !cargoToml.includes(`version = "${versionName}"`)) {
+            throw new Error(`Failed to update [package] version in ${cargoPath}`)
+          }
+          fs.writeFileSync(cargoPath, updatedCargo, "utf8")
+
+          const desktopPkgPath = path.join("apps", "desktop", "package.json")
+          if (fs.existsSync(desktopPkgPath)) {
+            const desktopPkg = JSON.parse(fs.readFileSync(desktopPkgPath, "utf8"))
+            desktopPkg.version = versionName
+            fs.writeFileSync(desktopPkgPath, JSON.stringify(desktopPkg, null, 2) + "\n", "utf8")
+          }
+          console.log(`Synced Windows desktop release metadata: version=${versionName} versionCode=${versionCode}`)
+          NODE
+
+      - name: Build Windows Tauri installer
+        shell: pwsh
+        run: npm run desktop:build
+
+      - name: Package Windows release artifact and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const crypto = require("node:crypto")
+          const fs = require("node:fs")
+          const path = require("node:path")
+
+          const versionName = process.env.APP_VERSION_NAME
+          const versionCode = Number(process.env.APP_VERSION_CODE)
+          const publishedAt = process.env.PUBLISHED_AT
+          const runnerTemp = process.env.RUNNER_TEMP
+
+          const bundleRoot = path.join("apps", "desktop", "src-tauri", "target", "release", "bundle")
+          const findSingle = (subDir, ext) => {
+            const dir = path.join(bundleRoot, subDir)
+            if (!fs.existsSync(dir)) return null
+            const matches = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(ext)).sort()
+            if (matches.length === 0) return null
+            if (matches.length > 1) {
+              throw new Error(`Expected 1 ${ext} installer in ${dir}, found ${matches.length}: ${matches.join(", ")}`)
+            }
+            return path.join(dir, matches[0])
+          }
+
+          let sourceInstaller = findSingle("nsis", ".exe")
+          let fileName = `today-windows-v${versionName}-setup.exe`
+          if (!sourceInstaller) {
+            sourceInstaller = findSingle("msi", ".msi")
+            fileName = `today-windows-v${versionName}.msi`
+          }
+          if (!sourceInstaller) {
+            throw new Error(`No Windows NSIS (.exe) or MSI (.msi) installer found under ${bundleRoot}`)
+          }
+
+          const outDir = path.join(runnerTemp, "windows-release-artifact")
+          fs.rmSync(outDir, { recursive: true, force: true })
+          fs.mkdirSync(outDir, { recursive: true })
+
+          const targetInstaller = path.join(outDir, fileName)
+          fs.copyFileSync(sourceInstaller, targetInstaller)
+
+          const sizeBytes = fs.statSync(targetInstaller).size
+          const hash = crypto.createHash("sha256")
+          const fd = fs.openSync(targetInstaller, "r")
+          try {
+            const buf = Buffer.allocUnsafe(1024 * 1024)
+            let n = 0
+            while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0, n))
+          } finally {
+            fs.closeSync(fd)
+          }
+          const sha256 = hash.digest("hex")
+          const changelog = fs.readFileSync(path.join(runnerTemp, "release-changelog.txt"), "utf8")
+
+          const manifest = {
+            schemaVersion: 1,
+            platform: "windows",
+            appName: "today",
+            version: versionName,
+            versionCode,
+            fileName,
+            contentType: "application/octet-stream",
+            sizeBytes,
+            sha256,
+            publishedAt,
+            changelog,
+            minSupportedVersionCode: 1,
+          }
+          fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8")
+          console.log(`Packaged ${fileName}: sizeBytes=${sizeBytes} sha256=${sha256}`)
+          NODE
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: client-release-windows
+          path: ${{ runner.temp }}/windows-release-artifact/
+          if-no-files-found: error
+          retention-days: 30
