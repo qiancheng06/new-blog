@@ -12,7 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 class TokenStore(context: Context) : SessionTokens {
   private val alias = "persona-mobile-token-key"
   private val keyStore get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-  override fun save(tokens: TokenResponse) {
+  override fun save(tokens: TokenResponse, baseUrl: String) {
     val ks = keyStore
     if (!ks.containsAlias(alias)) {
       KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -29,8 +29,9 @@ class TokenStore(context: Context) : SessionTokens {
       val encrypted = cipher.doFinal(value.toByteArray())
       return Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
     }
-    // A rotation invalidates both previous tokens. Commit the pair together.
+    // Never expose credentials separately from the endpoint that issued them.
     preferences.edit()
+      .putString("baseUrl", encrypt(baseUrl))
       .putString("deviceId", encrypt(tokens.deviceId))
       .putString("accessToken", encrypt(tokens.accessToken))
       .putString("refreshToken", encrypt(tokens.refreshToken))

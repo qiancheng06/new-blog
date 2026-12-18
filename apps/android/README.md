@@ -31,7 +31,7 @@ Application 处理 Event、版本校验和持久化。
 
 | 能力 | 接口 | 客户端入口 |
 | --- | --- | --- |
-| 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 输入配对码 |
+| 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 扫码快速配对或输入配对码连接，也可用系统相机打开链接 |
 | 聊天与确认 | `POST /chat`、`POST /chat/actions/{actionId}/confirm` | Chat 回复及日程、待办和记忆提案卡片 |
 | 速记 | `POST /captures`、`GET /captures` | 中央 `+` 速记、Tools 最近速记 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Tools 新建、勾选和重新打开，Today 显示前三条未完成待办 |
@@ -61,6 +61,28 @@ Today 刷新当前日历和待办，Tools 分别读取待办和最近速记。�
 
 待办读写和确认卡遵循 Mobile v1 配套服务契约。待办响应的 `project_id`、`project_name` 可空。待办写入没有 `version` 或 `requestId`，超时等导致结果不明时只回读列表，核对后才允许再次添加。日程确认卡在设备时区与原时区时间不同时显示两组时间。
 
+### 扫码快速配对
+
+在工作台「系统 → 移动设备」生成五分钟有效的一次性配对码。演示模式和已连接状态下，Settings 都提供相邻的「扫码快速配对」和「输入配对码连接」。配对成功后自动刷新。更换设备前请先同步重要数据，成功后旧设备仍可在原工作台撤销。
+
+- **应用内扫码**只在打开扫码页时请求相机权限。用取景框对准二维码，有闪光灯时可开手电筒。CameraX 采集预览，ZXing 在设备端离线解码，不保存或上传画面，不依赖 GMS、联网模型或云服务。退出即释放相机。配对、同步及更新仍需联网。
+- **系统相机**识别链接后，选择用 today 打开。可冷启动或回到已打开的应用。自定义 scheme 不保证被所有相机识别，也不保证只由 today 处理。请只扫描可信工作台生成的码，核对打开的应用和服务器，不要转发链接或截图。
+- **手动输入**使用当前服务地址，首次使用构建默认值。没有摄像头、相机不可用、拒绝授权或无法识别链接时均可使用。也可到系统设置为 today 开启相机权限。配对码无效、已使用或过期时请在工作台重新生成，网络故障请先检查网关与证书。
+
+二维码格式为 `today://pair?v=1&code=<PAIRING_CODE>&api=<URL_ENCODED_API_BASE_URL>`。例如 `api=https%3A%2F%2Fworkbench.knotcloud.me%2Fpersona-api%2F`。路径为空，版本可省略或为 `1`，参数不得重复。链接最长 2048 字符，`code` 解码一次并去掉首尾空格后须匹配 `[A-Za-z0-9_-]{4,64}`。纯码二维码仅支持服务端实际生成的 `[A-HJ-NP-Z2-9]{12}`。手输允许小写。
+
+`api` 可省略。基址按协议、主机、端口和完整路径比较，忽略主机大小写、默认端口和末尾斜杠，保留 `/persona-api/` 等前缀。相同或省略时直接配对。不同则先显示完整目标基址，点「确认配对」后才会向目标发出匿名配对请求。拒绝重定向。仅成功后用 Android Keystore 加密保存基址及新凭据，清理旧设备数据和提醒，数据请求、令牌刷新、后台同步和更新统一使用新地址，重启后仍生效。取消或失败保留原连接。断开设备后恢复构建默认值。
+
+公网只接受 HTTPS 和系统信任的证书。基址须使用规范主机名或 IP，路径段限 ASCII 字母数字及 `._~-`，不接受凭据、点路径、空段、查询、片段及反斜线。HTTP 仅支持 `localhost`、`127.0.0.1` 和规范 IPv4 的 `10/8`（含模拟器 `10.0.2.2`）、`192.168/16`、`172.16/12`。明文会暴露配对码与会话，仅在可信隔离环境使用。Android 网络安全配置默认禁止明文，只为内部保留名 `lan.today.invalid` 开例外。每个 HTTP 客户端将它固定解析为已校验的 IPv4，保留实际 Host，禁用代理，不向外部 DNS 查询。手机上的 localhost 指手机自身。
+
+#### 隔离环境与真机复验
+
+1. 用测试工作台和临时设备码，分别从未连接、已连接的 Settings 进入。拒绝、永久拒绝相机权限，验证系统设置入口及手输。授权后核对预览方向、返回、切后台再进入、闪光灯开关与退出熄灯。先扫普通二维码，再连续对准有效码，确认只消费一次。
+2. 用系统相机在冷启动、前台运行时分别打开新链接，旋转屏幕并重复投递，核对每次只提交一次。验证同址自动配对、异址完整提示和取消零请求，过期或断网仍能使用原会话。仅在受控假接口上检查请求计数和鉴权是否存在，不记录码、链接或令牌。
+3. 切换到带网关前缀的测试地址并重启，检查日历、待办、同步、提醒及更新均属于新设备。再复验系统文本分享、断开设备和手动连接。单元测试的离线二维码往返不能代替真机镜头、光线和厂商系统相机兼容验证。
+
+实现参考 [CameraX 图像分析](https://developer.android.com/media/camera/camerax/analyze)、[可选硬件声明](https://developer.android.com/guide/topics/manifest/uses-feature-element) 和 [网络安全配置](https://developer.android.com/privacy-and-security/security-config)。
+
 ### Settings 与应用内更新
 
 Settings 显示 `today v版本名 (版本号)`。演示模式不请求更新。配对后启动时静默检查，同一进程内启动检查冷却 30 分钟，失败不弹窗。手动「检查更新」可随时重试，可区分已是最新、尚未上架、旧服务 404、鉴权和网络问题。仅有效 Android 清单且 `versionCode` 高于当前版本时显示 Settings 红点、版本及更新说明。所有更新均由用户选择。
@@ -82,7 +104,7 @@ Windows PowerShell 可在本目录下执行以下命令（确保 `JAVA_HOME` 指
 ```
 
 调试包默认 `API_BASE_URL=http://10.0.2.2:3001/`，只适合 Android 模拟器访问本机 Persona API。
-连接受保护的工作台时，用 Gradle 参数指定 HTTPS 网关并重新构建。保留 `/persona-api/` 末尾的斜杠，客户端会追加 `api/mobile/v1/…`。不要直接开放本机 Persona API 端口。
+连接受保护的工作台时，可扫码确认 HTTPS 网关，也可用 Gradle 参数指定初始地址并重新构建。保留 `/persona-api/` 末尾的斜杠，客户端会追加 `api/mobile/v1/…`。不要直接开放本机 Persona API 端口。
 
 ```powershell
 .\gradlew.bat :app:assembleDebug "-PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/"

@@ -40,12 +40,12 @@ class CalendarRepository private constructor(private val context: Context) : Cal
   }
 
   private val session = Session(TokenStore(context))
-  private val api by lazy { createMobileApi(session) }
+  private val api get() = session.client().api
   private val prefs = context.getSharedPreferences("persona_calendar_cache", Context.MODE_PRIVATE)
   private val json = createJson()
   private val syncLock = Mutex()
   override val cache = MutableStateFlow(CalendarSnapshot(CalendarRange.offline(),
-    if (session.isPaired() && session.deviceId() == prefs.getString("deviceId", null)) readCache() else emptyList()
+    if (session.isPaired() && session.calendarKey() == prefs.getString("deviceId", null)) readCache() else emptyList()
   ))
 
   override fun clear() {
@@ -56,7 +56,7 @@ class CalendarRepository private constructor(private val context: Context) : Cal
 
   private suspend fun checkDevice(deviceId: String) {
     currentCoroutineContext().ensureActive()
-    check(session.deviceId() == deviceId && session.isPaired())
+    check(session.calendarKey() == deviceId && session.isPaired())
   }
 
   private suspend fun fetch(deviceId: String, range: CalendarRange): Pair<CalendarSnapshot, List<CalendarEvent>> {

@@ -174,6 +174,43 @@
 
 顶栏跳转实测同步通过：在首页 `/` 点击顶栏下载按钮直达 `/system#client-downloads`；在 `/system?tab=models` 点击顶栏下载按钮自动切回「运行总览」Tab 并定位到 `#client-downloads`。
 
+## 移动设备扫码快速配对（`/system?tab=settings`，100% 前端本地生成）
+
+为支持手机 `today` App 扫码快速配对（无需手动抄录 12 位配对码与服务端基址），在 `/system` →「外观与服务」→「移动设备」（`MobileDevicesPanel.tsx`）保留既有「生成配对码」与手动复制能力的基础上，新增 **100% 前端本地生成** 的高对比度配对二维码：
+
+### 1. 统一二维码 URI 契约（`mobilePairingQr.ts`）
+
+生成的二维码载荷严格遵循跨端统一自定义 URI：
+
+```text
+today://pair?v=1&code=<PAIRING_CODE>&api=<URL_ENCODED_API_BASE_URL>
+```
+
+- `v`：固定 `1`。
+- `code`：后端 `POST /api/mobile/pairing-code` 返回的配对码原样经 `encodeURIComponent` 编码（完整兼容 `+`、`/`、`=`、`&`、`?`、`%` 等特殊字符，往返无损）。
+- `api`：经 `normalizeMobilePairingApiBase(apiBaseUrl, origin)` 规范化为带单一末尾 `/` 的绝对 `http(s)://.../` 地址后再 URL 编码；默认以 `personaUrl('/')` 配合当前站点来源（`window.location.origin`）解析，例如在 `https://workbench.knotcloud.me` 下将相对路径 `/persona-api/` 规范化为 `https://workbench.knotcloud.me/persona-api/`。
+- 纯函数导出：`buildMobilePairingQrPayload`、`normalizeMobilePairingApiBase`、`parseMobilePairingQrPayload`、`formatPairingCountdown`、`getPairingCountdownState`、`isPairingCodeExpired`。
+
+### 2. 100% 本地 QR 渲染、静区规范与过期态交互（`qrCodeEncoder.ts` + `MobileDevicesPanel.tsx`）
+
+- **零依赖、零外链本地编码**：`apps/workspace/src/features/ai-console/qrCodeEncoder.ts` 实现零外部依赖的 ISO/IEC 18004 QR Code Model 2 编码器（Byte Mode，纠错等级 M，支持 Version 1–12，覆盖长域名与编码参数载荷），直接渲染内联 `<svg>`（`<rect fill="#ffffff" />` + 单路径 `<path fill="#000000" />`），严禁任何外部二维码服务请求或 `<img>` 外链。
+- **白底黑码 + 充足静区（深/浅主题一致）**：QR SVG 固定渲染为 `180×180px`（外框 `.mobile-pairing-qr-frame` 为 `188×188px`，落在 `168–192px` 紧凑区间内），内置 `≥ 4 modules` 纯白静区并叠加 `4px` 纯白边框留白；无论浅色或深色主题（`data-theme="dark"`），外框强制保持 `background: #ffffff`（`rgb(255, 255, 255)`）与纯黑 `#000000` 模块，绝不反色或变灰。
+- **紧凑并排信息区与实时倒计时**：二维码旁清晰展示简短提示 **「打开手机 `today` App → 设置 → 扫码快速配对」**、可读等宽配对码、基于 `expiresAt` 每秒实时刷新的倒计时（`MM:SS`），以及「复制配对码」（含 Clipboard API 与安全回退）和「重新生成」按钮。
+- **过期遮罩防误扫**：到达 `expiresAt` 后，二维码区域自动叠加温和清晰的 **「二维码已过期」** 遮罩并突出主按钮 **「重新生成」**，同时禁用旧配对码复制，防止用户扫过期码失败；点击「重新生成」即可重新请求 `POST /api/mobile/pairing-code` 并立即恢复新鲜二维码与倒计时。
+
+### 3. 契约单测与 Headless Chrome 三视口 + 深/浅主题实测结果
+
+- **前端单测与 ISO/IEC 18004 解码校验（`entry-contract.ts`）**：验证 `buildMobilePairingQrPayload` 对生产域名 `/persona-api/`、末尾斜杠归一化与特殊字符的往返一致；验证倒计时未过期 / 刚好到期 / 已过期 / 非法时间边界；验证零外部图片 URL 依赖；并通过独立 ISO/IEC 18004 解码器对多长度载荷（覆盖 V2–V10+，含 V7+ Version Info BCH 与 V10+ 16-bit 字节计数）从生成的 SVG `<path>` 重建矩阵、校验 Finder / Alignment / Timing / Format / Version / Reed-Solomon 零伴随式并无损解码还原原 URI。
+- **Headless Chrome 三视口 × 深/浅主题实测 + OpenCV 像素扫码解码**：
+
+| 视口 | 主题 | QR 外框 / SVG 尺寸 | 外框计算背景 / 静区 | 倒计时 → 过期遮罩 → 重新生成 | 横向溢出 / 裁剪 | 外部请求 / 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1366×768` | 浅色 / 深色 | `188×188px` / `180×180px` | `rgb(255, 255, 255)` / `4 modules` | 实时递减 → 显示「二维码已过期」+ 主按钮「重新生成」→ 点击恢复新鲜码 | `overflowX = 0` / 无裁剪 | `0 / 0 / 0` |
+| `1440×900` | 浅色 / 深色 | `188×188px` / `180×180px` | `rgb(255, 255, 255)` / `4 modules` | 实时递减 → 显示「二维码已过期」+ 主按钮「重新生成」→ 点击恢复新鲜码 | `overflowX = 0` / 无裁剪 | `0 / 0 / 0` |
+| `1920×1080` | 浅色 / 深色 | `188×188px` / `180×180px` | `rgb(255, 255, 255)` / `4 modules` | 实时递减 → 显示「二维码已过期」+ 主按钮「重新生成」→ 点击恢复新鲜码 | `overflowX = 0` / 无裁剪 | `0 / 0 / 0` |
+
+OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏览器 PNG 截图执行像素级扫码解码，均分毫不差还原为 `today://pair?v=1&code=K7M9P2Q4W8X3&api=http%3A%2F%2F127.0.0.1%3A3001%2F`。
+
 ## 独立表面（多端口拓扑保持不变）
 
 | 表面 | 端口 | 状态 | 说明 |
@@ -192,8 +229,10 @@
   - `dfd4e8f`：`feat(workspace): add topbar global quick capture with idempotent retry and live refresh`
   - `87347a9`：`feat(workspace): add confirmable AI chat action cards across /ai and ChatDock`
   - `2756bc5`：`feat(workspace): upgrade /ai/review into single-screen evening review with 404 fallback and Sprint 2 contracts`
-- **工作台客户端下载话题分支**：`feat/workspace-client-downloads`（基于 `develop` @ `9bbc9b3` 拉出，未合并至 `develop` / `master`，未推送远端、未打 tag）：
+- **工作台客户端下载话题分支**：`feat/workspace-client-downloads`（基于 `develop` @ `9bbc9b3` 拉出，后续随 `4a29b65` 合入 `develop`）：
   - `86cc6c4`：`feat(workspace): add Android and Windows client downloads section and topbar shortcut`
+- **工作台移动设备配对二维码话题分支**：`feat/workspace-qr-pairing`（基于 `develop` @ `e029700` 拉出，未合并至 `develop` / `master`，未推送远端、未打 tag）：
+  - `730bd6c`：`feat(workspace): add 100% local QR code pairing display and contracts`
 - **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
 
 ### 一键回退命令

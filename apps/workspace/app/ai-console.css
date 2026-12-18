@@ -762,6 +762,7 @@
   .ai-console-section-nav a span { font-size: .67rem; }
 }
 
+.mobile-devices-panel { margin-bottom: 12px; }
 .mobile-devices-panel > header { display: flex; align-items: center; gap: 10px; }
 .mobile-devices-panel > header > div { flex: 1; display: grid; gap: 3px; }
 .mobile-devices-panel > header span, .mobile-pairing-actions > span, .mobile-device-copy span { color: var(--muted); font-size: .78rem; }
@@ -769,12 +770,35 @@
 .mobile-devices-panel .ai-icon-button:hover { color: var(--text); background: var(--surface-strong); }
 .mobile-devices-panel .ai-icon-button.danger:hover { color: var(--danger, #c44); }
 .mobile-devices-panel .ai-icon-button:disabled { opacity: .55; cursor: default; }
-.mobile-pairing-actions { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
-.mobile-pairing-code { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; padding: 16px; border: 1px solid color-mix(in oklab, var(--green) 35%, var(--line)); border-radius: 10px; background: color-mix(in oklab, var(--green) 7%, var(--surface)); }
-.mobile-pairing-code div { display: grid; gap: 4px; }
-.mobile-pairing-code small, .mobile-pairing-code span { color: var(--muted); font-size: .75rem; }
-.mobile-pairing-code strong { letter-spacing: .16em; font-size: 1.6rem; }
-.mobile-devices-list { margin-top: 22px; }
+.mobile-pairing-actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.mobile-pairing-code { display: flex; align-items: center; gap: 18px; margin-top: 14px; padding: 14px 16px; border: 1px solid color-mix(in oklab, var(--green) 30%, var(--line)); border-radius: 10px; background: color-mix(in oklab, var(--green) 5%, var(--surface)); }
+.mobile-pairing-code.is-expired { border-color: var(--line); background: var(--surface-2, var(--surface)); }
+.mobile-pairing-qr-stage { position: relative; flex: 0 0 auto; width: 188px; height: 188px; }
+.mobile-pairing-qr-frame { width: 188px; height: 188px; padding: 4px; display: grid; place-items: center; border-radius: 8px; border: 1px solid #d9dfe7; background: #ffffff; background-color: #ffffff; color: #000000; color-scheme: light; forced-color-adjust: none; }
+:root[data-theme="dark"] .mobile-pairing-qr-frame,
+:root:not([data-theme]) .mobile-pairing-qr-frame { background: #ffffff; background-color: #ffffff; border-color: #3a4556; }
+.mobile-pairing-qr-svg { display: block; width: 180px; height: 180px; }
+.mobile-pairing-qr-expired { position: absolute; inset: 0; border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px; text-align: center; background: rgb(255 255 255 / 92%); border: 1px solid #d9dfe7; backdrop-filter: blur(2px); }
+.mobile-pairing-qr-expired > span { color: #171a1f; font-size: 13px; font-weight: 650; }
+:root[data-theme="dark"] .mobile-pairing-qr-expired,
+:root:not([data-theme]) .mobile-pairing-qr-expired { background: rgb(15 20 27 / 90%); border-color: #3a4556; }
+:root[data-theme="dark"] .mobile-pairing-qr-expired > span,
+:root:not([data-theme]) .mobile-pairing-qr-expired > span { color: #f1f3f6; }
+.mobile-pairing-regenerate-button { min-height: 32px; padding: 0 12px; font-size: 12px; }
+.mobile-pairing-info { flex: 1 1 220px; min-width: 0; display: grid; align-content: center; gap: 9px; }
+.mobile-pairing-hint { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.mobile-pairing-hint code { font-family: var(--font-mono); font-size: 12px; padding: 1px 5px; border-radius: 4px; color: var(--text); background: var(--surface-3, var(--surface-strong)); }
+.mobile-pairing-code-row { display: grid; gap: 2px; }
+.mobile-pairing-code-row small { color: var(--muted-2, var(--muted)); font-size: 11px; }
+.mobile-pairing-code-value { font-family: var(--font-mono); letter-spacing: .14em; font-size: 20px; font-weight: 700; line-height: 1.25; color: var(--text); word-break: break-all; }
+.mobile-pairing-code.is-expired .mobile-pairing-code-value { color: var(--muted); text-decoration: line-through; opacity: .72; }
+.mobile-pairing-countdown { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 3px 9px; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--green) 26%, var(--line)); background: color-mix(in oklab, var(--green) 8%, var(--surface)); color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mobile-pairing-countdown time { font-family: var(--font-mono); font-weight: 650; }
+.mobile-pairing-countdown.is-expired { border-color: color-mix(in oklab, var(--red, #d14343) 35%, var(--line)); background: color-mix(in oklab, var(--red, #d14343) 10%, var(--surface)); color: var(--red, #d14343); }
+:root[data-theme="dark"] .mobile-pairing-countdown.is-expired,
+:root:not([data-theme]) .mobile-pairing-countdown.is-expired { color: #f87171; }
+.mobile-pairing-button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; }
+.mobile-devices-list { margin-top: 18px; }
 .mobile-devices-list-title { padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: .78rem; font-weight: 750; }
 .mobile-device-row { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .mobile-device-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--green); background: color-mix(in oklab, var(--green) 10%, var(--surface)); }
@@ -784,11 +808,12 @@
 .mobile-device-action span { flex: 1 1 14rem; overflow-wrap: anywhere; font-size: .85rem; }
 .mobile-device-action input { flex: 1 1 10rem; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .mobile-pairing-actions { align-items: flex-start; flex-direction: column; }
-  .mobile-pairing-code { flex-wrap: wrap; }
+  .mobile-pairing-code { flex-direction: column; align-items: flex-start; gap: 14px; }
+  .mobile-pairing-info { width: 100%; }
   .mobile-device-action input, .mobile-device-action span { flex-basis: 100%; }
-  .mobile-pairing-code strong { font-size: 1.25rem; }
+  .mobile-pairing-code-value { font-size: 17px; }
 }
 
 /* Sprint 1: Focused single-column chat with collapsible parameter drawer */

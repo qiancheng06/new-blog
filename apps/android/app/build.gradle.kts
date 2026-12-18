@@ -67,6 +67,12 @@ dependencies {
   implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
   implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
   implementation("androidx.work:work-runtime-ktx:2.10.0")
+  val cameraX = "1.4.2"
+  implementation("androidx.camera:camera-core:$cameraX")
+  implementation("androidx.camera:camera-camera2:$cameraX")
+  implementation("androidx.camera:camera-lifecycle:$cameraX")
+  implementation("androidx.camera:camera-view:$cameraX")
+  implementation("com.google.zxing:core:3.5.3")
   implementation("com.squareup.retrofit2:retrofit:2.11.0")
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
   implementation("com.squareup.retrofit2:converter-kotlinx-serialization:2.11.0")
