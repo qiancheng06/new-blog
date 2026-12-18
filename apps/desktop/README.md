@@ -7,7 +7,7 @@
 ```text
 Persona Workspace.exe
   └─ Tauri / WebView2
-      └─ 本地连接页 → https://workbench.knotcloud.site
+      └─ 本地连接页 → https://workbench.knotcloud.me
                          └─ Cloudflare Access → Workspace 与 Persona API
 ```
 
@@ -21,6 +21,8 @@ Persona Workspace.exe
 | 断网处理 | 连接页提示失败并允许重试；没有离线业务数据或离线写入 |
 
 连接页向目标站点发送带 8 秒超时的 HTTPS `HEAD` 探测（不携带凭据），然后在 WebView 内导航到 Workspace。该探测只用于判断网络请求是否能发出，不验证 Access 登录是否成功；需要时由用户在 WebView 中完成登录。目标地址目前写在 `frontend/index.html` 的链接和脚本中，变更域名时须同时更新两处。
+
+登录后可从工作台「系统」`/system` →「外观与服务」→「移动设备」生成 Android 配对码或撤销设备。跨端验收步骤见 [Android README](../android/README.md#跨端验收p0-02)。
 
 ## Windows 开发与打包
 

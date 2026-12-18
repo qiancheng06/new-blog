@@ -50,22 +50,27 @@ Windows PowerShell 可在本目录下执行以下命令（确保 `JAVA_HOME` 指
 ```
 
 调试包默认 `API_BASE_URL=http://10.0.2.2:3001/`，只适合 Android 模拟器访问本机 Persona API。
-真机使用时通过 Gradle 参数指定受保护的 HTTPS 服务地址并重新构建。将下面的示例域名替换成自己的网关域名，保留末尾斜杠。不要直接开放本机 Persona API 端口。
+连接受保护的工作台时，用 Gradle 参数指定 HTTPS 网关并重新构建。保留 `/persona-api/` 末尾的斜杠，客户端会追加 `api/mobile/v1/…`。不要直接开放本机 Persona API 端口。
 
 ```powershell
-.\gradlew.bat :app:assembleDebug "-PpersonaApiBaseUrl=https://workspace.example.com/persona-api/"
+.\gradlew.bat :app:assembleDebug "-PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/"
 ```
 
-在仓库根目录启动本机演示服务。
+调试包输出到 `app/build/outputs/apk/debug/app-debug.apk`。Android 原生请求不共享浏览器或 Windows WebView 的 Cloudflare Access 登录态，设备令牌也不能替代网关认证。若移动接口返回登录页、重定向或拒绝访问，请先确认网关支持原生客户端认证。
+
+使用默认地址在模拟器中联调时，在仓库根目录启动本机演示服务，打开 `http://127.0.0.1:5173/system`。
 
 ```powershell
 npm.cmd run dev:mock
 ```
 
-1. 打开工作台 `http://127.0.0.1:5173/ai/settings`，生成 12 位一次性配对码。
-2. 在模拟器中打开 Persona → Settings → 输入配对码连接，5 分钟内完成配对。
-3. 回到 Today 查看服务端日历。在 Chat 发一条测试消息，点中央 `+` 保存一条速记。
-4. 在 Settings 断开设备，确认 Today 回到演示模式，刷新工作台设备列表后该设备不再出现。
+## 跨端验收（P0-02）
+
+1. 在 Web/PWA 和 Windows 客户端分别登录 `https://workbench.knotcloud.me`，打开「系统」`/system` →「外观与服务」→「移动设备」（可直达 `/system?tab=settings`，兼容 `/ai/settings`）。确认 Persona API 在线，在一端点击「生成五分钟配对码」。
+2. 在连接同一环境的 Android 上打开 Persona → Settings → 输入配对码连接，5 分钟内输入 12 位一次性配对码。在另一端刷新设备列表，确认新设备已出现。
+3. 在工作台创建今日日程，在 Android 的 Today 核对同步结果。待访问令牌过期（15 分钟）后再次请求数据，确认会话自动刷新且无需重新配对。
+4. 在 Chat 发送测试消息并确认收到服务端回复，点中央 `+` 保存速记，在工作台核对记录。确认设备令牌不能调用工作台管理接口。
+5. 在工作台撤销设备，确认 Android 后续请求和刷新均失效。在 Settings 断开设备，确认 Today 恢复演示模式。重新配对后也可从 Android 主动断开，刷新工作台设备列表确认撤销。
 
 服务端合同由仓库根目录覆盖：
 

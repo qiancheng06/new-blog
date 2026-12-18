@@ -25,7 +25,7 @@ data class PersonaUiState(
   val chat: List<ChatLine> = emptyList(),
   val captures: List<CaptureRecord> = emptyList(),
   val captureSaved: Boolean = false,
-  val pairingCodeHint: String = "在网页 Workspace 设置中生成配对码",
+  val pairingCodeHint: String = "在工作台「系统」(/system) →「外观与服务」→「移动设备」生成配对码",
 )
 
 class PersonaViewModel(

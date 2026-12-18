@@ -579,7 +579,10 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
           ListItem(
             headlineContent = { Text(if (state.paired) "断开设备" else "输入配对码连接") },
             supportingContent = {
-              Text(state.pairingCodeHint, style = MaterialTheme.typography.bodyMedium)
+              Text(
+                if (state.paired) "断开后将清除本机凭据和日历缓存" else state.pairingCodeHint,
+                style = MaterialTheme.typography.bodyMedium,
+              )
             },
             leadingContent = {
               Icon(
@@ -610,7 +613,7 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
       title = { Text("设备配对") },
       text = {
         Column {
-          Text("在网页 Workspace 设置中生成 12 位一次性配对码，再粘贴到此处。")
+          Text("${state.pairingCodeHint}，请在 5 分钟内输入 12 位一次性配对码。")
           Spacer(Modifier.height(12.dp))
           OutlinedTextField(
             value = pairingCode,
