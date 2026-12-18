@@ -4,14 +4,12 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import site.knotcloud.persona.BuildConfig
 import java.util.UUID
 
 data class ChatLine(val fromUser: Boolean, val text: String, val actions: List<ChatAction> = emptyList())
@@ -24,6 +22,7 @@ data class PersonaUiState(
   val mode: ConnectionMode = ConnectionMode.Demo,
   val paired: Boolean = false,
   val deviceId: String? = null,
+  val calendarKey: String? = null,
   val busy: Boolean = false,
   val operation: Operation = Operation.Connection,
   val chatInput: String = "",
@@ -40,6 +39,7 @@ class PersonaViewModel internal constructor(
   private val session: Session,
   private val apiProvider: () -> MobileApi?,
   internal val updates: AppUpdates,
+  private val clearCalendar: () -> Unit,
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
   val state: StateFlow<PersonaUiState> = _state
@@ -49,6 +49,18 @@ class PersonaViewModel internal constructor(
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   private var capturesJob: Job? = null
+  internal val pairing = Pairing(viewModelScope, session) {
+    resetDevice()
+    clearCalendar()
+    bindDevice()
+  }
+
+  fun openPairingLink(text: String) {
+    viewModelScope.launch {
+      state.first { !it.busy }
+      pairing.deepLink(text)
+    }
+  }
 
   fun refreshCaptures() {
     val api = apiProvider() ?: return
@@ -65,12 +77,15 @@ class PersonaViewModel internal constructor(
     }
   }
 
-  init {
+  init { bindDevice() }
+
+  private fun bindDevice() {
     val paired = session.isPaired()
-    _state.value = _state.value.copy(
+    _state.value = PersonaUiState(
       paired = paired,
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
       deviceId = if (paired) session.deviceId() else null,
+      calendarKey = if (paired) session.calendarKey() else null,
     )
     updates.bind(_state.value.deviceId)
   }
@@ -136,40 +151,21 @@ class PersonaViewModel internal constructor(
     }
   }
 
-  fun pair(code: String) = launch {
-    val normalized = code.trim().uppercase()
-    if (!normalized.matches(Regex("[A-Z0-9]{12}"))) {
-      _state.value = _state.value.copy(error = "请输入 12 位字母数字配对码")
-      return@launch
-    }
-    val api = withContext(Dispatchers.IO) { createPairingApi() }
-    val tokens = api.pair(
-      PairRequest(
-        code = normalized,
-        name = android.os.Build.MODEL ?: "Android device",
-        appVersion = BuildConfig.VERSION_NAME,
-      ),
-    )
-    chatRetry = null
-    session.save(tokens)
-    updates.bind(tokens.deviceId)
-    _state.value = PersonaUiState(
-      paired = true,
-      mode = ConnectionMode.Live,
-      deviceId = tokens.deviceId,
-    )
-  }
-
-  fun disconnect() = launch {
+  private fun resetDevice() {
     updates.bind(null)
-    val api = apiProvider()
-    val revoked = runCatching { api?.revoke() }.isSuccess
     capturesJob?.cancel()
     chatRetry = null
     captureRetry = null
     cards.clear()
     todos.clear()
+  }
+
+  fun disconnect() = launch {
+    resetDevice()
+    val api = apiProvider()
+    val revoked = runCatching { api?.revoke() }.isSuccess
     session.clear()
+    clearCalendar()
     _state.value = PersonaUiState(error = if (revoked) null else "已断开本机连接。请在工作台确认设备已撤销。")
   }
 
@@ -192,9 +188,12 @@ class PersonaViewModel internal constructor(
     fun factory(context: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
       @Suppress("UNCHECKED_CAST")
       override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        val session = Session(TokenStore(context.applicationContext))
-        val api by lazy { createMobileApi(session) }
-        return PersonaViewModel(session, { if (session.isPaired()) api else null }, AppUpdates.get(context, session)) as T
+        val app = context.applicationContext
+        val session = Session(TokenStore(app))
+        return PersonaViewModel(session, { if (session.isPaired()) session.client().api else null }, AppUpdates.get(app, session)) {
+          SyncWorker.cancel(app)
+          CalendarRepository.get(app).clear()
+        } as T
       }
     }
   }

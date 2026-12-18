@@ -2,6 +2,8 @@ package site.knotcloud.persona.data
 
 import okhttp3.Authenticator
 import okhttp3.Call
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,42 +14,59 @@ import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import site.knotcloud.persona.BuildConfig
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.UnknownHostException
 import retrofit2.HttpException
 import java.util.concurrent.TimeUnit
 
 interface SessionTokens {
   fun get(key: String): String?
-  fun save(tokens: TokenResponse)
+  fun save(tokens: TokenResponse, baseUrl: String)
   fun clear()
 }
 
 class Session(private val tokens: SessionTokens) {
+  private var cached: MobileClient? = null
+  fun baseUrl() = requireNotNull(PairingQrParser.normalizeBase(tokens.get("baseUrl") ?: BuildConfig.API_BASE_URL))
   fun accessToken(): String? = tokens.get("accessToken")
   fun refreshToken(): String? = tokens.get("refreshToken")
   fun deviceId(): String? = tokens.get("deviceId")
+  // Device IDs are unique within a server, not across unrelated installations.
+  fun calendarKey(): String? = synchronized(Session::class.java) { deviceId()?.let { "$it@${baseUrl()}" } }
   fun isPaired(): Boolean = !deviceId().isNullOrBlank() && !accessToken().isNullOrBlank() && !refreshToken().isNullOrBlank()
-  fun save(value: TokenResponse) = synchronized(Session::class.java) { tokens.save(value) }
+  fun save(value: TokenResponse, base: String = baseUrl()) = synchronized(Session::class.java) {
+    tokens.save(value, requireNotNull(PairingQrParser.normalizeBase(base)))
+  }
+  internal fun client(): MobileClient = synchronized(Session::class.java) {
+    val device = RequestDevice(checkNotNull(deviceId()), baseUrl())
+    cached?.takeIf { it.device == device } ?: MobileClient(this, device).also { cached = it }
+  }
   fun clear() = synchronized(Session::class.java) { tokens.clear() }
-  fun replaceIfCurrent(expected: String, value: TokenResponse): Boolean = synchronized(Session::class.java) {
-    if (refreshToken() != expected || deviceId() != value.deviceId) return false
+  internal fun replaceIfCurrent(device: RequestDevice, expected: String, value: TokenResponse): Boolean = synchronized(Session::class.java) {
+    if (!device.matches(this) || refreshToken() != expected || device.id != value.deviceId) return false
     save(value)
     true
   }
 }
 
-internal data class RequestDevice(val id: String)
+internal data class RequestDevice(val id: String, val base: String) {
+  fun matches(session: Session) = session.deviceId() == id && session.baseUrl() == base
+}
 
 class TokenAuthenticator(private val session: Session, private val refreshApi: MobileApi) : Authenticator {
   // Worker and foreground clients share rotated credentials across OkHttp instances.
   override fun authenticate(route: okhttp3.Route?, response: Response): Request? = synchronized(TokenAuthenticator::class.java) {
     if (responseCount(response) >= 2) return null
     val device = response.request.tag(RequestDevice::class.java) ?: return null
-    if (device.id != session.deviceId()) return null
-    val current = session.accessToken() ?: return null
-    if (response.request.header("Authorization") != "Bearer $current") {
-      return response.request.newBuilder().header("Authorization", "Bearer $current").build()
+    val refresh = synchronized(Session::class.java) {
+      if (!device.matches(session)) return null
+      val current = session.accessToken() ?: return null
+      if (response.request.header("Authorization") != "Bearer $current") {
+        return response.request.newBuilder().header("Authorization", "Bearer $current").build()
+      }
+      session.refreshToken() ?: return null
     }
-    val refresh = session.refreshToken() ?: return null
     val refreshed = try {
       // Authenticator is blocking; call the suspend endpoint via runBlocking.
       kotlinx.coroutines.runBlocking { refreshApi.refresh(RefreshRequest(refresh)) }
@@ -59,7 +78,7 @@ class TokenAuthenticator(private val session: Session, private val refreshApi: M
     } catch (error: Exception) {
       throw IOException("Invalid token refresh response", error)
     } ?: return null
-    if (!session.replaceIfCurrent(refresh, refreshed)) return null
+    if (!session.replaceIfCurrent(device, refresh, refreshed)) return null
     response.request.newBuilder().header("Authorization", "Bearer ${refreshed.accessToken}").build()
   }
 
@@ -91,40 +110,45 @@ internal fun clientBuilder() = OkHttpClient.Builder()
   .readTimeout(55, TimeUnit.SECONDS)
   .writeTimeout(45, TimeUnit.SECONDS)
 
-internal fun authenticatedClient(session: Session, baseUrl: String): OkHttpClient {
-  val json = createJson()
-  val contentType = "application/json".toMediaType()
-  val auth = Interceptor { chain ->
-    val original = chain.request()
+// Network Security Config supports exact hosts, not CIDRs. Only the reserved
+// alias can use cleartext. Each client has a separate pool and a fixed, numeric
+// LAN destination. Neither a system proxy nor DNS can reroute the request.
+private fun transport(baseUrl: String): OkHttpClient.Builder {
+  val base = requireNotNull(PairingQrParser.normalizeBase(baseUrl)).toHttpUrl()
+  val builder = clientBuilder()
+  if (base.isHttps) return builder
+  val alias = "lan.today.invalid"
+  val address = if (base.host == "localhost") "127.0.0.1" else base.host
+  val bytes = address.split('.').map { it.toInt().toByte() }.toByteArray()
+  val host = if (base.port == 80) base.host else "${base.host}:${base.port}"
+  return builder.proxy(Proxy.NO_PROXY).dns(object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+      if (hostname != alias) throw UnknownHostException()
+      return listOf(InetAddress.getByAddress(bytes))
+    }
+  }).addInterceptor { chain ->
+    val request = chain.request()
+    val url = request.url
+    if (url.host != base.host || url.port != base.port || url.isHttps) throw IOException("Unexpected destination")
+    chain.proceed(request.newBuilder().url(url.newBuilder().host(alias).build()).header("Host", host).build())
+  }
+}
+
+internal class MobileClient(session: Session, val device: RequestDevice) {
+  private val auth = Interceptor { chain ->
     val request = synchronized(Session::class.java) {
-      val expected = original.tag(RequestDevice::class.java)
-      val device = session.deviceId()
-      val token = session.accessToken()
-      if (expected != null && (device != expected.id || token.isNullOrBlank())) {
-        throw IOException("Device session changed")
-      }
-      original.newBuilder().apply {
-        device?.let { tag(RequestDevice::class.java, RequestDevice(it)) }
-        token?.let { header("Authorization", "Bearer $it") }
-      }.build()
+      if (!device.matches(session)) throw IOException("Device session changed")
+      val token = session.accessToken() ?: throw IOException("No access token")
+      chain.request().newBuilder().tag(RequestDevice::class.java, device)
+        .header("Authorization", "Bearer $token").build()
     }
     chain.proceed(request)
   }
-  val refreshApi = Retrofit.Builder()
-    .baseUrl(baseUrl)
-    .client(clientBuilder().build())
-    .addConverterFactory(json.asConverterFactory(contentType))
-    .build()
-    .create(MobileApi::class.java)
-  return clientBuilder().addInterceptor(auth).authenticator(TokenAuthenticator(session, refreshApi)).build()
-}
-
-fun createMobileApi(session: Session): MobileApi {
-  val writes = authenticatedClient(session, BuildConfig.API_BASE_URL)
-  // Share the pool, authenticator and timeouts, but let GETs recover stale sockets.
+  private val writes = transport(device.base).addInterceptor(auth)
+    .authenticator(TokenAuthenticator(session, createPairingApi(device.base))).build()
   val reads = writes.newBuilder().retryOnConnectionFailure(true).build()
-  return Retrofit.Builder()
-    .baseUrl(BuildConfig.API_BASE_URL)
+  val api: MobileApi = Retrofit.Builder()
+    .baseUrl(device.base)
     .callFactory(Call.Factory { request ->
       (if (request.method == "GET") reads else writes).newCall(request)
     })
@@ -133,11 +157,11 @@ fun createMobileApi(session: Session): MobileApi {
     .create(MobileApi::class.java)
 }
 
-fun createPairingApi(): MobileApi {
+internal fun createPairingApi(baseUrl: String): MobileApi {
   val json = createJson()
   return Retrofit.Builder()
-    .baseUrl(BuildConfig.API_BASE_URL)
-    .client(clientBuilder().build())
+    .baseUrl(baseUrl)
+    .client(transport(baseUrl).build())
     .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
     .build()
     .create(MobileApi::class.java)

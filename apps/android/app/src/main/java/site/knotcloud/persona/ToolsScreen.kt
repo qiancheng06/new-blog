@@ -19,7 +19,7 @@ fun ToolsScreen(persona: PersonaViewModel) {
   val state by persona.state.collectAsState()
   val todos = persona.todos
   val list by todos.state.collectAsState()
-  LaunchedEffect(state.deviceId) { if (state.paired) persona.refreshCaptures() }
+  LaunchedEffect(state.calendarKey) { if (state.paired) persona.refreshCaptures() }
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

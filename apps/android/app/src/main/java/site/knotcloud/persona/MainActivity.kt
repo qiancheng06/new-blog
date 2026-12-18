@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
@@ -32,15 +33,38 @@ import androidx.navigation.compose.*
 import site.knotcloud.persona.data.*
 
 class MainActivity : ComponentActivity() {
+  private val persona by viewModels<PersonaViewModel> { PersonaViewModel.factory(applicationContext) }
+  private var share by mutableStateOf<Intent?>(null)
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    receive(intent)
+  }
+
+  private fun receive(incoming: Intent) {
+    when (incoming.action) {
+      Intent.ACTION_VIEW -> {
+        setIntent(Intent(this, MainActivity::class.java))
+        if (incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+          persona.openPairingLink(incoming.dataString.orEmpty())
+        }
+      }
+      Intent.ACTION_SEND -> {
+        setIntent(incoming)
+        share = incoming
+      }
+    }
+  }
+
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     enableEdgeToEdge()
     try {
-      val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+      if (state == null || intent.action == Intent.ACTION_SEND) receive(intent)
+      else if (intent.action == Intent.ACTION_VIEW) setIntent(Intent(this, MainActivity::class.java))
       setContent {
         PersonaTheme {
           val context = LocalContext.current
-          val persona: PersonaViewModel = viewModel(factory = PersonaViewModel.factory(context))
           val calendarRepo = remember { CalendarRepository.get(context) }
           val appContext = context.applicationContext
           val calendar: CalendarViewModel = viewModel(factory = remember(calendarRepo) {
@@ -50,7 +74,12 @@ class MainActivity : ComponentActivity() {
                 CalendarViewModel(calendarRepo) { SyncWorker.enqueue(appContext) } as T
             }
           })
-          PersonaApp(persona, calendar, sharedText)
+          val account = persona.state.collectAsState().value.calendarKey
+          val recipient = remember(share) { account }
+          key(account) {
+            PersonaApp(persona, calendar, share.takeIf { recipient == account })
+          }
+          PairingDialogs(persona.pairing)
         }
       }
     } catch (_: Exception) {
@@ -77,17 +106,18 @@ private val destinations = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedText: String? = null) {
+fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: Intent? = null) {
+  val personaState by persona.state.collectAsState()
   val nav = rememberNavController()
   val currentRoute = nav.currentBackStackEntryAsState().value?.destination?.route ?: "today"
-  var sharedConsumed by rememberSaveable { mutableStateOf(false) }
-  var captureOpen by rememberSaveable { mutableStateOf(!sharedText.isNullOrBlank()) }
-  val personaState by persona.state.collectAsState()
+  val sharedText = share?.getStringExtra(Intent.EXTRA_TEXT)
+  var sharedConsumed by rememberSaveable(share) { mutableStateOf(false) }
+  var captureOpen by rememberSaveable(share) { mutableStateOf(!sharedText.isNullOrBlank()) }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
 
-  LaunchedEffect(personaState.deviceId) {
-    val deviceId = personaState.deviceId
+  LaunchedEffect(personaState.calendarKey) {
+    val deviceId = personaState.calendarKey
     if (deviceId == null) SyncWorker.cancel(context)
     calendar.setDevice(deviceId)
     if (deviceId != null) persona.todos.refresh()
@@ -137,7 +167,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
       containerColor = MaterialTheme.colorScheme.surface,
     ) {
-      CaptureSheet(persona, if (sharedConsumed) "" else sharedText.orEmpty())
+      key(share) { CaptureSheet(persona, if (sharedConsumed) "" else sharedText.orEmpty()) }
     }
   }
 }
@@ -330,16 +360,8 @@ private fun CaptureSheet(viewModel: PersonaViewModel, initialText: String) {
 @Composable
 private fun SettingsScreen(viewModel: PersonaViewModel) {
   val state by viewModel.state.collectAsState()
-  var pairingOpen by rememberSaveable { mutableStateOf(false) }
-  var pairingCode by remember { mutableStateOf("") }
   val context = LocalContext.current
   val error = state.error?.takeIf { state.operation == Operation.Connection }
-  LaunchedEffect(state.paired) {
-    if (state.paired) {
-      pairingOpen = false
-      pairingCode = ""
-    }
-  }
 
   Column(
     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -359,18 +381,26 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
     }
     Card {
       ListItem(
-        headlineContent = { Text(if (state.paired) "断开设备" else "输入配对码连接") },
-        supportingContent = {
-          Text(if (state.paired) "断开后清除本机凭据、缓存和提醒" else state.pairingCodeHint)
-        },
-        leadingContent = { Icon(if (state.paired) Icons.Outlined.LinkOff else Icons.Outlined.Link, null) },
-        modifier = Modifier.clickable(enabled = !state.busy) {
-          if (state.paired) viewModel.disconnect() else {
-            viewModel.clearError()
-            pairingOpen = true
-          }
-        },
+        headlineContent = { Text("扫码快速配对") },
+        supportingContent = { Text(state.pairingCodeHint) },
+        leadingContent = { Icon(Icons.Outlined.QrCodeScanner, null) },
+        modifier = Modifier.clickable(enabled = !state.busy, onClick = viewModel.pairing::scan),
       )
+      HorizontalDivider()
+      ListItem(
+        headlineContent = { Text("输入配对码连接") },
+        leadingContent = { Icon(Icons.Outlined.Link, null) },
+        modifier = Modifier.clickable(enabled = !state.busy, onClick = viewModel.pairing::manual),
+      )
+      if (state.paired) {
+        HorizontalDivider()
+        ListItem(
+          headlineContent = { Text("断开设备") },
+          supportingContent = { Text("断开后清除本机凭据、缓存和提醒") },
+          leadingContent = { Icon(Icons.Outlined.LinkOff, null) },
+          modifier = Modifier.clickable(enabled = !state.busy, onClick = viewModel::disconnect),
+        )
+      }
       HorizontalDivider()
       ListItem(
         headlineContent = { Text("通知与提醒") },
@@ -383,37 +413,7 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
       )
     }
     if (state.busy && state.operation == Operation.Connection) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (!pairingOpen && error != null) Text(error, color = MaterialTheme.colorScheme.error)
+    if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
     UpdateSettings(viewModel.updates, state.paired)
-  }
-
-  if (pairingOpen) {
-    val dismiss = {
-      if (!state.busy) {
-        pairingOpen = false
-        pairingCode = ""
-        viewModel.clearError()
-      }
-    }
-    AlertDialog(
-      onDismissRequest = dismiss,
-      title = { Text("设备配对") },
-      text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text("在 5 分钟内输入工作台生成的 12 位配对码。")
-          OutlinedTextField(
-            value = pairingCode, onValueChange = { pairingCode = it }, label = { Text("配对码") },
-            singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
-          )
-          if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-        }
-      },
-      confirmButton = {
-        TextButton(enabled = pairingCode.isNotBlank() && !state.busy, onClick = { viewModel.pair(pairingCode) }) {
-          Text(if (state.busy) "连接中…" else "连接")
-        }
-      },
-      dismissButton = { TextButton(onClick = dismiss, enabled = !state.busy) { Text("取消") } },
-    )
   }
 }

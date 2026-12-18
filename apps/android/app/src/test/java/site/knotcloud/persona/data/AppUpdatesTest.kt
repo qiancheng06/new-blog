@@ -26,19 +26,22 @@ class AppUpdatesTest {
   """
   private val dto = createJson().decodeFromString<ReleaseDto>(manifest)
 
-  private class TestTokens : SessionTokens {
+  internal class TestTokens : SessionTokens {
+    var base: String? = null
     var current: TokenResponse? = TokenResponse("a", "test-access", "", "test-refresh", "")
     override fun get(key: String) = when (key) {
       "deviceId" -> current?.deviceId
+      "baseUrl" -> base
       "accessToken" -> current?.accessToken
       "refreshToken" -> current?.refreshToken
       else -> null
     }
-    override fun save(tokens: TokenResponse) { current = tokens }
-    override fun clear() { current = null }
+    override fun save(tokens: TokenResponse, baseUrl: String) { current = tokens; base = baseUrl }
+    override fun clear() { current = null; base = null }
   }
 
-  private val session = Session(TestTokens())
+  private val tokens = TestTokens()
+  private val session = Session(tokens)
   private var allowed = false
   private var launches = 0
   private var permissionRequests = 0
@@ -58,7 +61,8 @@ class AppUpdatesTest {
 
   private fun fixture(block: suspend AppUpdates.(MockWebServer) -> Unit) = runBlocking {
     MockWebServer().use { server ->
-      val client = UpdateClient(session, server.url("/persona-api/").toString())
+      tokens.base = "http://localhost:${server.port}/persona-api/"
+      val client = UpdateClient(session)
       val updates = AppUpdates(this, session, client, temp.root, installer)
       withTimeout(15000) { updates.block(server) }
     }

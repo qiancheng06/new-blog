@@ -12,9 +12,9 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
   override suspend fun doWork(): Result {
     val session = Session(TokenStore(applicationContext))
     if (!session.isPaired()) return Result.success()
-    val deviceId = session.deviceId() ?: return Result.success()
+    val deviceId = session.calendarKey() ?: return Result.success()
     val result = CalendarRepository.get(applicationContext).sync(deviceId)
-    if (session.deviceId() != deviceId) return Result.success()
+    if (session.calendarKey() != deviceId) return Result.success()
     if ((result.exceptionOrNull() as? retrofit2.HttpException)?.code() == 401) return Result.failure()
     return if (result.isSuccess) Result.success() else Result.retry()
   }
