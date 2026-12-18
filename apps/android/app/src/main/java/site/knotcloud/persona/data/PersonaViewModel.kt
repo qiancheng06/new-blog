@@ -36,9 +36,10 @@ data class PersonaUiState(
   val pairingCodeHint: String = "工作台「系统」→「外观与服务」→「移动设备」",
 )
 
-class PersonaViewModel(
+class PersonaViewModel internal constructor(
   private val session: Session,
   private val apiProvider: () -> MobileApi?,
+  internal val updates: AppUpdates,
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
   val state: StateFlow<PersonaUiState> = _state
@@ -71,6 +72,7 @@ class PersonaViewModel(
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
       deviceId = if (paired) session.deviceId() else null,
     )
+    updates.bind(_state.value.deviceId)
   }
 
   fun draft(value: String) {
@@ -150,6 +152,7 @@ class PersonaViewModel(
     )
     chatRetry = null
     session.save(tokens)
+    updates.bind(tokens.deviceId)
     _state.value = PersonaUiState(
       paired = true,
       mode = ConnectionMode.Live,
@@ -158,6 +161,7 @@ class PersonaViewModel(
   }
 
   fun disconnect() = launch {
+    updates.bind(null)
     val api = apiProvider()
     val revoked = runCatching { api?.revoke() }.isSuccess
     capturesJob?.cancel()
@@ -190,7 +194,7 @@ class PersonaViewModel(
       override fun <T : ViewModel> create(modelClass: Class<T>): T {
         val session = Session(TokenStore(context.applicationContext))
         val api by lazy { createMobileApi(session) }
-        return PersonaViewModel(session, { if (session.isPaired()) api else null }) as T
+        return PersonaViewModel(session, { if (session.isPaired()) api else null }, AppUpdates.get(context, session)) as T
       }
     }
   }

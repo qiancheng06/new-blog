@@ -83,6 +83,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
   var sharedConsumed by rememberSaveable { mutableStateOf(false) }
   var captureOpen by rememberSaveable { mutableStateOf(!sharedText.isNullOrBlank()) }
   val personaState by persona.state.collectAsState()
+  val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
 
   LaunchedEffect(personaState.deviceId) {
@@ -105,6 +106,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
     bottomBar = {
       if (!WindowInsets.isImeVisible) PersonaBottomBar(
         selectedRoute = currentRoute,
+        hasUpdate = personaState.paired && update.release != null,
         onNavigate = { route ->
           nav.navigate(route) {
             popUpTo("today") { saveState = true }
@@ -141,7 +143,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
 }
 
 @Composable
-private fun PersonaBottomBar(selectedRoute: String, onNavigate: (String) -> Unit, onCapture: () -> Unit) {
+private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNavigate: (String) -> Unit, onCapture: () -> Unit) {
   NavigationBar(
     containerColor = MaterialTheme.colorScheme.surface,
     tonalElevation = 3.dp,
@@ -168,7 +170,13 @@ private fun PersonaBottomBar(selectedRoute: String, onNavigate: (String) -> Unit
       NavigationBarItem(
         selected = selectedRoute == destination.route,
         onClick = { onNavigate(destination.route) },
-        icon = { Icon(destination.icon, contentDescription = null) },
+        icon = {
+          if (destination.route == "settings" && hasUpdate) {
+            BadgedBox(badge = { Badge(containerColor = androidx.compose.ui.graphics.Color(0xFFD94242)) }) {
+              Icon(destination.icon, contentDescription = "发现新版")
+            }
+          } else Icon(destination.icon, contentDescription = null)
+        },
         label = { Text(destination.label) },
       )
     }
@@ -376,7 +384,7 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
     }
     if (state.busy && state.operation == Operation.Connection) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (!pairingOpen && error != null) Text(error, color = MaterialTheme.colorScheme.error)
-    Text("today · ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    UpdateSettings(viewModel.updates, state.paired)
   }
 
   if (pairingOpen) {
