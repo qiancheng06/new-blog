@@ -55,7 +55,8 @@
 - [ ] **锁文件与审计复核**：在干净环境（或 CI `npm ci`）确认 `package-lock.json` 无漂移且 `npm.cmd audit` 为 0 漏洞。
 - [ ] **PR 门禁**：开 PR 分支发起指向 `master` 的 Pull Request，等待 GitHub Actions `Verify (ubuntu-latest)`、`Verify (windows-latest)` 与 `Build NAS image`（`linux/amd64`）全绿。
 - [ ] **合并与回灌**：PR 合入 `master` 后，本地将 `master` 回灌 `develop`。
-- [ ] **打版与审批部署**：在 `master` 最新提交打 `vX.Y.Z` 带注释 tag 并推送；核对 CI 产出的不可变镜像 tag 与 digest 后，在 GitHub `production` Environment 批准部署。
+- [ ] **打版与审批部署**：在 `master` 最新提交打 `vX.Y.Z` 带注释 tag 并推送；核对 CI 产出的不可变镜像 tag/digest 以及 `client-release-android` / `client-release-windows` 产物后，在 GitHub `production` Environment 批准部署（详见 [client-releases-cicd.md](client-releases-cicd.md)）。
+- [ ] **客户端发布与签名核对**：确认 `deploy/vm/deploy-release.sh` 将双端安装包原子发布至 `${PERSONA_DATA_DIR}/releases/{android,windows}/` 且 `/api/releases/latest` 探针正常；Android Release 签名证书公钥 SHA-256 指纹保持为 `C9:C1:A4:EA:83:1C:8E:B7:86:DC:B5:AD:C4:BF:C4:CA:13:A2:3D:E2:13:2A:37:DC:EA:51:03:E9:A0:B1:FA:73`。
 - [ ] **发布前备份确认**：确认 `deploy/vm/deploy-release.sh` 自动生成的 `pre-vX-Y-Z` SQLite 备份落盘；回滚预案见 [sqlite-backup-restore.md](sqlite-backup-restore.md)。
 - [ ] **上线后容器版本核对（关闭 P0-04 最后一步）**：`deploy/vm/deploy-release.sh` 在部署成功时已自动输出 `Installed package versions (P0-04): next=... vite=... zod=...`；也可在目标 VM 手动复验容器版本与健康状态：
   ```bash

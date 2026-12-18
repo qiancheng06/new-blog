@@ -9,7 +9,8 @@
 
 1. `verify` 在 Ubuntu 与 Windows 上执行 `npm run verify:ci`。
 2. `nas-image` 校验 Docker Compose 配置并构建 `linux/amd64` 镜像；`master` 推送后发布 `ghcr.io/qiancheng06/persona-nas:latest`，`v*` tag（且须属于 `origin/master`）发布 SemVer tag 和 `sha-*` tag。
-3. `deploy-vm` 仅在 `v*` tag 且 `nas-image` 成功后触发，经 GitHub `production` Environment 人工审批后，由 PVE VM 自托管 Runner 执行 `deploy/vm/deploy-release.sh`（SQLite 备份 → `pull` 不可变版本 → `up -d --no-build --wait` → 健康检查）。
+3. `build-android-release` 与 `build-windows-release` 仅在 `v*` tag 且 `nas-image` 成功后并行执行，分别产出签名 Android Release APK 与 Windows Tauri 安装包及 `manifest.json`（详见 [client-releases-cicd.md](./client-releases-cicd.md)）。
+4. `deploy-vm` 仅在 `v*` tag 且 `nas-image`、`build-android-release`、`build-windows-release` 全部成功后触发，经 GitHub `production` Environment 人工审批后，由 PVE VM 自托管 Runner 下载双端产物并执行 `deploy/vm/deploy-release.sh`（SQLite 备份 → `pull` 不可变版本 → `up -d --no-build --wait` → `sync-client-releases.sh` 原子发布客户端安装包 → 健康检查与 `/api/releases/latest` 探针）。
 
 > 下文保留当时的方案对比与初始化操作清单，便于新 VM 重建或审计选型依据；注意实际线上 `deploy-vm` 默认使用 `PERSONA_RUNTIME_ENV_FILE=/opt/persona/deploy/nas/.env`（见 `.github/workflows/ci.yml`）。
 
