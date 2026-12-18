@@ -417,7 +417,7 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .command-bar input { font-size: 12px; }
 .demo-shell .command-bar kbd { padding: 1px 5px; font-size: 10px; }
 .demo-shell .topbar-actions { gap: 4px; }
-.demo-shell .icon-button, .demo-shell .mobile-menu { width: 28px; height: 28px; }
+.demo-shell .icon-button, .demo-shell .mobile-menu { width: 28px; height: 28px; min-height: 28px; }
 .demo-shell .mini-avatar { width: 24px; height: 24px; font-size: 10.5px; }
 
 .demo-shell .workspace-scroll {
@@ -2136,6 +2136,229 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
   }
   .demo-shell .review-columns > .review-column:last-child {
     grid-column: auto;
+  }
+}
+
+/* ===== Client Downloads (/system#client-downloads) ===== */
+.demo-shell .client-downloads-section {
+  scroll-margin-top: 12px;
+}
+.demo-shell .client-downloads-refresh-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.demo-shell .client-downloads-refresh-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
+  color: var(--ink);
+}
+.demo-shell .client-downloads-refresh-btn .spin {
+  animation: client-downloads-spin .8s linear infinite;
+}
+@keyframes client-downloads-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.demo-shell .client-downloads-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+}
+.demo-shell .client-download-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.demo-shell .client-download-card.available {
+  border-left: 2px solid var(--blue);
+}
+.demo-shell .client-download-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.demo-shell .client-download-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.demo-shell .client-download-title svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.demo-shell .client-download-title strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .client-download-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.demo-shell .client-download-meta > * {
+  white-space: nowrap;
+}
+.demo-shell .client-download-changelog-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.demo-shell .client-download-changelog {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.demo-shell .client-download-changelog.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.demo-shell .client-download-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.demo-shell .client-download-toggle:hover {
+  text-decoration: underline;
+}
+.demo-shell .client-download-sha-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 5px;
+  background: var(--surface);
+  min-width: 0;
+}
+.demo-shell .client-download-sha {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.demo-shell .client-download-copy-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.demo-shell .client-download-copy-btn:hover {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
+  color: var(--ink);
+}
+.demo-shell .client-download-copy-btn.copied {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--line));
+  background: color-mix(in srgb, var(--success) 9%, var(--surface));
+  color: var(--success);
+}
+.demo-shell .client-download-placeholder {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.demo-shell .client-download-footer {
+  margin-top: auto;
+  padding-top: 2px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.demo-shell .client-download-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+.demo-shell .client-download-btn.primary {
+  border: 1px solid transparent;
+  background: var(--blue);
+  color: #fff;
+}
+.demo-shell .client-download-btn.primary:hover {
+  filter: brightness(1.08);
+}
+.demo-shell .client-download-btn.disabled {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--faint);
+  cursor: not-allowed;
+  opacity: .6;
+}
+.demo-shell .client-download-hint {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+@media (max-width: 720px) {
+  .demo-shell .client-downloads-grid {
+    grid-template-columns: 1fr;
   }
 }
 

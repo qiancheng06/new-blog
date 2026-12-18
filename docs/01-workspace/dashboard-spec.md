@@ -14,7 +14,7 @@
 | 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
 | 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉，支持可执行动作确认卡片）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`，一屏三列聚合随手记、每日总结与页内提案审核） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
-| 5 | **系统** | `/system` | 页内 Tab 切换：运行总览与多端口拓扑（`overview`）/ 模型连接（`models`）/ 外观与服务（`settings`） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
+| 5 | **系统** | `/system` | 页内 Tab 切换：运行总览与多端口拓扑（`overview`，含首屏 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
 
 ## 变更前 vs 变更后对照表（Sprint 1）
 
@@ -140,6 +140,40 @@
 
 交互链路同步在 Headless Chrome 实测通过：顶栏 `Alt+N` 在搜索框聚焦时不误触、失焦可唤起、首次 `503` 失败后重试复用完全相同的 `requestId` 并在 `202` 成功后即时刷新首页「今日随手记」；`/ai` 与右侧 `ChatDock` 在无 `actions` 时零占位、返回 3 类 `actions[]` 时双端同步渲染、确认 `todo` 切「已添加」并触发运行态刷新、确认 `calendar` 返回 `409` 展示清晰冲突提示、忽略 `memoryProposal` 零写入双端收起；`/ai/review` 日期前一天/今天切换、空白原因本地拦截及页内接受/拒绝均通过。
 
+## 客户端下载入口（`/system#client-downloads` 与顶栏快捷入口）
+
+为支持 Android 与 Windows 桌面端（`today`）从工作台网站直接下载安装包（配合 Cloudflare Access 登录态直链附件下载，不依赖 GitHub 外链），在不新增第 6 个侧边栏入口、维持 `44px` 顶栏高度与首页 `/` 三视口 `overflowY = 0` 基线的前提下，新增以下前台能力：
+
+### 1. 顶栏快捷入口（`ApplicationFrame.tsx`）
+
+- 在顶栏右侧工具区新增 `28×28` 轻量下载图标按钮（`title="下载客户端"`、`aria-label="下载客户端"`），与搜索框、随手记按钮及既有 `28px` 图标按钮保持垂直居中对齐，不撑高 `44px` 顶栏，不新增侧边栏项。
+- 点击直达 `/system#client-downloads`；若当前正处于 `/system` 的其他 Tab（如 `models` / `settings`），触发 `CLIENT_DOWNLOADS_FOCUS_EVENT` 自动切回 `overview` Tab 并平滑滚动定位到 `#client-downloads`（遵循 `motion` 与 `prefers-reduced-motion` 设置）。
+
+### 2. `/system#client-downloads`「客户端下载」区块（`ClientDownloadsSection.tsx`）
+
+- 位于 `/system`「运行总览」顶部首屏（锚点 `#client-downloads`），区块头提供标题 **「客户端下载」** 与手动 **「刷新版本」** 轻量按钮（带加载中状态）。
+- 桌面端双列并排展示 **Android（today）** 与 **Windows 桌面端（today）** 卡片，窄屏（`≤ 720px`）自动单列堆叠：
+  - **已上架（`available: true`）**：展示版本号（单前缀 `v1.0.9`，不重复 `vv`）、体积（MB/KB）、发布时间；长更新说明默认 2 行折叠并提供「展开 / 收起」切换；展示 SHA256 短指纹（前 8 + `…` + 后 8）与一键复制完整 64 位小写 hex 按钮（含 Clipboard API 不可用时的 `execCommand` 安全回退与「已复制」状态反馈）；主按钮「下载安装包」使用 `<a href={personaUrl(item.downloadPath)} download={item.fileName}>` 触发直链下载；Android 卡片附注「安装后可在 App 设置页内直接检查并覆盖更新」。
+  - **未上架（`available: false`）**：展示占位文案「尚未上架安装包，将在下次发版构建后自动可用」，下载按钮置灰禁用（`<button type="button" disabled>`）。
+
+### 3. `GET /api/releases/latest` 契约与防御性降级（`releasesApi.ts`）
+
+- 适配层 `apps/workspace/src/features/releases/releasesApi.ts` 通过 `personaUrl('/api/releases/latest')` 以 `cache: "no-store"` 拉取双端元数据，由 `normalizeLatestReleasesResponse(raw)` 对 `android` / `windows` 逐端校验：
+  - 仅当 `available === true`、平台匹配且核心下载字段（`version`、`fileName`、`downloadPath`）合法时视为已上架；`downloadPath` 仅允许站内安全相对路径（以单 `/` 开头，拒绝 `//`、`javascript:`、`https:`、`..` 路径穿越及反斜杠/控制字符），`fileName` 拒绝路径分隔符与控制字符。
+  - 遇到 `404`、非 2xx、网络离线、非 JSON 或字段缺失/非法时，安全降级为 `{ available: false, platform }`（`degraded: true`），页面温和展示未上架占位与禁用按钮，绝不报错白屏。
+
+### 4. Headless Chrome 三视口与交互实测结果（客户端下载）
+
+| 视口 | 页面 / 场景 | 关键实测指标 | 横/纵溢出 | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- |
+| `1366×768` / `1440×900` / `1920×1080` | 首页 `/`（含顶栏下载图标） | 顶栏 `44px`，按钮 `28×28`（垂直偏差 `0px`），侧栏维持 `5` 项，底边留白 `14px` | `overflowX = 0` / `overflowY = 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system#client-downloads` 双端已上架 | 双卡并排，字号 `12.5px / 12px`，`href` 与 `download` 精确匹配，长更新说明展开/收起、SHA256 复制与手动刷新均通过 | `overflowX = 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system#client-downloads` 单端上架 + 单端未上架 | Android 直链可点、Windows 展示未上架占位且按钮禁用 | `overflowX = 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system#client-downloads` 接口 `404` 降级态 | 双端温和降级为未上架占位与禁用按钮，无错误弹窗/白屏 | `overflowX = 0` | `0 / 0` |
+| `390×844` | 移动端 `/system#client-downloads` | 双卡纵向单列堆叠，顶栏与正文无横向溢出 | `overflowX = 0` | `0 / 0` |
+
+顶栏跳转实测同步通过：在首页 `/` 点击顶栏下载按钮直达 `/system#client-downloads`；在 `/system?tab=models` 点击顶栏下载按钮自动切回「运行总览」Tab 并定位到 `#client-downloads`。
+
 ## 独立表面（多端口拓扑保持不变）
 
 | 表面 | 端口 | 状态 | 说明 |
@@ -154,10 +188,12 @@
 
 - **Sprint 1 基线分支 / SHA**：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`（三轮方案 A 改造提交 `bf1e07a` + 文档提交 `44664c9`）
 - **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，后续随 `dcfb83c` 合入 `develop`）
-- **Sprint 2 前台话题分支**：`feat/sprint2-capture-actions-review`（基于 `develop` @ `dcfb83c` 拉出，未合并至 `develop` / `master`，未推送远端）：
+- **Sprint 2 前台话题分支**：`feat/sprint2-capture-actions-review`（基于 `develop` @ `dcfb83c` 拉出，后续合入 `develop`）：
   - `dfd4e8f`：`feat(workspace): add topbar global quick capture with idempotent retry and live refresh`
   - `87347a9`：`feat(workspace): add confirmable AI chat action cards across /ai and ChatDock`
   - `2756bc5`：`feat(workspace): upgrade /ai/review into single-screen evening review with 404 fallback and Sprint 2 contracts`
+- **工作台客户端下载话题分支**：`feat/workspace-client-downloads`（基于 `develop` @ `9bbc9b3` 拉出，未合并至 `develop` / `master`，未推送远端、未打 tag）：
+  - `86cc6c4`：`feat(workspace): add Android and Windows client downloads section and topbar shortcut`
 - **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
 
 ### 一键回退命令

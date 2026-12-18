@@ -42,6 +42,18 @@ import {
   shouldRenderHomeOrcaSection,
   sortOrcaItems,
 } from "../src/features/orca/orcaSnapshotApi.js"
+import {
+  CLIENT_DOWNLOADS_ANCHOR,
+  CLIENT_DOWNLOADS_HREF,
+  fetchLatestReleases,
+  formatReleasePublishedAt,
+  formatReleaseSize,
+  formatReleaseVersion,
+  formatShortSha256,
+  getReleaseDownloadUrl,
+  isSafeReleaseDownloadPath,
+  normalizeLatestReleasesResponse,
+} from "../src/features/releases/releasesApi.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -999,6 +1011,277 @@ assert(
     && fetchedFallback.pendingProposals.items.length === 1
     && fetchedFallback.pendingProposals.items[0]?.id === "prop-17",
   "fetchDailyReview must gracefully degrade on 404 and assemble date-filtered captures, summary, and proposals",
+)
+
+// ===== Client Downloads (/system#client-downloads & Topbar Quick Entry) =====
+const releasesApiSource = readFileSync(join(workspaceRoot, "src", "features", "releases", "releasesApi.ts"), "utf-8")
+const clientDownloadsSource = readFileSync(join(workspaceRoot, "src", "features", "releases", "ClientDownloadsSection.tsx"), "utf-8")
+
+assert(
+  releasesApiSource.includes('LATEST_RELEASES_PATH = "/api/releases/latest"')
+    && releasesApiSource.includes("personaUrl(LATEST_RELEASES_PATH)")
+    && releasesApiSource.includes('cache: init?.cache ?? "no-store"'),
+  "releasesApi must fetch personaUrl('/api/releases/latest') with cache: 'no-store'",
+)
+assert(
+  CLIENT_DOWNLOADS_ANCHOR === "client-downloads" && CLIENT_DOWNLOADS_HREF === "/system#client-downloads",
+  "Client downloads anchor and href must target /system#client-downloads",
+)
+assert(
+  clientDownloadsSource.includes("id={CLIENT_DOWNLOADS_ANCHOR}")
+    && clientDownloadsSource.includes("客户端下载")
+    && clientDownloadsSource.includes("刷新版本")
+    && clientDownloadsSource.includes("下载安装包")
+    && clientDownloadsSource.includes("download={release.fileName}")
+    && clientDownloadsSource.includes("安装后可在 App 设置页内直接检查并覆盖更新")
+    && clientDownloadsSource.includes("尚未上架安装包，将在下次发版构建后自动可用")
+    && clientDownloadsSource.includes("复制 SHA256")
+    && clientDownloadsSource.includes("已复制"),
+  "ClientDownloadsSection must expose complete available/unavailable states, SHA256 copy, refresh, and direct download link",
+)
+assert(
+  systemPage.includes("<ClientDownloadsSection")
+    && systemPage.includes("fetchLatestReleases")
+    && systemPage.includes("CLIENT_DOWNLOADS_ANCHOR")
+    && systemPage.includes("CLIENT_DOWNLOADS_FOCUS_EVENT"),
+  "SystemWorkspacePage must mount ClientDownloadsSection in overview and focus #client-downloads across tabs",
+)
+assert(
+  applicationFrame.includes("href={CLIENT_DOWNLOADS_HREF}")
+    && applicationFrame.includes('title="下载客户端"')
+    && applicationFrame.includes('aria-label="下载客户端"')
+    && applicationFrame.includes("CLIENT_DOWNLOADS_FOCUS_EVENT"),
+  "ApplicationFrame topbar must expose the compact download icon button pointing to /system#client-downloads",
+)
+assert(
+  !workspaceSidebar.includes("client-downloads") && !workspaceSidebar.includes("客户端下载"),
+  "Client downloads must stay in the topbar and /system without adding a 6th sidebar item",
+)
+
+const sampleShaAndroid = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
+const sampleShaWindows = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210"
+
+const bothAvailable = normalizeLatestReleasesResponse({
+  android: {
+    available: true,
+    platform: "android",
+    appName: "today",
+    version: "1.0.9",
+    versionCode: 10009,
+    fileName: "today-android-v1.0.9.apk",
+    contentType: "application/vnd.android.package-archive",
+    sizeBytes: 12345678,
+    sha256: sampleShaAndroid,
+    publishedAt: "2026-12-19T00:00:00Z",
+    changelog: "修复通知提醒并支持应用内覆盖更新",
+    minSupportedVersionCode: 1,
+    downloadPath: "/api/releases/android/download",
+  },
+  windows: {
+    available: true,
+    platform: "windows",
+    appName: "today",
+    version: "v1.0.9",
+    versionCode: 10009,
+    fileName: "today-windows-v1.0.9-setup.exe",
+    contentType: "application/vnd.microsoft.portable-executable",
+    sizeBytes: 24680000,
+    sha256: sampleShaWindows,
+    publishedAt: "2026-12-19T00:15:00Z",
+    changelog: "支持桌面快捷入口与系统托盘",
+    minSupportedVersionCode: 1,
+    downloadPath: "/api/releases/windows/download",
+  },
+})
+assert(
+  !bothAvailable.degraded
+    && bothAvailable.android.available
+    && bothAvailable.windows.available
+    && bothAvailable.android.fileName === "today-android-v1.0.9.apk"
+    && bothAvailable.windows.sha256 === sampleShaWindows.toLowerCase(),
+  "normalizeLatestReleasesResponse must accept valid Android and Windows release metadata",
+)
+
+const singleAvailable = normalizeLatestReleasesResponse({
+  android: {
+    available: true,
+    platform: "android",
+    appName: "today",
+    version: "1.0.9",
+    fileName: "today-android-v1.0.9.apk",
+    sizeBytes: 12345678,
+    sha256: sampleShaAndroid,
+    publishedAt: "2026-12-19T00:00:00Z",
+    changelog: "Android 首发",
+    downloadPath: "/api/releases/android/download",
+  },
+  windows: {
+    available: false,
+    platform: "windows",
+  },
+})
+assert(
+  !singleAvailable.degraded && singleAvailable.android.available && !singleAvailable.windows.available,
+  "normalizeLatestReleasesResponse must handle single-platform available + single-platform unavailable cleanly",
+)
+
+const missingFields = normalizeLatestReleasesResponse({
+  android: {
+    available: true,
+    platform: "android",
+    version: "1.0.9",
+    fileName: "",
+    downloadPath: "/api/releases/android/download",
+  },
+  windows: {
+    available: true,
+    platform: "android",
+    version: "1.0.9",
+    fileName: "today-win.exe",
+    downloadPath: "/api/releases/windows/download",
+  },
+})
+assert(
+  !missingFields.android.available && !missingFields.windows.available,
+  "normalizeLatestReleasesResponse must degrade entries with missing fileName or mismatched platform to available: false",
+)
+
+assert(
+  isSafeReleaseDownloadPath("/api/releases/android/download")
+    && isSafeReleaseDownloadPath("/downloads/today.exe?v=1")
+    && !isSafeReleaseDownloadPath("javascript:alert(1)")
+    && !isSafeReleaseDownloadPath("https://evil.example/app.apk")
+    && !isSafeReleaseDownloadPath("//evil.example/app.apk")
+    && !isSafeReleaseDownloadPath("/api/releases/../../etc/passwd")
+    && !isSafeReleaseDownloadPath("/api/releases\\evil.apk")
+    && !isSafeReleaseDownloadPath(""),
+  "isSafeReleaseDownloadPath must allow safe relative paths and reject unsafe schemes or traversal",
+)
+
+const unsafeDownloadPaths = normalizeLatestReleasesResponse({
+  android: {
+    available: true,
+    platform: "android",
+    version: "1.0.9",
+    fileName: "today.apk",
+    downloadPath: "javascript:alert(1)",
+  },
+  windows: {
+    available: true,
+    platform: "windows",
+    version: "1.0.9",
+    fileName: "today.exe",
+    downloadPath: "//evil.example/today.exe",
+  },
+})
+assert(
+  !unsafeDownloadPaths.android.available && !unsafeDownloadPaths.windows.available,
+  "normalizeLatestReleasesResponse must degrade unsafe downloadPath values to available: false",
+)
+assert(
+  getReleaseDownloadUrl({ downloadPath: "/api/releases/android/download" }).endsWith("/api/releases/android/download")
+    && getReleaseDownloadUrl({ downloadPath: "javascript:alert(1)" }) === "",
+  "getReleaseDownloadUrl must only build personaUrl for safe paths",
+)
+
+for (const dirtyRelease of [null, undefined, "bad", 123, [], {}]) {
+  const normalized = normalizeLatestReleasesResponse(dirtyRelease)
+  assert(
+    normalized.degraded && !normalized.android.available && !normalized.windows.available,
+    "Malformed release payloads must degrade to unavailable with degraded=true",
+  )
+}
+
+assert(
+  formatReleaseVersion("1.0.9") === "v1.0.9"
+    && formatReleaseVersion("v1.0.9") === "v1.0.9"
+    && formatReleaseVersion("V1.0.9") === "v1.0.9"
+    && formatReleaseVersion("vv1.0.9") === "v1.0.9"
+    && formatReleaseVersion("") === "",
+  "formatReleaseVersion must emit a single leading 'v' without duplicating 'vv'",
+)
+assert(
+  formatReleaseSize(12345678) === "11.8 MB"
+    && formatReleaseSize(512000) === "500.0 KB"
+    && formatReleaseSize(512) === "512 B"
+    && formatReleaseSize(0) === ""
+    && formatReleaseSize(-5) === ""
+    && formatReleaseSize(Number.NaN) === ""
+    && formatReleaseSize(null) === "",
+  "formatReleaseSize must format B/KB/MB and return empty string for invalid numbers",
+)
+assert(
+  formatShortSha256(sampleShaAndroid) === "a1b2c3d4…89abcdef0".replace("89abcdef0", "9abcdef0")
+    && formatShortSha256(sampleShaWindows) === "fedcba98…76543210"
+    && formatShortSha256("") === "",
+  "formatShortSha256 must format lowercase 8…8 fingerprints",
+)
+assert(
+  /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(formatReleasePublishedAt("2026-12-19T00:00:00Z"))
+    && formatReleasePublishedAt("not-a-date") === ""
+    && formatReleasePublishedAt("") === "",
+  "formatReleasePublishedAt must format valid timestamps and ignore invalid dates",
+)
+
+let observedReleaseUrl = ""
+let observedReleaseCache: RequestCache | undefined
+const fetchedReleasesOk = await fetchLatestReleases({
+  fetchImpl: async (input, init) => {
+    observedReleaseUrl = String(input)
+    observedReleaseCache = init?.cache
+    return new Response(
+      JSON.stringify({
+        android: {
+          available: true,
+          platform: "android",
+          appName: "today",
+          version: "1.0.9",
+          fileName: "today-android-v1.0.9.apk",
+          sizeBytes: 12345678,
+          sha256: sampleShaAndroid,
+          publishedAt: "2026-12-19T00:00:00Z",
+          changelog: "更新内容",
+          downloadPath: "/api/releases/android/download",
+        },
+        windows: { available: false, platform: "windows" },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )
+  },
+})
+assert(
+  observedReleaseUrl.endsWith("/api/releases/latest")
+    && observedReleaseCache === "no-store"
+    && !fetchedReleasesOk.degraded
+    && fetchedReleasesOk.android.available
+    && !fetchedReleasesOk.windows.available,
+  "fetchLatestReleases must call personaUrl('/api/releases/latest') with no-store and parse valid JSON",
+)
+
+const fetchedReleases404 = await fetchLatestReleases({
+  fetchImpl: async () => new Response("Not Found", { status: 404 }),
+})
+assert(
+  fetchedReleases404.degraded && !fetchedReleases404.android.available && !fetchedReleases404.windows.available,
+  "fetchLatestReleases must degrade cleanly on HTTP 404",
+)
+
+const fetchedReleasesOffline = await fetchLatestReleases({
+  fetchImpl: async () => {
+    throw new TypeError("Failed to fetch")
+  },
+})
+assert(
+  fetchedReleasesOffline.degraded && !fetchedReleasesOffline.android.available && !fetchedReleasesOffline.windows.available,
+  "fetchLatestReleases must degrade cleanly when network is offline",
+)
+
+const fetchedReleasesBadJson = await fetchLatestReleases({
+  fetchImpl: async () => new Response("<html>502 Bad Gateway</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+})
+assert(
+  fetchedReleasesBadJson.degraded && !fetchedReleasesBadJson.android.available && !fetchedReleasesBadJson.windows.available,
+  "fetchLatestReleases must degrade cleanly on non-JSON payloads",
 )
 
 console.log("workspace entry contract ok")
