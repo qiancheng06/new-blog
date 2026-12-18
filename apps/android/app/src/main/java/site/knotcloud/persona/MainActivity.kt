@@ -30,13 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import site.knotcloud.persona.data.*
-import java.time.DayOfWeek
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(state: Bundle?) {
@@ -48,11 +41,12 @@ class MainActivity : ComponentActivity() {
           val context = LocalContext.current
           val persona: PersonaViewModel = viewModel(factory = PersonaViewModel.factory(context))
           val calendarRepo = remember { CalendarRepository.get(context) }
+          val appContext = context.applicationContext
           val calendar: CalendarViewModel = viewModel(factory = remember(calendarRepo) {
             object : androidx.lifecycle.ViewModelProvider.Factory {
               @Suppress("UNCHECKED_CAST")
               override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                CalendarViewModel(calendarRepo) as T
+                CalendarViewModel(calendarRepo) { SyncWorker.enqueue(appContext) } as T
             }
           })
           PersonaApp(persona, calendar, sharedText)
@@ -93,7 +87,6 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
     val deviceId = personaState.deviceId
     if (deviceId == null) SyncWorker.cancel(context)
     calendar.setDevice(deviceId)
-    if ((calendar.state.value as? CalendarUiState.Live)?.offline == true) SyncWorker.enqueue(context)
   }
 
   LaunchedEffect(personaState.captureSaved) {
@@ -171,227 +164,6 @@ private fun PersonaBottomBar(selectedRoute: String, onNavigate: (String) -> Unit
         label = { Text(destination.label) },
       )
     }
-  }
-}
-
-private data class AgendaItem(val title: String, val time: String, val accent: Color, val completed: Boolean = false)
-
-@Composable
-private fun TodayScreen(calendar: CalendarViewModel) {
-  var selectedDate by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
-  val selected = LocalDate.parse(selectedDate)
-  val events by calendar.events.collectAsState()
-  val uiState by calendar.state.collectAsState()
-  val offline = (uiState as? CalendarUiState.Live)?.offline == true
-
-  val dayEvents = events.filter { event ->
-    val day = event.start.take(10)
-    day == selected.toString() || (event.start.isEmpty() && selected == LocalDate.now())
-  }
-  val agenda = if (uiState !is CalendarUiState.Demo) {
-    dayEvents.map { event ->
-      AgendaItem(
-        title = event.title,
-        time = formatEventTime(event),
-        accent = MaterialTheme.colorScheme.primary,
-        completed = event.completed,
-      )
-    }
-  } else {
-    listOf(
-      AgendaItem("整理 Android 页面结构", "09:30", MaterialTheme.colorScheme.primary),
-      AgendaItem("下午例会", "14:30", MaterialTheme.colorScheme.secondary),
-      AgendaItem("晚间复盘", "20:30", MaterialTheme.colorScheme.tertiary),
-    )
-  }
-  val sourceLabel = when {
-    dayEvents.isNotEmpty() -> "日历事件"
-    uiState is CalendarUiState.Loading -> "同步中"
-    offline -> "离线缓存"
-    uiState is CalendarUiState.Live -> "今日暂无事件"
-    else -> "示例内容"
-  }
-
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
-    verticalArrangement = Arrangement.spacedBy(18.dp),
-  ) {
-    item {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-          Text("Today", style = MaterialTheme.typography.headlineLarge)
-          Text(
-            selected.format(DateTimeFormatter.ofPattern("M月d日 · EEEE", Locale.SIMPLIFIED_CHINESE)),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        when (uiState) {
-          is CalendarUiState.Live -> StatusBadge(if (offline) "离线" else "已连接", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-          CalendarUiState.Demo -> StatusBadge("演示数据", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
-          CalendarUiState.Loading -> StatusBadge("同步中", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(48.dp).padding(start = 8.dp)) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.AutoAwesome, contentDescription = "Persona", tint = MaterialTheme.colorScheme.primary)
-          }
-        }
-      }
-    }
-    item { WeekCalendar(selected) { selectedDate = it.toString() } }
-    item {
-      Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        shape = RoundedCornerShape(22.dp),
-      ) {
-        Column(Modifier.padding(20.dp)) {
-          Text(greeting(), style = MaterialTheme.typography.titleLarge)
-          Spacer(Modifier.height(8.dp))
-          Text(
-            when (uiState) {
-              is CalendarUiState.Live -> "今天的安排会随 Persona 日历更新。"
-              else -> "今天可以从三件小事开始。"
-            },
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-          )
-        }
-      }
-    }
-    item { SectionHeader("今日重点", sourceLabel) }
-    items(agenda.take(3)) { PriorityRow(it) }
-    item { SectionHeader("Upcoming", if (agenda.isEmpty()) "暂无安排" else "今日安排") }
-    item {
-      Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.padding(vertical = 8.dp)) {
-          if (agenda.isEmpty()) {
-            Text(
-              "这一天还没有安排。点中央 + 可以快速记一条。",
-              modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          } else {
-            agenda.forEachIndexed { index, agendaItem ->
-              AgendaRow(agendaItem)
-              if (index < agenda.lastIndex) {
-                HorizontalDivider(Modifier.padding(start = 76.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-              }
-            }
-          }
-        }
-      }
-    }
-    item {
-      Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-      ) {
-        Row(Modifier.padding(20.dp), verticalAlignment = Alignment.Top) {
-          Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Spacer(Modifier.width(14.dp))
-          Column {
-            Text("Persona", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(4.dp))
-            Text(
-              when (uiState) {
-                is CalendarUiState.Live -> if (offline) "日历同步失败，暂时显示缓存。" else "日历已与 Persona 同步。"
-                else -> "先完成最重要的一件事，再为下午留一点缓冲。"
-              },
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun StatusBadge(text: String, container: Color, onContainer: Color) {
-  Surface(shape = RoundedCornerShape(50), color = container) {
-    Text(text, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge, color = onContainer)
-  }
-}
-
-@Composable
-private fun WeekCalendar(selectedDate: LocalDate, onSelect: (LocalDate) -> Unit) {
-  val monday = selectedDate.minusDays((selectedDate.dayOfWeek.value - DayOfWeek.MONDAY.value).toLong())
-  Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-    Column(Modifier.padding(horizontal = 10.dp, vertical = 14.dp)) {
-      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          selectedDate.format(DateTimeFormatter.ofPattern("yyyy年 M月", Locale.SIMPLIFIED_CHINESE)),
-          style = MaterialTheme.typography.titleMedium,
-          modifier = Modifier.weight(1f).padding(start = 8.dp),
-        )
-        IconButton(onClick = { onSelect(LocalDate.now()) }) {
-          Icon(Icons.Outlined.CalendarMonth, contentDescription = "回到今天")
-        }
-      }
-      Spacer(Modifier.height(6.dp))
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        repeat(7) { offset ->
-          val day = monday.plusDays(offset.toLong())
-          val selected = day == selectedDate
-          Column(
-            modifier = Modifier.clip(RoundedCornerShape(18.dp))
-              .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-              .clickable { onSelect(day) }
-              .padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Text(
-              day.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.SIMPLIFIED_CHINESE),
-              style = MaterialTheme.typography.bodyMedium,
-              color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-              day.dayOfMonth.toString(), style = MaterialTheme.typography.titleMedium,
-              color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun SectionHeader(title: String, action: String?) {
-  Row(verticalAlignment = Alignment.CenterVertically) {
-    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-    action?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
-  }
-}
-
-@Composable
-private fun PriorityRow(item: AgendaItem) {
-  Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Icon(
-        if (item.completed) Icons.Outlined.CheckCircle else Icons.Outlined.CheckCircleOutline,
-        contentDescription = if (item.completed) "已完成" else "未完成",
-        tint = item.accent,
-      )
-      Spacer(Modifier.width(12.dp))
-      Text(
-        item.title,
-        modifier = Modifier.weight(1f),
-        style = MaterialTheme.typography.bodyLarge,
-        color = if (item.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-      )
-      Text(item.time, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-  }
-}
-
-@Composable
-private fun AgendaRow(item: AgendaItem) {
-  Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-    Text(item.time, modifier = Modifier.width(54.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Box(Modifier.size(10.dp).clip(CircleShape).background(item.accent))
-    Spacer(Modifier.width(14.dp))
-    Text(item.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-    Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
   }
 }
 
@@ -663,27 +435,4 @@ private fun SettingsGroup(title: String, entries: List<Pair<ImageVector, String>
       }
     }
   }
-}
-
-private fun greeting(): String = when (java.time.LocalTime.now().hour) {
-  in 5..11 -> "早上好"
-  in 12..17 -> "下午好"
-  else -> "晚上好"
-}
-
-private fun formatEventTime(event: CachedCalendarEvent): String {
-  val start = event.start
-  if (start.isBlank()) return "全天"
-  return runCatching {
-    if (start.contains("T")) {
-      val parsed = OffsetDateTime.parse(start)
-      parsed.format(DateTimeFormatter.ofPattern("HH:mm"))
-    } else {
-      "全天"
-    }
-  }.getOrDefault(
-    runCatching {
-      LocalDateTime.parse(start.replace("Z", "")).format(DateTimeFormatter.ofPattern("HH:mm"))
-    }.getOrDefault(start.take(5)),
-  )
 }

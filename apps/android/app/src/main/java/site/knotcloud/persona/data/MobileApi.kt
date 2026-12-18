@@ -21,6 +21,7 @@ import retrofit2.http.*
 @Serializable data class CapturePage(val items: List<CaptureRecord> = emptyList(), val limit: Int = 0, val offset: Int = 0)
 @Serializable data class CaptureResponse(val capture: CaptureRecord, val duplicate: Boolean = false)
 @Serializable data class CalendarWrite(val title: String, val notes: String = "", val tagId: String, val completed: Boolean = false, val schedule: Schedule, val reminder: Reminder = Reminder())
+@Serializable data class CalendarCompletion(val version: Int, val completed: Boolean)
 @Serializable data class CalendarEventEnvelope(val event: CalendarEvent)
 @Serializable data class CalendarDeleteResponse(val deleted: Boolean = true, val id: String = "", val version: Int? = null)
 
@@ -31,7 +32,7 @@ interface MobileApi {
   @GET("api/mobile/v1/bootstrap") suspend fun bootstrap(@Query("from") from: String, @Query("to") to: String): BootstrapResponse
   @GET("api/mobile/v1/calendar") suspend fun calendar(@Query("from") from: String, @Query("to") to: String): CalendarResponse
   @POST("api/mobile/v1/calendar/events") suspend fun createEvent(@Body value: CalendarWrite): CalendarEventEnvelope
-  @PATCH("api/mobile/v1/calendar/events/{id}") suspend fun updateEvent(@Path("id") id: String, @Body value: Map<String, @JvmSuppressWildcards Any?>): CalendarEventEnvelope
+  @PATCH("api/mobile/v1/calendar/events/{id}") suspend fun updateEvent(@Path("id") id: String, @Body value: CalendarCompletion): CalendarEventEnvelope
   @HTTP(method = "DELETE", path = "api/mobile/v1/calendar/events/{id}", hasBody = true) suspend fun deleteEvent(@Path("id") id: String, @Body value: Map<String, @JvmSuppressWildcards Any?>): CalendarDeleteResponse
   @POST("api/mobile/v1/chat") suspend fun chat(@Body value: ChatRequest): ChatResponse
   @GET("api/mobile/v1/captures") suspend fun captures(@Query("limit") limit: Int = 20, @Query("offset") offset: Int = 0): CapturePage

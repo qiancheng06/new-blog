@@ -34,7 +34,8 @@ Application 处理 Event、版本校验和持久化。
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 输入配对码 |
 | 聊天 | `POST /chat` | Chat 页 |
 | 速记 | `POST /captures` | 中央 `+` Capture Sheet |
-| 日历只读同步 | `GET /calendar` | Today 页 + WorkManager 同步 |
+| 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
+| 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → + 日程、点击日程行 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
 
 未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。
@@ -42,12 +43,19 @@ Application 处理 Event、版本校验和持久化。
 日历缓存保存在应用私有存储中，按配对设备隔离。会话凭据由 Android Keystore 加密保存。
 断开设备时清除本机凭据、日历缓存、提醒和内存中的聊天及速记。若服务端未确认撤销，请在工作台设备列表中撤销该设备。
 
+### Today
+
+右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。圆点与列表按同一时段计算。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
+
+默认保留本地今天前 30 天到后 90 天的日程和提醒。可见日期超出默认范围时以所选月份为中心，另读前后各一个月，仅存于当前会话内存。接口日期包含首尾，跨度上限 400 天，无分页。为覆盖定时事件的 UTC 边界，必要时查询多一天，再按本地日期筛选。写入成功后的读取失败可单独刷新。
+
 ## 开发与验证
 
 在 Android Studio 中打开本目录，使用 JDK 17、Android SDK 35 和仓库内的 Gradle Wrapper。
 Windows PowerShell 可在本目录下执行以下命令（确保 `JAVA_HOME` 指向 JDK 17）。
 
 ```powershell
+.\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:assembleDebug
 ```
 

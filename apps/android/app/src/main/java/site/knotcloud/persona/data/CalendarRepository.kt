@@ -1,20 +1,38 @@
 package site.knotcloud.persona.data
 
 import android.content.Context
-import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import site.knotcloud.persona.reminders.ReminderScheduler
-import java.time.LocalDate
+import java.time.ZoneId
 
-/** Lightweight JSON cache so the demo avoids Room/KSP on this Windows host. */
-class CalendarRepository private constructor(private val context: Context) {
+data class CalendarSnapshot(
+  val range: CalendarRange,
+  val events: List<CachedCalendarEvent>,
+  val tags: List<CalendarTag> = emptyList(),
+) {
+  fun withEvent(event: CachedCalendarEvent) = copy(
+    events = events.filterNot { it.id == event.id } + event,
+  )
+}
+
+interface CalendarSource {
+  val cache: StateFlow<CalendarSnapshot>
+  fun clear()
+  suspend fun sync(deviceId: String): Result<Unit>
+  suspend fun browse(deviceId: String, range: CalendarRange): CalendarSnapshot
+  suspend fun create(deviceId: String, value: CalendarWrite): CachedCalendarEvent
+  suspend fun complete(deviceId: String, event: CachedCalendarEvent): CachedCalendarEvent
+}
+
+class CalendarRepository private constructor(private val context: Context) : CalendarSource {
   companion object {
     private var instance: CalendarRepository? = null
     @Synchronized fun get(context: Context): CalendarRepository =
@@ -23,55 +41,76 @@ class CalendarRepository private constructor(private val context: Context) {
 
   private val session = Session(TokenStore(context))
   private val api by lazy { createMobileApi(session) }
-  private val prefs: SharedPreferences =
-    context.getSharedPreferences("persona_calendar_cache", Context.MODE_PRIVATE)
-  private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-  private val cacheFlow = MutableStateFlow(
+  private val prefs = context.getSharedPreferences("persona_calendar_cache", Context.MODE_PRIVATE)
+  private val json = createJson()
+  private val syncLock = Mutex()
+  override val cache = MutableStateFlow(CalendarSnapshot(CalendarRange.offline(),
     if (session.isPaired() && session.deviceId() == prefs.getString("deviceId", null)) readCache() else emptyList()
-  )
-  val events = cacheFlow.asStateFlow()
+  ))
 
-  fun clear() {
+  override fun clear() {
     readCache().forEach { ReminderScheduler.cancel(context, it.id) }
     prefs.edit().clear().apply()
-    cacheFlow.value = emptyList()
+    cache.value = CalendarSnapshot(CalendarRange.offline(), emptyList())
   }
 
-  suspend fun sync(deviceId: String): Result<List<CachedCalendarEvent>> =
-    runCatching {
-      check(session.isPaired() && session.deviceId() == deviceId)
-      val today = LocalDate.now()
-      val response = api.calendar(today.minusDays(30).toString(), today.plusDays(90).toString())
-      val cached = response.events.map { event ->
-        CachedCalendarEvent(
-          id = event.id,
-          title = event.title,
-          notes = event.notes,
-          tagId = event.tagId,
-          completed = event.completed,
-          start = event.schedule.startsAt ?: event.schedule.startDate.orEmpty(),
-          end = event.schedule.endsAt ?: event.schedule.endDate.orEmpty(),
-          timeZone = event.schedule.timeZone.orEmpty(),
-          version = event.version,
-          updatedAt = event.updatedAt,
-        )
-      }
-      // Keep cache writes and disconnect on the same dispatcher. An in-flight
-      // request from a previous pairing must not repopulate private data.
+  private suspend fun checkDevice(deviceId: String) {
+    currentCoroutineContext().ensureActive()
+    check(session.deviceId() == deviceId && session.isPaired())
+  }
+
+  private suspend fun fetch(deviceId: String, range: CalendarRange): Pair<CalendarSnapshot, List<CalendarEvent>> {
+    checkDevice(deviceId)
+    val zone = ZoneId.systemDefault()
+    val bounds = range.queryBounds(zone)
+    val response = api.calendar(bounds.first.toString(), bounds.last.toString())
+    checkDevice(deviceId)
+    val events = response.events.filter { it.schedule.local(zone).days.intersects(range) }
+    return CalendarSnapshot(range, events.map { it.cached() }, response.tags) to events
+  }
+
+  // Browsing is read-only and never replaces the worker's default cache or alarms.
+  override suspend fun browse(deviceId: String, range: CalendarRange) = fetch(deviceId, range).first
+
+  override suspend fun sync(deviceId: String): Result<Unit> = runCatching {
+    syncLock.withLock {
+      val (snapshot, events) = fetch(deviceId, CalendarRange.offline())
       withContext(Dispatchers.Main.immediate) {
-        currentCoroutineContext().ensureActive()
-        check(session.deviceId() == deviceId)
+        checkDevice(deviceId)
         readCache().forEach { ReminderScheduler.cancel(context, it.id) }
-        prefs.edit().putString("deviceId", deviceId).putString("events", json.encodeToString(cached)).apply()
-        cacheFlow.value = cached
-        response.events.filterNot { it.completed }.forEach { ReminderScheduler.scheduleEvent(context, it) }
+        persist(deviceId, snapshot)
+        events.filterNot { it.completed }.forEach { ReminderScheduler.scheduleEvent(context, it) }
       }
-      cached
     }
+  }
+
+  override suspend fun create(deviceId: String, value: CalendarWrite) =
+    write(deviceId) { api.createEvent(value).event }
+
+  override suspend fun complete(deviceId: String, event: CachedCalendarEvent) =
+    write(deviceId) { api.updateEvent(event.id, CalendarCompletion(event.version, !event.completed)).event }
+
+  private suspend fun write(deviceId: String, request: suspend () -> CalendarEvent): CachedCalendarEvent {
+    checkDevice(deviceId)
+    val saved = request()
+    checkDevice(deviceId)
+    val event = saved.cached()
+    // Apply the acknowledged version immediately, even if the following GET fails.
+    if (saved.schedule.local().days.intersects(cache.value.range)) {
+      persist(deviceId, cache.value.withEvent(event))
+      ReminderScheduler.cancel(context, saved.id)
+      if (!saved.completed) ReminderScheduler.scheduleEvent(context, saved)
+    }
+    return event
+  }
+
+  private fun persist(deviceId: String, snapshot: CalendarSnapshot) {
+    prefs.edit().putString("deviceId", deviceId).putString("events", json.encodeToString(snapshot.events)).apply()
+    cache.value = snapshot
+  }
 
   private fun readCache(): List<CachedCalendarEvent> {
     val raw = prefs.getString("events", null) ?: return emptyList()
     return runCatching { json.decodeFromString<List<CachedCalendarEvent>>(raw) }.getOrDefault(emptyList())
   }
-
 }
