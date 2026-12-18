@@ -35,6 +35,25 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 
 日程的 `reminder` 默认是 `{"kind":"none"}`。定时事件支持 `{"kind":"before","minutes":15}`，分钟数可选 0、5、15、30、60 或 1440。全天事件支持 `{"kind":"allDayAt","time":"08:15"}`，采用本地 24 小时制。修改日程类型时需同时提交兼容的提醒或显式关闭提醒。
 
+## 客户端发布与下载
+
+查询、下载和 HEAD 均要求已配对设备的 `Authorization: Bearer <accessToken>`。缺失、无效、过期
+或已撤销的令牌返回 `401`。设备凭据不能访问工作台的 `/api/releases/` 接口。
+
+- `GET /api/mobile/v1/releases/latest` 默认查 Android。可指定 `?platform=android` 或
+  `?platform=windows`，只返回单个平台对象。无效或重复的 `platform` 返回 `400`。
+- 可用时返回 `available: true`、`platform`、`appName`、`version`、`versionCode`、`fileName`、
+  `contentType`、`sizeBytes`、`sha256`、`publishedAt`、`changelog`、`minSupportedVersionCode` 和
+  `downloadPath`。下载路径为 `/api/mobile/v1/releases/<platform>/download`，通过网关时保留
+  `/persona-api` 前缀。GET 流式下载，HEAD 只返回相同的响应头。两者均设置 `Cache-Control: no-store`。
+- 未上架、清单无效或文件不可访问时，查询返回 `200` 和 `{"available":false,"platform":"android"}`
+  或对应的 Windows 结果。下载返回 `404`，GET 错误体为 `{"error":"release_not_found"}`。
+  非法下载平台返回 `400`。HEAD 始终没有响应体。
+
+服务端报告磁盘实际大小与清单提供的 SHA-256。客户端应对完整下载重新计算 SHA-256 并核对长度，
+丢弃不匹配或中断的文件。详见[清单配置、安全边界与下载响应头](api-smoke-test.md#客户端发布与下载)。
+`npm.cmd run contract:mobile` 用临时设备、合成文件和本机 HTTP 覆盖以上契约。
+
 ## 对话与确认
 
 以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，写入使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`deviceId`、`conversationId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。

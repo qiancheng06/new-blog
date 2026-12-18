@@ -3,12 +3,14 @@ import { once } from "node:events"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { mock } from "node:test"
+import { verifyClientReleases } from "./client-releases-contract.js"
 import type { TodoRow } from "../../domain/todo/store.js"
 import type { ChatAction } from "../../application/chat-actions.js"
 
 const dataDir = process.env.PERSONA_DATA_DIR
 assert(dataDir && !existsSync(join(dataDir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock",
   "Run npm.cmd run contract:mobile to create an isolated test database")
+process.env.PERSONA_RELEASES_DIR = join(dataDir, "custom-releases")
 const { initializeDb, queryOne, run } = await import("../../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("./server.js")
 const { config } = await import("../../infra/config/index.js")
@@ -78,6 +80,7 @@ try {
   const session = await pair(code)
   await pair(code, 401)
   const token = session.accessToken
+  await verifyClientReleases(address.port, token)
   await request("/devices", { token, expected: 403 })
   const { devices } = await request<{ devices: Device[] }>("/devices")
   assert.equal(devices.length, 1)
@@ -141,6 +144,7 @@ try {
   const rotated = await refresh(refreshed.refreshToken)
   await request("/v1/calendar", { token: refreshed.accessToken, expected: 401 })
   await request("/v1/session/revoke", { method: "POST", token: rotated.accessToken })
+  await request("/v1/releases/latest", { token: rotated.accessToken, expected: 401 })
   await request("/v1/calendar", { token: rotated.accessToken, expected: 401 })
   await refresh(rotated.refreshToken, 401)
   await request(devicePath, { method: "DELETE", expected: 404 })

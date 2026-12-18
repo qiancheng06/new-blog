@@ -108,6 +108,80 @@
 其他设备与 Web 均不可确认该动作或读到确认结果。用 `GET/POST /api/mobile/v1/todos`、`PATCH /api/mobile/v1/todos/:id`
 与工作台交叉检查状态、项目、日期边界、空页总数和 500 字标题，详见 [Mobile JSON 示例](mobile-api-v1.md)。
 
+### 客户端发布与下载
+
+工作台使用 `GET /api/releases/latest` 查询 Android 和 Windows 的最新版本，返回
+`{"android":<平台对象>,"windows":<平台对象>}`。下载地址为 `/api/releases/<platform>/download`。
+这两个只读接口沿用工作台的 Cloudflare Access 网关保护。允许无 `Origin` 的请求，有 `Origin`
+时须精确匹配 `PERSONA_ALLOWED_ORIGINS`。未获准的来源或携带设备 Bearer 的请求返回 `403`。
+来源校验不能替代网关鉴权，请勿直接暴露 Persona 端口。
+
+[Mobile API v1](mobile-api-v1.md#客户端发布与下载) 先校验已配对设备的访问令牌，再处理
+`GET /api/mobile/v1/releases/latest?platform=android` 和 `/api/mobile/v1/releases/<platform>/download`。
+查询只返回一个平台对象，省略参数默认 `android`。两端的 `platform` 仅接受 `android` 和 `windows`，
+非法平台返回 `400`。所有 `downloadPath` 都相对于 Persona API，经过网关时沿用 API 基址的路径前缀。
+
+#### 磁盘清单与平台对象
+
+`PERSONA_RELEASES_DIR` 可选，默认 `path.join(PERSONA_DATA_DIR, "releases")`，未配置数据目录
+时为仓库根目录下的 `data/releases`。每个平台有自己的 `<platform>/manifest.json`（UTF-8，最多 64 KiB）
+和同目录的 `<fileName>`。下例只展示 v1 格式，摘要和大小均为示例值。
+
+```json
+{
+  "schemaVersion": 1,
+  "platform": "android",
+  "appName": "today",
+  "version": "1.0.9",
+  "versionCode": 10009,
+  "fileName": "today-android-v1.0.9.apk",
+  "contentType": "application/vnd.android.package-archive",
+  "sizeBytes": 12345678,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "publishedAt": "2026-12-19T00:00:00Z",
+  "changelog": "更新说明",
+  "minSupportedVersionCode": 1
+}
+```
+
+- 清单使用严格的 v1 对象，拒绝未知字段。`platform` 必须与目录一致。`appName` 非空，
+  `version` 限 1–128 个不含空格的可打印 ASCII 字符。`versionCode` 为正整数，`sizeBytes` 和
+  `minSupportedVersionCode` 为非负整数。`publishedAt` 使用含时区的 ISO 8601 时间，
+  `changelog` 最多 2000 字符，`sha256` 必须为 64 位小写十六进制。
+- `fileName` 仅允许 `^[A-Za-z0-9._-]+$`，禁止 `..`、目录分隔符、单独的点和清单本身。
+  发布根目录与平台目录拒绝符号链接和目录联接。清单和安装包必须是对应目录内可读的普通文件。
+  后端校验真实路径和已打开文件的身份，不接受客户端提交的文件路径。
+- 可用时，平台对象包含 `available: true`、`platform`、`appName`、`version`、`versionCode`、`fileName`、
+  `contentType`、`sizeBytes`、`sha256`、`publishedAt`、`changelog`、`minSupportedVersionCode`
+  与 `downloadPath`。`schemaVersion` 仅用于磁盘清单。`sizeBytes` 取已打开文件的实际字节数。
+  `contentType` 取清单的安全媒体类型，缺省、为空或不符合安全格式时，Android 使用
+  `application/vnd.android.package-archive`，Windows 使用 `application/octet-stream`。
+- 未上架、清单损坏、路径越界、文件不可读或缺失时，查询仍返回 `200`，该平台对象仅含
+  `{"available":false,"platform":"android"}` 或对应的 Windows 结果。另一平台照常返回。
+  下载返回 `404`，GET 错误体为 `{"error":"release_not_found"}`。响应不暴露本地路径。
+
+#### 下载行为
+
+两端的下载地址都支持 `GET` 和 `HEAD`。成功时均返回 `200` 和下列响应头。GET 从打开的文件流式传输，
+HEAD 无响应体。查询也设置 `Cache-Control: no-store`。
+
+| 响应头 | 值 |
+| --- | --- |
+| `Content-Type` | 平台对象的 `contentType` |
+| `Content-Disposition` | `attachment; filename="<fileName>"` |
+| `Content-Length` | 实际字节数 `stat.size` |
+| `ETag` | `"<sha256>"`，保留双引号 |
+| `X-Release-Version` | `version` |
+| `X-Release-Sha256` | `sha256` |
+| `Cache-Control` | `no-store` |
+
+发布方应先放置完整的版本文件，再原子替换清单。服务端验证清单摘要格式，直接使用清单中的摘要，
+查询和 HEAD 不读取整个安装包。客户端应核对下载的实际长度与 SHA-256，遇到中断、截断或摘要不符时丢弃文件。
+若发送响应头后读取失败，服务端关闭传输，不追加 JSON 错误体。
+
+`npm.cmd run contract:api` 和 `npm.cmd run contract:mobile` 使用隔离临时目录、合成文件及本机 HTTP
+验证双平台查询、鉴权、GET/HEAD、错误降级、链接越界与传输中断。
+
 ### `GET /api/reviews/daily`
 
 例如 `GET /api/reviews/daily?date=2027-03-02&limit=20&captureOffset=0&proposalOffset=0`。
