@@ -57,8 +57,13 @@ export function ensureTodoForEvent(event: EventRow): TodoRow | null {
   return todo
 }
 
+// Scope the projection before counting/paging and before any status or project write.
+const visibleTodo = `EXISTS (SELECT 1 FROM events e WHERE e.id = todos.source_event_id
+  AND CASE WHEN json_valid(e.metadata) THEN json_type(e.metadata) = 'object' AND
+    (json_type(e.metadata, '$.visibility') IS NULL OR json_extract(e.metadata, '$.visibility') = 'user') END)`
+
 export function getTodoById(id: string): TodoRow | null {
-  return queryOne<TodoRow>("SELECT * FROM todos WHERE id = ?", [id])
+  return queryOne<TodoRow>(`SELECT * FROM todos WHERE id = ? AND ${visibleTodo}`, [id])
 }
 
 export function getTodoBySourceEventId(sourceEventId: string): TodoRow | null {
@@ -66,7 +71,7 @@ export function getTodoBySourceEventId(sourceEventId: string): TodoRow | null {
 }
 
 function todoFilter(options: TodoListOptions) {
-  const where: string[] = []
+  const where: string[] = [visibleTodo]
   const params: unknown[] = []
   if (options.status) {
     where.push("status = ?")
@@ -84,7 +89,7 @@ function todoFilter(options: TodoListOptions) {
     where.push("due_date IS NOT NULL AND due_date >= ?")
     params.push(options.dueAfter)
   }
-  return { clause: where.length ? `WHERE ${where.join(" AND ")}` : "", params }
+  return { clause: `WHERE ${where.join(" AND ")}`, params }
 }
 
 export function countTodos(options: TodoListOptions): number {
@@ -170,11 +175,11 @@ export function updateTodoProject(options: {
 
 export function buildOpenTodoContextText(limit = 10): string {
   const items = query<TodoRow & { project_name: string | null }>(
-    `SELECT t.*, p.name AS project_name
-     FROM todos t
-     LEFT JOIN projects p ON p.id = t.project_id
-     WHERE t.status = 'open'
-     ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, t.created_at DESC
+    `SELECT todos.*, p.name AS project_name
+     FROM todos
+     LEFT JOIN projects p ON p.id = todos.project_id
+     WHERE todos.status = 'open' AND ${visibleTodo}
+     ORDER BY CASE WHEN todos.due_date IS NULL THEN 1 ELSE 0 END, todos.due_date ASC, todos.created_at DESC
      LIMIT ?`,
     [normalizeLimit(limit)],
   )

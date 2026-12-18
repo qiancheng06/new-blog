@@ -216,6 +216,9 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
 
   const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
+  if (!mobileDeviceId && (parsed.page === "android" || "deviceId" in parsed)) {
+    return json(res, 400, { error: "mobile identity requires the mobile chat endpoint" })
+  }
   const conversationId = parseWorkspaceConversationId(mobileDeviceId ? undefined : parsed.conversationId)
   if (typeof conversationId === "string") return json(res, 400, { error: conversationId })
   const ai = parseChatAiParameters(mobileDeviceId ? undefined : parsed.ai)
@@ -246,7 +249,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
       duplicate: result.duplicate,
       conversationJobId: result.job?.id,
       conversationJobStatus: result.job?.status,
-      ...(!mobileDeviceId && result.replyEvent ? { actions: listChatActions(result.event, result.replyEvent) } : {}),
+      actions: result.replyEvent ? listChatActions(result.replyEvent.id, mobileDeviceId) : [],
     })
   } catch (err) {
     if (err instanceof EventIdentityConflictError) {
@@ -266,7 +269,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
   }
 }
 
-async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse, actionId: string) {
+async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse, actionId: string, deviceId?: string) {
   const body = await readJsonObject(req, res)
   if (!body) return
   try {
@@ -274,7 +277,7 @@ async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse
         resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
       return json(res, 400, { error: "only requestId is required" })
     }
-    json(res, 200, confirmChatAction(actionId, body.requestId))
+    json(res, 200, confirmChatAction(actionId, scopedRequestId(body.requestId, deviceId)!, deviceId))
   } catch (err) {
     if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
     if (err instanceof ChatActionNotFoundError) return json(res, 404, { error: "chat action not found" })
@@ -900,14 +903,17 @@ async function handleWorkingStateChange(req: IncomingMessage, res: ServerRespons
 }
 
 async function handleTodoState(req: IncomingMessage, id: string, res: ServerResponse) {
-  const parsed = await readJsonObject<{ status?: unknown; reason?: unknown }>(req, res)
+  const parsed = await readJsonObject(req, res)
   if (!parsed) return
+  const patch = req.method === "PATCH"
+  if (patch && (("status" in parsed) === ("projectId" in parsed) ||
+    Object.keys(parsed).some(key => !["status", "projectId", "reason"].includes(key)))) {
+    return json(res, 400, { error: "supply reason and exactly one of status or projectId" })
+  }
   try {
-    const result = changeTodoStatus({
-      id,
-      status: parsed.status,
-      reason: parsed.reason ?? "",
-    })
+    const result = patch && "projectId" in parsed
+      ? assignTodoProject({ id, projectId: parsed.projectId, reason: parsed.reason })
+      : changeTodoStatus({ id, status: parsed.status, reason: parsed.reason })
     json(res, 200, { eventId: result.event.id, todo: result.todo })
   } catch (err) {
     handleTodoError(err, res)
@@ -1060,6 +1066,12 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     if (!deviceId) return json(res, 401, { error: "valid mobile bearer token is required" })
     if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
     if (route === "/chat" && method === "POST") return await handleChat(req, res, deviceId)
+    const confirm = /^\/chat\/actions\/([^/]+)\/confirm$/.exec(route)
+    if (confirm && method === "POST") return await handleChatActionConfirm(req, res, confirm[1], deviceId)
+    if (route === "/todos" && method === "GET") return handleTodos(url, res)
+    if (route === "/todos" && method === "POST") return await handleTodoCreate(req, res)
+    const todo = /^\/todos\/([^/]+)$/.exec(route)
+    if (todo && method === "PATCH") return await handleTodoState(req, todo[1], res)
     if (route === "/captures" && method === "GET") return handleCaptures(url, res)
     if (route === "/captures" && method === "POST") return await handleCaptureCreate(req, res, deviceId)
     if ((route === "/bootstrap" || route === "/calendar") && method === "GET") {
@@ -1131,6 +1143,11 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 
   try {
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl)
+    // A device credential never grants Workspace access. Snapshot uploads have their own bearer.
+    if (req.headers.authorization && url.startsWith("/api/") && !(url === "/api/orca/snapshot" && req.method === "POST")) {
+      res.setHeader("Cache-Control", "no-store")
+      return json(res, 403, { error: "workspace access required" })
+    }
     const confirm = /^\/api\/chat\/actions\/([^/]+)\/confirm$/.exec(url)
     const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
     if (dailyReview || ((url === "/api/chat" || confirm) && req.method === "POST")) {
@@ -1763,6 +1780,7 @@ async function handleConversationJobRetry(req: IncomingMessage, id: string, res:
       reply: result.companionReply,
       eventId: result.job.sourceEventId,
       replyEventId: result.replyEvent.id,
+      actions: listChatActions(result.replyEvent.id),
     })
   } catch (err) {
     handleConversationJobError(err, res)

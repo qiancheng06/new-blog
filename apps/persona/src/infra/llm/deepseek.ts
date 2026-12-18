@@ -20,6 +20,7 @@ interface ChatCompletionOptions {
   maxTokens: number
   jsonResponse?: boolean
   timeoutMs?: number
+  actionSignal?: AbortSignal
   sessionId?: string
   idempotencyKey?: string
 }
@@ -123,7 +124,7 @@ const dailySummaryResultSchema = z.object({
 
 async function post(
   body: string,
-  timeout: number,
+  signal: AbortSignal,
   connection: { endpoint?: string; apiKey?: string; sessionId?: string; idempotencyKey?: string } = {},
 ): Promise<{ status: number; data: string; hermesCompleted?: string; hermesPartial?: string }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" }
@@ -135,7 +136,7 @@ async function post(
     method: "POST",
     headers,
     body,
-    signal: AbortSignal.timeout(timeout),
+    signal,
     redirect: "error",
   })
 
@@ -146,6 +147,64 @@ async function post(
     ...(response.headers.get("X-Hermes-Completed") ? { hermesCompleted: response.headers.get("X-Hermes-Completed")! } : {}),
     ...(response.headers.get("X-Hermes-Partial") ? { hermesPartial: response.headers.get("X-Hermes-Partial")! } : {}),
   }
+}
+
+// The only tool protocol supported here is one-way draft extraction. There is
+// no executor, tool result message, provider session or follow-up completion.
+const draftKinds = {
+  create_calendar_event: "calendar",
+  create_todo: "todo",
+  propose_memory: "memoryProposal",
+} as const
+
+function objectSchema(properties: Record<string, unknown>, required = Object.keys(properties)) {
+  return { type: "object", properties, required, additionalProperties: false }
+}
+
+const day = { type: "string", format: "date" }
+const instant = { type: "string", format: "date-time" }
+const draftTools = [
+  {
+    name: "create_calendar_event", description: "仅建议日程，等待用户确认。全天结束日期不含当天。",
+    parameters: objectSchema({
+      title: { type: "string", maxLength: 80 }, tagId: { type: "string", maxLength: 64 },
+      schedule: { oneOf: [
+        objectSchema({ kind: { type: "string", enum: ["allDay"] }, startDate: day, endDate: day }),
+        objectSchema({ kind: { type: "string", enum: ["timed"] }, startsAt: instant, endsAt: instant, timeZone: { type: "string" } }),
+      ] },
+    }),
+  },
+  {
+    name: "create_todo", description: "仅建议待办，截止日期和项目仅在用户指定时提供。",
+    parameters: objectSchema({
+      title: { type: "string", maxLength: 500 }, dueDate: day, projectId: { type: "string", format: "uuid" },
+    }, ["title"]),
+  },
+  {
+    name: "propose_memory", description: "建议稳定偏好，确认后仍需另行审核。",
+    parameters: objectSchema({
+      key: { type: "string", maxLength: 64 }, proposedValue: { type: "string", maxLength: 500 },
+    }),
+  },
+].map(fn => ({ type: "function", function: fn }))
+
+const toolCall = z.object({
+  type: z.literal("function"),
+  function: z.object({ name: z.enum(Object.keys(draftKinds) as (keyof typeof draftKinds)[]), arguments: z.string() }),
+})
+
+function readDraftCalls(calls: unknown) {
+  if (!Array.isArray(calls)) throw new Error("invalid tool calls")
+  return calls.flatMap(call => {
+    const parsed = toolCall.safeParse(call)
+    if (!parsed.success) return []
+    const fn = parsed.data.function
+    try {
+      return [{ kind: draftKinds[fn.name], draft: JSON.parse(fn.arguments) as unknown }]
+    } catch {
+      return []
+    }
+  })
 }
 
 async function createChatCompletion(options: ChatCompletionOptions): Promise<string> {
@@ -167,6 +226,7 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
     ...(options.topP === undefined ? {} : { top_p: options.topP }),
     max_tokens: options.maxTokens,
     ...(options.jsonResponse ? { response_format: { type: "json_object" } } : {}),
+    ...(options.actionSignal ? { tools: draftTools, tool_choice: "auto" } : {}),
   })
 
   let status: number
@@ -174,7 +234,8 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
   let hermesCompleted: string | undefined
   let hermesPartial: string | undefined
   try {
-    const result = await post(body, options.timeoutMs ?? (usesHermes ? 120000 : 20000), {
+    const signal = options.actionSignal ?? AbortSignal.timeout(options.timeoutMs ?? (usesHermes ? 120000 : 20000))
+    const result = await post(body, signal, {
       endpoint,
       apiKey,
       ...(usesHermes && options.sessionId ? { sessionId: options.sessionId } : {}),
@@ -191,7 +252,7 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
   if (status !== 200) throw new Error(`LLM provider API ${status}`)
 
   let parsed: {
-    choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }>
+    choices?: Array<{ message?: { content?: string; tool_calls?: unknown; refusal?: unknown }; finish_reason?: string | null }>
     hermes?: { completed?: boolean; partial?: boolean; failed?: boolean }
   }
   try {
@@ -200,15 +261,22 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
     throw new Error("LLM provider returned non-JSON response")
   }
   const choice = parsed?.choices?.[0]
-  if (usesHermes && (
+  if ((usesHermes || options.actionSignal) && (
     hermesCompleted?.toLowerCase() === "false"
     || hermesPartial?.toLowerCase() === "true"
     || parsed?.hermes?.completed === false
     || parsed?.hermes?.partial === true
     || parsed?.hermes?.failed === true
-    || (choice?.finish_reason != null && choice.finish_reason !== "stop")
+    || (choice?.finish_reason != null && choice.finish_reason !== "stop" &&
+      !(options.actionSignal && choice.finish_reason === "tool_calls"))
   )) {
     throw new Error("Hermes Agent run did not complete; the Persona job can be retried.")
+  }
+  if (options.actionSignal) {
+    if (choice?.message?.refusal) throw new Error("action extraction refused")
+    if (choice?.message?.tool_calls != null || choice?.finish_reason === "tool_calls") {
+      return JSON.stringify({ actions: readDraftCalls(choice?.message?.tool_calls) })
+    }
   }
   const content = choice?.message?.content
   if (typeof content !== "string" || !content.trim()) throw new Error("LLM returned empty response")
@@ -236,6 +304,7 @@ export async function callCompanion(
     temperature: options.temperature ?? 0.8,
     topP: options.topP,
     maxTokens: options.maxTokens ?? 1000,
+    timeoutMs: 30_000,
     sessionId: options.sessionId,
     idempotencyKey: options.idempotencyKey,
   })
@@ -247,6 +316,7 @@ export async function callChatActions(
   systemPrompt: string,
   userMessage: string,
   connection: Pick<CompanionCompletionOptions, "endpoint" | "apiKey" | "model">,
+  signal: AbortSignal,
 ): Promise<unknown> {
   if (config.llmProvider === "mock") return { actions: [] }
   const content = await createChatCompletion({
@@ -259,8 +329,7 @@ export async function callChatActions(
     ],
     temperature: 0,
     maxTokens: 800,
-    timeoutMs: 6000,
-    jsonResponse: true,
+    actionSignal: signal,
   })
   return JSON.parse(content)
 }

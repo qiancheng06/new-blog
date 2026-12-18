@@ -213,8 +213,8 @@ export function getUtcRangeForDate(date: string, timeZone: string): { start: str
   const normalized = resolveDailySummaryDate(date)
   const nextDate = addDays(normalized, 1)
   return {
-    start: zonedMidnightToUtc(normalized, timeZone),
-    end: zonedMidnightToUtc(nextDate, timeZone),
+    start: zonedDateTimeToUtc(normalized, timeZone),
+    end: zonedDateTimeToUtc(nextDate, timeZone),
   }
 }
 
@@ -295,15 +295,15 @@ function parseTopicDistribution(value: string): Record<string, number> {
   }
 }
 
-function addDays(date: string, amount: number): string {
+export function addDays(date: string, amount: number): string {
   const [year, month, day] = date.split("-").map(Number)
   const next = new Date(Date.UTC(year, month - 1, day + amount))
   return `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}-${pad(next.getUTCDate())}`
 }
 
-function zonedMidnightToUtc(date: string, timeZone: string): string {
+export function zonedDateTimeToUtc(date: string, timeZone: string, hour = 0, minute = 0): string {
   const [year, month, day] = date.split("-").map(Number)
-  const target = Date.UTC(year, month - 1, day, 0, 0, 0)
+  const target = Date.UTC(year, month - 1, day, hour, minute, 0)
   let candidate = target
 
   for (let attempt = 0; attempt < 4; attempt += 1) {

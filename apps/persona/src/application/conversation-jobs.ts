@@ -113,7 +113,7 @@ export function executeConversationJob(
           }
           if (processed.actions.length) {
             saveChatActions(sourceEvent, replyEvent, processed.actions)
-          } else if (!dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
+          } else if (!processed.skipAutomaticMemory && !dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
             enqueueMemoryAnalysis({
               sourceEventId: sourceEvent.id,
               historyEventIds: processed.historyEventIds,
@@ -181,9 +181,11 @@ export function retryConversationJob(
   if (!id) throw new ConversationJobValidationError("conversation job id is required")
   const job = getConversationJobById(id)
   if (!job) throw new ConversationJobNotFoundError("conversation job not found")
-  if (job.status !== "failed") throw new ConversationJobConflictError("conversation job is not retryable")
   const sourceEvent = getEventById(job.source_event_id)
-  if (!sourceEvent) throw new ConversationJobNotFoundError("conversation source event not found")
+  if (!sourceEvent || (reason === "manual" && getEventConversationId(sourceEvent)?.startsWith("mobile:"))) {
+    throw new ConversationJobNotFoundError("conversation source event not found")
+  }
+  if (job.status !== "failed") throw new ConversationJobConflictError("conversation job is not retryable")
 
   const retryEvent = withTransaction(() => {
     const event = insertEvent(createConversationRetryRequestedEvent({

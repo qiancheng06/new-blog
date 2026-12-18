@@ -18,18 +18,35 @@ Run `npm.cmd run fixture:persona` after changing this pack, `prompt-builder.ts`,
 
 ---
 
-## Web 动作建议（隐藏结构化提取）
+## Web 和 Android 动作建议（隐藏结构化提取）
 
-Web 输入出现待办、提醒、日程、记住或偏好等线索时，`chatActionsPrompt` 与 Companion 独立运行。
-提取只使用当前输入、本地日期、时区和可用默认标签，不携带历史、Memory、页面信息或 Hermes 对话会话。
-复用服务端结构化 JSON 请求，优先采用本次已验证的自定义连接，否则沿用 Analysis 连接与模型配置。
-仅返回 `{"actions":[{"kind":"todo","draft":{"title":"提交周报"}}]}` 一类候选，未指定动作时返回空数组。
-不执行工具，不输出回复。字段和 mock 触发方式见 [应用接口](../04-application/sprint-2-api-draft.md)。
+工作台与已认证 Android 的可见消息出现待办、提醒、日程、记住、偏好或时间加活动等线索时，`chatActionsPrompt` 与 Companion 并行运行。
+提取只使用当前输入、输入时的本地日期、中文星期、时区和可用默认标签，不携带历史、Memory、页面、设备标识或 Hermes 会话与重试键。
+Web 可使用本次已验证的自定义连接，否则按服务端 Analysis 连接与模型配置选择。Mobile 只使用服务端配置。
+通过 OpenAI 兼容 Chat Completions 的 `tools` 声明 `create_calendar_event`、`create_todo`、`propose_memory`，`tool_choice` 为 `auto`。
+只读取 `tool_calls[].function.arguments` 里的草稿 JSON。忽略未知函数，不执行工具，不提交工具结果，不启用 Hermes 外部工具或 MCP。
+仅返回文本的兼容服务可在同一响应中给出 `{"actions":[{"kind":"todo","draft":{"title":"提交周报"}}]}`，不另发重试。
 
-候选逐项经过严格 Zod、当前输入摘录和业务校验。不可用项丢弃，提取超时（6 秒）、失败或无效 JSON
-均不替换正常 Companion 回复。草稿仅以服务端业务投影交给界面。带有效建议时跳过该输入的自动
-Memory 提取，避免未确认的内容经 `memory_patch` 提前写入。普通 Analysis 协议不变。
-`npm.cmd run fixture:persona` 和 `npm.cmd run contract:api` 分别验证原双通道边界和动作提取。
+相对日期以输入 Event 在 `PERSONA_TIME_ZONE` 下的自然日为准。周一至周日为一周，下周从下一周一开始。
+未指定本周或下周的星期取含今天的下一次。明天、后天分别加一个、两个自然日。重放及跨日重试沿用原输入日期。
+定时日程用 `timed`，明确钟点默认持续一小时。早上或上午默认 09:00，下午默认 15:00，晚上未指定钟点默认 19:00–21:00。
+全天日程用 `allDay`，结束日期不含在内。以本地 2027-03-01 星期一为例，mock 与提取提示使用下列规则。
+
+| 输入 | 待确认内容 |
+| --- | --- |
+| 帮我记录下周一晚上有社团大会 | 日程「社团大会」，3 月 8 日 19:00–21:00 |
+| 明天下午3点开组会 | 日程，3 月 2 日 15:00–16:00 |
+| 后天早上9点去医院 | 日程，3 月 3 日 09:00–10:00 |
+| 周三晚7点健身 | 日程，3 月 3 日 19:00–20:00 |
+| 周五前别忘了交报告 | 待办「交报告」，3 月 5 日截止 |
+| 记一下周六买菜 | 待办「买菜」，3 月 6 日截止 |
+| 提醒我明天交周报 | 待办「交周报」，3 月 2 日截止 |
+| 记住偏好：回复简短 | 偏好「回复简短」，确认后生成待审提案 |
+
+候选逐项经过严格 Zod、输入相关性、敏感字段和业务校验。标题可去掉时间和分隔符，偏好值仍须来自原文。无效项丢弃，去重后最多 5 项。
+主回复模型预算为 30 秒。独立提取预算为 15 秒，超时会取消请求，异常、拒绝或非法 JSON 只产生空动作。主回复失败会取消提取并保留失败任务。
+动作请求跳过两条自动 Memory 写入路径，避免提取降级时绕过确认和审核。普通 Analysis 协议不变。
+运行 `npm.cmd run fixture:persona`、`npm.cmd run contract:api` 和 `npm.cmd run contract:mobile` 验证提示词、提取与[设备确认](../04-application/mobile-api-v1.md)。
 
 ## Analysis Prompt（隐藏通道）
 
