@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Persona Workspace",
+  "productName": "today",
   "version": "0.1.0",
   "identifier": "site.knotcloud.persona.workspace",
   "build": {
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Persona Workspace",
+        "title": "today",
         "width": 1440,
         "height": 940,
         "minWidth": 1024,

@@ -48,6 +48,13 @@ export function initializeDb(): void {
   _db.exec(sql)
 
   migrateWorkspaceHistory()
+  // Only Web could produce actions before the device-bound Mobile API.
+  withTransaction(() => {
+    ensureColumn("chat_actions", "origin", "TEXT NOT NULL DEFAULT 'web' CHECK (origin IN ('web', 'android'))")
+    ensureColumn("chat_actions", "device_id", `TEXT REFERENCES mobile_devices(id) CHECK (
+      (origin = 'web' AND device_id IS NULL) OR (origin = 'android' AND device_id IS NOT NULL)
+    )`)
+  })
   migrateProjectionState()
   migrateProjectTodoSchema(_db)
   migrateDailyNotes()
@@ -135,7 +142,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "profile" | "topics" | "daily_notes" | "calendar_events" | "workspace_history_migrations",
+  tableName: "profile" | "topics" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "chat_actions",
   columnName: string,
   definition: string,
 ): boolean {

@@ -1,6 +1,6 @@
 # Sprint 2 接口与示例
 
-以下是已实现的 Persona 后端契约。工作台通过受保护的 Persona API 访问，沿用 Workspace `:5173`、私人内容站 `:5174`、公开 Blog `:5175`、Persona API `:3001` 的分层。本次不包含工作台 UI、移动端新路由或部署变更。完整入口见 [HTTP 契约](api-smoke-test.md)。
+以下是已实现的 Persona 后端契约。工作台通过受保护的 Persona API 访问，沿用 Workspace `:5173`、私人内容站 `:5174`、公开 Blog `:5175`、Persona API `:3001` 的分层。移动端契约见 [Mobile v1](mobile-api-v1.md)。完整入口见 [HTTP 契约](api-smoke-test.md)。
 
 ## 顶部全局 Quick Capture
 
@@ -45,10 +45,10 @@
 客户端可忽略 `actions`。每项仅返回上例四个字段，`sourceEventId` 指向原输入。服务端保存建议，绑定原输入和本次成功的 `system/companion_reply`。同键同内容重放聊天时沿用原回复和仍可确认的动作 ID。忽略建议不会写入业务目标。
 
 - `todo` 要求 `title`，可选 `dueDate`（真实日期）和 `projectId`（输入中明确给出且项目仍接受待办）。确认后创建开放 Todo。
-- `calendar` 要求 `title`、有效 `tagId` 和 `schedule`。全天的 `endDate` 不含在内。定时示例为 `{"kind":"timed","startsAt":"2027-03-02T09:00:00+08:00","endsAt":"2027-03-02T10:00:00+08:00","timeZone":"Asia/Shanghai"}`。Mock 生成全天日程，可写今天、明天或具体日期，省略日期时取输入当天，优先使用 `personal`，不存在时选首个可用标签。
+- `calendar` 要求 `title`、有效 `tagId` 和 `schedule`。全天的 `endDate` 不含在内。定时示例为 `{"kind":"timed","startsAt":"2027-03-02T09:00:00+08:00","endsAt":"2027-03-02T10:00:00+08:00","timeZone":"Asia/Shanghai"}`。Mock 可用「明天下午3点开组会」或「帮我记录下周一晚上有社团大会」生成定时日程。仅安排日期时生成全天日程，省略日期时取输入当天，优先使用 `personal`，不存在时选首个可用标签。
 - `memoryProposal` 要求 `key` 和非空文本 `proposedValue`。Mock 默认键为 `preference`，也可输入 `记住偏好：communication_style=先说结论`。确认仅创建 pending 提案。
 
-真实模式在有待办、日程、提醒或偏好等线索时并行执行[独立的结构化提取](../02-persona/prompt-pack.md)。逐项严格校验类型、字段、来源摘录和业务约束，去重后最多 5 项。无效结构、失败或超时不覆盖正常回复。Companion 正文不承载原始模型 JSON。带有效建议的输入跳过自动 Memory 分析，避免确认之前写入同一目标。普通无建议对话沿用原流程。
+真实模式在有待办、日程、提醒或偏好等线索时并行执行[独立的结构化提取](../02-persona/prompt-pack.md)。逐项严格校验类型、字段、与输入的关联和业务约束，去重后最多 5 项。无效结构、失败或超时不覆盖正常回复。Companion 正文不承载原始模型 JSON。动作请求跳过自动 Memory 分析，避免确认之前写入同一目标。普通对话沿用原流程。
 
 ## 逐条确认
 
@@ -70,7 +70,7 @@
 ```
 
 - `requestId` 为 1–128 位，以 ASCII 字母或数字开头，后续允许字母、数字、点、下划线、冒号和短横线。`Idempotency-Key` 不能替代请求体，提供时须一致。多传草稿、来源、版本、目标等字段或键不合法返回 `400`。
-- 待确认建议的版本为 1，从回复时间起有效 24 小时。仅允许当前工作台范围内可见的 Web 对话，不接受 Telegram 或 Android 输入。未知或范围外返回 `404`。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
+- 待确认建议的版本为 1，从回复时间起有效 24 小时。工作台只能确认 Web 动作。已认证 Android 设备通过 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 确认本机动作，确认键按设备隔离。私密输入与 Telegram 不生成建议。未知或范围外返回 `404`，重复确认也检查归属。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
 - 确认使用 SQLite 立即事务串行核对并写入 Event、目标及结果，任一步失败全部回滚。复用 Todo 创建用例时还会产生其原有的 Todo Event。网络中断或服务失败后使用原键重试。
 - 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做。仅首次成功的键占用确认接口的键空间，已被其他动作占用的键返回 `409`。
 - 记忆提案的 `source_event_id` 指向原输入。确认不会写长期记忆或 Profile。审核人仍须按冷却和交叉验证要求核实，调用 `POST /api/memory/proposals/:id/review`，如 `{"decision":"reject","reason":"偏好仍需观察"}`。接受与拒绝都要求原因，缺失返回 `400`。只有另行接受后才按键渐进更新 Profile，审核 Event 保留来源关联。确认有效期不代替审核冷却规则。

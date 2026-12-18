@@ -46,6 +46,7 @@
 {
   text: string,
   page?: string,
+  conversationId?: string,
   requestId?: string
 }
 ```
@@ -62,7 +63,7 @@
   duplicate: boolean,
   conversationJobId: string,
   conversationJobStatus: "succeeded",
-  actions?: Array<{ actionId: string, sourceEventId: string, kind: "todo" | "calendar" | "memoryProposal", draft: object }>
+  actions: Array<{ actionId: string, sourceEventId: string, kind: "todo" | "calendar" | "memoryProposal", draft: object }>
 }
 ```
 
@@ -87,6 +88,8 @@
 `draft` 为 `{"title":"提交周报","dueDate":"2027-03-01"}`。另可发送
 `安排日程：2027-03-02 项目复盘` 或 `记住偏好：回复简短`。闲聊返回 `actions: []`。
 建议关联本次回复，有效期 24 小时。聊天重放仅返回仍可确认的建议，不生成新 ID。
+工作台的 `GET /api/conversations` 与详情也可回读对应 Web 回复的待确认 `actions`。Web 请求不能指定 `page:"android"` 或 `deviceId`。
+主 Companion 最多等待模型 30 秒，独立提取最多 15 秒。模型请求并行，提取失败、拒绝或超时仍返回 `200`、正常正文与空数组。
 
 逐项确认时把真实 `actionId` 放入路径，只提交 `{"requestId":"confirm-weekly-01"}`。
 首次成功返回 `200` 和 `{"eventId":"确认事件 ID","kind":"todo","targetId":"待办 ID","duplicate":false}`。
@@ -96,6 +99,14 @@
 
 对话与确认要求 `application/json`，上限 64 KiB。对话、确认和复盘均沿用工作台网关，若有 `Origin`
 必须在允许列表中。详见 [Sprint 2 字段、错误与隐私约束](sprint-2-api-draft.md)。
+
+### Mobile v1 冒烟
+
+运行 `npm.cmd run contract:mobile`。使用本机临时配对设备向 `POST /api/mobile/v1/chat` 提交
+`{"text":"帮我记录下周一晚上有社团大会","requestId":"club"}`。核对回复与 `calendar` 草稿，确认前日历无目标。
+用同一设备向 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 发送 `{"requestId":"confirm-club"}`，重复提交只写入一次。
+其他设备与 Web 均不可确认该动作或读到确认结果。用 `GET/POST /api/mobile/v1/todos`、`PATCH /api/mobile/v1/todos/:id`
+与工作台交叉检查状态、项目、日期边界、空页总数和 500 字标题，详见 [Mobile JSON 示例](mobile-api-v1.md)。
 
 ### `GET /api/reviews/daily`
 
@@ -620,6 +631,7 @@ Telegram 的 `/t` 和 `/todo` 命令使用相同的投影路径，并在重新�
 ### `POST /api/conversation-jobs/:id/retry`
 
 同步重试一个失败的任务，并在新尝试之前追加一个 `conversation_retry_requested` 审计 Event。以 JSON 形式发送 `{}`。成功时返回任务、重试 Event id、存储的回复、输入 Event id 和回复 Event id。任务不存在返回 `404`；非失败任务返回 `409`。
+Web 重试成功也返回仍可确认的 `actions`。设备会话不能通过该工作台入口重试，返回 `404`。原设备可向 Mobile 聊天接口重发原键和内容。
 
 Conversation 任务从不存储提示词、回复文本、provider 输出或原始错误。回复文本保留在受管的 `companion_reply` Event 中。启动时会将中断的 pending/running 任务标记为失败，并带有受限的 `interrupted` 代码，以便可以显式恢复。
 
@@ -979,6 +991,7 @@ npm.cmd run contract:runtime-health
 ```
 
 契约测试在 `127.0.0.1:3103` 启动 API，验证 `/health`、`/ready`、`/api/chat` 的成功/错误路径、隐私安全的 Event Feed 列表/详情、过滤、搜索和分页、持久化 Conversation History 列表/详情、失败状态和隐私边界、不可用与成功的受管 Obsidian Snapshot 行为、`/api/status`、只读的 `/api/memory*` 路由、Capture 读写、Working State 和 Project/Todo 生命周期路由、`OPTIONS` 和 `404`，然后删除其冒烟测试行并关闭服务器。
+`contract:api` 由 `application/api-contract.ts` 调用 `sprint-2-contract.ts` 的 `verifyChatActions` 和 `verifyDailyReview`，在本机模拟 Chat Completions，覆盖工具超时取消与独立主回复失败。无需单独启动脚本或接入真实模型。
 
 运行聚焦的 Todo 生命周期、Telegram 投影、prompt 边界和事务回滚契约:
 

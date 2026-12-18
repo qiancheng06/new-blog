@@ -1,13 +1,15 @@
-# Persona Workspace 桌面端（Windows）
+# today · Persona Workspace 桌面端（Windows）
+
+产品名和窗口标题均为小写 `today`，应用标识保持 `site.knotcloud.persona.workspace`。应用图标与 Android 共用头像，Windows 打包使用 `src-tauri/icons/icon.ico` 的多尺寸图标。
 
 当前桌面端是一个 Tauri 2 窗口外壳：启动后显示本地静态连接页，再通过 HTTPS 打开受 Cloudflare Access 保护的 Workspace。页面、登录和 Persona API 均来自远程服务；它不是独立部署的 Workspace，也不启动本地 Persona 后端。
 
 ## 当前范围
 
 ```text
-Persona Workspace.exe
+today
   └─ Tauri / WebView2
-      └─ 本地连接页 → https://workbench.knotcloud.site
+      └─ 本地连接页 → https://workbench.knotcloud.me
                          └─ Cloudflare Access → Workspace 与 Persona API
 ```
 
@@ -21,6 +23,8 @@ Persona Workspace.exe
 | 断网处理 | 连接页提示失败并允许重试；没有离线业务数据或离线写入 |
 
 连接页向目标站点发送带 8 秒超时的 HTTPS `HEAD` 探测（不携带凭据），然后在 WebView 内导航到 Workspace。该探测只用于判断网络请求是否能发出，不验证 Access 登录是否成功；需要时由用户在 WebView 中完成登录。目标地址目前写在 `frontend/index.html` 的链接和脚本中，变更域名时须同时更新两处。
+
+登录后可从工作台「系统」`/system` →「外观与服务」→「移动设备」生成 Android 配对码或撤销设备。跨端验收步骤见 [Android README](../android/README.md#跨端验收p0-02)。
 
 ## Windows 开发与打包
 

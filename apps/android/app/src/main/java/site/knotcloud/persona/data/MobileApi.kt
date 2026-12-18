@@ -15,25 +15,27 @@ import retrofit2.http.*
 @Serializable data class Schedule(val kind: String, val startDate: String? = null, val endDate: String? = null, val startsAt: String? = null, val endsAt: String? = null, val timeZone: String? = null)
 @Serializable data class Reminder(val kind: String = "none", val minutes: Int? = null, val time: String? = null)
 @Serializable data class ChatRequest(val text: String, val requestId: String? = null)
-@Serializable data class ChatResponse(val reply: String, val eventId: String)
 @Serializable data class CaptureRequest(val type: String, val text: String, val requestId: String? = null)
 @Serializable data class CaptureRecord(val id: String, val type: String, val text: String, val timestamp: String, val createdAt: String)
 @Serializable data class CapturePage(val items: List<CaptureRecord> = emptyList(), val limit: Int = 0, val offset: Int = 0)
 @Serializable data class CaptureResponse(val capture: CaptureRecord, val duplicate: Boolean = false)
 @Serializable data class CalendarWrite(val title: String, val notes: String = "", val tagId: String, val completed: Boolean = false, val schedule: Schedule, val reminder: Reminder = Reminder())
+@Serializable data class CalendarCompletion(val version: Int, val completed: Boolean)
 @Serializable data class CalendarEventEnvelope(val event: CalendarEvent)
 @Serializable data class CalendarDeleteResponse(val deleted: Boolean = true, val id: String = "", val version: Int? = null)
 
-interface MobileApi {
+interface MobileApi : TodoApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit
   @GET("api/mobile/v1/bootstrap") suspend fun bootstrap(@Query("from") from: String, @Query("to") to: String): BootstrapResponse
   @GET("api/mobile/v1/calendar") suspend fun calendar(@Query("from") from: String, @Query("to") to: String): CalendarResponse
   @POST("api/mobile/v1/calendar/events") suspend fun createEvent(@Body value: CalendarWrite): CalendarEventEnvelope
-  @PATCH("api/mobile/v1/calendar/events/{id}") suspend fun updateEvent(@Path("id") id: String, @Body value: Map<String, @JvmSuppressWildcards Any?>): CalendarEventEnvelope
+  @PATCH("api/mobile/v1/calendar/events/{id}") suspend fun updateEvent(@Path("id") id: String, @Body value: CalendarCompletion): CalendarEventEnvelope
   @HTTP(method = "DELETE", path = "api/mobile/v1/calendar/events/{id}", hasBody = true) suspend fun deleteEvent(@Path("id") id: String, @Body value: Map<String, @JvmSuppressWildcards Any?>): CalendarDeleteResponse
   @POST("api/mobile/v1/chat") suspend fun chat(@Body value: ChatRequest): ChatResponse
+  @POST("api/mobile/v1/chat/actions/{actionId}/confirm")
+  suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
   @GET("api/mobile/v1/captures") suspend fun captures(@Query("limit") limit: Int = 20, @Query("offset") offset: Int = 0): CapturePage
   @POST("api/mobile/v1/captures") suspend fun capture(@Body value: CaptureRequest): CaptureResponse
 }

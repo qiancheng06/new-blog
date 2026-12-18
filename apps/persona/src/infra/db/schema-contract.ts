@@ -296,6 +296,12 @@ function verifyChatActions(database: Database.Database): void {
     VALUES (?, 'action-source', ?, ?, ?, '2099-01-01T00:00:00.000Z')`)
   insert.run("a1", "action-reply", "todo", '{"title":"report"}')
   insert.run("a2", "action-reply", "calendar", '{}')
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'android'"), "device required")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'telegram'"), "invalid origin")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'android', device_id = 'missing'"), "unknown device")
+  database.exec("INSERT INTO mobile_devices (id) VALUES ('device')")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET device_id = 'device'"), "web cannot own a device")
+  database.exec("UPDATE chat_actions SET origin = 'android', device_id = 'device' WHERE id = 'a2'")
   assertConstraintRejects(() => insert.run("a3", "missing", "todo", "{}"), "action requires a reply")
   assertConstraintRejects(() => insert.run("a3", "action-reply", "profile", "{}"), "invalid action kind")
   assertConstraintRejects(() => insert.run("a3", "action-reply", "todo", "[]"), "invalid action draft")
@@ -307,7 +313,7 @@ function verifyChatActions(database: Database.Database): void {
   database.exec(schema)
   assert(database.prepare("SELECT 1 FROM chat_actions WHERE id = 'a1' AND target_id = 'target'").get(),
     "confirmed actions must survive initialization")
-  assert(database.prepare("SELECT 1 FROM chat_actions WHERE id = 'a2' AND status = 'pending'").get(),
+  assert(database.prepare("SELECT 1 FROM chat_actions WHERE id = 'a2' AND status = 'pending' AND origin = 'android' AND device_id = 'device'").get(),
     "pending actions must survive initialization")
 }
 
