@@ -7,7 +7,6 @@ import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
-import site.knotcloud.persona.BuildConfig
 import java.io.File
 import java.io.EOFException
 import java.io.IOException
@@ -80,21 +79,19 @@ internal class AndroidRelease private constructor(
   }
 }
 
-internal class UpdateClient(private val session: Session, baseUrl: String = BuildConfig.API_BASE_URL) {
-  private val base = baseUrl.toHttpUrl()
-  // Both endpoints are GETs. Recover idle pooled sockets like the other Mobile reads.
-  private val client = authenticatedClient(session, baseUrl).newBuilder().retryOnConnectionFailure(true).build()
+internal class UpdateClient(private val session: Session) {
 
   // Keep cancellation wired to the socket until the last byte has been consumed.
   private suspend fun <T> get(device: String, path: String, read: (Response) -> T): T =
     withContext(Dispatchers.IO) {
-      if (!session.isPaired() || session.deviceId() != device) throw UpdateFailure("设备已断开。")
+      val client = session.client()
+      if (client.device.id != device) throw UpdateFailure("设备已断开。")
+      val base = client.device.base.toHttpUrl()
       val request = Request.Builder()
         .url(checkNotNull(base.resolve(path)))
-        .tag(RequestDevice::class.java, RequestDevice(device))
         .header("Accept-Encoding", "identity")
         .build()
-      val call = client.newCall(request)
+      val call = client.reads.newCall(request)
       suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { call.cancel() }
         continuation.resumeWith(runCatching {
