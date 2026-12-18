@@ -23,6 +23,9 @@ fun Throwable.apiMessage(pairing: Boolean = false): String = when (this) {
   }
   is SocketTimeoutException -> "请求超时，请稍后重试。"
   is SerializationException -> "服务返回的数据格式异常。"
-  is IOException -> cause?.apiMessage() ?: "网络连接中断，请联网后重试。"
+  is IOException -> when (val reason = cause) {
+    is HttpException, is SerializationException, is SocketTimeoutException -> reason.apiMessage()
+    else -> "网络连接中断，请联网后重试。"
+  }
   else -> "请求未完成，请稍后重试。"
 }

@@ -113,6 +113,8 @@ class ChatActionsTest {
     assertTrue(httpError(401).apiMessage(true).contains("配对码"))
     assertTrue(SocketTimeoutException().apiMessage().contains("超时"))
     assertTrue(IOException().apiMessage().contains("联网"))
+    val dns = java.net.UnknownHostException().apply { initCause(IllegalStateException("platform DNS cause")) }
+    assertEquals(IOException().apiMessage(), dns.apiMessage())
     assertTrue(IOException(httpError(502)).apiMessage().contains("服务端"))
   }
 }
