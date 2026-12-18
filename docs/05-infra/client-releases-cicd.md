@@ -40,7 +40,7 @@ push tag vMAJOR.MINOR.PATCH (on master)
    - `./gradlew :app:assembleRelease -PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/ -PappVersionName=$APP_VERSION_NAME -PappVersionCode=$APP_VERSION_CODE --no-daemon`
    - 签名凭据通过环境变量传入 Gradle：`ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
 3. **Windows 构建版本同步**：
-   - 在 runner 临时工作区将 `apps/desktop/src-tauri/tauri.conf.json` 与 `apps/desktop/src-tauri/Cargo.toml`（以及如存在的 `apps/desktop/package.json`）中的版本同步为 `$APP_VERSION_NAME`，随后运行 `npm run desktop:build` 产出 NSIS `.exe`（若无则回退 MSI `.msi`）。
+   - 在 runner 临时工作区将 `apps/desktop/src-tauri/tauri.conf.json` 与 `apps/desktop/src-tauri/Cargo.toml`（以及如存在的 `apps/desktop/package.json`）中的版本同步为 `$APP_VERSION_NAME`，随后运行 `npm run desktop:build -- --bundles nsis` 产出 NSIS `.exe`（若无则回退 MSI `.msi`）。
 4. **Changelog 安全提取**：
    - 优先读取 annotated tag 正文；若为空则提取自上一个 `v*` tag 以来的近期提交标题（`git log --no-merges`），截断至 `<= 2000` 字符并写入临时文件，不经 shell 插值，杜绝命令注入。
 

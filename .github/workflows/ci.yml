@@ -475,7 +475,7 @@ jobs:
 
       - name: Build Windows Tauri installer
         shell: pwsh
-        run: npm run desktop:build
+        run: npm run desktop:build -- --bundles nsis
 
       - name: Package Windows release artifact and manifest
         shell: bash

@@ -176,8 +176,8 @@ if (typeof manifest.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.sha25
 if (typeof manifest.publishedAt !== "string" || manifest.publishedAt.trim().length === 0) {
   fail("publishedAt must be a non-empty string")
 }
-if (typeof manifest.changelog !== "string" || manifest.changelog.length > 4000) {
-  fail("changelog must be a string (<= 4000 chars)")
+if (typeof manifest.changelog !== "string" || manifest.changelog.length > 2000) {
+  fail("changelog must be a string (<= 2000 chars)")
 }
 if (!Number.isInteger(manifest.minSupportedVersionCode) || manifest.minSupportedVersionCode < 1) {
   fail("minSupportedVersionCode must be a positive integer")
@@ -292,8 +292,8 @@ if not isinstance(published_at, str) or not published_at.strip():
     fail("publishedAt must be a non-empty string")
 
 changelog = manifest.get("changelog")
-if not isinstance(changelog, str) or len(changelog) > 4000:
-    fail("changelog must be a string (<= 4000 chars)")
+if not isinstance(changelog, str) or len(changelog) > 2000:
+    fail("changelog must be a string (<= 2000 chars)")
 
 min_supported = manifest.get("minSupportedVersionCode")
 if not is_int(min_supported) or min_supported < 1:

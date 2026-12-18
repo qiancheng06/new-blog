@@ -237,7 +237,7 @@ releases_probe_status="$(PERSONA_IMAGE="$image" "${compose[@]}" exec -T persona-
   "fetch('http://127.0.0.1:3001/api/releases/latest').then(async r=>{if(r.status===200){const body=await r.json();if(!body||typeof body!=='object'||Array.isArray(body)){console.error('/api/releases/latest returned non-object JSON');process.exit(1)}console.log('200')}else if(r.status===404){console.log('404')}else{console.error('/api/releases/latest returned HTTP '+r.status);process.exit(1)}}).catch(e=>{console.error('/api/releases/latest failed: '+e.message);process.exit(1)})")"
 if [[ "$releases_probe_status" == "200" ]]; then
   echo "Client releases endpoint healthy: /api/releases/latest (HTTP 200)"
-  PERSONA_IMAGE="$image" "${compose[@]}" exec -T gateway wget -q --spider http://127.0.0.1/persona-api/api/releases/latest
+  PERSONA_IMAGE="$image" "${compose[@]}" exec -T gateway wget -q -O /dev/null http://127.0.0.1/persona-api/api/releases/latest
 else
   echo "Client releases endpoint probe: /api/releases/latest returned HTTP 404 (route not enabled in this image)"
 fi
