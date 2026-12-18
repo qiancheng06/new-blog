@@ -228,7 +228,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查、新域名 3 步切换上线清单与最终发布检查项，已同步至 `develop` 基线 `aad8866`）
 - [deployment.md](deployment.md)（架构安全边界与局域网/替代部署）
 - [orca-sync.md](orca-sync.md)（Orca Level-2 只读快照本地脱敏、推送配置与 Windows 定时任务指南）
-- [cd-options.md](cd-options.md)（CD 方案决策） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
+- [cd-options.md](cd-options.md)（CD 方案决策） · [client-releases-cicd.md](client-releases-cicd.md)（Android/Windows 客户端 `v*` 发版 CI/CD、签名治理与 VM 原子发布） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../00-overview/deployment-and-client-architecture.md](../00-overview/deployment-and-client-architecture.md)
 - [../06-governance/debug-playbook.md](../06-governance/debug-playbook.md)
@@ -262,6 +262,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - 一键运维自检：`npm.cmd run check:ops`（本地端口/SQLite/LLM/Hermes）、`npm.cmd run check:ops:nas`（NAS/VM 容器与网关）。
 - 部署与 CI/CD 契约：`npm.cmd run check:deploy`（无网络，含 `ci.yml`/`android.yml`/`deploy-release.sh`/Compose 断言）。
 - Orca 快照单测：`npm.cmd run test:orca-sync`（无网络，已纳入 `verify:ci` 与 `verify:local`）。
+- 客户端原子发布脚本单测：`node --test deploy/vm/sync-client-releases.test.mjs`（无网络，校验原子发布、旧包清理、SHA-256 篡改拒绝与路径穿越拦截）。
 - 配置/真实模式 preflight：`npm.cmd run check:infra`（无网络）。
 - 运行时诊断：`npm.cmd run diagnose:runtime`（无网络，脱敏）。
 - 数据库 schema 契约：`npm.cmd run contract:db-schema`。

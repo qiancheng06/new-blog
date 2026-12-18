@@ -1,7 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-release_tag="${1:-}"
+release_tag=""
+releases_staging_dir=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --releases-staging-dir)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "--releases-staging-dir requires a directory path" >&2
+        exit 2
+      fi
+      releases_staging_dir="$2"
+      shift 2
+      ;;
+    --releases-staging-dir=*)
+      releases_staging_dir="${1#*=}"
+      if [[ -z "$releases_staging_dir" ]]; then
+        echo "--releases-staging-dir requires a directory path" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
+    *)
+      if [[ -z "$release_tag" ]]; then
+        release_tag="$1"
+        shift
+      else
+        echo "unexpected extra argument: $1" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done
+
 if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "release tag must match vMAJOR.MINOR.PATCH" >&2
   exit 2
@@ -26,6 +62,18 @@ fi
 if [[ ! -f "$compose_file" || ! -f "$compose_tunnel_file" ]]; then
   echo "Compose files are missing under $repository_root" >&2
   exit 1
+fi
+
+sync_releases_script="$repository_root/deploy/vm/sync-client-releases.sh"
+if [[ -n "$releases_staging_dir" ]]; then
+  if [[ ! -d "$releases_staging_dir" ]]; then
+    echo "client releases staging directory does not exist: $releases_staging_dir" >&2
+    exit 1
+  fi
+  if [[ ! -f "$sync_releases_script" ]]; then
+    echo "client release sync script is missing: $sync_releases_script" >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "$(dirname -- "$lock_file")"
@@ -64,6 +112,13 @@ compose=(
 
 llm_provider="$(read_env_value "$runtime_env_file" "LLM_PROVIDER")"
 llm_provider="${llm_provider:-deepseek}"
+
+persona_data_dir="$(read_env_value "$runtime_env_file" "PERSONA_DATA_DIR")"
+if [[ -z "$persona_data_dir" ]]; then
+  persona_data_dir="$repository_root/deploy/nas/runtime/data"
+elif [[ "$persona_data_dir" != /* ]]; then
+  persona_data_dir="$repository_root/deploy/nas/$persona_data_dir"
+fi
 
 prev_container_id="$("${compose[@]}" ps -q persona-api 2>/dev/null || true)"
 prev_image=""
@@ -150,6 +205,13 @@ EOF
   fi
 fi
 
+if [[ -n "$releases_staging_dir" ]]; then
+  echo "Publishing client releases atomically to ${persona_data_dir}/releases"
+  bash "$sync_releases_script" \
+    --staging-dir "$releases_staging_dir" \
+    --target-dir "${persona_data_dir}/releases"
+fi
+
 check_http_ok() {
   local service="$1"
   local url="$2"
@@ -170,6 +232,15 @@ for path in / /calendar /system; do
 done
 
 PERSONA_IMAGE="$image" "${compose[@]}" exec -T gateway wget -q --spider http://127.0.0.1/healthz
+
+releases_probe_status="$(PERSONA_IMAGE="$image" "${compose[@]}" exec -T persona-api node -e \
+  "fetch('http://127.0.0.1:3001/api/releases/latest').then(async r=>{if(r.status===200){const body=await r.json();if(!body||typeof body!=='object'||Array.isArray(body)){console.error('/api/releases/latest returned non-object JSON');process.exit(1)}console.log('200')}else if(r.status===404){console.log('404')}else{console.error('/api/releases/latest returned HTTP '+r.status);process.exit(1)}}).catch(e=>{console.error('/api/releases/latest failed: '+e.message);process.exit(1)})")"
+if [[ "$releases_probe_status" == "200" ]]; then
+  echo "Client releases endpoint healthy: /api/releases/latest (HTTP 200)"
+  PERSONA_IMAGE="$image" "${compose[@]}" exec -T gateway wget -q -O /dev/null http://127.0.0.1/persona-api/api/releases/latest
+else
+  echo "Client releases endpoint probe: /api/releases/latest returned HTTP 404 (route not enabled in this image)"
+fi
 
 installed_versions="$(PERSONA_IMAGE="$image" "${compose[@]}" exec -T workspace node -e \
   "const fs=require('node:fs');const v=p=>JSON.parse(fs.readFileSync('./node_modules/'+p+'/package.json','utf8')).version;console.log('next='+v('next')+' vite='+v('vite')+' zod='+v('zod'))")"

@@ -9,10 +9,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
 
-class TokenStore(context: Context) {
+class TokenStore(context: Context) : SessionTokens {
   private val alias = "persona-mobile-token-key"
   private val keyStore get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-  fun save(tokens: TokenResponse) {
+  override fun save(tokens: TokenResponse) {
     val ks = keyStore
     if (!ks.containsAlias(alias)) {
       KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -38,7 +38,7 @@ class TokenStore(context: Context) {
       .putString("refreshExpiresAt", encrypt(tokens.refreshExpiresAt))
       .apply()
   }
-  fun get(key: String): String? = preferences.getString(key, null)?.let { encoded -> val raw = Base64.decode(encoded, Base64.NO_WRAP); val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, keyStore.getKey(alias, null), GCMParameterSpec(128, raw.copyOfRange(0, 12))); String(cipher.doFinal(raw.copyOfRange(12, raw.size))) }
-  fun clear() { preferences.edit().clear().apply() }
+  override fun get(key: String): String? = preferences.getString(key, null)?.let { encoded -> val raw = Base64.decode(encoded, Base64.NO_WRAP); val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, keyStore.getKey(alias, null), GCMParameterSpec(128, raw.copyOfRange(0, 12))); String(cipher.doFinal(raw.copyOfRange(12, raw.size))) }
+  override fun clear() { preferences.edit().clear().apply() }
   private val preferences = context.applicationContext.getSharedPreferences("persona_secure_tokens", Context.MODE_PRIVATE)
 }

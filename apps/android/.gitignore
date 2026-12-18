@@ -21,6 +21,10 @@ local.properties
 # Signing material — must never be committed
 *.jks
 *.keystore
+*.p12
+*.pfx
+keystore.properties
+signing.properties
 
 # OS noise
 .DS_Store

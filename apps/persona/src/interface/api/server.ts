@@ -1,7 +1,9 @@
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
 import { timingSafeEqual } from "node:crypto"
+import { pipeline } from "node:stream/promises"
 import { config } from "../../infra/config/index.js"
 import { createWorkspaceEvent } from "../../domain/event/types.js"
+import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../application/client-releases.js"
 import { getDailyReview } from "../../application/daily-review.js"
 import { EventIdentityConflictError } from "../../domain/event/store.js"
 import {
@@ -1016,6 +1018,74 @@ function allowPairingAttempt(address: string): boolean {
   return true
 }
 
+async function handleReleases(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  prefix: "/api/releases" | "/api/mobile/v1/releases",
+) {
+  const route = url.pathname.slice(prefix.length)
+  async function latest(platform: ReleasePlatform) {
+    const release = await openClientRelease(platform)
+    if (!release) return { available: false, platform }
+    try {
+      await release.file.close()
+    } catch {
+      return { available: false, platform }
+    }
+    return { available: true, ...release.metadata, downloadPath: `${prefix}/${platform}/download` }
+  }
+
+  if (route === "/latest" && req.method === "GET") {
+    if (prefix === "/api/releases") {
+      const [android, windows] = await Promise.all([latest("android"), latest("windows")])
+      return json(res, 200, { android, windows })
+    }
+    const values = url.searchParams.getAll("platform")
+    const platform = releasePlatform.safeParse(values[0] ?? "android")
+    if (!platform.success || values.length > 1) return json(res, 400, { error: "invalid_platform" })
+    return json(res, 200, await latest(platform.data))
+  }
+
+  const download = /^\/([^/]+)\/download$/.exec(route)
+  if (!download || (req.method !== "GET" && req.method !== "HEAD")) {
+    return json(res, 404, { error: "not found" })
+  }
+  const platform = releasePlatform.safeParse(download[1])
+  if (!platform.success) return json(res, 400, { error: "invalid_platform" })
+  const release = await openClientRelease(platform.data)
+  if (!release) return json(res, 404, { error: "release_not_found" })
+
+  const { file, metadata: { contentType, fileName, sizeBytes, sha256, version } } = release
+  try {
+    if (res.destroyed) return
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Disposition": `attachment; filename="${fileName}"`,
+      "Content-Length": sizeBytes,
+      "ETag": `"${sha256}"`,
+      "X-Release-Version": version,
+      "X-Release-Sha256": sha256,
+    })
+    if (req.method === "HEAD" || sizeBytes === 0) {
+      res.end()
+      return
+    }
+    // Bound appended data and close a truncated transfer instead of reusing
+    // the connection with a short body and an outstanding Content-Length.
+    const stream = file.createReadStream({ end: sizeBytes - 1, autoClose: false })
+    stream.once("end", () => {
+      if (stream.bytesRead !== sizeBytes) res.destroy()
+    })
+    await pipeline(stream, res)
+  } catch {
+    // pipeline also rejects on a client disconnect. Never send a second response.
+    res.destroy()
+  } finally {
+    await file.close().catch(() => res.destroy())
+  }
+}
+
 async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL) {
   res.setHeader("Cache-Control", "no-store")
   const path = url.pathname
@@ -1064,6 +1134,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
     const deviceId = token && authenticateMobileDevice(token)
     if (!deviceId) return json(res, 401, { error: "valid mobile bearer token is required" })
+    if (route.startsWith("/releases/")) return await handleReleases(req, res, url, "/api/mobile/v1/releases")
     if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
     if (route === "/chat" && method === "POST") return await handleChat(req, res, deviceId)
     const confirm = /^\/chat\/actions\/([^/]+)\/confirm$/.exec(route)
@@ -1150,11 +1221,13 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     }
     const confirm = /^\/api\/chat\/actions\/([^/]+)\/confirm$/.exec(url)
     const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
-    if (dailyReview || ((url === "/api/chat" || confirm) && req.method === "POST")) {
+    const releases = url.startsWith("/api/releases/")
+    if (releases || dailyReview || ((url === "/api/chat" || confirm) && req.method === "POST")) {
       res.setHeader("Cache-Control", "no-store")
       if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
+      if (releases) return await handleReleases(req, res, requestUrl, "/api/releases")
       if (dailyReview) return handleDailyReview(requestUrl, res)
       return confirm ? await handleChatActionConfirm(req, res, confirm[1]) : await handleChat(req, res)
     }

@@ -22,7 +22,7 @@ today
 | 原生权限 | 没有注册 Tauri 命令或插件，`capabilities` 为空 |
 | 断网处理 | 连接页提示失败并允许重试；没有离线业务数据或离线写入 |
 
-连接页向目标站点发送带 8 秒超时的 HTTPS `HEAD` 探测（不携带凭据），然后在 WebView 内导航到 Workspace。该探测只用于判断网络请求是否能发出，不验证 Access 登录是否成功；需要时由用户在 WebView 中完成登录。目标地址目前写在 `frontend/index.html` 的链接和脚本中，变更域名时须同时更新两处。
+连接页向目标站点发送带 8 秒超时的 HTTPS `HEAD` 探测（不携带凭据），然后在 WebView 内导航到 Workspace。该探测只用于判断网络请求是否能发出，用户按需在 WebView 内完成 Access 登录。探测、自动跳转和手动打开共用 `frontend/index.html` 的 `#open` 链接 `https://workbench.knotcloud.me/`。
 
 登录后可从工作台「系统」`/system` →「外观与服务」→「移动设备」生成 Android 配对码或撤销设备。跨端验收步骤见 [Android README](../android/README.md#跨端验收p0-02)。
 
@@ -41,6 +41,39 @@ npm.cmd run desktop:build
 - `desktop:dev` 直接以 `apps/desktop/frontend/` 静态连接页启动 Tauri，不会启动 Next.js、Persona API 或本地 mock 服务。
 - `desktop:build` 生成 Windows NSIS 安装程序；产物位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。
 - Windows 安装包应在 Windows + MSVC 环境构建。`apps/desktop/src-tauri/tauri.conf.json` 是产品名、版本、窗口、权限和打包目标的配置来源；Rust crate 的版本也应与之保持一致。
+
+### Windows 云端构建
+
+在 `windows-latest` 全新检出中使用 Node 22、稳定版 Rust x86_64 MSVC（至少 1.90）和 Visual Studio C++ Build Tools。仓库根 `package.json` 已提供 Tauri 2 CLI 与 `desktop:build`，无需全局安装。允许构建机获取 npm、Cargo 和 NSIS 打包依赖。保持默认 Cargo 目标目录。
+
+在根目录用 PowerShell 运行以下步骤。将示例版本替换为本次客户端版本，只在构建工作目录同步 Tauri 与 Rust 版本，不回写仓库或根锁文件。
+
+```powershell
+npm.cmd ci
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$env:TODAY_VERSION = '1.0.9'
+@'
+const fs = require('node:fs')
+const version = process.env.TODAY_VERSION
+if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) throw Error('Expected X.Y.Z')
+for (const [path, pattern] of [
+  ['tauri.conf.json', /("version":\s*")[^"]+"/],
+  ['Cargo.toml', /^(version\s*=\s*")[^"]+"/m],
+]) {
+  const file = 'apps/desktop/src-tauri/' + path
+  const data = fs.readFileSync(file, 'utf8')
+  if (!pattern.test(data)) throw Error('Missing version in ' + path)
+  fs.writeFileSync(file, data.replace(pattern, (_, prefix) => prefix + version + '"'))
+}
+'@ | node
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+npm.cmd run desktop:build -- --bundles nsis
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$setup = @(Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/today_$($env:TODAY_VERSION)_x64-setup.exe" -File)
+if ($setup.Count -ne 1) { throw 'Expected one today NSIS installer' }
+```
+
+示例产物为 `apps/desktop/src-tauri/target/release/bundle/nsis/today_1.0.9_x64-setup.exe`。仅收集该安装包。静态入口随包内置，构建无需连接工作台、登录或设置服务端凭据。
 
 ## 安全与发布边界
 

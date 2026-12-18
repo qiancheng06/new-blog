@@ -10,14 +10,44 @@ plugins {
 val emulatorBase = "http://10.0.2.2:3001/"
 val apiBase = providers.gradleProperty("personaApiBaseUrl").orElse(emulatorBase).get()
 val endpoint = URI(apiBase)
+val appVersionName = providers.gradleProperty("appVersionName").orElse("0.2.0").get()
+require(appVersionName.isNotBlank()) { "appVersionName must not be blank" }
+val appVersionCode = providers.gradleProperty("appVersionCode").orElse("2").get()
+  .toIntOrNull()?.takeIf { it > 0 } ?: error("appVersionCode must be a positive integer")
 require(apiBase == emulatorBase || (endpoint.scheme == "https" && endpoint.host != null &&
   endpoint.userInfo == null && endpoint.query == null && endpoint.fragment == null && apiBase.endsWith("/"))) {
   "personaApiBaseUrl must be an HTTPS base URL ending in / without credentials, query or fragment"
 }
 
-android { namespace = "site.knotcloud.persona"; compileSdk = 35
-  defaultConfig { applicationId = "site.knotcloud.persona"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "0.2.0" }
-  buildTypes { release { isMinifyEnabled = false; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
+android {
+  namespace = "site.knotcloud.persona"
+  compileSdk = 35
+  defaultConfig {
+    applicationId = "site.knotcloud.persona"
+    minSdk = 26
+    targetSdk = 35
+    versionCode = appVersionCode
+    versionName = appVersionName
+  }
+  val path = System.getenv("ANDROID_KEYSTORE_PATH")
+  val password = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+  val alias = System.getenv("ANDROID_KEY_ALIAS")
+  val keyPass = System.getenv("ANDROID_KEY_PASSWORD")
+  if (!path.isNullOrBlank() && !password.isNullOrBlank() && !alias.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+    signingConfigs.create("release") {
+      storeFile = file(path)
+      storePassword = password
+      keyAlias = alias
+      keyPassword = keyPass
+    }
+  }
+  buildTypes {
+    release {
+      signingConfig = signingConfigs.findByName("release")
+      isMinifyEnabled = false
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
+  }
   compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
   kotlinOptions { jvmTarget = "17" }
   buildFeatures { compose = true; buildConfig = true }
