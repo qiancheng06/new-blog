@@ -20,6 +20,7 @@ Governance 是协作、约束和质量守门域。
 
 ## 常读文档
 
+- [已知问题和验收条件](known-issues.md)
 - [architecture-invariants.md](architecture-invariants.md)
 - [instructions.md](instructions.md)
 - [coding-standards.md](coding-standards.md)

@@ -1,22 +1,26 @@
 # 部署策略
 
+> **权威速查入口**：全量服务端口拓扑、单一事实源目录、一键自检与三套标准启停命令请优先阅读根目录 [deploy.md](../../deploy.md)。
+>
 > 隐私优先；当前支持本机、局域网/VPN，以及 Cloudflare Tunnel + Access 保护的单用户公网入口。Persona API 不能脱离网关直接暴露到公网。
 
-> PVE、Docker Compose、Cloudflare、PWA、SQLite 备份和 GitHub CI/CD 的完整执行手册见 [PVE/NAS 部署手册](./pve-nas-deployment.md)。本文件保留架构边界和替代部署说明。
+> PVE、Docker Compose、Cloudflare、PWA、SQLite 备份和 GitHub CI/CD 的完整执行手册见 [PVE/NAS 部署手册](./pve-nas-deployment.md)。本文件保留架构边界和局域网/替代部署说明。
 
 ## 部署边界
 
 | 部分 | 当前定位 | 是否部署 | 说明 |
 |------|----------|----------|------|
-| `apps/workspace/` | Next.js Workspace | 部署 Next.js 应用 | `npm run build` 生成 Workspace 产物 |
-| `apps/blog/` | 独立 Next.js 公开博客 | 单独部署或与 Workspace 同机运行 | `npm run build:blog` 生成 Blog 产物 |
+| `apps/workspace/` | Next.js Workspace（`:5173`） | **主线部署** | `npm run build` 生成 Next.js 运行时产物（非静态 HTML 站） |
+| `apps/persona/` | Persona OS 后台（`:3001`） | **主线部署** | API、SQLite、Telegram Grammy Bot、认知与调度流程，**禁止直接暴露公网** |
+| `deploy/nas/hermes-agent/` | Hermes Agent（`:8642`） | **可选部署**（`--profile hermes`） | 仅作私有推理后端，仅限 Docker `inference` 内网或 `127.0.0.1:8642`，不发布宿主机端口 |
+| `deploy/nas/Caddyfile` | Caddy 同源网关（`:8080` → `:80`） | **主线部署（NAS/VM）** | 同源反向代理 `/persona-api/*` 与 `/*`，配合现有 iKuai Tunnel |
+| Video Notes（独立仓库/容器） | 视频知识提炼器（`:43827`） | **外部独立部署** | 不与 Persona 同镜像；Workspace 通过 `NEXT_PUBLIC_VIDEO_NOTES_URL` 跳转 |
+| `apps/blog/` | 独立 Next.js 公开博客（`:5175`） | **已冻结（非当前主线）** | 保留独立 `build:blog` 与同步能力，不纳入当前 NAS 公网主线 |
+| `apps/workspace/.vitepress/` | VitePress 私人内容站（`:5174`） | **已冻结（非当前主线）** | Obsidian 知识库浏览已冻结，仅保留 `build:content` 兼容 |
 | `apps/desktop/` | Windows Tauri 客户端 | 不部署到服务器 | 本地静态连接页指向固定的 Workspace HTTPS 入口；`npm.cmd run desktop:build` 生成 NSIS 安装包 |
-| `http://127.0.0.1:5173/` | Workspace 主入口 | 本地开发/预览 | 由 Next.js dev server 提供 |
-| `http://127.0.0.1:5175/` | 公开博客 | 独立 Next.js Blog 应用 | 文章来自同步生成物 |
 | `apps/workspace/legacy/*.html` | Legacy standalone HTML assets | 不公网部署 | 仅用于迁移兼容/历史参考，不作为当前主入口 |
-| `apps/persona/` | Persona OS 后台 | 当前本地运行 | API、Telegram Bot、认知流程，默认端口 `3001` |
-| `data/` | Persona 本地数据 | 不部署到静态站 | 当前包含 `persona-os.db`、WAL/SHM 等运行数据 |
-| Obsidian vault | 仓库外部内容源 | 不入仓、不直接部署 | 当前路径由同步脚本读取，例如 `C:\Users\33831\OneDrive\obsidian\obsidian\` |
+| `data/` | Persona 本地数据 | 不部署到静态站 | 包含 `persona-os.db`、WAL/SHM 等唯一运行时事实源 |
+| Obsidian vault | 仓库外部内容源 | 不入仓、不直接部署 | 通过 `.env` 的 `OBSIDIAN_VAULT_PATH` 配置绝对路径；知识库浏览已冻结 |
 | `docs/` | 项目文档 | 默认不发布 | 作为仓库内协作文档 |
 
 ## 架构图
@@ -103,16 +107,13 @@ Cloudflare Access + Tunnel
 具体准备、启动、备份和升级命令见
 [`../../deploy/nas/README.md`](../../deploy/nas/README.md)。
 
-## Workspace 静态站部署
+## Workspace 本地构建与预览
 
-Workspace 的发布对象是 Next.js 应用，不是 VitePress 静态产物，也不是 `apps/workspace/legacy/*.html` 这类 legacy standalone HTML 文件。部署前需要在能访问 Obsidian vault 的环境执行 `npm.cmd run sync`，或准备等价的生成数据产物。
+Workspace 的发布对象是 Next.js Node 运行时应用（不是静态 HTML 导出，也不是 VitePress 产物或 `apps/workspace/legacy/*.html`）。在仓库根目录执行：
 
 ```bash
-cd C:\Users\33831\Desktop\code\projects\blog
-npm run build
-npm run preview
-npm run build:blog
-npm run preview:blog
+npm.cmd run build
+npm.cmd run preview
 ```
 
 当前脚本会构建 `apps/workspace`，构建产物位于：
@@ -121,8 +122,7 @@ npm run preview:blog
 apps/workspace/.next/
 ```
 
-`npm run preview` 使用 Next.js preview 配置，默认服务地址为 `127.0.0.1:5173`。私人 VitePress 内容站需要单独运行 `npm.cmd run dev:content`，默认地址为 `127.0.0.1:5174`。
-公开博客使用独立的 `apps/blog` 构建和预览命令，默认地址为 `127.0.0.1:5175`。
+`npm.cmd run preview` 使用 Next.js 生产服务器（`next start`），默认地址为 `127.0.0.1:5173`。已冻结的 VitePress 私人内容站（`127.0.0.1:5174`，`npm.cmd run dev:content`）和独立公开博客（`127.0.0.1:5175`，`npm.cmd run build:blog` / `preview:blog`）仅在明确需要时按需运行。
 
 ## Cloudflare Tunnel + Access
 
@@ -183,11 +183,10 @@ cloudflared tunnel run persona-workspace
 
 ## Persona 后台部署状态
 
-Persona 当前不是静态发布对象，优先本地运行：
+本地运行 Persona 后台（仓库根目录）：
 
 ```bash
-cd C:\Users\33831\Desktop\code\projects\blog
-npm run dev:backend
+npm.cmd run dev:backend
 ```
 
 当前后端运行依赖：
@@ -229,60 +228,46 @@ data/persona-os.db-shm
 
 SQLite 当前同时保存 Event、Memory、Daily Note、Calendar 和 `background_jobs`。备份应使用 SQLite 一致性备份方式或停服务后同时复制主库、WAL 和 SHM，不能只复制前端生成 JSON。
 
-### Obsidian vault 外部路径
+### Obsidian vault 外部路径（已冻结主线浏览，仅按需配置）
 
-Obsidian vault 当前位于仓库外部，由 Workspace 同步脚本读取本机路径：
+Obsidian vault 始终位于仓库外部，通过仓库根 `.env` 中的 `OBSIDIAN_VAULT_PATH` 指定绝对路径（不要在代码或文档中硬编码个人机器路径）：
 
-```text
-C:\Users\33831\OneDrive\obsidian\obsidian\
+```dotenv
+OBSIDIAN_VAULT_PATH=<外部 Vault 绝对路径>
 ```
 
-同步脚本当前读取其中的：
+同步脚本按需读取其中的 `todo/`、`knowledge/`、`blog/`；Persona 仅向 `PERSONA_DAILY_NOTE_DIR` 与 `PERSONA_OBSIDIAN_SNAPSHOT_DIR` 写入受托管块。CI/CD 与 NAS 默认构建不依赖外部 Vault（Dockerfile 注入空 JSON 占位，NAS 默认 `PERSONA_OBSIDIAN_SNAPSHOT_ENABLED=false`）。
 
-```text
-todo/
-knowledge/
-blog/
-```
+## 替代方案：VPS + Nginx（Node 反向代理）
 
-因此 CI/CD 不能假设仓库自身包含完整内容源。构建 Workspace 静态站前，应先在拥有 vault 的机器上运行同步流程，或未来把 vault 路径参数化后由受控环境挂载。
-
-## 替代方案：VPS + Nginx
-
-如果不使用 Cloudflare Tunnel，也可以把 Next.js 应用部署到 VPS，由 Node.js 运行 `npm.cmd run start`，并在 Nginx 或上游网关处加鉴权。
-
-示例：
+如果不使用 Docker Compose + Caddy 或 Cloudflare Tunnel，也可以在 VPS 上以 Node 22 分别运行 `npm run preview`（`:5173`）和 `npm run start`（`:3001`），由 Nginx 同源反向代理并在网关层加鉴权（不要按纯静态 `try_files /index.html` 托管 Next.js `.next/` 目录）：
 
 ```nginx
 server {
     listen 443 ssl;
     server_name your-domain.com;
 
-    root /var/www/persona-workspace;
-    index index.html;
+    location /persona-api/ {
+        proxy_pass http://127.0.0.1:3001/;
+        proxy_set_header Host $host;
+    }
 
     location / {
-        try_files $uri $uri/ /index.html;
+        proxy_pass http://127.0.0.1:5173;
+        proxy_set_header Host $host;
     }
 }
-```
-
-上传静态产物时只同步 dist 内容：
-
-```bash
-rsync -avz apps/workspace/.next/ user@vps:/var/www/persona-workspace/.next/
 ```
 
 如需 Basic Auth、Authelia、Tailscale 或其他访问控制，应在部署前单独记录鉴权边界和账号恢复方式。
 
 ## 上线前检查清单
 
-- [ ] 仓库保持 private。
-- [ ] 已在拥有 Obsidian vault 的机器上完成同步。
-- [ ] `npm run build` 成功生成 `apps/workspace/.next/`。
-- [ ] `npm run preview` 可在本机访问 Workspace 静态站。
-- [ ] Cloudflare Tunnel 的 `service` 指向实际 preview 地址。
-- [ ] Cloudflare Access 已限制允许访问者。
-- [ ] `data/` 未被发布到静态服务器或 CDN。
-- [ ] `.env`、API Key、Telegram Token 未进入静态产物。
-- [ ] Persona 后台如需长期运行，已有本机进程管理、日志和备份安排。
+> 针对 PVE/NAS 与 `master` 发版的完整核查清单请以 [release-readiness.md](./release-readiness.md) 与 [pve-nas-deployment.md](./pve-nas-deployment.md) 为准；以下为通用边界底线：
+
+- [ ] `npm.cmd run build` 成功生成 `apps/workspace/.next/`，且 Next.js 服务正常运行。
+- [ ] 上游网关 / Cloudflare Tunnel 指向正确的本机或容器代理端口。
+- [ ] Cloudflare Access 或等效服务端鉴权已限制允许访问者。
+- [ ] `data/` 未被发布到任何静态服务器、CDN 或公网端口。
+- [ ] `.env`、API Key、Hermes Key、Telegram Token 未进入镜像或构建产物。
+- [ ] 已验证 SQLite 定时备份与恢复回滚预案（见 [sqlite-backup-restore.md](./sqlite-backup-restore.md)）。

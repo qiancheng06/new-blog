@@ -32,18 +32,19 @@ Event 没有公开预览或可搜索内容。Conversation History 遵循同一�
 
 ## LLM 边界
 
-`apps/persona/src/infra/llm/deepseek.ts` 是厂商适配器。它只负责把已组装好的
-消息翻译成 DeepSeek API 请求、发送并解析厂商响应。
+`apps/persona/src/infra/llm/deepseek.ts` 是 OpenAI-compatible provider 适配器。
+它只负责把已组装好的消息发送到 DeepSeek、自定义 endpoint 或 Hermes API Server，
+并解析响应；Hermes 请求可附带 Persona 生成的 session ID 与幂等键。
 
 Prompt 与上下文组装属于 AI runtime 的 prompt 层，当前位于
 `apps/persona/src/ai-runtime/prompts/prompt-builder.ts`。厂商不得添加
 "近期对话"、"记忆上下文"、"用户意图"或"分析指令"等域标签。
 
-DeepSeek 适配器把 Analysis 响应解析为 JSON，并在返回 AI Runtime 之前校验
+适配器把 Analysis 响应解析为 JSON，并在返回 AI Runtime 之前校验
 完整运行时形状。校验失败只报告 schema 路径；错误中不包含厂商输出与用户内容。
 
 设置 `LLM_PROVIDER=mock` 用于无网络 smoke 测试。mock 厂商返回确定性的
-Companion 回复与 Memory patch，同时保持与真实 DeepSeek 厂商相同的
+Companion 回复与 Memory patch，同时保持与真实 provider 相同的
 `callCompanion` / `callAnalysis` 接口。
 此模式忽略服务端分析地址、模型密钥、Telegram 配置和聊天请求中的自定义模型地址。
 自定义模型连接测试在 mock 下返回 `409`，避免把模拟回复当成连接成功。
@@ -84,7 +85,7 @@ npm.cmd run diagnose:runtime
 vault 路径形状的脱敏就绪状态。它不会调用 DeepSeek、调用 Telegram、启动长驻
 服务、导入 DB pool 或初始化数据库。
 
-真实 DeepSeek 模式使用 `LLM_PROVIDER=deepseek` 并要求 `OPENAI_API_KEY`。
+真实 DeepSeek 模式使用 `LLM_PROVIDER=deepseek` 并要求 `OPENAI_API_KEY`。也可以用 `LLM_PROVIDER=hermes` 把 Persona 的 Agent 执行交给 Hermes API Server；该模式使用 `HERMES_API_ENDPOINT`、`HERMES_API_KEY` 和 `HERMES_MODEL`，并由 Persona 继续保存 Event 与审核记忆提案。配置步骤见 [Hermes 迁移边界](../02-persona/hermes-migration.md)。
 变量名保留兼容性，但当前适配器将其作为 bearer token 发送到
 `https://api.deepseek.com/v1/chat/completions`。
 
@@ -221,7 +222,13 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 
 ## 常读文档
 
-- [deployment.md](deployment.md)
+- [../../deploy.md](../../deploy.md)（**权威运维速查入口**：全端口拓扑、数据目录、环境变量、一键自检、三套标准启停命令与新域名 3 步切换上线清单）
+- [pve-nas-deployment.md](pve-nas-deployment.md)（PVE/NAS 完整部署与运维手册）
+- [sqlite-backup-restore.md](sqlite-backup-restore.md)（P0-03 SQLite 备份、隔离恢复演练证据与回滚步骤）
+- [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查、新域名 3 步切换上线清单与最终发布检查项，已同步至 `develop` 基线 `aad8866`）
+- [deployment.md](deployment.md)（架构安全边界与局域网/替代部署）
+- [orca-sync.md](orca-sync.md)（Orca Level-2 只读快照本地脱敏、推送配置与 Windows 定时任务指南）
+- [cd-options.md](cd-options.md)（CD 方案决策） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../00-overview/deployment-and-client-architecture.md](../00-overview/deployment-and-client-architecture.md)
 - [../06-governance/debug-playbook.md](../06-governance/debug-playbook.md)
@@ -231,7 +238,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - `apps/persona/src/infra/db/pool.ts`
 - `apps/persona/src/infra/db/schema.sql`
 - `apps/persona/src/infra/config/index.ts`
-- `apps/persona/src/infra/llm/deepseek.ts`
+- `apps/persona/src/infra/llm/deepseek.ts`（DeepSeek 与 Hermes API Server 的 OpenAI-compatible 适配）
 - `apps/persona/src/interface/telegram/bot.ts`
 - `apps/workspace/scripts/sync-projects.js`
 - `apps/workspace/scripts/watch.js`
@@ -252,7 +259,10 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 
 ## 验证口径
 
+- 一键运维自检：`npm.cmd run check:ops`（本地端口/SQLite/LLM/Hermes）、`npm.cmd run check:ops:nas`（NAS/VM 容器与网关）。
+- 部署与 CI/CD 契约：`npm.cmd run check:deploy`（无网络，含 `ci.yml`/`android.yml`/`deploy-release.sh`/Compose 断言）。
+- Orca 快照单测：`npm.cmd run test:orca-sync`（无网络，已纳入 `verify:ci` 与 `verify:local`）。
 - 配置/真实模式 preflight：`npm.cmd run check:infra`（无网络）。
 - 运行时诊断：`npm.cmd run diagnose:runtime`（无网络，脱敏）。
 - 数据库 schema 契约：`npm.cmd run contract:db-schema`。
-- 默认本地门禁：`npm.cmd run verify:local`。
+- 便携 CI 门禁与默认本地门禁：`npm.cmd run verify:ci` / `npm.cmd run verify:local`。

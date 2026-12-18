@@ -25,7 +25,7 @@ import { isBackgroundTaskWorkerRunning } from "./background-tasks.js"
 import { captureProjectEvent } from "./projects.js"
 import { captureTodoEvent } from "./todos.js"
 
-export const CONVERSATION_FALLBACK_REPLY = "嗯，我在的。"
+export { CONVERSATION_FALLBACK_REPLY } from "../ai-runtime/operators/process-message.js"
 
 export interface ConversationResult {
   event: EventRow

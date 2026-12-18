@@ -1,20 +1,17 @@
 # CD 方案选择：Cloudflare 与 PVE VM
 
-本文定义 Persona Workspace 的持续交付（CD）可选方案，以及当前推荐的
-运行边界。它是发布方式的决策文档，不会替代
-[release-management.md](release-management.md) 中的版本、门禁和回滚规则。
+本文记录 Persona Workspace 的持续交付（CD）方案选型与运行边界，不替代
+[branching-and-release.md](../06-governance/branching-and-release.md) 中的分支、发版与回滚治理规则。日常运维速查请看 [deploy.md](../../deploy.md)，已落地流水线的实操拆解请看 [ci-cd-learning-guide.md](./ci-cd-learning-guide.md)。
 
-## 当前事实
+## 当前事实（已落地）
 
-目前 `.github/workflows/ci.yml` 已经完成以下工作：
+目前 `.github/workflows/ci.yml` 与 `deploy/vm/deploy-release.sh` **已实施**本文推荐的 **VM 自托管 Runner + 版本 tag + 审批** 方案：
 
-1. 在 Ubuntu 与 Windows 上执行 `npm run verify:ci`。
-2. 校验 Docker Compose 配置并构建 `linux/amd64` 镜像。
-3. `master` 推送后发布 `ghcr.io/qiancheng06/persona-nas:latest`；
-   `v*` tag 发布 SemVer tag 和 commit SHA tag。
+1. `verify` 在 Ubuntu 与 Windows 上执行 `npm run verify:ci`。
+2. `nas-image` 校验 Docker Compose 配置并构建 `linux/amd64` 镜像；`master` 推送后发布 `ghcr.io/qiancheng06/persona-nas:latest`，`v*` tag（且须属于 `origin/master`）发布 SemVer tag 和 `sha-*` tag。
+3. `deploy-vm` 仅在 `v*` tag 且 `nas-image` 成功后触发，经 GitHub `production` Environment 人工审批后，由 PVE VM 自托管 Runner 执行 `deploy/vm/deploy-release.sh`（SQLite 备份 → `pull` 不可变版本 → `up -d --no-build --wait` → 健康检查）。
 
-它没有让任何远端主机拉取镜像、重启 Compose 或运行发布后健康检查。因此当前是
-**CI 加镜像发布**，远端部署仍是手动操作，而不是自动 CD。
+> 下文保留当时的方案对比与初始化操作清单，便于新 VM 重建或审计选型依据；注意实际线上 `deploy-vm` 默认使用 `PERSONA_RUNTIME_ENV_FILE=/opt/persona/deploy/nas/.env`（见 `.github/workflows/ci.yml`）。
 
 ## 当前目标与边界
 
@@ -152,18 +149,13 @@ SQLite 备份，再执行相同的 `pull -> up -d --no-build -> health check`。
 - [ ] 备份、部署和健康检查脚本均已在非生产或维护窗口进行一次演练。
 - [ ] 已记录上一个可用镜像版本和对应 SQLite 备份位置。
 
-## 后续实现范围
+## 实施架构组成（均已落地）
 
-选择推荐方案后，最小实现由三部分组成：
+推荐方案的核心实现由仓库内三部分组成，现均已合入代码库：
 
-1. 一个只由 `v*` tag 触发、绑定 `production` Environment 且指定 VM runner label 的
-   `deploy` workflow。
-2. 一个在 VM 运行的部署脚本，接收唯一的镜像 tag 并执行备份、拉取、启动、健康检查。
-3. 对 `deploy/nas/compose.yaml` 与部署说明的微调，使生产运行只拉取 GHCR 固定镜像，
-   不在 VM 上构建。
-
-在用户明确安装 VM Runner 并建立 GitHub Environment 后，再实施以上三项；本文件本身
-不创建 Runner、不写入 GitHub Secret，也不改变 Cloudflare、VM 或 NAS。
+1. `.github/workflows/ci.yml` 中的 `deploy-vm` job：仅由 `v*` tag 触发、绑定 `production` Environment 且指定 VM runner label（`persona-vm-production`）。
+2. `deploy/vm/deploy-release.sh`：在 VM 运行的部署脚本，接收唯一的 `vX.Y.Z` tag 并执行锁保护、SQLite 备份、不可变镜像拉取、无构建重启与内部健康检查。
+3. `deploy/nas/compose.yaml` 与 `deploy/nas/compose.existing-tunnel.yaml`：生产运行通过 `PERSONA_IMAGE` 拉取 GHCR 固定镜像，不在生产 VM 上本地构建。
 
 ## 推荐方案完整操作清单
 

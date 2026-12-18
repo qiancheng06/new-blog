@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "fs"
 import { isAbsolute, relative, sep } from "path"
 import { getAnalysisJobsStatus } from "./analysis-jobs.js"
-import { getPendingBackgroundTaskCount } from "./background-tasks.js"
+import { getBackgroundTaskStats } from "./background-tasks.js"
 import { getDailySummarySchedulerSnapshot } from "./daily-summary-scheduler.js"
 import { getPersonaSnapshotSchedulerSnapshot } from "./obsidian-snapshot-scheduler.js"
 import { getConversationJobsStatus } from "./conversation-jobs.js"
@@ -19,8 +19,8 @@ export interface RuntimeHealthComponents {
   database: { status: "ok" | "failed" }
   llm: {
     status: "ok" | "misconfigured"
-    provider: "mock" | "deepseek" | "unsupported"
-    mode: "mock" | "real" | "unknown"
+    provider: "mock" | "deepseek" | "hermes" | "unsupported"
+    mode: "mock" | "real" | "agent" | "unknown"
   }
   telegram: { status: TelegramRuntimeStatus }
   obsidian: { status: "disabled" | "ok" | "unavailable" }
@@ -67,23 +67,30 @@ export function setTelegramRuntimeStatus(status: TelegramRuntimeStatus): void {
 }
 
 export function getRuntimeHealthSnapshot(): RuntimeHealthSnapshot {
-  const jobs = getSafeAnalysisStatus()
-  const conversationJobs = getSafeConversationStatus()
-  const pendingBackgroundTasks = getPendingBackgroundTaskCount()
+  return readRuntimeHealth().health
+}
+
+function readRuntimeHealth() {
+  const database = getDatabaseStatus()
+  const analysis = tryRead(getAnalysisJobsStatus)
+  const conversation = tryRead(getConversationJobsStatus)
+  const background = tryRead(getBackgroundTaskStats)
+  // Keep legacy numeric counters on the probes. The status read model preserves unknowns.
+  const pendingBackgroundTasks = background?.pending ?? 0
   const dailySummary = getDailySummarySchedulerSnapshot()
   const personaSnapshot = getPersonaSnapshotSchedulerSnapshot()
-  return summarizeRuntimeHealth({
-    database: getDatabaseStatus(),
+  const health = summarizeRuntimeHealth({
+    database: { status: database.status },
     llm: getLlmStatus(config),
     telegram: { status: telegramRuntimeStatus },
     obsidian: getObsidianStatus(config),
     analysis: {
-      status: jobs.failed > 0 ? "degraded" : "ok",
-      jobs,
+      status: analysis?.failed ? "degraded" : "ok",
+      jobs: analysis ?? { pending: 0, running: 0, succeeded: 0, failed: 0 },
     },
     conversation: {
-      status: conversationJobs.failed > 0 ? "degraded" : "ok",
-      jobs: conversationJobs,
+      status: conversation?.failed ? "degraded" : "ok",
+      jobs: conversation ?? { pending: 0, running: 0, succeeded: 0, failed: 0 },
     },
     daily_summary: dailySummary,
     persona_snapshot: personaSnapshot,
@@ -92,6 +99,70 @@ export function getRuntimeHealthSnapshot(): RuntimeHealthSnapshot {
       pending: pendingBackgroundTasks,
     },
   })
+  return { health, sqliteConnected: database.connected, analysis, conversation, background }
+}
+
+export function getRuntimeStatusSnapshot(apiListening: boolean) {
+  const { health, sqliteConnected, analysis, conversation, background } = readRuntimeHealth()
+  const { llm, telegram, daily_summary, persona_snapshot } = health.components
+  return {
+    health,
+    background,
+    runtime: {
+      apiListening,
+      timeZone: tryRead(() => new Intl.DateTimeFormat("en", { timeZone: config.timeZone }).resolvedOptions().timeZone),
+      sqliteConnected,
+    },
+    llm: { provider: llm.provider, model: publicModel(llm.provider), ready: llm.status === "ok" },
+    telegram: {
+      configured: Boolean(config.telegramToken),
+      enabled: telegram.status !== "disabled" && telegram.status !== "stopped",
+      status: telegram.status,
+      running: telegram.status === "running",
+    },
+    schedulers: {
+      dailySummary: schedulerStatus(config.dailySummaryEnabled, daily_summary.status, "daily_summary_runs"),
+      personaSnapshot: schedulerStatus(config.obsidianSnapshotEnabled, persona_snapshot.status, "persona_snapshot_runs"),
+    },
+    queues: {
+      background: { pending: background?.queued ?? null, failed: background?.failed ?? null },
+      analysis: { pending: analysis?.pending ?? null, failed: analysis?.failed ?? null },
+      conversation: { pending: conversation?.pending ?? null, failed: conversation?.failed ?? null },
+    },
+  }
+}
+
+function publicModel(provider: RuntimeHealthComponents["llm"]["provider"]): string | null {
+  if (provider === "mock") return "mock"
+  if (provider === "unsupported") return null
+  const model = provider === "hermes" ? config.hermesModel : config.llmModel
+  // A model setting is free-form. Publish only short identifiers, never URLs,
+  // file paths, credentials or Telegram identities pasted into that field.
+  if (!/^[a-z][a-z0-9_.-]{0,63}$/i.test(model) || /^(sk-|bearer|token|api[_-]?key)/i.test(model)) return null
+  const privateValues = [
+    config.openaiApiKey, config.hermesApiKey, config.analysisApiKey, config.telegramToken,
+    ...config.telegramAllowedChatIds.map(String),
+  ]
+  return privateValues.some(value => value && model.includes(value)) ? null : model
+}
+
+function schedulerStatus(
+  configuredEnabled: boolean | null,
+  status: RuntimeHealthComponents["daily_summary"]["status"],
+  table: "daily_summary_runs" | "persona_snapshot_runs",
+) {
+  // updated_at can change without an attempt (e.g. startup reconfiguration).
+  const lastRun = tryRead(() => queryOne<{ date: string; status: "running" | "succeeded" | "failed" }>(
+    `SELECT date, status FROM ${table}
+     WHERE started_at IS NOT NULL AND status IN ('running', 'succeeded', 'failed')
+     ORDER BY started_at DESC, date DESC LIMIT 1`,
+  ))
+  return {
+    configuredEnabled,
+    enabled: status !== "disabled" && status !== "stopped",
+    status,
+    lastRun: lastRun && /^\d{4}-\d{2}-\d{2}$/.test(lastRun.date) ? lastRun : null,
+  }
 }
 
 export function summarizeRuntimeHealth(components: RuntimeHealthComponents): RuntimeHealthSnapshot {
@@ -112,7 +183,7 @@ export function summarizeRuntimeHealth(components: RuntimeHealthComponents): Run
   return { status: degraded ? "degraded" : "ok", ready, components }
 }
 
-function getDatabaseStatus(): RuntimeHealthComponents["database"] {
+function getDatabaseStatus(): RuntimeHealthComponents["database"] & { connected: boolean } {
   try {
     const row = queryOne<{ count: number }>(
       `SELECT COUNT(*) AS count
@@ -125,18 +196,18 @@ function getDatabaseStatus(): RuntimeHealthComponents["database"] {
            'calendar_tags', 'calendar_events', 'background_jobs'
          )`,
     )
-    return { status: Number(row?.count) === 17 ? "ok" : "failed" }
+    return { status: Number(row?.count) === 17 ? "ok" : "failed", connected: row !== null }
   } catch {
-    return { status: "failed" }
+    return { status: "failed", connected: false }
   }
 }
 
 function getLlmStatus(runtimeConfig: RuntimeConfig): RuntimeHealthComponents["llm"] {
   const provider = isSupportedProvider(runtimeConfig.llmProvider) ? runtimeConfig.llmProvider : "unsupported"
-  const mode = provider === "mock" ? "mock" : provider === "deepseek" ? "real" : "unknown"
-  const errors = validateRuntimeConfig(runtimeConfig, { requireLlm: provider === "deepseek" })
+  const mode = provider === "mock" ? "mock" : provider === "deepseek" ? "real" : provider === "hermes" ? "agent" : "unknown"
+  const errors = validateRuntimeConfig(runtimeConfig, { requireLlm: provider === "deepseek" || provider === "hermes" })
   const misconfigured = errors.some((error) => (
-    error.startsWith("LLM_PROVIDER") || error.startsWith("OPENAI_API_KEY")
+    error.startsWith("LLM_PROVIDER") || error.startsWith("OPENAI_API_KEY") || error.startsWith("HERMES_")
   ))
   return {
     status: misconfigured ? "misconfigured" : "ok",
@@ -164,18 +235,10 @@ function getObsidianStatus(runtimeConfig: RuntimeConfig): RuntimeHealthComponent
   }
 }
 
-function getSafeAnalysisStatus(): RuntimeHealthComponents["analysis"]["jobs"] {
+function tryRead<T>(read: () => T): T | null {
   try {
-    return getAnalysisJobsStatus()
+    return read()
   } catch {
-    return { pending: 0, running: 0, succeeded: 0, failed: 0 }
-  }
-}
-
-function getSafeConversationStatus(): RuntimeHealthComponents["conversation"]["jobs"] {
-  try {
-    return getConversationJobsStatus()
-  } catch {
-    return { pending: 0, running: 0, succeeded: 0, failed: 0 }
+    return null
   }
 }

@@ -1,16 +1,21 @@
 # Real-Mode Evaluation
 
-This is a human-run checklist for real DeepSeek and Telegram verification. It is
+This is a human-run checklist for real provider and Telegram verification. It is
 not part of the default AI gate and must not be automated into `verify:local`.
 
 ## Scope
 
 Use this checklist when validating the real local Persona runtime:
 
-- DeepSeek provider quality and failure behavior.
+- DeepSeek or Hermes provider quality and failure behavior.
 - Telegram polling startup and end-to-end message handling.
 - Workspace chat behavior against the real backend.
 - Rollback to the no-network mock demo.
+
+For Hermes, first apply the restricted API Server and disabled-memory settings
+from [Hermes migration](../02-persona/hermes-migration.md). This validates the
+Agent runtime through Persona; it does not claim that Hermes owns the Workspace
+API, Telegram adapter, or audited memory store.
 
 Do not run this checklist with placeholder credentials.
 
@@ -18,7 +23,7 @@ Do not run this checklist with placeholder credentials.
 
 1. Ensure the working tree is clean or intentionally staged.
 2. Back up `data/persona-os.db` if the current local memory state matters.
-3. Confirm `.env` contains:
+3. Set one foreground provider in `.env`. For DeepSeek:
 
 ```text
 LLM_PROVIDER=deepseek
@@ -30,6 +35,10 @@ TELEGRAM_ALLOWED_CHAT_IDS=<trusted numeric chat id, or empty when Telegram is sk
 PERSONA_ALLOWED_ORIGINS=http://127.0.0.1:5173
 OBSIDIAN_VAULT_PATH=<local vault path>
 ```
+
+For Hermes, use `LLM_PROVIDER=hermes` and set `HERMES_API_ENDPOINT`,
+`HERMES_API_KEY`, and `HERMES_MODEL` as described in the migration guide.
+Keep the same Persona API, Telegram allowlist, CORS, and Obsidian settings.
 
 4. Run the offline gate first:
 

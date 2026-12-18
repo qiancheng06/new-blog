@@ -9,7 +9,7 @@ const directory = mkdtempSync(join(tmpdir(), "persona-contract-"))
 try {
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
-    if (/^(PERSONA_|TELEGRAM_|OPENAI_|LLM_|API_HOST$|API_PORT$|OBSIDIAN_|DOTENV_CONFIG_)/i.test(key)) {
+    if (/^(PERSONA_|HERMES_|TELEGRAM_|OPENAI_|LLM_|API_HOST$|API_PORT$|OBSIDIAN_|DOTENV_CONFIG_)/i.test(key)) {
       delete env[key]
     }
   }

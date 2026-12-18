@@ -1,8 +1,16 @@
+import { createHash } from "node:crypto"
 import { callAnalysis, callCompanion } from "../../infra/llm/deepseek.js"
-import { getRecentEvents, type EventRow } from "../../domain/event/store.js"
+import type { EventRow } from "../../domain/event/store.js"
 import { reserveOrderedMemoryCommit } from "../../application/ordered-memory-commit.js"
 import { scheduleAnalysisForEvent } from "../../application/analysis-jobs.js"
-import { buildPrompts } from "../prompts/prompt-builder.js"
+import { hasActionCue, proposeChatActions } from "../../application/chat-actions.js"
+import { containsSecret, isReviewableText } from "../../application/visible-content.js"
+import { buildCompanionSystemPrompt, buildPrompts } from "../prompts/prompt-builder.js"
+import { config } from "../../infra/config/index.js"
+import { getHermesConversationSession } from "../../domain/conversation-job/hermes-session-store.js"
+import { getConversationContext } from "../../domain/conversation-job/history.js"
+
+export const CONVERSATION_FALLBACK_REPLY = "嗯，我在的。"
 
 export interface ProcessMessageDependencies {
   callCompanion?: typeof callCompanion
@@ -17,6 +25,7 @@ export interface ProcessMessageOptions extends ProcessMessageDependencies {
   topP?: number
   maxTokens?: number
   historyLimit?: number
+  hermesAttemptNumber?: number
   memoryEnabled?: boolean
   backgroundAnalysis?: boolean
   instructions?: string
@@ -25,23 +34,51 @@ export interface ProcessMessageOptions extends ProcessMessageDependencies {
 export async function processMessage(
   eventRow: EventRow,
   options: ProcessMessageOptions = {},
-): Promise<{ companionReply: string; historyEventIds: string[] }> {
+): Promise<{
+  companionReply: string
+  actions: Awaited<ReturnType<typeof proposeChatActions>>
+  historyEventIds: string[]
+  hermesSession?: { conversationId: string; sessionId: string }
+}> {
   const payload = JSON.parse(eventRow.payload) as Record<string, unknown>
   const userText = (payload.text as string) || ""
-  const historyLimit = options.historyLimit ?? 10
-  const recentEvents = historyLimit > 0
-    ? getRecentEvents(historyLimit * 2 + 1).filter((event) => event.id !== eventRow.id)
-    : []
+  const { conversationId, previousInputEventId, recentEvents } = getConversationContext(eventRow, options.historyLimit)
+  const usesHermesSession = !options.callCompanion
+    && config.llmProvider === "hermes"
+    && !options.endpoint
+    && Boolean(conversationId)
+  const storedHermesSession = usesHermesSession && conversationId
+    ? getHermesConversationSession(conversationId)
+    : null
+  const hermesSession = storedHermesSession?.last_event_id === previousInputEventId
+    ? storedHermesSession
+    : null
+  // The first input of a transcript provides a stable retry key. A later
+  // rebuild starts with a distinct ID and never sends raw chat or device IDs.
+  const hermesSessionId = usesHermesSession && conversationId
+    ? hermesSession?.hermes_session_id
+      ?? `persona-${createHash("sha256").update(`${conversationId}:${eventRow.id}`).digest("hex").slice(0, 32)}`
+    : undefined
   const prompts = buildPrompts({
     recentEvents,
     memoryQuery: userText,
     ...(options.memoryEnabled === false ? { memoryText: "" } : {}),
   })
-  const companionSystemPrompt = appendUserInstructions(prompts.companionSystemPrompt, options.instructions)
+  const baseCompanionSystemPrompt = hermesSession
+    ? buildCompanionSystemPrompt(
+        prompts.memoryText,
+        "",
+        prompts.todoText,
+        prompts.projectText,
+        prompts.workingStateText,
+      )
+    : prompts.companionSystemPrompt
+  const companionSystemPrompt = appendUserInstructions(baseCompanionSystemPrompt, options.instructions)
   const memoryCommit = options.callAnalysis ? reserveOrderedMemoryCommit() : null
 
   try {
-    const companionReply = options.callCompanion
+    const suggestions = proposeChatActions(eventRow, options)
+    const reply = options.callCompanion
       ? await options.callCompanion(companionSystemPrompt, userText)
       : await callCompanion(companionSystemPrompt, userText, {
           endpoint: options.endpoint,
@@ -50,11 +87,23 @@ export async function processMessage(
           temperature: options.temperature,
           topP: options.topP,
           maxTokens: options.maxTokens,
+          ...(hermesSessionId ? { sessionId: hermesSessionId } : {}),
+          ...(usesHermesSession
+            ? { idempotencyKey: `persona-event-${eventRow.id}-attempt-${options.hermesAttemptNumber ?? 1}` }
+            : {}),
         })
 
+    const actions = await suggestions
+    const structured = /^\s*(?:```(?:json)?\s*)?(?:\{|\[\s*\{)|"(?:actions|memory_patch|critic|research)"\s*:/i.test(reply)
+    const companionReply = eventRow.source === "web" && (structured || containsSecret(reply) ||
+      (options.apiKey && reply.includes(options.apiKey)) ||
+      (hasActionCue(userText) && !isReviewableText(reply)))
+      ? CONVERSATION_FALLBACK_REPLY : reply
+
+    // A suggested turn must never auto-apply its contents via either Memory path.
     // Explicit Analysis dependencies belong to governed/recovery flows. Normal
     // chat requests enqueue durable background work after the reply is persisted.
-    if (options.callAnalysis && memoryCommit && options.backgroundAnalysis !== false) {
+    if (!actions.length && options.callAnalysis && memoryCommit && options.backgroundAnalysis !== false) {
       scheduleAnalysisForEvent({
         sourceEventId: eventRow.id,
         reservation: memoryCommit,
@@ -66,7 +115,11 @@ export async function processMessage(
 
     return {
       companionReply,
+      actions,
       historyEventIds: recentEvents.map((event) => event.id),
+      ...(usesHermesSession && conversationId && hermesSessionId
+        ? { hermesSession: { conversationId, sessionId: hermesSessionId } }
+        : {}),
     }
   } catch (err) {
     memoryCommit?.cancel()

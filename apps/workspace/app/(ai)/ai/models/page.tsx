@@ -1,8 +1,8 @@
 import type { Metadata } from "next"
-import { AiModelsPage } from "@/features/ai-console/AiModelsPage"
+import { SystemWorkspacePage } from "@/features/system/SystemWorkspacePage"
 
-export const metadata: Metadata = { title: "模型连接" }
+export const metadata: Metadata = { title: "模型连接 · 系统" }
 
 export default function AiModelSettingsPage() {
-  return <AiModelsPage />
+  return <SystemWorkspacePage initialTab="models" />
 }

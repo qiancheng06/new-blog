@@ -23,7 +23,7 @@ if (checks.some((check) => check.status === "fail")) {
 }
 
 function configChecks(): Check[] {
-  const requireLlm = config.llmProvider === "deepseek"
+  const requireLlm = config.llmProvider === "deepseek" || config.llmProvider === "hermes"
   const requireTelegram = Boolean(config.telegramToken)
   const validationErrors = validateRuntimeConfig(config, { requireLlm, requireTelegram })
   const result: Check[] = []
@@ -59,7 +59,23 @@ function configChecks(): Check[] {
   result.push({
     name: "OPENAI_API_KEY",
     status: validationErrors.some((error) => error.includes("OPENAI_API_KEY")) ? "fail" : "ok",
-    detail: describeSecret(config.openaiApiKey, "DeepSeek bearer token"),
+    detail: config.llmProvider === "hermes"
+      ? "not used by Hermes unless a separate analysis endpoint is configured"
+      : describeSecret(config.openaiApiKey, "DeepSeek bearer token"),
+  })
+
+  result.push({
+    name: "HERMES_API_ENDPOINT",
+    status: validationErrors.some((error) => error.includes("HERMES_API_ENDPOINT")) ? "fail" : "ok",
+    detail: safeEndpoint(config.hermesApiEndpoint),
+  })
+
+  result.push({
+    name: "HERMES_API_KEY",
+    status: validationErrors.some((error) => error.includes("HERMES_API_KEY")) ? "fail" : "ok",
+    detail: config.hermesApiKey
+      ? describeSecret(config.hermesApiKey, "Hermes server bearer token")
+      : "empty; required when LLM_PROVIDER=hermes",
   })
 
   result.push({
@@ -73,9 +89,11 @@ function configChecks(): Check[] {
   result.push({
     name: "PERSONA_ANALYSIS_API_KEY",
     status: validationErrors.some((error) => error.includes("PERSONA_ANALYSIS_API_KEY")) ? "fail" : "ok",
-    detail: config.analysisApiKey
-      ? describeSecret(config.analysisApiKey, "analysis bearer token")
-      : "empty; uses the server fallback key",
+    detail: config.llmProvider === "hermes" && !config.analysisEndpoint
+      ? "not used; analysis requests use the Hermes server bearer token"
+      : config.analysisApiKey
+        ? describeSecret(config.analysisApiKey, "analysis bearer token")
+        : "empty; uses the server fallback key",
   })
 
   result.push({
@@ -84,6 +102,12 @@ function configChecks(): Check[] {
       ? "fail"
       : config.telegramToken ? "ok" : "warn",
     detail: config.telegramToken ? describeSecret(config.telegramToken, "Telegram bot token") : "empty; Telegram will be skipped",
+  })
+
+  result.push({
+    name: "TELEGRAM_INGRESS_MODE",
+    status: validationErrors.some((error) => error.includes("TELEGRAM_INGRESS_MODE")) ? "fail" : "ok",
+    detail: config.telegramIngressMode,
   })
 
   result.push({
@@ -172,6 +196,15 @@ function runtimeNotes(): Check[] {
 function describeSecret(value: string, label: string): string {
   if (!value) return `empty ${label}`
   return `${label} present (${value.length} chars, ${redact(value)})`
+}
+
+function safeEndpoint(value: string): string {
+  try {
+    const url = new URL(value)
+    return `${url.origin}${url.pathname}`
+  } catch {
+    return "invalid URL"
+  }
 }
 
 function redact(value: string): string {

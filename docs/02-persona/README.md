@@ -5,6 +5,7 @@ Persona 是认知表达域，负责系统如何理解、分析和回应用户。
 ## 真实模式质量门禁
 
 - 不向 `verify:local` 添加真实 DeepSeek 调用。
+- `LLM_PROVIDER=hermes` 时，Persona API 通过服务端密钥调用 Hermes Agent API Server；Hermes 的自有 memory 写入关闭，原有来源 Event 和提案审核仍由 Persona 负责。
 - 人工验证真实 Companion 质量时使用 `docs/07-product/real-mode-evaluation.md`。
 - 真实模式回复必须保持与 prompt fixture 相同的可见性边界：只输出 Companion
   自然语言，Critic/Researcher/Archivist/Memory patch 隐藏。
@@ -74,6 +75,11 @@ Persona 是认知表达域，负责系统如何理解、分析和回应用户。
 - 需要写入 Topic/Profile/Timeline 时，交给 Memory 域
 - 需要上下文检索时，交给 Application/Memory 域
 - 需要模型供应商调整时，交给 Infra 域
+
+## Hermes 迁移
+
+- 当前阶段与边界见 [hermes-migration.md](hermes-migration.md)。
+- 不能把 Hermes 的内置 MEMORY.md/USER.md 或其审批开关当成 Persona 的来源 Event 与 Proposal 审核替代品。
 
 ## 验证口径
 

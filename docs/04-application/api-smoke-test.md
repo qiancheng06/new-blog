@@ -61,7 +61,8 @@
   replyEventId: string,
   duplicate: boolean,
   conversationJobId: string,
-  conversationJobStatus: "succeeded"
+  conversationJobStatus: "succeeded",
+  actions?: Array<{ actionId: string, sourceEventId: string, kind: "todo" | "calendar" | "memoryProposal", draft: object }>
 }
 ```
 
@@ -78,6 +79,43 @@
   conversationJobId: string
 } // 500, retryable with the same request key or job retry API
 ```
+
+### `POST /api/chat/actions/:actionId/confirm`
+
+用 `LLM_PROVIDER=mock` 给 `POST /api/chat` 发送 `{"text":"加待办：提交周报 @2027-03-01"}`。
+`reply` 仍是 Companion 正文。`actions[0]` 的 `kind` 是 `todo`，`sourceEventId` 等于输入 `eventId`，
+`draft` 为 `{"title":"提交周报","dueDate":"2027-03-01"}`。另可发送
+`安排日程：2027-03-02 项目复盘` 或 `记住偏好：回复简短`。闲聊返回 `actions: []`。
+建议关联本次回复，有效期 24 小时。聊天重放仅返回仍可确认的建议，不生成新 ID。
+
+逐项确认时把真实 `actionId` 放入路径，只提交 `{"requestId":"confirm-weekly-01"}`。
+首次成功返回 `200` 和 `{"eventId":"确认事件 ID","kind":"todo","targetId":"待办 ID","duplicate":false}`。
+同一动作同键或新键重试返回原结果，`duplicate` 为 `true`。并发仅一次写入。已绑定另一动作的首次成功键、
+过期、版本或业务状态冲突返回 `409`。未知或不可访问的动作返回 `404`。缺键或传入草稿等额外字段返回 `400`。
+记忆类的 `targetId` 指向 pending 提案，仍须通过 [人工审核](#post-apimemoryproposalsidreview) 并提供原因。
+
+对话与确认要求 `application/json`，上限 64 KiB。对话、确认和复盘均沿用工作台网关，若有 `Origin`
+必须在允许列表中。详见 [Sprint 2 字段、错误与隐私约束](sprint-2-api-draft.md)。
+
+### `GET /api/reviews/daily`
+
+例如 `GET /api/reviews/daily?date=2027-03-02&limit=20&captureOffset=0&proposalOffset=0`。
+默认取 `PERSONA_TIME_ZONE` 今天的半开自然日，非法日期返回 `400`。两个列表独立分页，
+`limit` 默认 20、最大 100。示例为空日的 `200` 响应。
+
+```json
+{
+  "date": "2027-03-02",
+  "timeZone": "Asia/Shanghai",
+  "captures": { "items": [], "total": 0, "limit": 20, "offset": 0 },
+  "dailySummary": null,
+  "pendingProposals": { "items": [], "total": 0, "limit": 20, "offset": 0 }
+}
+```
+
+随手记复用 `POST /api/captures` 与 Telegram 命令。提案按来源输入日和当前 pending 状态筛选。
+两组总数均在可见性过滤后计算。仅返回可安全展示的已有摘要，读取不生成、不归档。
+`npm.cmd run contract:api` 通过隔离数据库、本地 HTTP、模拟厂商和事务故障注入验收这两个端点。
 
 ### Event Feed API
 
@@ -242,13 +280,29 @@ Feed 永远不会返回原始 `payload` 或 `metadata`。Telegram 的 `chat_id`�
 
 ### `GET /api/status`
 
-响应 `200`:
+此只读接口保留原字段，增加五组运行信号。即使依赖未就绪，状态摘要仍返回 `200`。接入仍沿用原有网关和来源限制，存活检查使用 `/health`，就绪检查使用 `/ready`。
 
 ```ts
+type Scheduler = {
+  configuredEnabled: boolean | null
+  enabled: boolean
+  status: "disabled" | "idle" | "running" | "failed" | "stopped"
+  lastRun: { date: string, status: "running" | "succeeded" | "failed" } | null
+}
+type Queue = { pending: number | null, failed: number | null }
+
 {
   status: "ok" | "degraded" | "not_ready",
   ready: boolean,
   components: RuntimeComponents,
+  runtime: { apiListening: boolean, timeZone: string | null, sqliteConnected: boolean },
+  llm: { provider: "deepseek" | "hermes" | "mock" | "unsupported", model: string | null, ready: boolean },
+  telegram: {
+    configured: boolean, enabled: boolean, running: boolean,
+    status: "disabled" | "starting" | "running" | "failed" | "stopped"
+  },
+  schedulers: { dailySummary: Scheduler, personaSnapshot: Scheduler },
+  queues: { background: Queue, analysis: Queue, conversation: Queue },
   uptime: number,
   events_today: number,
   background_tasks: {
@@ -274,6 +328,7 @@ Feed 永远不会返回原始 `payload` 或 `metadata`。Telegram 的 `chat_id`�
   },
   todos: {
     open: number,
+    waiting: number,
     done: number,
     cancelled: number,
     overdue: number,
@@ -306,7 +361,95 @@ Feed 永远不会返回原始 `payload` 或 `metadata`。Telegram 的 `chat_id`�
 }
 ```
 
-`RuntimeComponents` 只包含有限的状态和计数：数据库、LLM provider/mode、Telegram 生命周期、Obsidian 可用性、Daily Summary 调度器状态、Persona Snapshot 调度器状态、Conversation/Analysis 任务计数，以及待处理的后台任务数。两个调度器组件只暴露状态、目标/完成日期、下次运行时间、失败次数和累计的持久化运行计数。它们从不包含配置的路径、令牌、提示词、消息内容、provider 输出或原始错误。可选组件失败会将整体状态改为 `degraded`，而不会改变 `ready`。
+| 字段 | 读数口径 |
+| --- | --- |
+| `runtime` | `apiListening` 取处理请求的 HTTP Server 的监听状态。`timeZone` 是服务端使用的规范化时区，无法解析时为 `null`。`sqliteConnected` 表示能查询 SQLite 系统表。缺少业务表时它仍可为真，此时 `components.database.status` 为 `failed`。 |
+| `llm` | 服务端默认 Companion 配置。DeepSeek 取 `LLM_MODEL`，Hermes 取 `HERMES_MODEL`，本地模拟返回 `mock`。未知 provider 归为 `unsupported`，无法安全展示的模型名为 `null`。`ready` 与 `components.llm.status === "ok"` 一致，只验证本地配置，不访问厂商或推断网络可用性。单次聊天覆盖和独立 Analysis 配置不参与。 |
+| `telegram` | `configured` 表示有效配置对象中存在 Token，不能证明认证成功。`enabled` 表示本轮已启用轮询，含启动中和启动失败，禁用或停止为假。`running` 仅在收到轮询启动回调且状态仍为 `running` 时为真。无远端心跳探测。 |
+| `schedulers.dailySummary`、`schedulers.personaSnapshot` | `configuredEnabled` 是配置开关，无法解析为 `null`。`enabled` 反映本进程启动选项，`disabled` 和 `stopped` 为假。`status` 来自运行中的调度器。`lastRun` 读取已开始的自动任务，按开始时间倒序，同秒按目标日倒序。`date` 是总结的本地日期或快照计划日，格式为 `YYYY-MM-DD`。无可识别记录或读取失败为 `null`。停止调度仍保留历史，手动执行不计入。 |
+| `queues.background`、`queues.analysis`、`queues.conversation` | 各自持久化任务中的当前行数。`pending` 对后台任务取 `queued`（含延迟重试），另两类取 `pending`，均排除运行中任务。`failed` 只统计当前失败行。读取失败时该队列两项为 `null`，正常空队列为零。旧 `background_tasks.pending` 仍合计排队、运行中和其他内存任务。 |
+
+`components` 保留原组件状态、调度日期、下次运行时间、失败次数和累计计数。可选组件失败可使整体状态变为 `degraded`，核心就绪仍由 SQLite 和 LLM 配置决定。旧计数保留数值回退，判断队列是否可读请使用 `queues`。
+
+状态摘要的 `recent_events[].preview` 保留字符串字段并固定为空，事件正文按原有权限从 Event Feed 读取。状态和探针响应均不回显密钥、Token、Telegram 标识、私有路径、厂商输出和原始异常。
+
+### Orca 快照
+
+`/api/orca/snapshot` 只缓存 Orca 层级 2 的展示摘要。`initializeDb()` 在新旧 SQLite 库上执行 `schema.sql`，按需创建 `orca_snapshot` 表，首次为空。每次成功接收用一条 UPSERT 原子替换 `id = 1` 的 `payload_json`、`generated_at`、`received_at`、`source_host`。按成功写入顺序保留一份，不对 `generatedAt` 排序。失败时保留原行。读写都不触发业务动作，不写 Event、Memory 或 Profile。
+
+#### 本机脚本推送
+
+在本机运行的脚本可直连 `POST /api/orca/snapshot`，也可通过受保护的反向代理推送到 NAS 上的后端。带 `Origin` 的推送一律返回 `403`，工作台也不能推送。远程部署沿用现有 HTTPS 和网关鉴权边界，禁止将 Persona API 端口直接暴露到公网。
+
+代理须透传 `Authorization`。例如通过 Cloudflare Access 时，脚本可按网关要求另带 `CF-Access-Client-Id` 和 `CF-Access-Client-Secret`。后端不依赖对端 IP，也不要求或信任 `Forwarded`、`X-Forwarded-For` 等转发头或 Cloudflare 头来鉴权。直连和代理请求都必须通过相同的 Bearer 校验。
+
+在后端和脚本中设置同一份私有随机 `ORCA_SYNC_TOKEN`，至少 16 个 UTF-8 字节，不能含空白、控制字符或示例占位符。建议使用可直接写入请求头的随机 ASCII 串。后端启动时读取配置，脚本仅通过 `Authorization: Bearer <token>` 发送。不要放进 URL、请求体、前端配置或日志。来源检查后先鉴权，令牌等长时使用 `crypto.timingSafeEqual` 比较字节，再读取 `Content-Type: application/json` 的请求体。请求体最多 64 KiB（65,536 字节，含空白）。
+
+`OrcaSnapshotPayload` 的完整示例如下。
+
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-17T21:50:00.000Z",
+  "sourceHost": "local-pc",
+  "summary": {
+    "botsTotal": 8, "itemsOpen": 2, "needsYou": 1, "inProgress": 0,
+    "waiting": 1, "planned": 1, "activeWorkers": 1
+  },
+  "bots": [
+    {"name": "架构师", "agent": "antigravity", "paused": false, "openItems": 2, "needsYou": 1, "activeWorkers": 0}
+  ],
+  "items": [
+    {"number": 6, "botName": "架构师", "title": "Sprint 1 统筹：...", "status": "needs_you", "needsDecision": true, "updatedAt": "2026-12-17T21:28:39.000Z"}
+  ]
+}
+```
+
+- 每层对象均由 Zod 严格校验。示例字段全部必填，禁止任何额外字段，包括 `description`、对话正文和客户端 `receivedAt`。
+- `schemaVersion` 固定为数字 `1`。`generatedAt` 和 `updatedAt` 为有效的 ISO 8601 日期时间，带 `Z` 或时区偏移。全部计数和 `number` 为非负安全整数，`paused`、`needsDecision` 为布尔值。
+- `bots` 最多 50 条，`items` 最多 100 条，均可为空。`status` 仅允许 `needs_you`、`in_progress`、`waiting`、`planned`。`summary` 由上游统计，可与截断后的数组长度、状态小计不同。
+- `sourceHost`、`name`、`agent`、`botName` 最多 64 个 Unicode 码点，`title` 最多 160 个。均须单行且不能全为空白，支持中文。上游必须使用安全的主机别名、名称和标题，移除对话、路径、账号、凭据和其他私人内容。后端拒收常见本机路径、密钥格式、令牌赋值和已配置的密钥值，无法识别所有自然语言隐私、任意编码或拆分的秘密。
+
+成功返回 `200`，其中 `receivedAt` 是服务端 UTC 时间，`summary` 为通过校验的摘要对象。
+
+```json
+{
+  "ok": true,
+  "receivedAt": "2026-12-17T21:50:02.000Z",
+  "summary": {
+    "botsTotal": 8, "itemsOpen": 2, "needsYou": 1, "inProgress": 0,
+    "waiting": 1, "planned": 1, "activeWorkers": 1
+  }
+}
+```
+
+| HTTP | 失败原因 |
+| --- | --- |
+| `503` | 同步令牌缺失或无效，返回 `{"error":"orca_sync_disabled"}`，不影响服务启动 |
+| `401` | 缺少、重复或错误的 Bearer 凭据，返回 `{"error":"unauthorized"}` |
+| `415` / `413` | 非 JSON 媒体类型或请求体超限 |
+| `400` | 非法 JSON、非对象、字段不合约或包含可识别的敏感内容 |
+| `500` | 存储失败或读取时数据校验失败，仅返回 `{"error":"internal error"}` |
+
+#### 工作台读取
+
+`GET /api/orca/snapshot` 沿用工作台网关和同源访问边界，无需同步令牌。请求未带 `Origin` 时可读取，带此头时须精确匹配 `PERSONA_ALLOWED_ORIGINS`，否则返回 `403`。来源限制无法替代网关鉴权。两个接口均设置 `Cache-Control: no-store`。服务端对已存快照和接收时间重新校验，响应不包含令牌、环境变量、未校验的字段或原始错误。
+
+`200` 响应形状如下。
+
+```ts
+{
+  configured: boolean,
+  stale: boolean,
+  staleAfterSeconds: number,
+  receivedAt: string | null,
+  snapshot: OrcaSnapshotPayload | null
+}
+```
+
+`configured` 仅表示写入令牌配置有效，停用同步后仍可读取已保存的合法快照。空库时 `receivedAt`、`snapshot` 均为 `null`，`stale` 为 `false`。有数据时按服务端时间计算，`当前毫秒时间 − receivedAt 毫秒时间 >= staleAfterSeconds × 1000` 即过期。达到边界即为 `true`，仍返回快照。上游的 `generatedAt` 不影响过期判定。`ORCA_SNAPSHOT_STALE_SECONDS` 接受无前导零的十进制正整数，换算为毫秒须为安全整数，缺省或非法均回退到 900 秒。
+
+`npm.cmd run contract:db-schema` 检查新旧库、单行约束和重复初始化。`npm.cmd run contract:api` 通过隔离临时库、本地 HTTP 与虚构数据验证直连和模拟代理推送、来源、鉴权、字段与字节边界、脱敏、覆盖、失败保留及过期判定。两项均已纳入 `npm.cmd run verify:local`。
 
 ### Capture API
 
@@ -400,7 +543,11 @@ Project 是用户管理的 Workspace 实体，在 Persona 内部由一个不可�
 { eventId: string, project: Project }
 ```
 
-`GET /api/projects` 返回 `{ items, limit, offset }`，接受 `status`、`topic`、`limit` 和 `offset`。`GET /api/projects/:id` 返回单个 Project。名称不区分大小写地唯一。
+`GET /api/projects` 与 `GET /api/todos` 均返回 `{ items, total, limit, offset }`。`items` 是当前页，`total` 是同时满足全部筛选条件的总条数，即使页为空也保留。原有调用可继续只读 `items`。默认 `limit=20`、`offset=0`，数值向下取整，页长限制在 1 到 100，偏移量从零开始且不小于零。未提供或非有限值使用默认值。省略状态或使用 `status=all` 查询全部状态。
+
+例如 `GET /api/projects?status=active&limit=100&offset=0` 返回 100 行且 `total=101` 时，保留筛选条件并使用 `offset=100` 取余下 1 行。每页的条目和总数在同一事务读取。跨请求遇到新增、删除或状态变化时，应从头刷新。
+
+项目支持 `status=active|paused|done|archived|all` 和 `topic`（SQLite NOCASE 整个标签匹配）。依次按上述四个状态、更新时间降序、名称升序、ID 升序排列。`GET /api/projects/:id` 返回单个 Project。名称不区分大小写地唯一。
 
 `POST /api/projects/:id/details` 更改名称、摘要或主题，并要求人工填写 reason。`POST /api/projects/:id/state` 接受 `active`、`paused`、`done` 或 `archived` 以及 reason。完成或归档带有未完成（open 或 waiting）关联 Todo 的 Project 返回 `409`；done/archived Project 只能回到 `active`。被接受的变更在与投影更新相同的事务中追加 `project_details_updated`、`project_paused`、`project_completed`、`project_archived` 或 `project_reactivated` Event。
 
@@ -422,7 +569,7 @@ Todo 是用户管理的 Workspace 实体，不是 Memory 投影。创建由一�
 { eventId: string, todo: Todo }
 ```
 
-`GET /api/todos` 返回 `{ items, limit, offset }`。可选查询参数为 `status=open|waiting|done|cancelled|all`、`projectId`、`dueBefore=YYYY-MM-DD`、`dueAfter=YYYY-MM-DD`、`limit` 和 `offset`。`GET /api/todos/:id` 返回单个 Todo 或 `404`。
+`GET /api/todos` 返回 `{ items, total, limit, offset }`，分页规则同项目。可选查询参数为 `status=open|waiting|done|cancelled|all`、`projectId`、`dueBefore=YYYY-MM-DD`、`dueAfter=YYYY-MM-DD`、`limit` 和 `offset`。日期筛选包含边界并排除无截止日的行动。依次按上述四个状态、截止日升序（空值排末尾）、创建时间降序、ID 升序排列。`GET /api/todos/:id` 返回单个 Todo 或 `404`。
 
 `POST /api/todos/:id/state` 应用必须提供 reason 的状态转换:
 
@@ -436,7 +583,9 @@ Todo 是用户管理的 Workspace 实体，不是 Memory 投影。创建由一�
 
 允许的转换为 `open -> waiting|done|cancelled`、`waiting -> open|done|cancelled` 和 `done|cancelled -> open`。等待状态不是终态；进入等待时必须提供等待对象/条件作为变更原因，恢复时同样需要原因。重复当前状态或非法转换返回 `409`。每个被接受的转换都会在更新投影之前，于同一事务中追加对应审计事件：`todo_waiting`、`todo_waiting_cleared`、`todo_completed`、`todo_cancelled` 或 `todo_reopened`。等待中行动不进入 Companion 的待办上下文，也会阻止其关联项目被完成或归档。
 
-Todo 响应中的 `state_reason` 保存最近一次状态变更原因；Workspace 等待队列以此呈现等待对象/条件。运行状态只属于 Persona API/SQLite，不会写入 Obsidian 同步 JSON。
+标题规范化后最多 500 个 UTF-16 代码单元，`reason` 去除首尾空白后须为 1 到 500 个代码单元。合法长标题在完成、取消、重新打开、恢复、关联或解除关联时完整保留。仅当超长原因精确匹配工作台根据当前标题及目标状态或项目生成的模板时，后端去掉重复标题并保存简短原因。例如完成操作可保存为“工作台将行动调整为已完成”。用户填写的等待原因始终按原规则校验，空值、超限原因或超限标题返回 `400`。
+
+状态和项目变更原因分别写入对应审计 Event 与投影的 `state_reason`、`project_reason`。更换项目不会覆盖等待原因。运行状态只属于 Persona API/SQLite，不会写入 Obsidian 同步 JSON。
 
 `POST /api/todos/:id/project` 用 `{ projectId: string | null, reason: string }` 分配或取消分配 Todo。开放的 Todo 只能属于 active 或 paused Project。在 done/archived Project 中重新打开 Todo，或在那里创建新的开放 Todo，都会返回 `409`。关联的 Todo Prompt 上下文使用 Project 名称，绝不使用其内部 id。
 
@@ -826,6 +975,7 @@ npm.cmd run smoke:api
 
 ```bash
 npm.cmd run contract:api
+npm.cmd run contract:runtime-health
 ```
 
 契约测试在 `127.0.0.1:3103` 启动 API，验证 `/health`、`/ready`、`/api/chat` 的成功/错误路径、隐私安全的 Event Feed 列表/详情、过滤、搜索和分页、持久化 Conversation History 列表/详情、失败状态和隐私边界、不可用与成功的受管 Obsidian Snapshot 行为、`/api/status`、只读的 `/api/memory*` 路由、Capture 读写、Working State 和 Project/Todo 生命周期路由、`OPTIONS` 和 `404`，然后删除其冒烟测试行并关闭服务器。

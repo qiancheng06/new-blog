@@ -1,19 +1,25 @@
 import "dotenv/config"
 
-export type LlmProvider = "deepseek" | "mock"
+export type LlmProvider = "deepseek" | "hermes" | "mock"
 
 export interface RuntimeConfig {
   telegramToken: string
   telegramAllowedChatIds: number[]
+  telegramIngressMode: string
   openaiApiKey: string
   llmProvider: string
   llmModel: string
+  hermesApiEndpoint: string
+  hermesApiKey: string
+  hermesModel: string
   analysisEndpoint: string
   analysisApiKey: string
   analysisModel: string
   apiPort: number
   apiHost: string
   allowedOrigins: string[]
+  orcaSyncToken: string
+  orcaSnapshotStaleSeconds: number
   timeZone: string
   obsidianVaultPath: string
   dailyNoteDirectory: string
@@ -37,21 +43,31 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   const obsidianVaultPath = env.OBSIDIAN_VAULT_PATH?.trim() || ""
   const llmProvider = env.LLM_PROVIDER?.trim() || "deepseek"
   const mock = llmProvider === "mock"
+  const llmModel = env.LLM_MODEL?.trim() || "deepseek-chat"
+  const hermesModel = env.HERMES_MODEL?.trim() || "hermes-agent"
+  const analysisEndpoint = mock ? "" : env.PERSONA_ANALYSIS_ENDPOINT?.trim() || ""
   return {
     telegramToken: mock ? "" : env.TELEGRAM_TOKEN?.trim() || "",
     telegramAllowedChatIds: mock ? [] : parseNumberList(env.TELEGRAM_ALLOWED_CHAT_IDS),
+    telegramIngressMode: env.TELEGRAM_INGRESS_MODE?.trim() || "persona",
     openaiApiKey: mock ? "" : env.OPENAI_API_KEY?.trim() || "",
     llmProvider,
-    llmModel: env.LLM_MODEL?.trim() || "deepseek-chat",
-    analysisEndpoint: mock ? "" : env.PERSONA_ANALYSIS_ENDPOINT?.trim() || "",
+    llmModel,
+    hermesApiEndpoint: mock ? "" : env.HERMES_API_ENDPOINT?.trim() || "http://127.0.0.1:8642/v1/chat/completions",
+    hermesApiKey: mock ? "" : env.HERMES_API_KEY?.trim() || "",
+    hermesModel,
+    analysisEndpoint,
     analysisApiKey: mock ? "" : env.PERSONA_ANALYSIS_API_KEY?.trim() || "",
-    analysisModel: env.PERSONA_ANALYSIS_MODEL?.trim() || env.LLM_MODEL?.trim() || "deepseek-chat",
+    analysisModel: env.PERSONA_ANALYSIS_MODEL?.trim()
+      || (llmProvider === "hermes" && !analysisEndpoint ? hermesModel : llmModel),
     apiPort: Number(env.API_PORT || 3001),
     apiHost: env.API_HOST?.trim() || "127.0.0.1",
     allowedOrigins: parseTextList(env.PERSONA_ALLOWED_ORIGINS, [
       "http://127.0.0.1:5173",
       "http://127.0.0.1:5174",
     ]),
+    orcaSyncToken: parseOrcaSyncToken(env.ORCA_SYNC_TOKEN),
+    orcaSnapshotStaleSeconds: parseOrcaStaleSeconds(env.ORCA_SNAPSHOT_STALE_SECONDS),
     timeZone: env.PERSONA_TIME_ZONE?.trim() || "Asia/Shanghai",
     obsidianVaultPath,
     dailyNoteDirectory: env.PERSONA_DAILY_NOTE_DIR?.trim() || "persona/daily-notes",
@@ -73,7 +89,11 @@ export function validateRuntimeConfig(
   const errors: string[] = []
 
   if (!isSupportedProvider(runtimeConfig.llmProvider)) {
-    errors.push(`LLM_PROVIDER must be one of: deepseek, mock. Current: ${runtimeConfig.llmProvider || "(empty)"}`)
+    errors.push(`LLM_PROVIDER must be one of: deepseek, hermes, mock. Current: ${runtimeConfig.llmProvider || "(empty)"}`)
+  }
+
+  if (runtimeConfig.telegramIngressMode !== "persona") {
+    errors.push("TELEGRAM_INGRESS_MODE must be persona; Hermes Gateway admission hooks fail open and cannot preserve Persona Event provenance.")
   }
 
   if (!Number.isInteger(runtimeConfig.apiPort) || runtimeConfig.apiPort < 1 || runtimeConfig.apiPort > 65535) {
@@ -97,6 +117,17 @@ export function validateRuntimeConfig(
       && isPlaceholderOrEmpty(runtimeConfig.openaiApiKey)) {
       errors.push("PERSONA_ANALYSIS_API_KEY or OPENAI_API_KEY is required for a remote analysis endpoint.")
     }
+  }
+
+  if (runtimeConfig.llmProvider === "hermes") {
+    const endpointError = validateHermesEndpoint(runtimeConfig.hermesApiEndpoint)
+    if (endpointError) errors.push(`HERMES_API_ENDPOINT ${endpointError}`)
+    if (isPlaceholderOrEmpty(runtimeConfig.hermesApiKey) || /replace|placeholder|change-?me/i.test(runtimeConfig.hermesApiKey)) {
+      errors.push("HERMES_API_KEY is required when LLM_PROVIDER=hermes.")
+    } else if (!/^[\x21-\x7E]{16,}$/.test(runtimeConfig.hermesApiKey)) {
+      errors.push("HERMES_API_KEY must have at least 16 printable ASCII characters without whitespace.")
+    }
+    if (!runtimeConfig.hermesModel) errors.push("HERMES_MODEL must not be empty.")
   }
 
   if (!isValidTimeZone(runtimeConfig.timeZone)) {
@@ -131,7 +162,7 @@ export function validateRuntimeConfig(
     errors.push("PERSONA_DAILY_SUMMARY_ENABLED must be true or false.")
   }
 
-  if (options.requireLlm && runtimeConfig.llmProvider !== "mock" && isPlaceholderOrEmpty(runtimeConfig.openaiApiKey)) {
+  if (options.requireLlm && runtimeConfig.llmProvider === "deepseek" && isPlaceholderOrEmpty(runtimeConfig.openaiApiKey)) {
     errors.push("OPENAI_API_KEY is required for real DeepSeek mode. Use LLM_PROVIDER=mock for no-network local demos.")
   }
 
@@ -161,7 +192,7 @@ export function assertRuntimeConfig(
 }
 
 export function isSupportedProvider(provider: string): provider is LlmProvider {
-  return provider === "deepseek" || provider === "mock"
+  return provider === "deepseek" || provider === "hermes" || provider === "mock"
 }
 
 function isPlaceholderOrEmpty(value: string): boolean {
@@ -173,6 +204,17 @@ function isPlaceholderOrEmpty(value: string): boolean {
     normalized === "sk-your_deepseek_key_here" ||
     normalized === "your_key_here"
   )
+}
+
+function parseOrcaSyncToken(value = ""): string {
+  if (Buffer.byteLength(value, "utf8") < 16 || /[\s\p{Cc}]/u.test(value)) return ""
+  const placeholder = /placeholder|change[-_]?me|replace[-_]|(?:^|[-_])(?:your|example)[-_]|token[-_]here$|^<.*>$/i
+  return isPlaceholderOrEmpty(value) || placeholder.test(value) ? "" : value
+}
+
+function parseOrcaStaleSeconds(value = ""): number {
+  const seconds = Number(value)
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(seconds * 1000) ? seconds : 900
 }
 
 function parseNumberList(value: string | undefined): number[] {
@@ -199,6 +241,18 @@ function validateProviderEndpoint(value: string): string | undefined {
     if (parsed.username || parsed.password) return "must not include credentials."
     if (parsed.protocol === "https:" || isLocalHttpEndpoint(value)) return undefined
     return "must use HTTPS, except for localhost."
+  } catch {
+    return "must be a valid URL."
+  }
+}
+
+function validateHermesEndpoint(value: string): string | undefined {
+  try {
+    const parsed = new URL(value)
+    if (parsed.username || parsed.password) return "must not include credentials."
+    if (parsed.search || parsed.hash) return "must not include a query string or fragment."
+    if (parsed.protocol === "https:" || isLocalHttpEndpoint(value) || (parsed.protocol === "http:" && parsed.hostname === "hermes-agent")) return undefined
+    return "must use HTTPS, except for localhost or the private Hermes Compose service."
   } catch {
     return "must be a valid URL."
   }

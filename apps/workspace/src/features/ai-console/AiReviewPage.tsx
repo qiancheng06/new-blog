@@ -1,0 +1,531 @@
+"use client"
+
+import Link from "next/link"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  Archive,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  Sparkles,
+  X,
+} from "lucide-react"
+import { PersonaApiError } from "@/shared/api/personaApi"
+import {
+  CAPTURES_CHANGED_EVENT,
+  captureSourceLabel,
+  captureTypeLabel,
+  formatCaptureTimestamp,
+} from "@/features/captures/capturesApi"
+import {
+  archiveDailySummaryForDate,
+  fetchDailyReview,
+  formatProposalDisplayValue,
+  generateDailySummaryForDate,
+  reviewDailyMemoryProposal,
+  type DailyReviewData,
+} from "@/features/review/dailyReviewApi"
+import { shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
+import { MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "@/features/workspace/followUpApi"
+import { useLocalNow } from "@/features/workspace/useLocalNow"
+
+export function AiReviewPage() {
+  const [todayKey, setTodayKey] = useState(() => toLocalDateKey(new Date()))
+  const [selectedDate, setSelectedDate] = useState(() => toLocalDateKey(new Date()))
+  const userPinnedDateRef = useRef(false)
+
+  useLocalNow((nextDateKey) => {
+    setTodayKey(nextDateKey)
+    if (!userPinnedDateRef.current) {
+      setSelectedDate(nextDateKey)
+    }
+  })
+
+  const [review, setReview] = useState<DailyReviewData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
+
+  const [generating, setGenerating] = useState(false)
+  const [archiving, setArchiving] = useState(false)
+  const [summaryNotice, setSummaryNotice] = useState("")
+  const [summaryNoticeError, setSummaryNoticeError] = useState(false)
+  const [eventCount, setEventCount] = useState<number | null>(null)
+
+  const [proposalReasons, setProposalReasons] = useState<Record<string, string>>({})
+  const [proposalErrors, setProposalErrors] = useState<Record<string, string>>({})
+  const [reviewingProposalId, setReviewingProposalId] = useState<string | null>(null)
+  const [proposalBanner, setProposalBanner] = useState("")
+
+  const requestSeqRef = useRef(0)
+
+  const loadReview = useCallback(async (targetDate: string) => {
+    const seq = ++requestSeqRef.current
+    setLoading(true)
+    try {
+      const next = await fetchDailyReview(targetDate, { limit: 50 })
+      if (seq !== requestSeqRef.current) return
+      setReview(next)
+      setUnavailable(false)
+    } catch {
+      if (seq !== requestSeqRef.current) return
+      setReview(null)
+      setUnavailable(true)
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    setSummaryNotice("")
+    setSummaryNoticeError(false)
+    setEventCount(null)
+    setProposalBanner("")
+    void loadReview(selectedDate)
+  }, [selectedDate, loadReview])
+
+  useEffect(() => {
+    const onExternalRefresh = () => {
+      void loadReview(selectedDate)
+    }
+    window.addEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
+    window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
+    return () => {
+      window.removeEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
+      window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
+    }
+  }, [selectedDate, loadReview])
+
+  function selectDate(nextDate: string, pinned: boolean) {
+    if (!nextDate) return
+    userPinnedDateRef.current = pinned
+    setSelectedDate(nextDate)
+  }
+
+  function stepDate(delta: number) {
+    const nextDate = shiftLocalDateKey(selectedDate, delta)
+    selectDate(nextDate, nextDate !== todayKey)
+  }
+
+  function jumpToToday() {
+    selectDate(todayKey, false)
+  }
+
+  async function handleGenerateSummary() {
+    if (!selectedDate || generating) return
+    setGenerating(true)
+    setSummaryNotice("")
+    setSummaryNoticeError(false)
+    try {
+      const result = await generateDailySummaryForDate(selectedDate)
+      setEventCount(result.eventCount)
+      setReview((current) => (current ? { ...current, dailySummary: result.note } : current))
+      setSummaryNotice(`已生成 ${selectedDate} 总结`)
+      await loadReview(selectedDate)
+    } catch {
+      setSummaryNoticeError(true)
+      setSummaryNotice("每日总结生成失败，请确认 Persona API 在线。")
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  async function handleArchiveSummary() {
+    const summary = review?.dailySummary
+    if (!summary || archiving) return
+    setArchiving(true)
+    setSummaryNotice("")
+    setSummaryNoticeError(false)
+    try {
+      const result = await archiveDailySummaryForDate(summary.date)
+      setReview((current) => (current ? { ...current, dailySummary: result.note } : current))
+      setSummaryNotice(
+        `已归档到 ${result.relativePath || summary.date}${result.status === "unchanged" ? "（无变化）" : ""}`,
+      )
+    } catch (cause) {
+      setSummaryNoticeError(true)
+      setSummaryNotice(
+        cause instanceof PersonaApiError && cause.status === 409
+          ? "目标文件存在非受管内容，未覆盖。"
+          : cause instanceof PersonaApiError && cause.status === 503
+            ? "Obsidian vault 当前不可用。"
+            : cause instanceof PersonaApiError && cause.status === 404
+              ? "该总结已不存在，请刷新。"
+              : "归档失败，请确认 API 在线。",
+      )
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  async function handleReviewProposal(proposal: PendingMemoryProposal, decision: "accept" | "reject") {
+    if (reviewingProposalId) return
+    setProposalBanner("")
+    const reason = (proposalReasons[proposal.id] ?? "").trim()
+    if (!reason) {
+      setProposalErrors((current) => ({ ...current, [proposal.id]: "请填写审核原因。" }))
+      return
+    }
+
+    setReviewingProposalId(proposal.id)
+    setProposalErrors((current) => ({ ...current, [proposal.id]: "" }))
+    try {
+      await reviewDailyMemoryProposal(proposal.id, decision, reason)
+      setProposalBanner(decision === "accept" ? "已接受提案并写入画像。" : "已拒绝提案。")
+    } catch (cause) {
+      if (!(cause instanceof PersonaApiError) || (cause.status !== 409 && cause.status !== 404)) {
+        setProposalErrors((current) => ({ ...current, [proposal.id]: "审核失败，请确认服务在线后重试。" }))
+        setReviewingProposalId(null)
+        return
+      }
+      setProposalBanner("该提案已被审核或移除。")
+    }
+
+    setProposalReasons((current) => {
+      const next = { ...current }
+      delete next[proposal.id]
+      return next
+    })
+    setReview((current) => {
+      if (!current) return current
+      const remaining = current.pendingProposals.items.filter((item) => item.id !== proposal.id)
+      return {
+        ...current,
+        pendingProposals: {
+          ...current.pendingProposals,
+          items: remaining,
+          total: Math.max(remaining.length, current.pendingProposals.total - 1),
+        },
+      }
+    })
+    try {
+      await loadReview(selectedDate)
+    } finally {
+      setReviewingProposalId(null)
+    }
+  }
+
+  const captures = review?.captures.items ?? []
+  const capturesTotal = review?.captures.total ?? 0
+  const summary = review?.dailySummary ?? null
+  const proposals = review?.pendingProposals.items ?? []
+  const proposalsTotal = review?.pendingProposals.total ?? 0
+
+  const sourceBreakdown = useMemo(() => {
+    let telegram = 0
+    let web = 0
+    for (const item of captures) {
+      if (item.source === "telegram") telegram += 1
+      else web += 1
+    }
+    return { telegram, web }
+  }, [captures])
+
+  const summaryTopics = useMemo(
+    () => (summary ? Object.entries(summary.topicDistribution).sort((a, b) => b[1] - a[1]) : []),
+    [summary],
+  )
+
+  const isToday = selectedDate === todayKey
+
+  return (
+    <div className="ai-page ai-review-page review-workspace" data-review-degraded={review?.degraded ? "true" : "false"}>
+      <header className="review-control-bar">
+        <div className="review-title-group">
+          <h1>晚间复盘</h1>
+          <span className="review-stat-summary" aria-label="当日复盘统计">
+            {unavailable
+              ? "API 未连接"
+              : `随手记 ${capturesTotal} · 总结 ${summary ? "已生成" : "未生成"} · 待审提案 ${proposalsTotal}`}
+          </span>
+          {review?.degraded ? (
+            <span className="review-degraded-pill" title="后端 /api/reviews/daily 尚未启用，已自动聚合现有接口">
+              兼容聚合
+            </span>
+          ) : null}
+        </div>
+
+        <div className="review-date-controls" role="group" aria-label="复盘日期切换">
+          <button
+            type="button"
+            className="review-icon-btn"
+            aria-label="前一天"
+            title="前一天"
+            onClick={() => stepDate(-1)}
+          >
+            <ChevronLeft size={14} aria-hidden="true" />
+          </button>
+          <input
+            type="date"
+            className="review-date-input"
+            value={selectedDate}
+            aria-label="选择复盘日期"
+            onChange={(event) => selectDate(event.target.value, event.target.value !== todayKey)}
+          />
+          <button
+            type="button"
+            className="review-icon-btn"
+            aria-label="后一天"
+            title="后一天"
+            onClick={() => stepDate(1)}
+          >
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={`compact-button${isToday ? " active" : ""}`}
+            disabled={isToday}
+            onClick={jumpToToday}
+          >
+            今天
+          </button>
+          <button
+            type="button"
+            className="review-icon-btn"
+            aria-label="刷新当日复盘"
+            title="刷新"
+            disabled={loading}
+            onClick={() => void loadReview(selectedDate)}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <div className="review-columns">
+        {/* Column 1: Captures */}
+        <section className="today-card review-column" aria-label="当日随手记">
+          <header className="today-card-head">
+            <div className="today-card-title">
+              <h2>当日随手记</h2>
+              <span className="today-count-pill">{capturesTotal}</span>
+            </div>
+            {captures.length > 0 ? (
+              <span className="today-card-sub">
+                Telegram {sourceBreakdown.telegram} · Web {sourceBreakdown.web}
+              </span>
+            ) : null}
+          </header>
+
+          <div className="review-card-scroll">
+            {loading && !review ? (
+              <p className="today-empty">加载中…</p>
+            ) : unavailable ? (
+              <p className="today-empty">API 未连接，暂无法读取当日随手记。</p>
+            ) : captures.length > 0 ? (
+              <ul className="review-capture-list">
+                {captures.map((item) => (
+                  <li key={item.id} className="review-capture-item">
+                    <div className="review-capture-meta">
+                      <span className={`today-capture-source ${item.source}`}>
+                        {captureSourceLabel(item.source, true)}
+                      </span>
+                      <span className="today-capture-type">{captureTypeLabel(item.type)}</span>
+                      <time>{formatCaptureTimestamp(item.timestamp || item.createdAt, selectedDate)}</time>
+                    </div>
+                    <p>{item.text}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="today-empty">当日暂无随手记，可在顶部点击「随手记」或按 Alt+N 补记。</p>
+            )}
+          </div>
+        </section>
+
+        {/* Column 2: Daily Summary */}
+        <section className="today-card review-column" aria-label="每日总结">
+          <header className="today-card-head">
+            <div className="today-card-title">
+              <h2>每日总结</h2>
+              <span className="today-count-pill">
+                {summary ? (summary.archivedAt ? "已归档" : "已生成") : "未生成"}
+              </span>
+              {eventCount !== null ? <span className="today-card-sub">{eventCount} 事件</span> : null}
+            </div>
+            <div className="review-summary-actions">
+              <button
+                type="button"
+                className="compact-button active"
+                disabled={generating || unavailable}
+                onClick={() => void handleGenerateSummary()}
+              >
+                <Sparkles size={12} aria-hidden="true" />
+                {generating ? "生成中" : summary ? "重新生成" : "生成"}
+              </button>
+              {summary ? (
+                <button
+                  type="button"
+                  className="compact-button"
+                  disabled={archiving}
+                  onClick={() => void handleArchiveSummary()}
+                >
+                  <Archive size={12} aria-hidden="true" />
+                  {archiving ? "归档中" : summary.archivedAt ? "更新归档" : "归档"}
+                </button>
+              ) : null}
+            </div>
+          </header>
+
+          {summaryNotice ? (
+            <p
+              className={`review-inline-alert${summaryNoticeError ? " error" : ""}`}
+              role={summaryNoticeError ? "alert" : "status"}
+            >
+              {summaryNotice}
+            </p>
+          ) : null}
+
+          <div className="review-card-scroll review-summary-scroll" aria-live="polite">
+            {loading && !review ? (
+              <p className="today-empty">加载中…</p>
+            ) : unavailable ? (
+              <p className="today-empty">API 未连接，暂无法读取每日总结。</p>
+            ) : summary ? (
+              <div className="review-summary-content">
+                <div className="review-summary-meta">
+                  <span>{summary.date}</span>
+                  {summary.updatedAt ? <span>更新于 {formatReviewTimestamp(summary.updatedAt)}</span> : null}
+                  {summary.archivedAt ? <span>归档于 {formatReviewTimestamp(summary.archivedAt)}</span> : null}
+                </div>
+                <p className="review-summary-text">{summary.summary}</p>
+                {summary.highlights.length > 0 ? (
+                  <div className="review-summary-block">
+                    <h3>重点</h3>
+                    <ul>
+                      {summary.highlights.map((highlight, idx) => (
+                        <li key={`${summary.id}-hl-${idx}`}>{highlight}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {summaryTopics.length > 0 ? (
+                  <div className="review-summary-block">
+                    <h3>主题分布</h3>
+                    <div className="daily-note-topics">
+                      {summaryTopics.map(([topic, count]) => (
+                        <span key={topic}>{topic} {count}</span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <p className="today-empty">当日尚未生成总结，点击右上角「生成」按需汇总。</p>
+            )}
+          </div>
+        </section>
+
+        {/* Column 3: Pending Memory Proposals */}
+        <section className="today-card review-column" aria-label="当日待审记忆提案">
+          <header className="today-card-head">
+            <div className="today-card-title">
+              <h2>待审记忆提案</h2>
+              <span className="today-count-pill">{proposalsTotal}</span>
+            </div>
+            <Link href="/ai/memory" className="text-button">
+              记忆库<ChevronRight size={12} aria-hidden="true" />
+            </Link>
+          </header>
+
+          {proposalBanner ? (
+            <p className="review-inline-alert" role="status">{proposalBanner}</p>
+          ) : null}
+
+          <div className="review-card-scroll">
+            {loading && !review ? (
+              <p className="today-empty">加载中…</p>
+            ) : unavailable ? (
+              <p className="today-empty">API 未连接，暂无法读取待审提案。</p>
+            ) : proposals.length > 0 ? (
+              <ul className="review-proposal-list">
+                {proposals.map((proposal) => {
+                  const isBusy = reviewingProposalId !== null
+                  const isCurrent = reviewingProposalId === proposal.id
+                  const errorMsg = proposalErrors[proposal.id] ?? ""
+                  return (
+                    <li key={proposal.id} className="review-proposal-card" data-proposal-id={proposal.id}>
+                      <div className="review-proposal-head">
+                        <strong title={proposal.proposal_key}>{proposal.proposal_key}</strong>
+                        <span className="review-proposal-conf">
+                          {Math.round(proposal.confidence * 100)}%
+                        </span>
+                        {proposal.created_at ? (
+                          <time>{formatCaptureTimestamp(proposal.created_at, selectedDate)}</time>
+                        ) : null}
+                      </div>
+                      <p className="review-proposal-value" title={proposal.proposed_value}>
+                        {formatProposalDisplayValue(proposal.proposed_value)}
+                      </p>
+                      {proposal.source_text?.trim() ? (
+                        <p className="review-proposal-source" title={proposal.source_text}>
+                          来源：{proposal.source_text.trim()}
+                        </p>
+                      ) : null}
+                      <div className="review-proposal-form">
+                        <input
+                          type="text"
+                          value={proposalReasons[proposal.id] ?? ""}
+                          placeholder="填写简短审核原因（必填）"
+                          aria-label={`提案 ${proposal.proposal_key} 审核原因`}
+                          aria-invalid={Boolean(errorMsg)}
+                          disabled={isBusy}
+                          onChange={(event) => {
+                            setProposalReasons((current) => ({ ...current, [proposal.id]: event.target.value }))
+                            if (errorMsg) setProposalErrors((current) => ({ ...current, [proposal.id]: "" }))
+                          }}
+                        />
+                        <div className="review-proposal-actions">
+                          <button
+                            type="button"
+                            className="chat-action-btn confirm"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewProposal(proposal, "accept")}
+                          >
+                            <Check size={11} aria-hidden="true" />
+                            {isCurrent ? "提交中" : "接受"}
+                          </button>
+                          <button
+                            type="button"
+                            className="review-reject-btn"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewProposal(proposal, "reject")}
+                          >
+                            <X size={11} aria-hidden="true" />
+                            拒绝
+                          </button>
+                        </div>
+                      </div>
+                      {errorMsg ? (
+                        <p className="review-proposal-error" role="alert">{errorMsg}</p>
+                      ) : null}
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="today-empty">当日暂无待审记忆提案。</p>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
+
+function formatReviewTimestamp(value: string): string {
+  const normalized = value.includes("T") || value.endsWith("Z")
+    ? value
+    : `${value.replace(" ", "T")}Z`
+  const parsed = new Date(normalized)
+  if (Number.isNaN(parsed.getTime())) return value
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(parsed)
+}

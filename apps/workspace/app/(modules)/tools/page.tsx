@@ -1,8 +1,8 @@
 import type { Metadata } from "next"
-import { ToolsPage } from "@/features/tools/ToolsPage"
+import { SystemWorkspacePage } from "@/features/system/SystemWorkspacePage"
 
-export const metadata: Metadata = { title: "工具" }
+export const metadata: Metadata = { title: "运行诊断 · 系统" }
 
 export default function ToolsRoutePage() {
-  return <ToolsPage />
+  return <SystemWorkspacePage initialTab="overview" />
 }

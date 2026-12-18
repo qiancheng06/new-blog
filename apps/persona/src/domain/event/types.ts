@@ -12,9 +12,9 @@ export const EventSchema = z.object({
   id: z.string().uuid().optional(),
   source: EventSource,
   type: z.string(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
   timestamp: z.string(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 })
 export type Event = z.infer<typeof EventSchema>
 
@@ -195,16 +195,41 @@ export function createCompanionReplyEvent(
   }
 }
 
+export function createChatActionConfirmedEvent(payload: {
+  action_id: string
+  source_event_id: string
+  reply_event_id: string
+  kind: "todo" | "calendar" | "memoryProposal"
+  version: number
+}): Event {
+  return {
+    source: "web",
+    type: "chat_action_confirmed",
+    payload,
+    timestamp: new Date().toISOString(),
+    metadata: { purpose: "chat_action", visibility: "user" },
+  }
+}
+
 export interface WorkspacePayload {
   text: string
   page?: string
   evaluationRunId?: string
 }
 
-export function createWorkspaceEvent(payload: WorkspacePayload, options: { requestId?: string } = {}): Event {
-  const metadata = payload.evaluationRunId?.trim()
-    ? { purpose: "real_mode_evaluation", run_id: payload.evaluationRunId.trim() }
-    : {}
+export function createWorkspaceEvent(
+  payload: WorkspacePayload,
+  options: { requestId?: string; conversationId?: string; mobileDeviceId?: string } = {},
+): Event {
+  const conversationId = options.mobileDeviceId
+    ? `mobile:${options.mobileDeviceId}`
+    : options.conversationId ? `workspace:${options.conversationId}` : undefined
+  const metadata = {
+    ...(payload.evaluationRunId?.trim()
+      ? { purpose: "real_mode_evaluation", run_id: payload.evaluationRunId.trim() }
+      : {}),
+    ...(conversationId ? { conversation_id: conversationId } : {}),
+  }
 
   return {
     id: options.requestId ? createWorkspaceEventId(options.requestId) : undefined,

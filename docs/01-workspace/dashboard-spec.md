@@ -1,40 +1,184 @@
 # 工作台页面规范（Workspace Pages）
 
-> 当前工作台是 Next.js 应用 `apps/workspace/`，运行于 `:5173`。独立公开博客
-> 位于 `apps/blog/`（`:5175`），VitePress 私人内容站在 `apps/workspace/.vitepress/`
-> （`:5174`）。页面清单与代码位置见 `docs/00-overview/current-architecture.md`
-> 第 7 节与 `docs/01-workspace/design.md`。
+> 当前工作台是 Next.js 应用 `apps/workspace/`，运行于 `http://127.0.0.1:5173/`。
+> 独立公开博客位于 `apps/blog/`（`:5175`，Sprint 1 冻结），VitePress 私人内容站位于
+> `apps/workspace/.vitepress/`（`:5174`，Sprint 1 冻结）。
 
-## 工作台路由
+## 核心 5 入口导航架构（Sprint 1）
 
-| 路由 | 功能 |
-| --- | --- |
-| `/` | 工作台总览：项目/待办摘要、快捷入口、日历摘要、知识摘要、每日总结 |
-| `/ai` | 与 Persona 对话、查看服务状态 |
-| `/ai/models` | 服务端或自定义厂商连接、模型参数、连接测试 |
-| `/ai/memory` | Topic、Profile、Timeline 和来源审阅 |
-| `/ai/settings` | 外观、AI 行为、本地 Persona API 启动与关闭 |
-| `/focus` | 当前 Working State：项目、主题、问题、原因（S1；经审计 API 保存） |
-| `/projects` | Persona API 运行项目与只读 Markdown 项目资料分栏 |
-| `/actions` | Persona API 运行待办与只读 Obsidian 同步待办分栏 |
-| `/waiting` | 运行行动等待队列；Markdown 待办不伪造等待状态 |
-| `/inbox` | 只读显示 Obsidian 收件箱条目数量；收件箱正文不进入 VitePress 内容站 |
-| `/archive` | 运行 API 数据与 Obsidian 同步资料分栏只读展示；分别汇总已完成待办和已结束项目 |
-| `/tags` | 按项目资料中的既有标签筛选项目 |
-| `/blog` | 本机博客管理：草稿、编辑、发布、转草稿和归档 |
-| `/calendar` | 月/周/日视图、事件 CRUD、自定义标签、搜索过滤、Obsidian 待办投影 |
-| `/knowledge` | 独立知识库浏览页 |
-| `/tools` | 运行诊断、内容站入口、Daily Summary 工具 |
+主侧栏（桌面端与移动端抽屉完全一致）精简为 5 项核心入口，计数与展示全部基于 Persona SQLite 运行数据：
 
-所有工作台页面共享 `ApplicationFrame` 与常驻左侧栏。项目/待办运行数据经
-Persona Application API 读写；Markdown/Obsidian 同步资料保持只读且分栏呈现。
-工作状态只允许通过 Working State API 更新并记录审计原因。
-博客管理是限定的本机写入例外：仅通过同源 loopback API 写入配置 Vault 的
-`blog/` 子目录；新文章默认为私有草稿，只有显式发布的文章进入 `:5175` 公开索引。
+| 序号 | 侧栏入口 | 主路由 | 核心内容 | 高亮匹配路由 |
+| --- | --- | --- | --- | --- |
+| 1 | **今日** | `/` | 方案 A 弹性整屏总览：顶部单行抬头 + 快速新建待办 & `TodayFocus` 专注条 + 上半工作 B 主区 3 列（今日待办 / 纯 SQLite 日程 / 活跃项目，`1.2fr`）+ 下半生活 A 收口区 3 列（今日随手记 / 每日总结 / 待跟进，`1fr`） | `/`、`/focus` |
+| 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
+| 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
+| 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉，支持可执行动作确认卡片）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`，一屏三列聚合随手记、每日总结与页内提案审核） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
+| 5 | **系统** | `/system` | 页内 Tab 切换：运行总览与多端口拓扑（`overview`）/ 模型连接（`models`）/ 外观与服务（`settings`） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
 
-## 独立表面
+## 变更前 vs 变更后对照表（Sprint 1）
 
-| 表面 | 端口 | 说明 |
+### 1. 侧栏与路由对照
+
+| 变更前（基线 `1ccc1b3`） | 变更后（`feat/sprint1-workspace-simplify`） | 兼容 / 冻结策略 |
 | --- | --- | --- |
-| 公开博客 | `:5175` | 列表 `/`、详情 `/[slug]`、标签 `/tags`，皮肤与工作台完全分离 |
-| 私人内容站 | `:5174` | VitePress 渲染 Obsidian Vault，仅供本机私人浏览 |
+| 侧栏 14 项入口 + 固定入口区块 | 精简为 5 项核心入口（`今日` / `计划` / `日历` / `复盘与记忆` / `系统`） | 桌面端与移动端 `MobileWorkspaceNav` 共用同一组件，体验一致 |
+| `/`（依赖 `todos.json` / `projects.json` + 知识卡片 + 重复快捷入口） | `/`（方案 A 弹性整屏网格：纯 SQLite 待办/日程/项目 + 生活 A 收口三件套「今日随手记 / 每日总结 / 待跟进」，移除重复 `HomeQuickActions`） | 彻底解除对静态 `todos.json`/`projects.json` 依赖，消除 1080p 底部留白 |
+| `/projects`（运行项目 + Markdown 项目双栏） | `/plan?tab=projects`（纯 SQLite 运行项目） | `/projects` 路由保留，直接渲染 `PlanWorkspacePage(initialTab="projects")` |
+| `/actions`（运行行动 + Obsidian 待办双栏） | `/plan?tab=actions`（纯 SQLite 运行行动） | `/actions` 路由保留，直接渲染 `PlanWorkspacePage(initialTab="actions")` |
+| `/waiting`（等待中独立页） | `/plan?tab=waiting`（纯 SQLite 等待队列） | `/waiting` 路由保留，直接渲染 `PlanWorkspacePage(initialTab="waiting")` |
+| `/archive`（运行记录 + 同步资料双栏归档） | `/plan?tab=done`（纯 SQLite 已完成待办 + 已结束项目） | `/archive` 路由保留，直接渲染 `PlanWorkspacePage(initialTab="done")` |
+| `/calendar`（SQLite 日程 + 只读 Obsidian 待办投影） | `/calendar`（纯 Persona SQLite 日程） | 移除只读 `todos.json` 投影，支持多日全天事件精确展示与跨午夜刷新 |
+| `/ai`（对话 + 右侧常驻调参栏） | `/ai`（单栏专注对话，调参折叠至「对话参数」二级抽屉） | 保留全部 `temperature`/`topP`/`maxTokens`/`historyLimit`/记忆开关参数 |
+| `/ai/memory`（记忆与提案） | `/ai/memory`（归入「复盘与记忆」二级标签） | 路由与提案审核、来源审阅 API 契约保持不变 |
+| 无独立每日复盘路由（散落在首页与工具页） | `/ai/review` 与 `/review`（归入「复盘与记忆」二级标签） | 复用 `DailySummaryPanel`，首页 `#daily-note` 同步保留 |
+| `/tools` + `/ai/models` + `/ai/settings`（分散三处） | `/system`（一屏多端口拓扑 + 失败任务重试 + 模型连接 + 外观与服务） | `/tools`、`/ai/models`、`/ai/settings` 均保留，直达 `SystemWorkspacePage` 对应 Tab |
+| `/focus`（侧栏一级入口） | 保留直达路由 `/focus`，入口收敛至 `今日` 焦点区、`计划` 页与 `系统` 页 | 仍通过 Working State S1 审计 API 读写，不删除代码 |
+| `/knowledge`、`/inbox`、`/tags`（侧栏入口） | **冻结**：从主侧栏移出，底层代码与直达路由保留不删 | 仍在「系统」页提供 VitePress（`:5174`）入口 |
+| `/blog`（侧栏「博客发布」）与 `:5175` 公开博客 | **冻结**：从主侧栏移出，底层代码、loopback API 与 `:5175` 独立站保留不删 | 仍在「系统」页提供公开博客（`:5175`）状态入口 |
+
+### 2. 关键组件与数据口径对照
+
+| 领域 / 缺陷编号 | 变更前 | 变更后 |
+| --- | --- | --- |
+| 运行列表拉取（`P1-01`） | `runtimeWorkApi.ts` 单次写死 `limit=100&offset=0`，超过 100 条静默截断 | `fetchAllRuntimePages` 按 `offset` 循环分页拉取直至取满 `total`（兼容旧响应无 `total` 回退），支持 `status`/`topic`/`projectId`/`dueAfter`/`dueBefore` 筛选并展示准确总数 |
+| 侧栏待办计数（`P1-02`） | `WorkspaceSidebar.tsx` 读取 `todos.json` 静态待办，增改后不刷新 | 统一改为 Persona SQLite `runtimeTodos`，所有写操作触发 `RUNTIME_WORK_CHANGED_EVENT` 实时刷新侧栏计数 |
+| 日历全天结束日与时区（`P1-03`） | `WorkspaceOverview.tsx` 对全天 exclusive `endDate` 拼 `T23:59:59` 并与 `toISOString()` 比较，结束日多算一天且存在 UTC 偏移 | 引入 `dateUtils.ts`（`getInclusiveAllDayEndDate`、`isCalendarEventUpcoming`、`isCalendarEventOnLocalDate`、`toLocalDateKey`），严格区分全天 exclusive 边界与本地日期 |
+| 长标题状态切换/等待原因（`P1-04`） | `RuntimeTodosPanel.tsx` 拼接 500 字标题导致 `reason` 超过 500 字被后端 400 拒绝 | 引入 `buildTodoStatusReason` / `buildTodoProjectReason` / `buildProjectStatusReason` 安全截断自动生成原因；用户填写的等待原因原样完整保留（支持满 500 字不丢失） |
+| 跨午夜日期刷新（`P1-05`） | `WorkspaceOverview.tsx`、`TodayFocus.tsx`、`CalendarWorkspace.tsx` 仅挂载时读一次 `new Date()` | 新增 `useLocalNow` Hook：本地午夜定时器 + `visibilitychange`/`focus` 跨日检测，跨 00:00 自动更新日期并重拉数据 |
+| 系统多端口健康拓扑 | `/tools` 仅显示 4 项基础指标，未整合模型/设置与多端口状态 | `SystemWorkspacePage` + `systemStatus.ts` 一屏展示 Workspace、Persona API、SQLite、LLM/Hermes、Telegram、定时调度器与后台队列，精准对接 `/api/status` 扩展字段（`runtime`/`llm`/`telegram`/`schedulers`/`queues`）且兼容旧响应优雅降级 |
+
+## 紧凑排版与首页方案 A 弹性整屏规范（Sprint 1 二轮 & 三轮精修）
+
+### 1. 排版与间距基线
+
+| 元素 | 规范值 | 说明 |
+| --- | --- | --- |
+| 页面主标题 `h1` | `19px` / `line-height: 1.2` / `font-weight: 600` | 取消巨幅 hero 标题与冗余 eyebrow |
+| 模块 / 卡片标题 | `13.5–14px` / `font-weight: 600` | 仅保留名词 + 计数 / 必要操作 |
+| 正文与列表项 | `12.5–13px` / `line-height: 1.45–1.55` | 单行截断或 2 行截断，避免撑高卡片 |
+| 时间 / 标签 / 辅助元数据 | `11–11.5px` | 柔和浅灰，降低视觉噪音 |
+| 框架与间距 | 顶栏 `44px`，左右栏 `200px / 310px`，首页中间栏内边距 `12px 18px 14px`，网格 gap `10px`，卡片内边距 `10–12px` | 细边框 + 轻量浅底色，去除厚重阴影与多层卡片嵌套 |
+
+### 2. 首页 `/` 方案 A 弹性网格与生活 A 收口三件套
+
+桌面端（`@media (min-width: 1181px) and (min-height: 680px)`）通过 `.today-home-frame` 使 `.today-dashboard` 采用三行弹性 CSS Grid（`grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)`），每张卡片及内部列表均设置 `min-height: 0` 与局部轻滚动（`overflow-y: auto`）；移动端/窄屏自动回退为纵向堆叠布局。
+
+- **顶部区（`auto`，`66px`）**：单行抬头（日期 + SQLite 实时统计 + 计划/日历/刷新）+ 快速新建待办与 `TodayFocus` 专注条并排。
+- **上半工作 B 主区（`1.2fr` ≈ 54.5%，3 列等宽）**：
+  1. **今日待办**：纯 SQLite `status === "open"`，支持行内勾选完成与页内新建，超出局部轻滚动。
+  2. **日程**：纯 Persona SQLite 日程，月历固定在上，下方近期日程区弹性伸展并局部轻滚动。
+  3. **活跃项目**：纯 SQLite `status === "active"`，展示项目进度条与待办完成比，超出局部轻滚动。
+- **下半生活 A 收口区（`1fr` ≈ 45.5%，3 列等宽；移除重复 `HomeQuickActions`）**：
+  1. **今日随手记（`TodayCapturesCard`）**：对接 `GET /api/captures?limit=20&offset=0` 展示最近 Telegram / 网页捕获（`note` / `idea` / `journal`，含来源标记与本地时间）；内联提供类型选择 +「快速记一笔」输入框，回车或点击提交调用 `POST /api/captures`（入参 `{ type, text }`），成功后清空输入并即时刷新列表；离线或异常返回时降级展示简洁提示，绝不白屏。
+  2. **每日总结（`DailySummaryPanel compact`）**：紧凑卡片头（日期徽标 + `/ai/review` 复盘跳转）+ 单行日期/生成/归档控制条 + 最近日期快速切换 + 弹性铺满的摘要正文轻滚动区。
+  3. **待跟进（`TodayFollowUpCard`）**：卡片内默认分为两个独立轻滚动分区，并经由预留 `extraSlot` 按需挂载 Orca 层级 2 只读摘要分区，确保低高度视口下分区同时可见且整页 `overflowY = 0`：
+     - **等待中任务**：消费纯 SQLite `runtimeTodos` 中 `status === "waiting"` 条目，展示标题与等待原因，点击跳 `/plan?tab=waiting`；
+     - **待审记忆提案**：对接 `GET /api/memory/proposals?status=pending&limit=20&offset=0`，展示待审计数与前几条摘要，点击直达 `/ai/memory` 审核，离线/空态优雅降级；
+     - **Orca 只读摘要（`TodayOrcaFollowUpSection`，层级 2）**：对接 `GET /api/orca/snapshot`，仅在 `configured === true`、`snapshot !== null` 且（`items.length > 0` 或 `summary.activeWorkers > 0`）时渲染；分区头展示 `Orca` + 待确认数（`needsYou > 0` 轻高亮 `待确认 N`）+ 运行中概况（`进行中 M` / `运行中 W`）+ 过期轻标签（`stale === true` 显示 `已过期`）；列表按 `status === "needs_you"` / `needsDecision === true` 优先、其余按 `updatedAt` 降序单行紧凑截断（`机器人名 · 标题 · 状态标签`），内部轻滚动；底部仅保留只读轻提示 `操作请前往 Orca`，严禁任何伪操作按钮或误导点击。未启用、`404`、离线、`configured === false`、`snapshot === null` 或无开放项且无运行 worker 时完全隐藏不占位、绝不报错。
+
+### 3. Orca 层级 2 只读接口契约与降级策略（`GET /api/orca/snapshot`）
+
+工作台通过 `apps/workspace/src/features/orca/orcaSnapshotApi.ts` 复用 `personaUrl("/api/orca/snapshot")` 以 `cache: "no-store"` 只读拉取 Orca 摘要，前端执行防御性归一化 `normalizeOrcaSnapshotResponse(raw)` 与优先级排序 `sortOrcaItems(items)`：
+
+| 状态 / 场景 | 首页 `/`「待跟进」表现 | 「系统」页 `/system`「Orca 同步」表现 | 安全与红线 |
+| --- | --- | --- | --- |
+| 正常有效（`configured: true`, `stale: false`, 有开放项或运行 worker） | 通过 `extraSlot` 渲染只读 Orca 分区，`needs_you` / `needsDecision` 优先排序，底角轻提示 `操作请前往 Orca` | 徽标 `已接入`（`tone-ok`），显示最近同步时间（`receivedAt`/`generatedAt`）、`botsTotal` 个机器人 / `itemsOpen` 项开放、待确认/运行中计数 | 零按钮/零链接，不展示 `sourceHost`、token、密钥或内网路径 |
+| 快照过期（`configured: true`, `stale: true`, `snapshot !== null`） | 若有开放项或运行 worker 仍渲染，分区头增加轻标签 `已过期` | 徽标 `数据已过期`（`tone-warn`），附最近同步时间与等待重新上报提示，不影响系统总态 | 不报致命错误，不弹红条 |
+| 正常但空闲（`items.length === 0` 且 `activeWorkers === 0`） | 完全隐藏不占位，保持原两分区布局 | 正常展示 `已接入`（或 `数据已过期`）与计数摘要 | 零布局抖动 |
+| 降级态（`404`、网络离线、非 2xx、非 JSON、`configured: false`、`snapshot: null`、脏数据） | 完全隐藏不占位，不报 console/page error，不弹错误条 | 徽标 `未启用`（`tone-unknown`）与轻提示，绝不白屏 | 强防御静默降级 |
+
+### 4. 多视口 Headless Chrome 实测数据（首页 `/` 方案 A + Orca 层级 2）
+
+| 视口 | 场景 | `today-dashboard` | 上半工作区 (`1.2fr`) | 下半收口区 (`1fr`) | `extraSlot` 高度 | 底边对齐（vs 左右栏） | 整页 `overflowY` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `1366×768` | Orca 有效 / 过期态 | `698px` (`top 56 → bottom 754`) | `334px` | `278px` | `88px`（单行不换行） | 底部留白 `14px`（对齐 `768px`） | `0` |
+| `1440×900` | Orca 有效态 | `830px` (`top 56 → bottom 886`) | `406px` | `338px` | `112px` | 底部留白 `14px`（对齐 `900px`） | `0` |
+| `1920×1080` | Orca 有效态 | `1010px` (`top 56 → bottom 1066`) | `504px` | `420px` | `145px` | 底部留白 `14px`（对齐 `1080px`） | `0` |
+| `1366×768` / `1440×900` / `1920×1080` | `404` / `configured: false` 降级态 | `698px` / `830px` / `1010px` | `334px` / `406px` / `504px` | `278px` / `338px` / `420px` | 未挂载（`0px`） | 底部留白 `14px`，零报错 | `0` |
+
+`/system` 实测同步确认「Orca 同步」在有效态显示 `已接入`、过期态显示 `数据已过期`、降级态（`404` / `configured: false`）显示 `未启用`，控制台与页面错误均为 `0`；移动端 `390×844` 自动回退为单列纵向堆叠。
+
+## Sprint 2 前台核心闭环（全局随手记、AI 对话确认卡片与一屏晚间复盘）
+
+严格对齐 [Sprint 2 接口草案](../04-application/sprint-2-api-draft.md)，在不改变 `44px` 顶栏高度与首页 `/` 三视口 `overflowY = 0` 基线的前提下，新增三项核心前台能力：
+
+### 1. 顶部全局 Quick Capture（`GlobalQuickCapture.tsx`）
+
+- **跨页面入口与快捷键**：在 `ApplicationFrame` 顶栏新增 `28px` 高的极简「随手记」触发按钮与轻量浮层，支持 `Alt+N` 唤起（通过 `shouldTriggerQuickCaptureShortcut` 严格屏蔽 `input` / `textarea` / `select` / `contentEditable` 聚焦态，避免输入时误触）；`Ctrl/Cmd+Enter` 快速提交，`Escape` 或点击外部关闭。
+- **类型与幂等重试**：默认 `note`，可轻量切换 `note / idea / journal`；复用 `POST /api/captures` 提交 `{ type, text, requestId }`，通过 `createCaptureRequest` 在提交失败重试时复用完全相同的 `requestId`，仅在提交成功后重置新 `requestId` 并清空输入。
+- **无刷新联动**：保存成功后自动派发 `CAPTURES_CHANGED_EVENT`，首页「今日随手记」卡片（`TodayCapturesCard`）与 `/ai/review` 晚间复盘页即时刷新。
+
+### 2. AI 对话可确认动作卡片（`chatActionsApi.ts` + `ChatActionCards.tsx`）
+
+- **双入口同步**：抽取共享组件同时接入 `/ai`（`AiChatPage`）与右侧常驻 `ChatDock`（含浮层与侧栏模式），并通过轻量客户端状态事件在两个对话界面之间同步确认/冲突/忽略状态。
+- **防御性归一化与零占位**：`useWorkspaceChat` 对 `POST /api/chat` 返回的可选 `actions[]` 执行 `normalizeChatActions`，仅保留 `todo`（`title`、`dueDate`、`projectId`）、`calendar`（`title`、`tagId`、全天 exclusive `endDate` 或带时区 `schedule`）与 `memoryProposal`（`key`、`proposedValue`）白名单业务字段，剥离内部分析字段；无 `actions` 时返回 `null`，完全不占位。
+- **确认幂等、防重入、409 冲突与零写入忽略**：
+  - 点击「确认」：按 `actionId` 维护幂等 `requestId`，仅提交 `{ requestId }` 至 `POST /api/chat/actions/:actionId/confirm`，提交中禁用按钮并由 `inFlightRef` 防重入；网络/5xx 失败重试复用同一 `requestId`。
+  - 确认成功（含服务端返回 `duplicate: true`）：切换为简洁「已添加」态，并派发 `RUNTIME_WORK_CHANGED_EVENT`（以及 `MEMORY_PROPOSALS_CHANGED_EVENT`）即时刷新首页待办、日历、侧栏计数与「待跟进」区。
+  - 返回 `409`：展示清晰冲突提示（`该建议已失效、冲突或已被处理（409）。`），不崩溃、不隐藏原因，提供「收起」按钮。
+  - 点击「忽略」：仅本地收起建议卡片，不发送任何写入请求。
+
+### 3. 一屏「晚间复盘」聚合页（`/ai/review` & `/review`）
+
+- **主接口与 404 优雅降级**：通过 `dailyReviewApi.ts` 调用 `GET /api/reviews/daily?date=YYYY-MM-DD&limit=50`；当后端尚未合入返回 `404`（或 `405` / `501`）时，自动并行降级调用 `/api/captures?limit=100&offset=0` + `/api/daily-summaries?limit=30&offset=0` + `/api/memory/proposals?status=pending&limit=100&offset=0`，按选定日期过滤、升序整理并拼装出同结构的 `DailyReviewData`（顶栏轻标 `兼容聚合`），绝不报错白屏。
+- **一屏三列紧凑布局**：桌面端（`min-width: 1181px` 且 `min-height: 680px`）采用 `height: calc(100dvh - 130px)` 两行网格（顶部单行控制条 + 主体三列等高卡片，卡片内 `min-height: 0; overflow-y: auto` 局部轻滚动）：
+  - **顶部单行控制条**：`晚间复盘` 标题 + 当日统计计数 + 日期切换（前一天 / 日期选择器 / 后一天 / 今天，接入 `useLocalNow` 跨午夜自动跟进）+ 刷新按钮。
+  - **列 1 当日随手记**：按所选日期展示随手记，明确标注 `Telegram` / `Web` 来源标签与本地时间，监听 `CAPTURES_CHANGED_EVENT` 实时更新。
+  - **列 2 每日总结**：只读读取不自动触发生成；支持一键按需「生成 / 重新生成」与「归档 / 更新归档」，正文、重点与主题分布填满卡片高度并局部轻滚动。
+  - **列 3 当日待审记忆提案**：展示待审计数、置信度、拟写入值与来源片段，支持页内填写简短原因（必填校验）并一键「接受 / 拒绝」（调用 `POST /api/memory/proposals/:id/review`），操作后即时更新列表、计数并同步刷新首页待跟进区。
+
+### 4. Sprint 2 Headless Chrome 三视口与交互实测结果
+
+| 视口 | 页面 / 场景 | 顶栏 / 布局指标 | 整页 `docOverflowY` | 滚动区 `scrollOverflowY` | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- |
+| `1366×768` | 首页 `/`（含顶栏随手记按钮） | 顶栏 `44px`，按钮 `28px`，底边留白 `14px`（对齐 `768px`） | `0` | `0` | `0 / 0` |
+| `1440×900` | 首页 `/`（含顶栏随手记按钮） | 顶栏 `44px`，按钮 `28px`，底边留白 `14px`（对齐 `900px`） | `0` | `0` | `0 / 0` |
+| `1920×1080` | 首页 `/`（含顶栏随手记按钮） | 顶栏 `44px`，按钮 `28px`，底边留白 `14px`（对齐 `1080px`） | `0` | `0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/ai/review` 正常态（`200`） | 3 列一屏铺满，显示 `Telegram` / `Web` 标签 | `0` / `0` / `0` | `0` / `0` / `0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/ai/review` 降级态（`404`） | 自动拼装 3 列完整数据并显示 `兼容聚合` | `0` / `0` / `0` | `0` / `0` / `0` | `0 / 0` |
+
+交互链路同步在 Headless Chrome 实测通过：顶栏 `Alt+N` 在搜索框聚焦时不误触、失焦可唤起、首次 `503` 失败后重试复用完全相同的 `requestId` 并在 `202` 成功后即时刷新首页「今日随手记」；`/ai` 与右侧 `ChatDock` 在无 `actions` 时零占位、返回 3 类 `actions[]` 时双端同步渲染、确认 `todo` 切「已添加」并触发运行态刷新、确认 `calendar` 返回 `409` 展示清晰冲突提示、忽略 `memoryProposal` 零写入双端收起；`/ai/review` 日期前一天/今天切换、空白原因本地拦截及页内接受/拒绝均通过。
+
+## 独立表面（多端口拓扑保持不变）
+
+| 表面 | 端口 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| Workspace 主工作台 | `:5173` | 活跃 | Next.js 主应用，5 入口导航与纯 SQLite 运行态 |
+| Persona Application API | `:3001` | 活跃 | 后端 API、SQLite、Hermes/DeepSeek、Telegram、调度与队列 |
+| 公开博客 | `:5175` | 冻结 | 独立 Next.js 应用（`/`、`/[slug]`、`/tags`），代码与构建保留 |
+| 私人内容站 | `:5174` | 冻结 | VitePress 渲染 Obsidian Vault，仅供本机私人浏览 |
+| 视频知识提炼器 | `:43827` | 独立服务 | 通过 `NEXT_PUBLIC_VIDEO_NOTES_URL` 配置，保留于「系统」页入口 |
+
+## 回退基线与一键回退记录
+
+- **Sprint 1 基线分支 / SHA**：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`（三轮方案 A 改造提交 `bf1e07a` + 文档提交 `44664c9`）
+- **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，后续随 `dcfb83c` 合入 `develop`）
+- **Sprint 2 前台话题分支**：`feat/sprint2-capture-actions-review`（基于 `develop` @ `dcfb83c` 拉出，未合并至 `develop` / `master`，未推送远端）：
+  - `dfd4e8f`：`feat(workspace): add topbar global quick capture with idempotent retry and live refresh`
+  - `87347a9`：`feat(workspace): add confirmable AI chat action cards across /ai and ChatDock`
+  - `2756bc5`：`feat(workspace): upgrade /ai/review into single-screen evening review with 404 fallback and Sprint 2 contracts`
+- **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
+
+### 一键回退命令
+
+1. **预览验收前放弃话题分支、回到基线（`develop` 保持在 `1ccc1b3`）**：
+
+```bash
+git checkout develop
+git branch -D feat/sprint1-workspace-simplify
+```
+
+2. **若已合入 `develop` 后需要整体回退 Sprint 1 工作台改动**：
+
+```bash
+git checkout develop
+git reset --hard 1ccc1b3
+```
+
+3. **若仅需在当前分支内回滚工作台代码并保留提交历史（安全 revert）**：
+
+```bash
+git revert --no-commit 1ccc1b3..HEAD
+git commit -m "revert(workspace): rollback Sprint 1 workspace simplify changes to 1ccc1b3"
+```

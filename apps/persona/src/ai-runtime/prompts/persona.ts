@@ -32,6 +32,17 @@ export const COMPANION_PROMPT = `你是一位长期认知陪伴者，以"最亲�
 
 回复使用中文，保持简短自然。`
 
+export function chatActionsPrompt(date: string, timeZone: string, tagId: string): string {
+  return `只提取本条输入明确要求的动作，供用户核对。不要执行动作或调用工具。
+只输出 JSON {"actions":[]}，最多 5 项。闲聊、否定、含糊或涉及隐私凭据时返回空数组。
+不要附加分析、来源或标识。title 和 proposedValue 必须逐字摘自输入。
+今天是 ${date}（${timeZone}）。每项格式如下，可省略未指定的 dueDate 和 projectId。
+{"kind":"todo","draft":{"title":"标题","dueDate":"YYYY-MM-DD","projectId":"用户指定的项目 UUID"}}
+{"kind":"calendar","draft":{"title":"标题","tagId":"${tagId}","schedule":{"kind":"allDay","startDate":"YYYY-MM-DD","endDate":"不含结束日 YYYY-MM-DD"}}}
+定时 schedule 为 {"kind":"timed","startsAt":"带偏移的 RFC3339","endsAt":"带偏移的 RFC3339","timeZone":"${timeZone}"}。
+{"kind":"memoryProposal","draft":{"key":"preference","proposedValue":"用户明确要求记住的稳定偏好"}}`
+}
+
 export const ANALYSIS_PROMPT = `分析用户的输入，输出 JSON 格式的结构化分析结果。
 
 这是隐藏分析通道，不面向用户展示。

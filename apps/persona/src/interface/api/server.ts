@@ -1,7 +1,15 @@
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
+import { timingSafeEqual } from "node:crypto"
 import { config } from "../../infra/config/index.js"
 import { createWorkspaceEvent } from "../../domain/event/types.js"
+import { getDailyReview } from "../../application/daily-review.js"
 import { EventIdentityConflictError } from "../../domain/event/store.js"
+import {
+  ChatActionConflictError,
+  ChatActionNotFoundError,
+  confirmChatAction,
+  listChatActions,
+} from "../../application/chat-actions.js"
 import {
   CONVERSATION_FALLBACK_REPLY,
   countConversationEventsToday,
@@ -54,7 +62,8 @@ import {
   type CalendarDeleteScope,
   type CalendarTone,
 } from "../../application/calendar.js"
-import { getRuntimeHealthSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
+import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
+import { getOrcaSnapshot, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
 import {
   AnalysisJobConflictError,
   AnalysisJobNotFoundError,
@@ -198,6 +207,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
   const parsed = await readJsonObject<{
     text?: string
     page?: string
+    conversationId?: unknown
     evaluationRunId?: string
     requestId?: unknown
     ai?: unknown
@@ -206,6 +216,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
 
   const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
+  const conversationId = parseWorkspaceConversationId(mobileDeviceId ? undefined : parsed.conversationId)
+  if (typeof conversationId === "string") return json(res, 400, { error: conversationId })
   const ai = parseChatAiParameters(mobileDeviceId ? undefined : parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
@@ -219,7 +231,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
 
   const event = createWorkspaceEvent(
     mobileDeviceId ? { text, page: "android" } : { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
-    { requestId: scopedRequestId(requestId, mobileDeviceId) },
+    { requestId: scopedRequestId(requestId, mobileDeviceId), conversationId: conversationId.value, mobileDeviceId },
   )
 
   try {
@@ -234,6 +246,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
       duplicate: result.duplicate,
       conversationJobId: result.job?.id,
       conversationJobStatus: result.job?.status,
+      ...(!mobileDeviceId && result.replyEvent ? { actions: listChatActions(result.event, result.replyEvent) } : {}),
     })
   } catch (err) {
     if (err instanceof EventIdentityConflictError) {
@@ -250,6 +263,23 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
     }
     console.error("[web error] chat failed")
     return json(res, 500, { reply: CONVERSATION_FALLBACK_REPLY, error: "processing failed" })
+  }
+}
+
+async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse, actionId: string) {
+  const body = await readJsonObject(req, res)
+  if (!body) return
+  try {
+    if (Object.keys(body).length !== 1 || typeof body.requestId !== "string" || !body.requestId ||
+        resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
+      return json(res, 400, { error: "only requestId is required" })
+    }
+    json(res, 200, confirmChatAction(actionId, body.requestId))
+  } catch (err) {
+    if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
+    if (err instanceof ChatActionNotFoundError) return json(res, 404, { error: "chat action not found" })
+    if (err instanceof ChatActionConflictError) return json(res, 409, { error: "chat action conflict" })
+    throw err
   }
 }
 
@@ -420,6 +450,7 @@ function handleConversations(url: URL, res: ServerResponse) {
   try {
     json(res, 200, getConversationHistory({
       source: parseConversationHistorySource(readText(url, "source")),
+      conversationId: readText(url, "conversationId"),
       status: parseConversationHistoryStatus(readText(url, "status")),
       query: readText(url, "q"),
       since: readText(url, "since"),
@@ -440,12 +471,12 @@ function handleConversationHistoryById(id: string, res: ServerResponse) {
   }
 }
 
-function handleStatus(_req: IncomingMessage, res: ServerResponse) {
-  let health = getRuntimeHealthSnapshot()
-  let backgroundTasks = getSafeHealthCounters().backgroundTasks
+function handleStatus(apiListening: boolean, res: ServerResponse) {
+  const snapshot = getRuntimeStatusSnapshot(apiListening)
+  let health = snapshot.health
   let eventsToday = 0
   let memory = { topics: 0, profile: 0, timelineEvents: 0, pendingProposals: 0 }
-  let todos = { open: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
+  let todos = { open: 0, waiting: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
   let projects = { active: 0, paused: 0, done: 0, archived: 0 }
   let captures = { notes: 0, ideas: 0, journals: 0 }
   let workingState: ReturnType<typeof getWorkingStateStatus> = {
@@ -465,7 +496,6 @@ function handleStatus(_req: IncomingMessage, res: ServerResponse) {
       captures = getCapturesStatus()
       workingState = getWorkingStateStatus()
       recentEvents = getRecentConversationEvents(5)
-      backgroundTasks = getBackgroundTaskStats()
     } catch {
       health = summarizeRuntimeHealth({
         ...health.components,
@@ -477,9 +507,14 @@ function handleStatus(_req: IncomingMessage, res: ServerResponse) {
     status: health.status,
     ready: health.ready,
     components: health.components,
+    runtime: snapshot.runtime,
+    llm: snapshot.llm,
+    telegram: snapshot.telegram,
+    schedulers: snapshot.schedulers,
+    queues: snapshot.queues,
     uptime: process.uptime(),
     events_today: eventsToday,
-    background_tasks: backgroundTasks,
+    background_tasks: snapshot.background ?? emptyBackgroundStats(),
     analysis_jobs: health.components.analysis.jobs,
     conversation_jobs: health.components.conversation.jobs,
     memory,
@@ -492,7 +527,8 @@ function handleStatus(_req: IncomingMessage, res: ServerResponse) {
       source: event.source,
       type: event.type,
       timestamp: event.timestamp,
-      preview: getEventPreview(event.payload),
+      // Keep the compatibility field without echoing arbitrary input or provider text.
+      preview: "",
     })),
   })
 }
@@ -1047,7 +1083,37 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
   }
 }
 
-async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequest?: () => void) {
+async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
+  res.setHeader("Cache-Control", "no-store")
+  const origin = req.headers.origin
+  if (req.method === "GET") {
+    if (origin !== undefined && !config.allowedOrigins.includes(origin)) {
+      return json(res, 403, { error: "origin not allowed" })
+    }
+    return json(res, 200, getOrcaSnapshot())
+  }
+
+  // Scripts may arrive through a gateway. Only the sync bearer authenticates a write.
+  if (origin !== undefined) return json(res, 403, { error: "origin not allowed" })
+  if (!config.orcaSyncToken) return json(res, 503, { error: "orca_sync_disabled" })
+
+  // Node exposes raw HTTP header bytes as Latin-1. Compare the original bytes.
+  const bearer = /^Bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]
+  const supplied = Buffer.from(bearer ?? "", "latin1")
+  const expected = Buffer.from(config.orcaSyncToken, "utf8")
+  if (req.headersDistinct.authorization?.length !== 1 ||
+      supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return json(res, 401, { error: "unauthorized" })
+  }
+
+  const input = await readJsonObject(req, res)
+  if (!input) return
+  const result = saveOrcaSnapshot(input)
+  if (!result) return json(res, 400, { error: "invalid_orca_snapshot" })
+  return json(res, 200, result)
+}
+
+async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void) {
   applyCorsHeaders(req, res)
 
   if (req.method === "OPTIONS") {
@@ -1065,8 +1131,15 @@ async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequ
 
   try {
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl)
-    if (url === "/api/chat" && req.method === "POST") {
-      return await handleChat(req, res)
+    const confirm = /^\/api\/chat\/actions\/([^/]+)\/confirm$/.exec(url)
+    const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
+    if (dailyReview || ((url === "/api/chat" || confirm) && req.method === "POST")) {
+      res.setHeader("Cache-Control", "no-store")
+      if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
+        return json(res, 403, { error: "origin not allowed" })
+      }
+      if (dailyReview) return handleDailyReview(requestUrl, res)
+      return confirm ? await handleChatActionConfirm(req, res, confirm[1]) : await handleChat(req, res)
     }
     if (url === "/api/ai/test" && req.method === "POST") {
       return await handleAiConnectionTest(req, res)
@@ -1095,7 +1168,10 @@ async function handler(req: IncomingMessage, res: ServerResponse, onShutdownRequ
       return handleConversationHistoryById(conversationHistoryMatch[1], res)
     }
     if (url === "/api/status" && req.method === "GET") {
-      return handleStatus(req, res)
+      return handleStatus(apiListening, res)
+    }
+    if (url === "/api/orca/snapshot" && (req.method === "GET" || req.method === "POST")) {
+      return await handleOrcaSnapshot(req, res)
     }
     if (url === "/api/calendar" && req.method === "GET") {
       return handleCalendar(requestUrl, res)
@@ -1306,6 +1382,16 @@ function readMediaType(req: IncomingMessage): string {
 class RequestBodyTooLargeError extends Error {}
 class ChatRequestValidationError extends Error {}
 
+function parseWorkspaceConversationId(input: unknown): { value?: string } | string {
+  if (input === undefined) return {}
+  if (typeof input !== "string") return "conversationId must be a UUID"
+  const value = input.trim()
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    return "conversationId must be a UUID"
+  }
+  return { value: value.toLowerCase() }
+}
+
 function handleMemoryWriteError(err: unknown, res: ServerResponse): void {
   if (err instanceof MemoryValidationError) {
     json(res, 400, { error: err.message })
@@ -1514,16 +1600,6 @@ function isBackgroundJobStatus(value: string | undefined): value is BackgroundJo
   return value === "queued" || value === "running" || value === "succeeded" || value === "failed"
 }
 
-function getEventPreview(payloadText: string): string {
-  try {
-    const payload = JSON.parse(payloadText) as Record<string, unknown>
-    const text = payload.text
-    return typeof text === "string" ? text.slice(0, 80) : ""
-  } catch {
-    return ""
-  }
-}
-
 function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   for (const [name, value] of Object.entries(CORS_HEADERS)) {
     res.setHeader(name, value)
@@ -1533,6 +1609,19 @@ function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   if (origin && config.allowedOrigins.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin)
     res.setHeader("Vary", "Origin")
+  }
+}
+
+function handleDailyReview(url: URL, res: ServerResponse) {
+  try {
+    json(res, 200, getDailyReview({
+      date: url.searchParams.get("date") ?? undefined,
+      limit: readNumber(url, "limit"),
+      captureOffset: readNumber(url, "captureOffset"),
+      proposalOffset: readNumber(url, "proposalOffset"),
+    }))
+  } catch (err) {
+    handleDailySummaryError(err, res)
   }
 }
 
@@ -1583,6 +1672,10 @@ function resolveIdempotencyKey(req: IncomingMessage, bodyValue: unknown): string
   return key
 }
 
+function emptyBackgroundStats(): ReturnType<typeof getBackgroundTaskStats> {
+  return { queued: 0, running: 0, failed: 0, succeeded: 0, inMemory: 0, pending: 0 }
+}
+
 function getSafeHealthCounters(): {
   eventsToday: number
   analysisJobs: { pending: number; running: number; succeeded: number; failed: number }
@@ -1598,14 +1691,7 @@ function getSafeHealthCounters(): {
     return {
       eventsToday: 0,
       analysisJobs: { pending: 0, running: 0, succeeded: 0, failed: 0 },
-      backgroundTasks: {
-        queued: 0,
-        running: 0,
-        failed: 0,
-        succeeded: 0,
-        inMemory: 0,
-        pending: 0,
-      },
+      backgroundTasks: emptyBackgroundStats(),
     }
   }
 }
@@ -1741,7 +1827,8 @@ export interface ApiServerOptions {
 }
 
 export function createApiServer(options: Pick<ApiServerOptions, "onShutdownRequest"> = {}): Server {
-  return createServer((req, res) => handler(req, res, options.onShutdownRequest))
+  const server: Server = createServer((req, res) => handler(req, res, server.listening, options.onShutdownRequest))
+  return server
 }
 
 export function startApiServer(options: ApiServerOptions = {}): Server {

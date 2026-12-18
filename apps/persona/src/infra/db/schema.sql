@@ -15,6 +15,9 @@ CREATE INDEX IF NOT EXISTS idx_events_telegram_identity ON events(
   json_extract(payload, '$.chat_id'),
   json_extract(payload, '$.message_id')
 ) WHERE source = 'telegram';
+CREATE INDEX IF NOT EXISTS idx_events_companion_reply
+  ON events(CAST(json_extract(payload, '$.in_reply_to') AS TEXT))
+  WHERE source = 'system' AND type = 'companion_reply' AND json_valid(payload);
 
 CREATE TABLE IF NOT EXISTS conversation_jobs (
   id TEXT PRIMARY KEY,
@@ -32,6 +35,42 @@ CREATE TABLE IF NOT EXISTS conversation_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_conversation_jobs_status_updated
   ON conversation_jobs(status, updated_at DESC);
+
+-- Also installed on existing databases by initializeDb(). No actions are
+-- inferred from old replies. A pending row has no business effect.
+CREATE TABLE IF NOT EXISTS chat_actions (
+  id TEXT PRIMARY KEY NOT NULL,
+  source_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  reply_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('todo', 'calendar', 'memoryProposal')),
+  draft_json TEXT NOT NULL CHECK (json_valid(draft_json) AND json_type(draft_json) = 'object'),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed')),
+  request_id TEXT UNIQUE,
+  confirmation_event_id TEXT UNIQUE REFERENCES events(id),
+  target_id TEXT,
+  UNIQUE (reply_event_id, kind, draft_json),
+  CHECK (
+    (status = 'pending' AND request_id IS NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
+    OR (status = 'confirmed' AND request_id IS NOT NULL AND confirmation_event_id IS NOT NULL AND target_id IS NOT NULL)
+  )
+);
+
+CREATE TABLE IF NOT EXISTS hermes_conversation_sessions (
+  conversation_id TEXT PRIMARY KEY,
+  hermes_session_id TEXT NOT NULL UNIQUE,
+  last_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS workspace_history_migrations (
+  migration_key TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  last_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 CREATE TABLE IF NOT EXISTS analysis_jobs (
   id TEXT PRIMARY KEY,
@@ -358,6 +397,15 @@ CREATE TABLE IF NOT EXISTS persona_snapshot_runs (
 
 CREATE INDEX IF NOT EXISTS idx_persona_snapshot_runs_status_date
   ON persona_snapshot_runs(status, date ASC);
+
+-- Workspace display cache. No seed row, history, or Event/Memory hooks.
+CREATE TABLE IF NOT EXISTS orca_snapshot (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  payload_json TEXT NOT NULL CHECK (json_valid(payload_json) AND json_type(payload_json) = 'object'),
+  generated_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  source_host TEXT NOT NULL
+);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(
   entity_type UNINDEXED,

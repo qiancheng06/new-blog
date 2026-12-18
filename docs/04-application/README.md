@@ -22,6 +22,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 常读文档
 
+- [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
+- [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
 - [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销与数据接口。
 
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
@@ -32,6 +34,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 ## 相关代码位置
 
 - `apps/persona/src/application/`（业务流程与用例）
+- `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与幂等确认）
+- `apps/persona/src/application/daily-review.ts`（本地自然日只读聚合）
 - `apps/persona/src/interface/api/server.ts`（HTTP API）
 - `apps/persona/src/interface/telegram/bot.ts`（Telegram 适配）
 - `apps/persona/src/ai-runtime/operators/process-message.ts`（消息处理）
@@ -67,16 +71,23 @@ Telegram 文本到 Event 的纯转换逻辑位于
 本地 Workspace 的 Companion chat 入口默认连接 Application API
 `http://127.0.0.1:3001`。在线检查使用 `GET /health`，聊天请求使用
 `POST /api/chat`；`/api/chat` 会进入 Conversation Flow，并可能按当前 LLM
-配置触发真实模型调用。
+配置触发真实模型调用。浏览器在请求体提交随机 UUID 格式的 `conversationId`，查询同一历史时使用 `GET /api/conversations?source=web&conversationId=workspace:<UUID>`。该参数仅筛选上下文，访问权限仍由工作台网关控制。
 
 Workspace 可观测面板如果需要展示后端在线状态、事件概览或运行摘要，应通过
-Application 的只读接口读取：`GET /health` 用于进程与计数健康检查，
+Application 的只读接口读取。`GET /health` 用于进程存活与计数检查，`GET /ready` 检查 SQLite 与 LLM 配置，
 `GET /api/events` 用于隐私安全的最近事件列表和筛选，`GET /api/events/:id`
 用于安全详情，`GET /api/conversations` 与 `GET /api/conversations/:id` 用于
 持久化对话回放，`GET /api/status` 用于状态摘要。Event Feed 和 Conversation
 History 都只返回安全投影，不暴露原始 payload、metadata、页面/评估上下文或
 Telegram 标识。Application 负责收敛查询边界，不让 Workspace 直接读取
 Memory、DB 或 Infra 适配器。
+
+Orca 层级 2 只展示本机脚本已脱敏的摘要。脚本可直连后端或经受保护的反向代理向
+`POST /api/orca/snapshot` 推送，两种方式都须携带 `ORCA_SYNC_TOKEN` 作为 Bearer
+凭据，且不带浏览器 `Origin`。SQLite 只保留最后一次成功接收的快照。
+工作台通过 `GET /api/orca/snapshot` 读取，无需同步令牌。默认接收满 900 秒
+标记过期。该缓存不属于业务输入，不产生 Event、Memory、Profile 更新或后台
+任务，不触发 Companion、Orca 操作或 Obsidian 导出。
 
 Working State 通过 `GET/POST /api/working-state` 进入 Application。写入必须
 携带原因并先追加审计 Event；Project 进入 done/archived 时，Application 会在
@@ -87,6 +98,15 @@ Note、Idea、Journal 通过 `POST /api/captures` 或 Telegram 命令进入同�
 Capture 编排。Application 原子保存 Event 和 Analysis job，不调用 Companion；
 Workspace 可通过只读 Capture API 查看安全字段和后台分析状态。失败任务继续
 使用现有 `POST /api/analysis-jobs/:id/retry` 恢复。
+
+Web 对话的 `actions` 只包含用户可核对的草稿。建议与不可变输入、Companion 回复一起关联保存。
+带有效建议的回合跳过两条自动 Memory 写入路径。逐条确认通过
+`POST /api/chat/actions/:actionId/confirm` 追加 Event 并写入目标。记忆类仅创建待审提案，
+保留原输入来源，仍需另行人工审核。普通对话、Telegram 和移动端沿用原流程。
+
+`GET /api/reviews/daily` 复用 Capture 来源、Daily Summary 日期边界和已有 Daily Note。
+它按来源日期读取可见的待审提案，两个列表分别分页。私有来源及其衍生内容不展示，
+查询不会生成、定稿或归档。以上接口由 `contract:api` 和 `contract:db-schema` 离线验证。
 
 ## Telegram 重投递契约
 
@@ -110,7 +130,9 @@ Analysis 执行状态本身持久化在 `analysis_jobs`。Workspace 可通过
 ## 验证
 
 ```bash
+npm.cmd run contract:db-schema
 npm.cmd run contract:api
+npm.cmd run contract:runtime-health
 npm.cmd run smoke:api
 npm.cmd run verify:local
 ```

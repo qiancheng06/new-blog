@@ -15,7 +15,8 @@ import {
   type AnalysisJobRow,
   type AnalysisJobStatus,
 } from "../domain/analysis-job/store.js"
-import { getEventById, getRecentEvents, insertEvent, type EventRow } from "../domain/event/store.js"
+import { getEventById, insertEvent, type EventRow } from "../domain/event/store.js"
+import { getConversationContext } from "../domain/conversation-job/history.js"
 import { createAnalysisRetryRequestedEvent } from "../domain/event/types.js"
 import { applyMemoryPatch } from "../domain/memory/store.js"
 import { withTransaction } from "../infra/db/pool.js"
@@ -194,7 +195,7 @@ function buildStoredEventPrompts(event: EventRow): {
 } {
   const payload = JSON.parse(event.payload) as Record<string, unknown>
   const userText = typeof payload.text === "string" ? payload.text : ""
-  const recentEvents = getRecentEvents(21).filter((item) => item.id !== event.id)
+  const { recentEvents } = getConversationContext(event)
   const prompts = buildPrompts({ recentEvents, memoryQuery: userText })
   return {
     analysisSystemPrompt: prompts.analysisSystemPrompt,

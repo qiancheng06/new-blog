@@ -117,12 +117,14 @@ export function listCalendarTags(): CalendarTagDto[] {
   ).map(toTagDto)
 }
 
-export function createCalendarEvent(input: CalendarEventInput): CalendarEventDto {
+export function validateCalendarCreation(input: CalendarEventInput): ValidatedCalendarEventInput {
   const value = validateEventInput(input)
-  return withTransaction(() => {
-    ensureActiveTag(value.tagId)
-    return insertCalendarEvent(value, null)
-  })
+  ensureActiveTag(value.tagId)
+  return value
+}
+
+export function createCalendarEvent(input: CalendarEventInput): CalendarEventDto {
+  return withTransaction(() => insertCalendarEvent(validateCalendarCreation(input), null))
 }
 
 export function createCalendarEvents(inputs: CalendarEventInput[]): CalendarEventDto[] {

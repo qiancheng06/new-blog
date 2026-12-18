@@ -1,4 +1,5 @@
-import { query, queryOne } from "../../infra/db/pool.js"
+import { query, queryOne, run } from "../../infra/db/pool.js"
+import { conversationInputFilter, getEventConversationId, getEventsForConversation, type EventRow } from "../event/store.js"
 import type { ConversationJobErrorCode, ConversationJobStatus } from "./store.js"
 
 export type ConversationHistorySource = "telegram" | "web"
@@ -37,12 +38,48 @@ export interface ConversationHistoryRecord {
 
 export interface ConversationHistoryListOptions {
   source?: ConversationHistorySource
+  conversationId?: string
+  legacyThroughEventId?: string
   status?: ConversationJobStatus
   query?: string
   since?: string
   before?: string
   limit?: number
   offset?: number
+}
+
+export function claimLegacyWorkspaceHistoryForConversation(conversationId: string): string | undefined {
+  if (!conversationId.startsWith("workspace:")) return undefined
+  run(
+    `INSERT INTO workspace_history_migrations (migration_key, conversation_id, last_event_id)
+     VALUES ('legacy_workspace_history', ?, (SELECT id FROM events ORDER BY rowid DESC LIMIT 1))
+     ON CONFLICT(migration_key) DO NOTHING`,
+    [conversationId],
+  )
+  return queryOne<{ last_event_id: string | null }>(
+    `SELECT last_event_id FROM workspace_history_migrations
+     WHERE migration_key = 'legacy_workspace_history' AND conversation_id = ?`,
+    [conversationId],
+  )?.last_event_id ?? undefined
+}
+
+export function getConversationContext(event: EventRow, historyLimit = 10) {
+  const conversationId = getEventConversationId(event)
+  // Always resolve ownership and the previous input, even when history import
+  // is disabled. An unscoped legacy request must never read global chat data.
+  const events = conversationId
+    ? getEventsForConversation(
+        conversationId,
+        Math.max(historyLimit, 2),
+        event.id,
+        claimLegacyWorkspaceHistoryForConversation(conversationId),
+      )
+    : []
+  return {
+    conversationId,
+    previousInputEventId: events.find((item) => item.type === "message")?.id,
+    recentEvents: historyLimit > 0 ? events.slice(0, historyLimit) : [],
+  }
 }
 
 const HISTORY_SELECT = `
@@ -87,6 +124,11 @@ export function listConversationHistoryRecords(
   if (options.source) {
     where.push("input.source = ?")
     params.push(options.source)
+  }
+  if (options.conversationId) {
+    const scope = conversationInputFilter(options.conversationId, options.legacyThroughEventId)
+    where.push(scope.sql)
+    params.push(...scope.params)
   }
   if (options.status) {
     where.push("job.status = ?")
