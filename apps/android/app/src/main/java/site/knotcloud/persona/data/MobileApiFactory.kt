@@ -1,6 +1,7 @@
 package site.knotcloud.persona.data
 
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -101,9 +102,14 @@ fun createMobileApi(session: Session, authenticatorEnabled: Boolean = true): Mob
       .create(MobileApi::class.java)
     client.authenticator(TokenAuthenticator(session, refreshRetrofit))
   }
+  val writes = client.build()
+  // Share the pool, authenticator and timeouts, but let GETs recover stale sockets.
+  val reads = writes.newBuilder().retryOnConnectionFailure(true).build()
   return Retrofit.Builder()
     .baseUrl(BuildConfig.API_BASE_URL)
-    .client(client.build())
+    .callFactory(Call.Factory { request ->
+      (if (request.method == "GET") reads else writes).newCall(request)
+    })
     .addConverterFactory(json.asConverterFactory(contentType))
     .build()
     .create(MobileApi::class.java)
