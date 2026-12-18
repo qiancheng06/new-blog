@@ -39,7 +39,7 @@ Application 处理 Event、版本校验和持久化。
 | 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → + 日程、点击日程行 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
 
-未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。
+未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。中央 `+` 支持系统文本分享，保存后可在 Tools 查看最近速记。Settings 可打开系统通知设置。
 配对后 Today 立即从服务端读取日历，已连接但没有日程的日期会显示空状态。
 日历缓存保存在应用私有存储中，按配对设备隔离。会话凭据由 Android Keystore 加密保存。
 断开设备时清除本机凭据、日历缓存、提醒和内存中的聊天及速记。若服务端未确认撤销，请在工作台设备列表中撤销该设备。

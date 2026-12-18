@@ -36,11 +36,12 @@ fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
   val today = LocalDate.now()
   val demo = state.deviceId == null
   val snapshot = state.snapshot(cache)
-  val data = if (demo) remember(today) {
-    listOf(CachedCalendarEvent("sample", "下午例会", "", "", false,
-      "${today}T14:30:00+08:00", "${today}T15:00:00+08:00", "Asia/Shanghai", 1, ""))
-  } else snapshot.events
   val zone = ZoneId.systemDefault()
+  val data = if (demo) remember(today, zone) {
+    val start = today.atTime(14, 30).atZone(zone)
+    listOf(CachedCalendarEvent("sample", "下午例会", "", "", false,
+      start.toInstant().toString(), start.plusMinutes(30).toInstant().toString(), zone.id, 1, ""))
+  } else snapshot.events
   val visible = page.visible
   val days = remember(data, visible, zone) {
     val entries = data.mapNotNull { event -> runCatching { event to event.schedule().local(zone) }.getOrNull() }
@@ -94,7 +95,8 @@ fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
     }
     items(selected, key = { it.first.id }) { (event, local) ->
       CheckRow(event.title, event.completed, !demo && !state.writing, { calendar.toggle(event) }) {
-        Text(local.label.removePrefix("${page.date} "), style = MaterialTheme.typography.bodyMedium,
+        val label = if (local.days.first == local.days.last) local.label.removePrefix("${page.date} ") else local.label
+        Text(label, style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.primary)
         if (event.notes.isNotBlank()) Text(event.notes, style = MaterialTheme.typography.bodyMedium)
       }

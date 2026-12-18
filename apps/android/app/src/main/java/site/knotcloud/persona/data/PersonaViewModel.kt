@@ -33,7 +33,7 @@ data class PersonaUiState(
   val captureSaved: Boolean = false,
   val loadingCaptures: Boolean = false,
   val capturesError: String? = null,
-  val pairingCodeHint: String = "在工作台「系统」(/system) →「外观与服务」→「移动设备」生成配对码",
+  val pairingCodeHint: String = "工作台「系统」→「外观与服务」→「移动设备」",
 )
 
 class PersonaViewModel(

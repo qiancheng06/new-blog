@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
@@ -32,6 +34,7 @@ import site.knotcloud.persona.data.*
 class MainActivity : ComponentActivity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
+    enableEdgeToEdge()
     try {
       val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
       setContent {
@@ -72,11 +75,12 @@ private val destinations = listOf(
   Destination("settings", "Settings", Icons.Outlined.Settings),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedText: String? = null) {
   val nav = rememberNavController()
   val currentRoute = nav.currentBackStackEntryAsState().value?.destination?.route ?: "today"
+  var sharedConsumed by rememberSaveable { mutableStateOf(false) }
   var captureOpen by rememberSaveable { mutableStateOf(!sharedText.isNullOrBlank()) }
   val personaState by persona.state.collectAsState()
   val context = LocalContext.current.applicationContext
@@ -90,7 +94,8 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
 
   LaunchedEffect(personaState.captureSaved) {
     if (personaState.captureSaved) {
-      // Sheet closes after save; clear flag so it can reopen cleanly.
+      captureOpen = false
+      sharedConsumed = true
       persona.clearError()
     }
   }
@@ -98,7 +103,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
   Scaffold(
     containerColor = MaterialTheme.colorScheme.background,
     bottomBar = {
-      PersonaBottomBar(
+      if (!WindowInsets.isImeVisible) PersonaBottomBar(
         selectedRoute = currentRoute,
         onNavigate = { route ->
           nav.navigate(route) {
@@ -111,7 +116,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
       )
     },
   ) { padding ->
-    NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding)) {
+    NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
       composable("today") { TodayScreen(calendar, persona.todos) }
       composable("tools") { ToolsScreen(persona) }
       composable("chat") { ChatScreen(persona, calendar) }
@@ -121,11 +126,16 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
 
   if (captureOpen) {
     ModalBottomSheet(
-      onDismissRequest = { captureOpen = false },
+      onDismissRequest = {
+        if (!personaState.busy) {
+          captureOpen = false
+          sharedConsumed = true
+        }
+      },
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
       containerColor = MaterialTheme.colorScheme.surface,
     ) {
-      CaptureSheet(persona, sharedText.orEmpty()) { captureOpen = false }
+      CaptureSheet(persona, if (sharedConsumed) "" else sharedText.orEmpty())
     }
   }
 }
@@ -133,7 +143,6 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
 @Composable
 private fun PersonaBottomBar(selectedRoute: String, onNavigate: (String) -> Unit, onCapture: () -> Unit) {
   NavigationBar(
-    modifier = Modifier.navigationBarsPadding(),
     containerColor = MaterialTheme.colorScheme.surface,
     tonalElevation = 3.dp,
   ) {
@@ -176,7 +185,7 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
     if (state.chat.isNotEmpty()) scroll.scrollToItem(state.chat.lastIndex)
   }
 
-  Column(Modifier.fillMaxSize().imePadding()) {
+  Column(Modifier.fillMaxSize()) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
       Text("Persona", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
       if (!state.paired) Text("本地演示", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -276,30 +285,24 @@ private fun ChatBubble(line: ChatLine) {
 }
 
 @Composable
-private fun CaptureSheet(viewModel: PersonaViewModel, initialText: String, onClose: () -> Unit) {
+private fun CaptureSheet(viewModel: PersonaViewModel, initialText: String) {
   var text by rememberSaveable { mutableStateOf(initialText) }
   var type by rememberSaveable { mutableStateOf("note") }
   val state by viewModel.state.collectAsState()
 
-  LaunchedEffect(state.captureSaved) {
-    if (state.captureSaved) onClose()
-  }
-
-  Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 32.dp)) {
-    Text("Write it down", style = MaterialTheme.typography.headlineLarge)
-    Text(
-      if (state.mode == ConnectionMode.Live) "会写入 Persona Capture。" else "先记下来，之后再慢慢整理。",
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(18.dp))
+  Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
+    .padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+    Text(if (state.paired) "快速记录" else "快速记录 · 本地演示", style = MaterialTheme.typography.titleLarge)
+    Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       listOf("note" to "笔记", "idea" to "想法", "journal" to "日记").forEach { (value, label) ->
-        FilterChip(selected = type == value, onClick = { type = value }, label = { Text(label) })
+        FilterChip(enabled = !state.busy, selected = type == value, onClick = { type = value }, label = { Text(label) })
       }
     }
     Spacer(Modifier.height(12.dp))
     OutlinedTextField(
-      value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth().height(190.dp),
+      value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth(),
+      minLines = 3, maxLines = 6, enabled = !state.busy,
       placeholder = { Text("此刻在想什么？") }, shape = RoundedCornerShape(20.dp),
     )
     if (state.operation == Operation.Capture) state.error?.let {
@@ -316,135 +319,93 @@ private fun CaptureSheet(viewModel: PersonaViewModel, initialText: String, onClo
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(viewModel: PersonaViewModel) {
   val state by viewModel.state.collectAsState()
   var pairingOpen by rememberSaveable { mutableStateOf(false) }
   var pairingCode by remember { mutableStateOf("") }
+  val context = LocalContext.current
+  val error = state.error?.takeIf { state.operation == Operation.Connection }
+  LaunchedEffect(state.paired) {
+    if (state.paired) {
+      pairingOpen = false
+      pairingCode = ""
+    }
+  }
 
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+  Column(
+    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    item { Text("Settings", style = MaterialTheme.typography.headlineLarge) }
-    item {
-      Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-          Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(46.dp)) {
-            Box(contentAlignment = Alignment.Center) { Text("P", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold) }
-          }
-          Spacer(Modifier.width(14.dp))
-          Column(Modifier.weight(1f)) {
-            Text(
-              if (state.paired) "Persona 已连接" else "Persona Preview",
-              style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-              when {
-                state.paired -> "设备 ${state.deviceId?.take(8) ?: "—"} · Mobile API v1"
-                else -> "本地演示模式 · 设置中可配对"
-              },
-              color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-          }
-          Icon(
-            if (state.paired) Icons.Outlined.CloudDone else Icons.Outlined.Visibility,
-            contentDescription = if (state.paired) "已连接" else "本地演示模式",
-            tint = MaterialTheme.colorScheme.primary,
-          )
+    Text("Settings", style = MaterialTheme.typography.headlineMedium)
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+      Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (state.paired) Icons.Outlined.CloudDone else Icons.Outlined.Visibility, null)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+          Text(if (state.paired) "Persona 已连接" else "本地演示模式", style = MaterialTheme.typography.titleMedium)
+          Text(if (state.paired) "设备 ${state.deviceId?.take(8)}" else "配对后同步工作台",
+            style = MaterialTheme.typography.bodyMedium)
         }
       }
     }
-    item {
-      Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column {
-          ListItem(
-            headlineContent = { Text(if (state.paired) "断开设备" else "输入配对码连接") },
-            supportingContent = {
-              Text(
-                if (state.paired) "断开后将清除本机凭据和日历缓存" else state.pairingCodeHint,
-                style = MaterialTheme.typography.bodyMedium,
-              )
-            },
-            leadingContent = {
-              Icon(
-                if (state.paired) Icons.Outlined.LinkOff else Icons.Outlined.Link,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-              )
-            },
-            modifier = Modifier.clickable(enabled = !state.busy) {
-              if (state.paired) viewModel.disconnect() else pairingOpen = true
-            },
-          )
-        }
-      }
+    Card {
+      ListItem(
+        headlineContent = { Text(if (state.paired) "断开设备" else "输入配对码连接") },
+        supportingContent = {
+          Text(if (state.paired) "断开后清除本机凭据、缓存和提醒" else state.pairingCodeHint)
+        },
+        leadingContent = { Icon(if (state.paired) Icons.Outlined.LinkOff else Icons.Outlined.Link, null) },
+        modifier = Modifier.clickable(enabled = !state.busy) {
+          if (state.paired) viewModel.disconnect() else {
+            viewModel.clearError()
+            pairingOpen = true
+          }
+        },
+      )
+      HorizontalDivider()
+      ListItem(
+        headlineContent = { Text("通知与提醒") },
+        leadingContent = { Icon(Icons.Outlined.NotificationsNone, null) },
+        trailingContent = { Icon(Icons.Outlined.ChevronRight, null) },
+        modifier = Modifier.clickable {
+          context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+        },
+      )
     }
-    item { SettingsGroup("偏好", listOf(Icons.Outlined.DarkMode to "外观", Icons.Outlined.NotificationsNone to "通知与提醒")) }
-    item { SettingsGroup("应用", listOf(Icons.Outlined.Info to "关于 Persona")) }
-    if (state.operation == Operation.Connection) state.error?.let { message ->
-      item {
-        Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-      }
-    }
+    if (state.busy && state.operation == Operation.Connection) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (!pairingOpen && error != null) Text(error, color = MaterialTheme.colorScheme.error)
+    Text("today · ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
   }
 
   if (pairingOpen) {
+    val dismiss = {
+      if (!state.busy) {
+        pairingOpen = false
+        pairingCode = ""
+        viewModel.clearError()
+      }
+    }
     AlertDialog(
-      onDismissRequest = { pairingOpen = false },
+      onDismissRequest = dismiss,
       title = { Text("设备配对") },
       text = {
-        Column {
-          Text("${state.pairingCodeHint}，请在 5 分钟内输入 12 位一次性配对码。")
-          Spacer(Modifier.height(12.dp))
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text("在 5 分钟内输入工作台生成的 12 位配对码。")
           OutlinedTextField(
-            value = pairingCode,
-            onValueChange = { pairingCode = it },
-            label = { Text("配对码") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            value = pairingCode, onValueChange = { pairingCode = it }, label = { Text("配对码") },
+            singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
           )
-          if (state.busy) {
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-          }
+          if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
         }
       },
       confirmButton = {
-        TextButton(
-          enabled = pairingCode.isNotBlank() && !state.busy,
-          onClick = {
-            viewModel.pair(pairingCode)
-            pairingCode = ""
-            pairingOpen = false
-          },
-        ) { Text("连接") }
-      },
-      dismissButton = {
-        TextButton(onClick = { pairingOpen = false }) { Text("取消") }
-      },
-    )
-  }
-}
-
-@Composable
-private fun SettingsGroup(title: String, entries: List<Pair<ImageVector, String>>) {
-  Column {
-    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 6.dp, bottom = 8.dp))
-    Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-      entries.forEachIndexed { index, (icon, label) ->
-        ListItem(
-          headlineContent = { Text(label) },
-          leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-          trailingContent = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
-          modifier = Modifier.clickable { },
-        )
-        if (index < entries.lastIndex) {
-          HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        TextButton(enabled = pairingCode.isNotBlank() && !state.busy, onClick = { viewModel.pair(pairingCode) }) {
+          Text(if (state.busy) "连接中…" else "连接")
         }
-      }
-    }
+      },
+      dismissButton = { TextButton(onClick = dismiss, enabled = !state.busy) { Text("取消") } },
+    )
   }
 }
