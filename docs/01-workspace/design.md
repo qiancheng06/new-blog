@@ -55,7 +55,8 @@ apps/workspace/
     system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动与多端口拓扑）与状态归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
-                               记忆与提案 AiMemoryPage、一屏三列晚间复盘 AiReviewPage、模型连接与设置页
+                               记忆与提案 AiMemoryPage、一屏三列晚间复盘 AiReviewPage、模型连接与设置页、
+                               移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
     chat/                      右侧常驻 Companion ChatDock、useWorkspaceChat、动作归一化 chatActionsApi.ts 与共享确认卡片 ChatActionCards.tsx
     daily-summary/             每日总结与 Obsidian 归档面板 DailySummaryPanel
     projects/                  RuntimeProjectsPanel（+ 保留冻结的 ProjectsPanel）
@@ -97,6 +98,7 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 解析与 404 并行降级拼装)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- releasesApi.ts (GET /api/releases/latest 双端发布元数据防御性归一化、安全下载路径校验与 404/离线降级)
+  +-- mobilePairingQr.ts & qrCodeEncoder.ts (today://pair?v=1&code=...&api=... 规范化、倒计时/过期判定与 100% 本地 SVG QR 编码)
   +-- dateUtils.ts & useLocalNow.ts (本地日期键、全天 exclusive 边界修正、跨午夜自动刷新)
   +-- systemStatus.ts (/api/status + /ready + /health + /api/background-jobs + Orca 同步状态归一化)
   |
@@ -130,7 +132,7 @@ apps/workspace/scripts/sync-projects.js
 3. **单一运行态事实源**：工作台核心视图只消费 Persona SQLite API，杜绝 NAS Docker 缺静态 JSON 导致的空屏与双套数据割裂。
 4. **专注交互**：对话页默认全宽干净展示，低频调参折叠至二级抽屉；今日页支持单行快速新建与行内勾选完成待办。
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
-6. **可逆演进**：Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，三轮方案 A 完结提交 `44664c9`）；Orca 层级 2 前端只读接入随 `dcfb83c` 合入 `develop`；Sprint 2 前台功能（顶栏全局随手记、AI 对话确认卡片与一屏晚间复盘页）在 `feat/sprint2-capture-actions-review` 完成后合入；客户端下载入口（顶栏快捷入口、`/system#client-downloads` 与 `releasesApi.ts`）隔离在独立话题分支 `feat/workspace-client-downloads`（基线 `develop` `9bbc9b3`，功能与契约提交 `86cc6c4`，未合入 `develop`/`master`、未推送远端、未打 tag），详见 [dashboard-spec.md](dashboard-spec.md) 的规格说明、三视口实测数据与回退记录。
+6. **可逆演进**：Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，三轮方案 A 完结提交 `44664c9`）；Orca 层级 2 前端只读接入随 `dcfb83c` 合入 `develop`；Sprint 2 前台功能（顶栏全局随手记、AI 对话确认卡片与一屏晚间复盘页）在 `feat/sprint2-capture-actions-review` 完成后合入；客户端下载入口（顶栏快捷入口、`/system#client-downloads` 与 `releasesApi.ts`）随 `4a29b65` 合入 `develop`；移动设备本地二维码配对展示（`qrCodeEncoder.ts`、`mobilePairingQr.ts` 与 `MobileDevicesPanel.tsx` 改造，100% 前端本地生成白底静区 SVG + 实时倒计时与过期遮罩）隔离在独立话题分支 `feat/workspace-qr-pairing`（基线 `develop` `e029700`，功能与契约提交 `730bd6c`，未合入 `develop`/`master`、未推送远端、未打 tag），详见 [dashboard-spec.md](dashboard-spec.md) 的规格说明、三视口深/浅主题实测数据与回退记录。
 
 ## 验证
 
