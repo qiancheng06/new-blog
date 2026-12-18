@@ -1,6 +1,6 @@
 # today · Persona Android 客户端
 
-启动器名称为 `today`，普通及圆形图标使用同一幅头像，包含五档密度和 Android 8+ 自适应前景、背景。包名保持 `site.knotcloud.persona`。覆盖安装须使用相同签名且版本号不能降低，可用 `adb install -r app-debug.apk`。签名不符时先确认原签名，不要卸载或清除数据，以免丢失配对。
+启动器名称为 `today`，普通及圆形图标使用同一幅头像，包含五档密度和 Android 8+ 自适应前景、背景。包名保持 `site.knotcloud.persona`。正式版首次安装和后续升级方式见下文。
 
 这是 Persona 的独立 Android 客户端项目，使用 Kotlin 和 Jetpack Compose。它与
 `apps/workspace/` 的 Next.js 工作台、`apps/blog/` 的公开博客是三个不同的前端项目。
@@ -38,6 +38,7 @@ Application 处理 Event、版本校验和持久化。
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
 | 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → + 日程、点击日程行 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
+| 应用内更新 | `GET /releases/latest?platform=android`、`GET /releases/android/download` | Settings → 检查更新 → 立即更新 |
 
 未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。中央 `+` 支持系统文本分享，保存后可在 Tools 查看最近速记。Settings 可打开系统通知设置。
 配对后 Today 立即从服务端读取日历，已连接但没有日程的日期会显示空状态。
@@ -59,6 +60,16 @@ Today 刷新当前日历和待办，Tools 分别读取待办和最近速记。�
 使用系统输入法输入或口述，不申请录音权限。可选的 `actions` 逐条解析，未知建议不影响回复。点「确认添加」才提交 `{requestId}`，同一动作重试复用原键。服务端返回 `{eventId,kind,targetId,duplicate}` 后锁定卡片，重复确认回执也按成功处理。日程跳到对应日期并重新读取，待办重新读取后优先显示确认的目标，记忆只生成待审核提案。「忽略」只在本地收起。旧服务无建议时仅显示聊天内容。
 
 待办读写和确认卡遵循 Mobile v1 配套服务契约。待办响应的 `project_id`、`project_name` 可空。待办写入没有 `version` 或 `requestId`，超时等导致结果不明时只回读列表，核对后才允许再次添加。日程确认卡在设备时区与原时区时间不同时显示两组时间。
+
+### Settings 与应用内更新
+
+Settings 显示 `today v版本名 (版本号)`。演示模式不请求更新。配对后启动时静默检查，同一进程内启动检查冷却 30 分钟，失败不弹窗。手动「检查更新」可随时重试，可区分已是最新、尚未上架、旧服务 404、鉴权和网络问题。仅有效 Android 清单且 `versionCode` 高于当前版本时显示 Settings 红点、版本及更新说明。所有更新均由用户选择。
+
+请求复用 Mobile Bearer 和会话刷新，基址下只使用 `api/mobile/v1/releases/` 的上述两个固定路径，拒绝重定向。仅点击「立即更新」后才流式下载到私有 `cacheDir/updates/`，可查看进度或取消。安装前校验响应头、长度、本地 SHA-256、包名、版本和签名。校验失败删除文件。断开或更换设备会取消进行中的更新并清除更新状态和缓存。
+
+首次安装可能需要点「前往授权」，在系统设置中允许 today 安装来自此来源的应用。返回后点「继续安装」会重新校验原文件，无需重复下载。启动清理半包和过期缓存，缓存有效期 24 小时。仅通过 FileProvider 临时授予系统安装器读取权限，由用户确认安装，不执行静默更新。
+
+**从旧 Debug 版迁移到正式版**时，调试证书和正式证书不同，无法直接覆盖。请先确认重要数据已同步至服务端，核实正式安装包来源并确保可重新配对，再手动卸载旧版、安装正式版并重新配对。卸载会清除本机数据。之后保持包名、正式签名证书相同并递增版本号，可由用户确认覆盖更新。
 
 ## 开发与验证
 
@@ -84,6 +95,29 @@ Windows PowerShell 可在本目录下执行以下命令（确保 `JAVA_HOME` 指
 ```powershell
 npm.cmd run dev:mock
 ```
+
+### 版本与 Release 签名
+
+Gradle 参数 `-PappVersionName` 默认 `0.2.0`，`-PappVersionCode` 默认 `2`，必须是正整数。它们同时决定 APK 版本和 `BuildConfig.VERSION_NAME`、`BuildConfig.VERSION_CODE`。发布清单的版本名与版本号须和安装包一致。
+
+由构建环境注入以下四个进程环境变量，全部非空时才启用 Release 签名。使用独立、安全的临时绝对路径放置签名文件，构建结束清理。不要打印口令，或将签名文件、口令、构建产物提交到仓库。
+
+| 变量 | 用途 |
+| --- | --- |
+| `ANDROID_KEYSTORE_PATH` | 签名库文件路径 |
+| `ANDROID_KEYSTORE_PASSWORD` | 签名库口令 |
+| `ANDROID_KEY_ALIAS` | 密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 密钥口令 |
+
+在 `apps/android/` 运行以下命令，生产基址必须保留 `/persona-api/`。缺少签名变量时仍可调试，Release 不回退到调试证书。正式构建请在干净的输出目录中执行，并核对签名证书指纹与批准的正式证书一致。
+
+```powershell
+.\gradlew.bat :app:assembleRelease "-PappVersionName=1.0.9" "-PappVersionCode=10009" "-PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/" --no-daemon
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& "$env:ANDROID_HOME\build-tools\35.0.0\apksigner.bat" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+```
+
+签名成功后的仓库相对路径为 `apps/android/app/build/outputs/apk/release/app-release.apk`。未签名包、调试包和一次性测试签名包都不可用于正式分发。
 
 ## 跨端验收（P0-02）
 

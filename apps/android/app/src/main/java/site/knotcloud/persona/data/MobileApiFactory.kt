@@ -15,7 +15,13 @@ import java.io.IOException
 import retrofit2.HttpException
 import java.util.concurrent.TimeUnit
 
-class Session(private val tokens: TokenStore) {
+interface SessionTokens {
+  fun get(key: String): String?
+  fun save(tokens: TokenResponse)
+  fun clear()
+}
+
+class Session(private val tokens: SessionTokens) {
   fun accessToken(): String? = tokens.get("accessToken")
   fun refreshToken(): String? = tokens.get("refreshToken")
   fun deviceId(): String? = tokens.get("deviceId")
@@ -29,7 +35,7 @@ class Session(private val tokens: TokenStore) {
   }
 }
 
-private data class RequestDevice(val id: String)
+internal data class RequestDevice(val id: String)
 
 class TokenAuthenticator(private val session: Session, private val refreshApi: MobileApi) : Authenticator {
   // Worker and foreground clients share rotated credentials across OkHttp instances.
@@ -68,6 +74,9 @@ class TokenAuthenticator(private val session: Session, private val refreshApi: M
 fun createJson(): Json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
 internal fun clientBuilder() = OkHttpClient.Builder()
+  // Mobile routes (including token rotation) never forward credentials through redirects.
+  .followRedirects(false)
+  .followSslRedirects(false)
   // A lost response to a create cannot be safely replayed. Token refresh on 401
   // is still handled by the authenticator, after an explicit rejection.
   .retryOnConnectionFailure(false)
@@ -82,27 +91,36 @@ internal fun clientBuilder() = OkHttpClient.Builder()
   .readTimeout(55, TimeUnit.SECONDS)
   .writeTimeout(45, TimeUnit.SECONDS)
 
-fun createMobileApi(session: Session, authenticatorEnabled: Boolean = true): MobileApi {
+internal fun authenticatedClient(session: Session, baseUrl: String): OkHttpClient {
   val json = createJson()
   val contentType = "application/json".toMediaType()
   val auth = Interceptor { chain ->
-    val request = chain.request().newBuilder().apply {
-      session.deviceId()?.let { tag(RequestDevice::class.java, RequestDevice(it)) }
-      session.accessToken()?.let { header("Authorization", "Bearer $it") }
-    }.build()
+    val original = chain.request()
+    val request = synchronized(Session::class.java) {
+      val expected = original.tag(RequestDevice::class.java)
+      val device = session.deviceId()
+      val token = session.accessToken()
+      if (expected != null && (device != expected.id || token.isNullOrBlank())) {
+        throw IOException("Device session changed")
+      }
+      original.newBuilder().apply {
+        device?.let { tag(RequestDevice::class.java, RequestDevice(it)) }
+        token?.let { header("Authorization", "Bearer $it") }
+      }.build()
+    }
     chain.proceed(request)
   }
-  val client = clientBuilder().addInterceptor(auth)
-  if (authenticatorEnabled) {
-    val refreshRetrofit = Retrofit.Builder()
-      .baseUrl(BuildConfig.API_BASE_URL)
-      .client(clientBuilder().build())
-      .addConverterFactory(json.asConverterFactory(contentType))
-      .build()
-      .create(MobileApi::class.java)
-    client.authenticator(TokenAuthenticator(session, refreshRetrofit))
-  }
-  val writes = client.build()
+  val refreshApi = Retrofit.Builder()
+    .baseUrl(baseUrl)
+    .client(clientBuilder().build())
+    .addConverterFactory(json.asConverterFactory(contentType))
+    .build()
+    .create(MobileApi::class.java)
+  return clientBuilder().addInterceptor(auth).authenticator(TokenAuthenticator(session, refreshApi)).build()
+}
+
+fun createMobileApi(session: Session): MobileApi {
+  val writes = authenticatedClient(session, BuildConfig.API_BASE_URL)
   // Share the pool, authenticator and timeouts, but let GETs recover stale sockets.
   val reads = writes.newBuilder().retryOnConnectionFailure(true).build()
   return Retrofit.Builder()
@@ -110,7 +128,7 @@ fun createMobileApi(session: Session, authenticatorEnabled: Boolean = true): Mob
     .callFactory(Call.Factory { request ->
       (if (request.method == "GET") reads else writes).newCall(request)
     })
-    .addConverterFactory(json.asConverterFactory(contentType))
+    .addConverterFactory(createJson().asConverterFactory("application/json".toMediaType()))
     .build()
     .create(MobileApi::class.java)
 }
