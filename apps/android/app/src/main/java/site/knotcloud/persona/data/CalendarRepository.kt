@@ -74,9 +74,13 @@ class CalendarRepository private constructor(private val context: Context) : Cal
 
   override suspend fun sync(deviceId: String): Result<Unit> = runCatching {
     syncLock.withLock {
+      val beforeRead = cache.value
       val (snapshot, events) = fetch(deviceId, CalendarRange.offline())
       withContext(Dispatchers.Main.immediate) {
         checkDevice(deviceId)
+        // A foreground write can finish during a WorkManager GET. Its own refresh
+        // follows this lock, and the older GET must not roll back the event or alarm.
+        if (cache.value !== beforeRead) return@withContext
         readCache().forEach { ReminderScheduler.cancel(context, it.id) }
         persist(deviceId, snapshot)
         events.filterNot { it.completed }.forEach { ReminderScheduler.scheduleEvent(context, it) }

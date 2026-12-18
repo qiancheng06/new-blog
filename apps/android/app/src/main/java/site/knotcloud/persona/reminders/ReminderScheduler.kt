@@ -20,7 +20,7 @@ object ReminderScheduler {
 
   fun scheduleTimedEvent(context: Context, event: CalendarEvent, minutesBefore: Long) {
     val startsAt = event.schedule.startsAt ?: return
-    val at = java.time.Instant.parse(startsAt).toEpochMilli() - minutesBefore * 60_000L
+    val at = java.time.OffsetDateTime.parse(startsAt).toInstant().toEpochMilli() - minutesBefore * 60_000L
     if (at > System.currentTimeMillis()) schedule(context, event.id, event.title, at)
   }
 
