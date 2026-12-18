@@ -1,6 +1,7 @@
 package site.knotcloud.persona.data
 
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,6 +11,8 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import site.knotcloud.persona.BuildConfig
+import java.io.IOException
+import retrofit2.HttpException
 import java.util.concurrent.TimeUnit
 
 class Session(private val tokens: TokenStore) {
@@ -42,8 +45,13 @@ class TokenAuthenticator(private val session: Session, private val refreshApi: M
     val refreshed = try {
       // Authenticator is blocking; call the suspend endpoint via runBlocking.
       kotlinx.coroutines.runBlocking { refreshApi.refresh(RefreshRequest(refresh)) }
-    } catch (_: Exception) {
+    } catch (error: HttpException) {
+      if (error.code() != 401 && error.code() != 403) throw IOException("Token refresh failed", error)
       null
+    } catch (error: IOException) {
+      throw error
+    } catch (error: Exception) {
+      throw IOException("Invalid token refresh response", error)
     } ?: return null
     if (!session.replaceIfCurrent(refresh, refreshed)) return null
     response.request.newBuilder().header("Authorization", "Bearer ${refreshed.accessToken}").build()
@@ -59,6 +67,21 @@ class TokenAuthenticator(private val session: Session, private val refreshApi: M
 
 fun createJson(): Json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
+internal fun clientBuilder() = OkHttpClient.Builder()
+  // A lost response to a create cannot be safely replayed. Token refresh on 401
+  // is still handled by the authenticator, after an explicit rejection.
+  .retryOnConnectionFailure(false)
+  .addNetworkInterceptor { chain ->
+    val response = chain.proceed(chain.request())
+    // OkHttp also replays 503 + Retry-After: 0 independently of connection retries.
+    if (response.code == 503 && response.request.method != "GET") {
+      response.newBuilder().removeHeader("Retry-After").build()
+    } else response
+  }
+  .connectTimeout(20, TimeUnit.SECONDS)
+  .readTimeout(55, TimeUnit.SECONDS)
+  .writeTimeout(45, TimeUnit.SECONDS)
+
 fun createMobileApi(session: Session, authenticatorEnabled: Boolean = true): MobileApi {
   val json = createJson()
   val contentType = "application/json".toMediaType()
@@ -69,23 +92,24 @@ fun createMobileApi(session: Session, authenticatorEnabled: Boolean = true): Mob
     }.build()
     chain.proceed(request)
   }
-  val clientBuilder = OkHttpClient.Builder()
-    .addInterceptor(auth)
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(40, TimeUnit.SECONDS)
-    .writeTimeout(40, TimeUnit.SECONDS)
+  val client = clientBuilder().addInterceptor(auth)
   if (authenticatorEnabled) {
     val refreshRetrofit = Retrofit.Builder()
       .baseUrl(BuildConfig.API_BASE_URL)
-      .client(OkHttpClient.Builder().build())
+      .client(clientBuilder().build())
       .addConverterFactory(json.asConverterFactory(contentType))
       .build()
       .create(MobileApi::class.java)
-    clientBuilder.authenticator(TokenAuthenticator(session, refreshRetrofit))
+    client.authenticator(TokenAuthenticator(session, refreshRetrofit))
   }
+  val writes = client.build()
+  // Share the pool, authenticator and timeouts, but let GETs recover stale sockets.
+  val reads = writes.newBuilder().retryOnConnectionFailure(true).build()
   return Retrofit.Builder()
     .baseUrl(BuildConfig.API_BASE_URL)
-    .client(clientBuilder.build())
+    .callFactory(Call.Factory { request ->
+      (if (request.method == "GET") reads else writes).newCall(request)
+    })
     .addConverterFactory(json.asConverterFactory(contentType))
     .build()
     .create(MobileApi::class.java)
@@ -95,7 +119,7 @@ fun createPairingApi(): MobileApi {
   val json = createJson()
   return Retrofit.Builder()
     .baseUrl(BuildConfig.API_BASE_URL)
-    .client(OkHttpClient.Builder().build())
+    .client(clientBuilder().build())
     .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
     .build()
     .create(MobileApi::class.java)

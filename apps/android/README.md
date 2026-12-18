@@ -1,4 +1,6 @@
-# Persona Android Client
+# today · Persona Android 客户端
+
+启动器名称为 `today`，普通及圆形图标使用同一幅头像，包含五档密度和 Android 8+ 自适应前景、背景。包名保持 `site.knotcloud.persona`。覆盖安装须使用相同签名且版本号不能降低，可用 `adb install -r app-debug.apk`。签名不符时先确认原签名，不要卸载或清除数据，以免丢失配对。
 
 这是 Persona 的独立 Android 客户端项目，使用 Kotlin 和 Jetpack Compose。它与
 `apps/workspace/` 的 Next.js 工作台、`apps/blog/` 的公开博客是三个不同的前端项目。
@@ -30,15 +32,33 @@ Application 处理 Event、版本校验和持久化。
 | 能力 | 接口 | 客户端入口 |
 | --- | --- | --- |
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 输入配对码 |
-| 聊天 | `POST /chat` | Chat 页 |
-| 速记 | `POST /captures` | 中央 `+` Capture Sheet |
-| 日历只读同步 | `GET /calendar` | Today 页 + WorkManager 同步 |
+| 聊天与确认 | `POST /chat`、`POST /chat/actions/{actionId}/confirm` | Chat 回复及日程、待办和记忆提案卡片 |
+| 速记 | `POST /captures`、`GET /captures` | 中央 `+` 速记、Tools 最近速记 |
+| 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Tools 新建、勾选和重新打开，Today 显示前三条未完成待办 |
+| 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
+| 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → + 日程、点击日程行 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
 
-未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。
+未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。中央 `+` 支持系统文本分享，保存后可在 Tools 查看最近速记。Settings 可打开系统通知设置。
 配对后 Today 立即从服务端读取日历，已连接但没有日程的日期会显示空状态。
 日历缓存保存在应用私有存储中，按配对设备隔离。会话凭据由 Android Keystore 加密保存。
 断开设备时清除本机凭据、日历缓存、提醒和内存中的聊天及速记。若服务端未确认撤销，请在工作台设备列表中撤销该设备。
+
+### Today
+
+右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。圆点与列表按同一时段计算。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
+
+默认保留本地今天前 30 天到后 90 天的日程和提醒。可见日期超出默认范围时以所选月份为中心，另读前后各一个月，仅存于当前会话内存。接口日期包含首尾，跨度上限 400 天，无分页。为覆盖定时事件的 UTC 边界，必要时查询多一天，再按本地日期筛选。写入成功后的读取失败可单独刷新。
+
+### Tools
+
+Today 刷新当前日历和待办，Tools 分别读取待办和最近速记。待办列表按 `limit/offset` 读取 `items`，截止日期使用 `due_date`。创建提交 `title` 和可选的 `dueDate`，勾选提交 `status`（`done` 或 `open`）和 `reason`。仅待办集合 GET 返回 404 时隐藏待办，手动刷新可重新发现支持该能力的服务。单条记录缺失和网络故障仍会提示。
+
+### Chat
+
+使用系统输入法输入或口述，不申请录音权限。可选的 `actions` 逐条解析，未知建议不影响回复。点「确认添加」才提交 `{requestId}`，同一动作重试复用原键。服务端返回 `{eventId,kind,targetId,duplicate}` 后锁定卡片，重复确认回执也按成功处理。日程跳到对应日期并重新读取，待办重新读取后优先显示确认的目标，记忆只生成待审核提案。「忽略」只在本地收起。旧服务无建议时仅显示聊天内容。
+
+待办读写和确认卡遵循 Mobile v1 配套服务契约。待办响应的 `project_id`、`project_name` 可空。待办写入没有 `version` 或 `requestId`，超时等导致结果不明时只回读列表，核对后才允许再次添加。日程确认卡在设备时区与原时区时间不同时显示两组时间。
 
 ## 开发与验证
 
@@ -46,26 +66,32 @@ Application 处理 Event、版本校验和持久化。
 Windows PowerShell 可在本目录下执行以下命令（确保 `JAVA_HOME` 指向 JDK 17）。
 
 ```powershell
+.\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:assembleDebug
 ```
 
 调试包默认 `API_BASE_URL=http://10.0.2.2:3001/`，只适合 Android 模拟器访问本机 Persona API。
-真机使用时通过 Gradle 参数指定受保护的 HTTPS 服务地址并重新构建。将下面的示例域名替换成自己的网关域名，保留末尾斜杠。不要直接开放本机 Persona API 端口。
+连接受保护的工作台时，用 Gradle 参数指定 HTTPS 网关并重新构建。保留 `/persona-api/` 末尾的斜杠，客户端会追加 `api/mobile/v1/…`。不要直接开放本机 Persona API 端口。
 
 ```powershell
-.\gradlew.bat :app:assembleDebug "-PpersonaApiBaseUrl=https://workspace.example.com/persona-api/"
+.\gradlew.bat :app:assembleDebug "-PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/"
 ```
 
-在仓库根目录启动本机演示服务。
+调试包输出到 `app/build/outputs/apk/debug/app-debug.apk`。Android 原生请求不共享浏览器或 Windows WebView 的 Cloudflare Access 登录态，设备令牌也不能替代网关认证。若移动接口返回登录页、重定向或拒绝访问，请先确认网关支持原生客户端认证。
+
+使用默认地址在模拟器中联调时，在仓库根目录启动本机演示服务，打开 `http://127.0.0.1:5173/system`。
 
 ```powershell
 npm.cmd run dev:mock
 ```
 
-1. 打开工作台 `http://127.0.0.1:5173/ai/settings`，生成 12 位一次性配对码。
-2. 在模拟器中打开 Persona → Settings → 输入配对码连接，5 分钟内完成配对。
-3. 回到 Today 查看服务端日历。在 Chat 发一条测试消息，点中央 `+` 保存一条速记。
-4. 在 Settings 断开设备，确认 Today 回到演示模式，刷新工作台设备列表后该设备不再出现。
+## 跨端验收（P0-02）
+
+1. 在 Web/PWA 和 Windows 客户端分别登录 `https://workbench.knotcloud.me`，打开「系统」`/system` →「外观与服务」→「移动设备」（可直达 `/system?tab=settings`，兼容 `/ai/settings`）。确认 Persona API 在线，在一端点击「生成五分钟配对码」。
+2. 在连接同一环境的 Android 上打开 today → Settings → 输入配对码连接，5 分钟内输入 12 位一次性配对码。在另一端刷新设备列表，确认新设备已出现。
+3. 在工作台创建今日日程，在 Android 的 Today 核对同步结果。待访问令牌过期（15 分钟）后再次请求数据，确认会话自动刷新且无需重新配对。
+4. 在 Chat 发送测试消息并确认收到服务端回复，点中央 `+` 保存速记，在工作台核对记录。确认设备令牌不能调用工作台管理接口。
+5. 在工作台撤销设备，确认 Android 后续请求和刷新均失效。在 Settings 断开设备，确认 Today 恢复演示模式。重新配对后也可从 Android 主动断开，刷新工作台设备列表确认撤销。
 
 服务端合同由仓库根目录覆盖：
 

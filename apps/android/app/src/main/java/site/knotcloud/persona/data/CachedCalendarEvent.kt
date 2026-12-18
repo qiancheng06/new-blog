@@ -14,4 +14,17 @@ data class CachedCalendarEvent(
   val timeZone: String,
   val version: Int,
   val updatedAt: String,
+) {
+  fun schedule(): Schedule = if ('T' in start) {
+    Schedule("timed", startsAt = start, endsAt = end, timeZone = timeZone)
+  } else {
+    Schedule("allDay", startDate = start, endDate = end)
+  }
+}
+
+fun CalendarEvent.cached() = CachedCalendarEvent(
+  id, title, notes, tagId, completed,
+  schedule.startsAt ?: schedule.startDate.orEmpty(),
+  schedule.endsAt ?: schedule.endDate.orEmpty(),
+  schedule.timeZone.orEmpty(), version, updatedAt,
 )
