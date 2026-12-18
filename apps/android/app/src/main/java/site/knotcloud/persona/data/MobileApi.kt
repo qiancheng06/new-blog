@@ -25,7 +25,7 @@ import retrofit2.http.*
 @Serializable data class CalendarEventEnvelope(val event: CalendarEvent)
 @Serializable data class CalendarDeleteResponse(val deleted: Boolean = true, val id: String = "", val version: Int? = null)
 
-interface MobileApi {
+interface MobileApi : TodoApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit

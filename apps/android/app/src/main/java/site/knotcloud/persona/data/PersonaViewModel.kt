@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -25,6 +27,8 @@ data class PersonaUiState(
   val chat: List<ChatLine> = emptyList(),
   val captures: List<CaptureRecord> = emptyList(),
   val captureSaved: Boolean = false,
+  val loadingCaptures: Boolean = false,
+  val capturesError: String? = null,
   val pairingCodeHint: String = "在工作台「系统」(/system) →「外观与服务」→「移动设备」生成配对码",
 )
 
@@ -34,6 +38,24 @@ class PersonaViewModel(
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
   val state: StateFlow<PersonaUiState> = _state
+
+  val todos = Todos(viewModelScope, apiProvider)
+  private var capturesJob: Job? = null
+
+  fun refreshCaptures() {
+    val api = apiProvider() ?: return
+    capturesJob?.cancel()
+    _state.value = _state.value.copy(loadingCaptures = true, capturesError = null)
+    capturesJob = viewModelScope.launch {
+      val result = runCatching { api.captures() }
+      ensureActive()
+      _state.value = _state.value.copy(
+        captures = result.getOrNull()?.items ?: _state.value.captures,
+        loadingCaptures = false,
+        capturesError = result.exceptionOrNull()?.apiMessage(),
+      )
+    }
+  }
 
   init {
     val paired = session.isPaired()
@@ -65,7 +87,10 @@ class PersonaViewModel(
     val api = apiProvider()
     if (api != null && session.isPaired()) {
       val result = api.capture(CaptureRequest(type = type, text = value, requestId = UUID.randomUUID().toString()))
+      capturesJob?.cancel()
       _state.value = _state.value.copy(
+        loadingCaptures = false,
+        capturesError = null,
         captures = listOf(result.capture) + _state.value.captures.filterNot { it.id == result.capture.id },
         captureSaved = true,
       )
@@ -106,6 +131,8 @@ class PersonaViewModel(
   fun disconnect() = launch {
     val api = apiProvider()
     val revoked = runCatching { api?.revoke() }.isSuccess
+    capturesJob?.cancel()
+    todos.clear()
     session.clear()
     _state.value = PersonaUiState(error = if (revoked) null else "已断开本机连接。请在工作台确认设备已撤销。")
   }

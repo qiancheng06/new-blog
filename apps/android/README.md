@@ -33,7 +33,8 @@ Application 处理 Event、版本校验和持久化。
 | --- | --- | --- |
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 输入配对码 |
 | 聊天 | `POST /chat` | Chat 页 |
-| 速记 | `POST /captures` | 中央 `+` Capture Sheet |
+| 速记 | `POST /captures`、`GET /captures` | 中央 `+` 速记、Tools 最近速记 |
+| 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Tools 新建、勾选和重新打开，Today 显示前三条未完成待办 |
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
 | 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → + 日程、点击日程行 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
@@ -48,6 +49,10 @@ Application 处理 Event、版本校验和持久化。
 右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。圆点与列表按同一时段计算。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
 
 默认保留本地今天前 30 天到后 90 天的日程和提醒。可见日期超出默认范围时以所选月份为中心，另读前后各一个月，仅存于当前会话内存。接口日期包含首尾，跨度上限 400 天，无分页。为覆盖定时事件的 UTC 边界，必要时查询多一天，再按本地日期筛选。写入成功后的读取失败可单独刷新。
+
+### Tools
+
+Today 刷新当前日历和待办，Tools 分别读取待办和最近速记。待办列表按 `limit/offset` 读取 `items`，截止日期使用 `due_date`。创建提交 `title` 和可选的 `dueDate`，勾选提交 `status`（`done` 或 `open`）和 `reason`。仅待办集合 GET 返回 404 时隐藏待办，手动刷新可重新发现支持该能力的服务。单条记录缺失和网络故障仍会提示。
 
 ## 开发与验证
 

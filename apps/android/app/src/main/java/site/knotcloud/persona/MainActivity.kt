@@ -21,11 +21,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
@@ -87,6 +85,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
     val deviceId = personaState.deviceId
     if (deviceId == null) SyncWorker.cancel(context)
     calendar.setDevice(deviceId)
+    if (deviceId != null) persona.todos.refresh()
   }
 
   LaunchedEffect(personaState.captureSaved) {
@@ -113,8 +112,8 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, sharedTex
     },
   ) { padding ->
     NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding)) {
-      composable("today") { TodayScreen(calendar) }
-      composable("tools") { ToolsScreen() }
+      composable("today") { TodayScreen(calendar, persona.todos) }
+      composable("tools") { ToolsScreen(persona) }
       composable("chat") { ChatScreen(persona) }
       composable("settings") { SettingsScreen(persona) }
     }
@@ -164,26 +163,6 @@ private fun PersonaBottomBar(selectedRoute: String, onNavigate: (String) -> Unit
         label = { Text(destination.label) },
       )
     }
-  }
-}
-
-@Composable
-private fun ToolsScreen() {
-  Column(Modifier.fillMaxSize().padding(24.dp)) {
-    Text("Tools", style = MaterialTheme.typography.headlineLarge)
-    Spacer(Modifier.weight(1f))
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-      Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.size(72.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(Icons.Outlined.Build, contentDescription = null, modifier = Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
-        }
-      }
-      Spacer(Modifier.height(20.dp))
-      Text("工具站正在搭建中", style = MaterialTheme.typography.titleLarge)
-      Spacer(Modifier.height(8.dp))
-      Text("这里会逐步加入更顺手的个人工具。", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    }
-    Spacer(Modifier.weight(1.4f))
   }
 }
 

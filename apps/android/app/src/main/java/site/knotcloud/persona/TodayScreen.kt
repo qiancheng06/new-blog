@@ -28,7 +28,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun TodayScreen(calendar: CalendarViewModel) {
+fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
+  val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
   val cache by calendar.cache.collectAsState()
   val page = state.page
@@ -58,7 +59,10 @@ fun TodayScreen(calendar: CalendarViewModel) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Today", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
         if (demo) Text("演示数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else RefreshButton(state.loading, "刷新日历", calendar::refresh)
+        else RefreshButton(state.loading || list.loading, "刷新日历和待办") {
+          calendar.refresh()
+          todos.refresh()
+        }
         IconButton(onClick = { calendar.show(page.copy(month = !page.month)) }) {
           if (page.month) Icon(Icons.Outlined.ViewWeek, "切换到周视图")
           else Icon(Icons.Outlined.CalendarMonth, "切换到完整月历")
@@ -95,6 +99,12 @@ fun TodayScreen(calendar: CalendarViewModel) {
         if (event.notes.isNotBlank()) Text(event.notes, style = MaterialTheme.typography.bodyMedium)
       }
     }
+    val open = list.items.filter { it.status == "open" || it.status == "waiting" }.take(3)
+    if (open.isNotEmpty()) {
+      item { Text("待办", style = MaterialTheme.typography.titleMedium) }
+      items(open, key = { "todo-${it.id}" }) { TodoRow(it, list, todos) }
+    }
+    list.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
   }
   if (state.editing) EventEditor(page.date, tags, state.writing, state.writeError,
     onSave = calendar::create, onDismiss = { calendar.edit(false) })
