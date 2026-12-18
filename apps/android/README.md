@@ -1,4 +1,6 @@
-# Persona Android Client
+# today · Persona Android 客户端
+
+启动器名称为 `today`，普通及圆形图标使用同一幅头像，包含五档密度和 Android 8+ 自适应前景、背景。包名保持 `site.knotcloud.persona`。覆盖安装须使用相同签名且版本号不能降低，可用 `adb install -r app-debug.apk`。签名不符时先确认原签名，不要卸载或清除数据，以免丢失配对。
 
 这是 Persona 的独立 Android 客户端项目，使用 Kotlin 和 Jetpack Compose。它与
 `apps/workspace/` 的 Next.js 工作台、`apps/blog/` 的公开博客是三个不同的前端项目。
@@ -67,7 +69,7 @@ npm.cmd run dev:mock
 ## 跨端验收（P0-02）
 
 1. 在 Web/PWA 和 Windows 客户端分别登录 `https://workbench.knotcloud.me`，打开「系统」`/system` →「外观与服务」→「移动设备」（可直达 `/system?tab=settings`，兼容 `/ai/settings`）。确认 Persona API 在线，在一端点击「生成五分钟配对码」。
-2. 在连接同一环境的 Android 上打开 Persona → Settings → 输入配对码连接，5 分钟内输入 12 位一次性配对码。在另一端刷新设备列表，确认新设备已出现。
+2. 在连接同一环境的 Android 上打开 today → Settings → 输入配对码连接，5 分钟内输入 12 位一次性配对码。在另一端刷新设备列表，确认新设备已出现。
 3. 在工作台创建今日日程，在 Android 的 Today 核对同步结果。待访问令牌过期（15 分钟）后再次请求数据，确认会话自动刷新且无需重新配对。
 4. 在 Chat 发送测试消息并确认收到服务端回复，点中央 `+` 保存速记，在工作台核对记录。确认设备令牌不能调用工作台管理接口。
 5. 在工作台撤销设备，确认 Android 后续请求和刷新均失效。在 Settings 断开设备，确认 Today 恢复演示模式。重新配对后也可从 Android 主动断开，刷新工作台设备列表确认撤销。

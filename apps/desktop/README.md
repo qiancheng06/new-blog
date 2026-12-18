@@ -1,11 +1,13 @@
-# Persona Workspace 桌面端（Windows）
+# today · Persona Workspace 桌面端（Windows）
+
+产品名和窗口标题均为小写 `today`，应用标识保持 `site.knotcloud.persona.workspace`。应用图标与 Android 共用头像，Windows 打包使用 `src-tauri/icons/icon.ico` 的多尺寸图标。
 
 当前桌面端是一个 Tauri 2 窗口外壳：启动后显示本地静态连接页，再通过 HTTPS 打开受 Cloudflare Access 保护的 Workspace。页面、登录和 Persona API 均来自远程服务；它不是独立部署的 Workspace，也不启动本地 Persona 后端。
 
 ## 当前范围
 
 ```text
-Persona Workspace.exe
+today
   └─ Tauri / WebView2
       └─ 本地连接页 → https://workbench.knotcloud.me
                          └─ Cloudflare Access → Workspace 与 Persona API
