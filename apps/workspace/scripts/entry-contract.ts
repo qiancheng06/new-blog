@@ -54,6 +54,20 @@ import {
   isSafeReleaseDownloadPath,
   normalizeLatestReleasesResponse,
 } from "../src/features/releases/releasesApi.js"
+import {
+  buildMobilePairingQrPayload,
+  formatPairingCountdown,
+  getPairingCountdownState,
+  isPairingCodeExpired,
+  normalizeMobilePairingApiBase,
+  parseMobilePairingQrPayload,
+} from "../src/features/ai-console/mobilePairingQr.js"
+import {
+  computeQrFormatBits,
+  computeQrVersionBits,
+  encodeQrCodeMatrix,
+  renderQrCodeSvg,
+} from "../src/features/ai-console/qrCodeEncoder.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -1284,7 +1298,434 @@ assert(
   "fetchLatestReleases must degrade cleanly on non-JSON payloads",
 )
 
+// ===== Mobile Device Pairing Local QR Code (/system?tab=settings) =====
+const mobilePairingQrSource = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "mobilePairingQr.ts"), "utf-8")
+const qrEncoderSource = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "qrCodeEncoder.ts"), "utf-8")
+
+assert(
+  devicePanel.includes("buildMobilePairingQrPayload")
+    && devicePanel.includes("renderQrCodeSvg")
+    && devicePanel.includes("getPairingCountdownState")
+    && devicePanel.includes("打开手机 <code>today</code> App → 设置 → 扫码快速配对")
+    && devicePanel.includes("二维码已过期")
+    && devicePanel.includes("重新生成")
+    && devicePanel.includes('fill="#ffffff"')
+    && devicePanel.includes('fill="#000000"'),
+  "MobileDevicesPanel must render 100% local SVG QR code with white quiet zone, concise hint, countdown, and expired overlay",
+)
+for (const [label, src] of [
+  ["MobileDevicesPanel.tsx", devicePanel],
+  ["mobilePairingQr.ts", mobilePairingQrSource],
+  ["qrCodeEncoder.ts", qrEncoderSource],
+]) {
+  assert(
+    !/<img\b/i.test(src)
+      && !/qrserver\.com|chart\.googleapis\.com|quickchart\.io|goqr\.me/i.test(src),
+    `${label} must not reference external QR image APIs or <img> tags`,
+  )
+}
+assert(
+  aiStyles.includes(".mobile-pairing-qr-frame")
+    && aiStyles.includes("background: #ffffff")
+    && aiStyles.includes("width: 180px; height: 180px;")
+    && aiStyles.includes(".mobile-pairing-qr-expired"),
+  "ai-console.css must enforce pure white QR frame in light/dark themes, 180px QR sizing, and expired overlay",
+)
+
+// URI builder, trailing slash normalization & special-char round-trip
+assert(
+  normalizeMobilePairingApiBase("/persona-api/", "https://workbench.knotcloud.me") === "https://workbench.knotcloud.me/persona-api/"
+    && normalizeMobilePairingApiBase("/persona-api", "https://workbench.knotcloud.me") === "https://workbench.knotcloud.me/persona-api/"
+    && normalizeMobilePairingApiBase("/persona-api///", "https://workbench.knotcloud.me") === "https://workbench.knotcloud.me/persona-api/"
+    && normalizeMobilePairingApiBase("https://workbench.knotcloud.me", "https://workbench.knotcloud.me") === "https://workbench.knotcloud.me/"
+    && normalizeMobilePairingApiBase("http://127.0.0.1:3001", "http://127.0.0.1:5173") === "http://127.0.0.1:3001/",
+  "normalizeMobilePairingApiBase must resolve relative paths against origin and enforce a single trailing slash",
+)
+
+const prodUri = buildMobilePairingQrPayload({
+  pairingCode: "K7M9P2Q4W8X3",
+  apiBaseUrl: "/persona-api/",
+  origin: "https://workbench.knotcloud.me",
+})
+assert(
+  prodUri === "today://pair?v=1&code=K7M9P2Q4W8X3&api=https%3A%2F%2Fworkbench.knotcloud.me%2Fpersona-api%2F",
+  `Unexpected production pairing URI: ${prodUri}`,
+)
+const parsedProdUri = parseMobilePairingQrPayload(prodUri)
+assert(
+  parsedProdUri !== null
+    && parsedProdUri.version === "1"
+    && parsedProdUri.pairingCode === "K7M9P2Q4W8X3"
+    && parsedProdUri.apiBaseUrl === "https://workbench.knotcloud.me/persona-api/",
+  "parseMobilePairingQrPayload must round-trip standard production pairing URI",
+)
+
+const specialCode = "A+B/C=D&E?F%20G"
+const specialUri = buildMobilePairingQrPayload({
+  pairingCode: specialCode,
+  apiBaseUrl: "/persona-api",
+  origin: "https://workbench.knotcloud.me",
+})
+const parsedSpecialUri = parseMobilePairingQrPayload(specialUri)
+const urlParamsSpecial = new URL(specialUri).searchParams
+assert(
+  parsedSpecialUri !== null
+    && parsedSpecialUri.pairingCode === specialCode
+    && parsedSpecialUri.apiBaseUrl === "https://workbench.knotcloud.me/persona-api/"
+    && urlParamsSpecial.get("v") === "1"
+    && urlParamsSpecial.get("code") === specialCode
+    && urlParamsSpecial.get("api") === "https://workbench.knotcloud.me/persona-api/",
+  "buildMobilePairingQrPayload must safely URI-encode special characters (+, /, =, &, ?, %) for lossless round-trip",
+)
+assert(
+  parseMobilePairingQrPayload("https://workbench.knotcloud.me/pair?v=1&code=ABC&api=https%3A%2F%2Fa.b%2F") === null
+    && parseMobilePairingQrPayload("today://pair?v=2&code=ABC&api=https%3A%2F%2Fa.b%2F") === null
+    && parseMobilePairingQrPayload("today://pair?v=1&code=ABC&api=https%3A%2F%2Fa.b") === null,
+  "parseMobilePairingQrPayload must reject invalid schemes, unsupported versions, or API URLs missing trailing slash",
+)
+
+// Countdown formatting & expiration boundary checks
+const baseNow = Date.parse("2026-12-19T10:00:00.000Z")
+const unexpiredFull = getPairingCountdownState("2026-12-19T10:05:00.000Z", baseNow)
+const unexpiredSubSecond = getPairingCountdownState("2026-12-19T10:00:00.250Z", baseNow)
+const exactBoundary = getPairingCountdownState("2026-12-19T10:00:00.000Z", baseNow)
+const pastExpired = getPairingCountdownState("2026-12-19T09:59:55.000Z", baseNow)
+const invalidEmpty = getPairingCountdownState("", baseNow)
+const invalidGarbage = getPairingCountdownState("not-a-timestamp", baseNow)
+const invalidNull = getPairingCountdownState(null, baseNow)
+
+assert(
+  !unexpiredFull.expired && !unexpiredFull.invalid && unexpiredFull.label === "05:00" && unexpiredFull.remainingSeconds === 300,
+  "Unexpired 5-minute pairing code must format as 05:00 with expired=false",
+)
+assert(
+  !unexpiredSubSecond.expired && unexpiredSubSecond.label === "00:01" && unexpiredSubSecond.remainingSeconds === 1,
+  "Sub-second remaining pairing code must still show 00:01 and expired=false",
+)
+assert(
+  exactBoundary.expired && !exactBoundary.invalid && exactBoundary.label === "00:00" && exactBoundary.remainingMs === 0,
+  "Pairing code at exact expiresAt boundary must be treated as expired",
+)
+assert(
+  pastExpired.expired && !pastExpired.invalid && pastExpired.label === "00:00" && isPairingCodeExpired("2026-12-19T09:59:55.000Z", baseNow),
+  "Past expiresAt timestamp must report expired=true and 00:00",
+)
+assert(
+  invalidEmpty.expired && invalidEmpty.invalid && invalidGarbage.expired && invalidGarbage.invalid && invalidNull.expired && invalidNull.invalid,
+  "Invalid or missing expiresAt timestamps must safely report invalid=true and expired=true",
+)
+assert(
+  formatPairingCountdown(3661_000) === "01:01:01"
+    && formatPairingCountdown(65_000) === "01:05"
+    && formatPairingCountdown(0) === "00:00"
+    && formatPairingCountdown(-100) === "00:00"
+    && formatPairingCountdown(Number.NaN) === "00:00",
+  "formatPairingCountdown must format HH:MM:SS, MM:SS, and clamp invalid/non-positive values to 00:00",
+)
+
+// Independent ISO/IEC 18004 QR decoder & SVG round-trip verifier
+assert(computeQrVersionBits(7) === 0x07c94, "ISO/IEC 18004 Version 7 BCH(18,6) bits must equal 0x07c94")
+assert(computeQrFormatBits(0) === 0x5412, "ISO/IEC 18004 Format bits for EC=M (00), Mask=0 (000) must equal 0x5412")
+
+const qrPayloadsToVerify = [
+  "today://pair?v=1", // V2
+  buildMobilePairingQrPayload({
+    pairingCode: "ABCDEFGHJKLM",
+    apiBaseUrl: "http://127.0.0.1:3001/",
+    origin: "http://127.0.0.1:5173",
+  }), // V4/V5
+  prodUri, // V6
+  specialUri, // V6/V7 with special chars
+  buildMobilePairingQrPayload({
+    pairingCode: "LONG-PAIR-CODE-WITH+SPECIAL/CHARS=1234567890",
+    apiBaseUrl: "/subpath/gateway/v2/persona-api/",
+    origin: "https://very-long-workbench-subdomain.knotcloud.example.me:8443",
+  }), // V7/V8 (exercises Version Info BCH)
+  buildMobilePairingQrPayload({
+    pairingCode: "EXTRA-LONG-CODE-" + "X".repeat(80),
+    apiBaseUrl: "/enterprise/internal/mobile-gateway/persona-api/",
+    origin: "https://workbench-production-cluster.knotcloud.example.me",
+  }), // V10+ (exercises 16-bit byte length indicator)
+]
+
+for (const payload of qrPayloadsToVerify) {
+  const matrix = encodeQrCodeMatrix(payload)
+  const svg = renderQrCodeSvg(matrix, { quietZone: 4, pixelSize: 180 })
+  assert(svg.quietZone >= 4 && svg.viewBoxSize === matrix.size + svg.quietZone * 2, "QR SVG must include >= 4-module quiet zone")
+  assert(
+    svg.svgMarkup.includes(`<rect width="${svg.viewBoxSize}" height="${svg.viewBoxSize}" fill="#ffffff"/>`)
+      && svg.svgMarkup.includes('fill="#000000"/>')
+      && !svg.svgMarkup.includes("<img")
+      && !/https?:\/\//i.test(svg.svgMarkup.replace("http://www.w3.org/2000/svg", "")),
+    "QR SVG must be 100% local white-background/black-module vector markup with zero external URLs",
+  )
+  // Reconstruct module matrix directly from SVG path & verify quiet zone is completely white
+  const reconstructed = reconstructQrGridFromSvg(svg.pathData, svg.viewBoxSize, svg.quietZone, matrix.size)
+  const decoded = decodeAndVerifyIsoQrMatrix(reconstructed, matrix.version)
+  assert(
+    decoded === payload,
+    `Decoded QR SVG payload mismatch (V${matrix.version}): expected ${payload}, got ${decoded}`,
+  )
+}
+
 console.log("workspace entry contract ok")
+
+function reconstructQrGridFromSvg(pathData: string, viewBoxSize: number, quietZone: number, size: number): boolean[][] {
+  const fullGrid = Array.from({ length: viewBoxSize }, () => Array<boolean>(viewBoxSize).fill(false))
+  const cmdRegex = /M(\d+)\s+(\d+)h(\d+)v1h-\3z/g
+  let match: RegExpExecArray | null
+  let matchedCount = 0
+  while ((match = cmdRegex.exec(pathData)) !== null) {
+    matchedCount += 1
+    const x = Number(match[1])
+    const y = Number(match[2])
+    const run = Number(match[3])
+    for (let dx = 0; dx < run; dx += 1) {
+      fullGrid[y][x + dx] = true
+    }
+  }
+  assert(matchedCount > 0, "QR SVG path must contain dark module commands")
+  for (let r = 0; r < viewBoxSize; r += 1) {
+    for (let c = 0; c < viewBoxSize; c += 1) {
+      const inQuietZone = r < quietZone || c < quietZone || r >= quietZone + size || c >= quietZone + size
+      if (inQuietZone) {
+        assert(!fullGrid[r][c], `Quiet zone module (${r}, ${c}) must stay pure white`)
+      }
+    }
+  }
+  return Array.from({ length: size }, (_, r) => fullGrid[r + quietZone].slice(quietZone, quietZone + size))
+}
+
+function decodeAndVerifyIsoQrMatrix(modules: boolean[][], expectedVersion: number): string {
+  const size = modules.length
+  const version = (size - 17) / 4
+  assert(Number.isInteger(version) && version === expectedVersion, `Invalid QR matrix dimension ${size}`)
+
+  // 1. Verify all 3 Finder Patterns (7x7) + 1-module white separators
+  const finderOrigins: Array<[number, number]> = [[0, 0], [0, size - 7], [size - 7, 0]]
+  for (const [tr, lc] of finderOrigins) {
+    for (let dr = -1; dr <= 7; dr += 1) {
+      const r = tr + dr
+      if (r < 0 || r >= size) continue
+      for (let dc = -1; dc <= 7; dc += 1) {
+        const c = lc + dc
+        if (c < 0 || c >= size) continue
+        const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6
+        const expectedDark = inOuter && (
+          dr === 0 || dr === 6 || dc === 0 || dc === 6
+          || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)
+        )
+        assert(modules[r][c] === expectedDark, `Finder/separator mismatch at (${r}, ${c})`)
+      }
+    }
+  }
+
+  // 2. Verify Timing Patterns & fixed Dark Module
+  for (let i = 8; i <= size - 9; i += 1) {
+    assert(modules[6][i] === (i % 2 === 0), `Horizontal timing mismatch at (6, ${i})`)
+    assert(modules[i][6] === (i % 2 === 0), `Vertical timing mismatch at (${i}, 6)`)
+  }
+  assert(modules[size - 8][8] === true, "Fixed dark module at (4*V+9, 8) must be dark")
+
+  // 3. Verify Format Info (both copies identical, BCH remainder 0, EC=M)
+  let format1 = 0
+  const f1Coords: Array<[number, number]> = [
+    [0, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8], [7, 8], [8, 8],
+    [8, 7], [8, 5], [8, 4], [8, 3], [8, 2], [8, 1], [8, 0],
+  ]
+  for (let i = 0; i < 15; i += 1) {
+    if (modules[f1Coords[i][0]][f1Coords[i][1]]) format1 |= 1 << i
+  }
+  let format2 = 0
+  for (let i = 0; i < 8; i += 1) {
+    if (modules[8][size - 1 - i]) format2 |= 1 << i
+  }
+  for (let i = 8; i < 15; i += 1) {
+    if (modules[size - 15 + i][8]) format2 |= 1 << i
+  }
+  assert(format1 === format2, `Format info copies disagree: ${format1.toString(2)} vs ${format2.toString(2)}`)
+  const unmaskedFormat = format1 ^ 0x5412
+  let formatCheck = unmaskedFormat
+  for (let bit = 14; bit >= 10; bit -= 1) {
+    if ((formatCheck >>> bit) & 1) formatCheck ^= 0x537 << (bit - 10)
+  }
+  assert(formatCheck === 0, "Format info BCH(15,5) syndrome must be 0")
+  const ecIndicator = (unmaskedFormat >>> 13) & 0b11
+  const maskPattern = (unmaskedFormat >>> 10) & 0b111
+  assert(ecIndicator === 0b00, `Expected EC level M (00), got ${ecIndicator.toString(2)}`)
+
+  // 4. Verify Version Info (for V >= 7)
+  if (version >= 7) {
+    let ver1 = 0
+    let ver2 = 0
+    for (let i = 0; i < 18; i += 1) {
+      const a = Math.floor(i / 3)
+      const b = size - 11 + (i % 3)
+      if (modules[b][a]) ver1 |= 1 << i
+      if (modules[a][b]) ver2 |= 1 << i
+    }
+    assert(ver1 === ver2, "Version info copies must match")
+    let verCheck = ver1
+    for (let bit = 17; bit >= 12; bit -= 1) {
+      if ((verCheck >>> bit) & 1) verCheck ^= 0x1f25 << (bit - 12)
+    }
+    assert(verCheck === 0 && (ver1 >>> 12) === version, `Version info BCH(18,6) invalid for V${version}`)
+  }
+
+  // 5. Verify Alignment Patterns & build function mask
+  const alignTable: Record<number, number[]> = {
+    1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
+    7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50], 11: [6, 30, 54], 12: [6, 32, 58],
+  }
+  const isFunc = Array.from({ length: size }, () => Array<boolean>(size).fill(false))
+  for (let i = 0; i < size; i += 1) {
+    isFunc[6][i] = true
+    isFunc[i][6] = true
+  }
+  for (let r = 0; r <= 8; r += 1) for (let c = 0; c <= 8; c += 1) isFunc[r][c] = true
+  for (let r = 0; r <= 8; r += 1) for (let c = size - 8; c < size; c += 1) isFunc[r][c] = true
+  for (let r = size - 8; r < size; r += 1) for (let c = 0; c <= 8; c += 1) isFunc[r][c] = true
+  if (version >= 7) {
+    for (let a = 0; a < 6; a += 1) {
+      for (let b = size - 11; b < size - 8; b += 1) {
+        isFunc[a][b] = true
+        isFunc[b][a] = true
+      }
+    }
+  }
+  for (const ar of alignTable[version]) {
+    for (const ac of alignTable[version]) {
+      if ((ar <= 8 && ac <= 8) || (ar <= 8 && ac >= size - 8) || (ar >= size - 8 && ac <= 8)) continue
+      for (let dr = -2; dr <= 2; dr += 1) {
+        for (let dc = -2; dc <= 2; dc += 1) {
+          const expectedDark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1
+          assert(modules[ar + dr][ac + dc] === expectedDark, `Alignment pattern mismatch at (${ar + dr}, ${ac + dc})`)
+          isFunc[ar + dr][ac + dc] = true
+        }
+      }
+    }
+  }
+
+  // 6. Zigzag read & unmask data+EC bits
+  const flip = (r: number, c: number) => {
+    switch (maskPattern) {
+      case 0: return (r + c) % 2 === 0
+      case 1: return r % 2 === 0
+      case 2: return c % 3 === 0
+      case 3: return (r + c) % 3 === 0
+      case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0
+      case 5: return ((r * c) % 2) + ((r * c) % 3) === 0
+      case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0
+      case 7: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0
+      default: return false
+    }
+  }
+  const bits: number[] = []
+  let upward = true
+  for (let rightCol = size - 1; rightCol >= 1; rightCol -= 2) {
+    if (rightCol === 6) rightCol = 5
+    for (let step = 0; step < size; step += 1) {
+      const r = upward ? size - 1 - step : step
+      for (let off = 0; off < 2; off += 1) {
+        const c = rightCol - off
+        if (!isFunc[r][c]) {
+          const bit = modules[r][c] !== flip(r, c)
+          bits.push(bit ? 1 : 0)
+        }
+      }
+    }
+    upward = !upward
+  }
+
+  const codewords: number[] = []
+  for (let i = 0; i + 7 < bits.length; i += 8) {
+    let b = 0
+    for (let k = 0; k < 8; k += 1) b = (b << 1) | bits[i + k]
+    codewords.push(b)
+  }
+
+  // 7. De-interleave & verify Reed-Solomon syndromes over GF(2^8) (0x11d)
+  const blockTableM: Record<number, { ec: number; g1: [number, number]; g2: [number, number] }> = {
+    1: { ec: 10, g1: [1, 16], g2: [0, 0] },
+    2: { ec: 16, g1: [1, 28], g2: [0, 0] },
+    3: { ec: 26, g1: [1, 44], g2: [0, 0] },
+    4: { ec: 18, g1: [2, 32], g2: [0, 0] },
+    5: { ec: 24, g1: [2, 43], g2: [0, 0] },
+    6: { ec: 16, g1: [4, 27], g2: [0, 0] },
+    7: { ec: 18, g1: [4, 31], g2: [0, 0] },
+    8: { ec: 22, g1: [2, 38], g2: [2, 39] },
+    9: { ec: 22, g1: [3, 36], g2: [2, 37] },
+    10: { ec: 26, g1: [4, 43], g2: [1, 44] },
+    11: { ec: 30, g1: [1, 50], g2: [4, 51] },
+    12: { ec: 22, g1: [6, 36], g2: [2, 37] },
+  }
+  const spec = blockTableM[version]
+  const totalBlocks = spec.g1[0] + spec.g2[0]
+  const dataBlocks: number[][] = []
+  for (let i = 0; i < spec.g1[0]; i += 1) dataBlocks.push(new Array<number>(spec.g1[1]))
+  for (let i = 0; i < spec.g2[0]; i += 1) dataBlocks.push(new Array<number>(spec.g2[1]))
+  const ecBlocks: number[][] = Array.from({ length: totalBlocks }, () => new Array<number>(spec.ec))
+
+  let cwIdx = 0
+  const maxData = Math.max(spec.g1[1], spec.g2[1])
+  for (let pos = 0; pos < maxData; pos += 1) {
+    for (let blk = 0; blk < totalBlocks; blk += 1) {
+      if (pos < dataBlocks[blk].length) dataBlocks[blk][pos] = codewords[cwIdx++]
+    }
+  }
+  for (let pos = 0; pos < spec.ec; pos += 1) {
+    for (let blk = 0; blk < totalBlocks; blk += 1) {
+      ecBlocks[blk][pos] = codewords[cwIdx++]
+    }
+  }
+
+  // GF(2^8) syndrome evaluation for every block
+  const exp = new Uint8Array(512)
+  const log = new Uint8Array(256)
+  let val = 1
+  for (let i = 0; i < 255; i += 1) {
+    exp[i] = val
+    log[val] = i
+    val <<= 1
+    if (val & 0x100) val ^= 0x11d
+  }
+  for (let i = 255; i < 512; i += 1) exp[i] = exp[i - 255]
+  const mul = (a: number, b: number) => (a === 0 || b === 0 ? 0 : exp[log[a] + log[b]])
+
+  for (let blk = 0; blk < totalBlocks; blk += 1) {
+    const fullBlock = [...dataBlocks[blk], ...ecBlocks[blk]]
+    for (let root = 0; root < spec.ec; root += 1) {
+      const alpha = exp[root]
+      let evalRes = 0
+      for (const coeff of fullBlock) {
+        evalRes = mul(evalRes, alpha) ^ coeff
+      }
+      assert(evalRes === 0, `Reed-Solomon syndrome non-zero for V${version} block ${blk} root ${root}`)
+    }
+  }
+
+  // 8. Decode Byte Mode payload
+  const dataBits: number[] = []
+  for (const blk of dataBlocks) {
+    for (const byte of blk) {
+      for (let b = 7; b >= 0; b -= 1) dataBits.push((byte >>> b) & 1)
+    }
+  }
+  let bitPos = 0
+  const readBits = (n: number) => {
+    let out = 0
+    for (let i = 0; i < n; i += 1) out = (out << 1) | dataBits[bitPos++]
+    return out
+  }
+  const mode = readBits(4)
+  assert(mode === 0b0100, `Expected Byte Mode (0100), got ${mode.toString(2)}`)
+  const byteLen = readBits(version <= 9 ? 8 : 16)
+  const outBytes = new Uint8Array(byteLen)
+  for (let i = 0; i < byteLen; i += 1) {
+    outBytes[i] = readBits(8)
+  }
+  return new TextDecoder().decode(outBytes)
+}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
