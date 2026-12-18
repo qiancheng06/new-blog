@@ -7,13 +7,16 @@ import {
 } from "../domain/conversation-job/history.js"
 import type { ConversationJobStatus } from "../domain/conversation-job/store.js"
 import { isWebConversationId } from "../domain/event/store.js"
+import { chatActionsByReply, type ChatAction } from "./chat-actions.js"
 
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 const MAX_QUERY_LENGTH = 500
 
+type ConversationItem = ConversationHistoryRecord & { actions?: ChatAction[] }
+
 export interface ConversationHistoryPage {
-  items: ConversationHistoryRecord[]
+  items: ConversationItem[]
   limit: number
   offset: number
 }
@@ -54,8 +57,10 @@ export function getConversationHistory(options: {
     limit,
     offset,
   })
+  const actions = chatActionsByReply(items.flatMap(item => item.replyEventId ? [item.replyEventId] : []))
   return {
-    items,
+    items: items.map(item => item.replyEventId && actions.has(item.replyEventId)
+      ? { ...item, actions: actions.get(item.replyEventId) } : item),
     limit,
     offset,
   }
@@ -70,12 +75,13 @@ function normalizeConversationId(value: string | undefined): string | undefined 
   return conversationId.toLowerCase()
 }
 
-export function getConversationHistoryItem(idValue: string): ConversationHistoryRecord {
+export function getConversationHistoryItem(idValue: string): ConversationItem {
   const id = idValue.trim()
   if (!id) throw new ConversationHistoryValidationError("conversation id is required")
   const conversation = getConversationHistoryRecordById(id)
   if (!conversation) throw new ConversationHistoryNotFoundError("conversation not found")
-  return conversation
+  const actions = conversation.replyEventId && chatActionsByReply([conversation.replyEventId]).get(conversation.replyEventId)
+  return actions ? { ...conversation, actions } : conversation
 }
 
 export function parseConversationHistorySource(

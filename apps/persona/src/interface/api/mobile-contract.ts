@@ -2,20 +2,34 @@ import assert from "node:assert/strict"
 import { once } from "node:events"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { mock } from "node:test"
+import type { TodoRow } from "../../domain/todo/store.js"
+import type { ChatAction } from "../../application/chat-actions.js"
 
 const dataDir = process.env.PERSONA_DATA_DIR
 assert(dataDir && !existsSync(join(dataDir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock",
   "Run npm.cmd run contract:mobile to create an isolated test database")
 const { initializeDb, queryOne, run } = await import("../../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("./server.js")
+const { config } = await import("../../infra/config/index.js")
+const { createProject } = await import("../../application/projects.js")
 
 // Existing calendars can predate the reminder column. Initializing twice must preserve their data.
 initializeDb()
+run("ALTER TABLE chat_actions DROP COLUMN device_id")
+run("ALTER TABLE chat_actions DROP COLUMN origin")
+run(`INSERT INTO events (id, source, type, payload, timestamp) VALUES
+  ('old-input', 'web', 'message', '{}', datetime('now')),
+  ('old-reply', 'system', 'companion_reply', '{}', datetime('now'))`)
+run(`INSERT INTO chat_actions (id, source_event_id, reply_event_id, kind, draft_json, expires_at)
+  VALUES ('old-action', 'old-input', 'old-reply', 'todo', '{}', '2099-01-01T00:00:00Z')`)
 run("ALTER TABLE calendar_events DROP COLUMN reminder")
 run(`INSERT INTO calendar_events (id, title, tag_id, all_day, start_date, end_date)
      VALUES ('older', 'existing row', 'focus', 1, '2027-01-01', '2027-01-02')`)
 initializeDb()
 initializeDb()
+assert.deepEqual(queryOne("SELECT origin, device_id, status FROM chat_actions WHERE id = 'old-action'"),
+  { origin: "web", device_id: null, status: "pending" })
 assert.deepEqual(queryOne("SELECT title, reminder FROM calendar_events WHERE id = 'older'"),
   { title: "existing row", reminder: '{"kind":"none"}' })
 
@@ -29,7 +43,7 @@ type Device = { id: string; name: string; revokedAt: string | null }
 type Options = { method?: string; body?: unknown; token?: string; expected?: number; origin?: string }
 
 async function request<T = unknown>(path: string, options: Options = {}): Promise<T> {
-  const response = await fetch(api + path, {
+  const response = await fetch(path.startsWith("/api/") ? new URL(path, api) : api + path, {
     method: options.method ?? (options.body !== undefined ? "POST" : "GET"),
     headers: {
       "Content-Type": "application/json",
@@ -39,7 +53,9 @@ async function request<T = unknown>(path: string, options: Options = {}): Promis
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   })
   assert.equal(response.status, options.expected ?? 200, "Unexpected HTTP status for " + path)
-  assert.equal(response.headers.get("cache-control"), "no-store")
+  if (!path.startsWith("/api/") || path.startsWith("/api/chat") || options.token) {
+    assert.equal(response.headers.get("cache-control"), "no-store")
+  }
   return await response.json() as T
 }
 
@@ -110,6 +126,9 @@ try {
   assert.equal(chatScope(first.eventId), `mobile:${session.deviceId}`)
   const replay = await request<{ eventId: string }>("/v1/chat", { token, body: chat })
   assert.equal(first.eventId, replay.eventId)
+  const peer = await pair((await pairingCode()).code)
+  await verifyMobileActions(session, peer)
+  await verifyMobileTodos(token)
   await request("/v1/captures", { token, body: { type: "note", text: "mobile note" }, expected: 201 })
   const bootstrap = await request<{ deviceId: string; captures: { items: { text: string }[] } }>("/v1/bootstrap", { token })
   assert.equal(bootstrap.deviceId, session.deviceId)
@@ -136,4 +155,165 @@ try {
   console.log("mobile api contract ok")
 } finally {
   await stopApiServer(server)
+}
+
+type Chat = { reply: string; eventId: string; replyEventId: string; conversationJobId: string; duplicate: boolean; actions: ChatAction[] }
+type Confirmation = { eventId: string; kind: string; targetId: string; duplicate: boolean }
+
+async function verifyMobileTodos(token: string) {
+  type Write = { eventId: string; todo: TodoRow }
+  type Page = { items: TodoRow[]; total: number; limit: number; offset: number }
+  const post = (body: unknown, expected = 201) => request<Write>("/v1/todos", { token, body, expected })
+  const page = (query: string, expected = 200) => request<Page>("/v1/todos?" + query, { token, expected })
+  const patch = (id: string, body: unknown, expected = 200) =>
+    request<Write>("/v1/todos/" + id, { token, method: "PATCH", body, expected })
+  for (const credential of [undefined, "bad"]) {
+    await request("/v1/todos", { token: credential, expected: 401 })
+    await request("/v1/todos", { token: credential, body: { title: "denied" }, expected: 401 })
+    await request("/v1/todos/x", { token: credential, method: "PATCH", body: {}, expected: 401 })
+  }
+  const projectId = createProject({ name: "mobile contract" }).project.id
+  const title = "报".repeat(500)
+  const dueDate = "2027-03-02"
+  const created = await post({ title, dueDate, projectId })
+  const { id, created_at, updated_at } = created.todo
+  assert.deepEqual(created, { eventId: created.eventId, todo: {
+    id, title, source_event_id: created.eventId, status: "open", due_date: dueDate, project_id: projectId,
+    state_event_id: null, state_reason: "", project_event_id: null, project_reason: "",
+    created_at, updated_at, completed_at: null, cancelled_at: null,
+  } })
+  const web = await request<Write>("/api/todos", { body: { title: "Web", dueDate, projectId }, expected: 201 })
+  await post({ title: "no date", projectId })
+  await post({ title: "later", dueDate: "2027-03-03", projectId })
+  await post({ title: "other", dueDate })
+  await post({ title: title + "长" }, 400)
+  await post({ title: "bad", dueDate: "2027-02-29" }, 400)
+  await page("status=bogus", 400)
+  await page("dueBefore=bad", 400)
+  const filter = "status=open&projectId=" + projectId + "&dueAfter=" + dueDate + "&dueBefore=" + dueDate + "&limit=1"
+  const firstPage = await page(filter)
+  const nextPage = await page(filter + "&offset=1")
+  assert.deepEqual(firstPage, { limit: 1, total: 2, offset: 0, items: [firstPage.items[0]] })
+  assert.deepEqual(nextPage, { limit: 1, total: 2, offset: 1, items: [nextPage.items[0]] })
+  assert.deepEqual(new Set([firstPage.items[0].id, nextPage.items[0].id]), new Set([id, web.todo.id]))
+  assert.deepEqual(await page(filter + "&offset=2"), { items: [], total: 2, offset: 2, limit: 1 })
+  assert.deepEqual(await page(filter), await request("/api/todos?" + filter))
+  assert.equal((await page("status=all&limit=999")).limit, 100)
+  const n = queryOne("SELECT count(*) n FROM events").n
+  for (const body of [{ status: "waiting" }, { status: "waiting", reason: " " },
+    { status: "waiting", reason: title + "多" }, { status: "done", reason: title + "多" },
+    { projectId: null, reason: title + "多" }, { status: "done", projectId: null, reason: "both" },
+    { title: "edit" }, { status: "invalid", reason: "bad" }]) await patch(id, body, 400)
+  await patch("missing", { status: "done", reason: "missing" }, 404)
+  assert.equal(queryOne("SELECT count(*) n FROM events").n, n)
+  const waiting = await patch(id, { status: "waiting", reason: "等回信" })
+  assert.deepEqual(waiting, { eventId: waiting.eventId, todo: {
+    ...created.todo, status: "waiting", state_event_id: waiting.eventId, state_reason: "等回信", updated_at: waiting.todo.updated_at,
+  } })
+  assert.deepEqual((await request<Page>("/api/todos?status=waiting")).items, [waiting.todo])
+  assert.equal((await page(filter)).total, 1)
+  const done = await patch(id, { status: "done", reason: "工作台将行动「" + title + "」调整为已完成" })
+  assert.equal(done.todo.state_reason, "工作台将行动调整为已完成")
+  assert(done.todo.completed_at)
+  await patch(id, { status: "done", reason: "repeat" }, 409)
+  const unlinked = await patch(id, { projectId: null, reason: "工作台将行动「" + title + "」关联到未关联项目" })
+  assert.equal(unlinked.todo.project_id, null)
+  assert.equal(unlinked.todo.project_event_id, unlinked.eventId)
+  assert.equal(unlinked.todo.project_reason, "工作台将行动关联到未关联项目")
+  await patch(id, { status: "open", reason: "再做一次" })
+  assert.equal((await patch(id, { projectId, reason: "归入项目" })).todo.project_id, projectId)
+  assert.equal((await patch(id, { status: "cancelled", reason: "不再需要" })).todo.status, "cancelled")
+  run(`INSERT INTO events (id, source, type, payload, timestamp, metadata)
+    VALUES ('hidden', 'telegram', 'todo', '{"chat_id":987654}', datetime('now'), '{"visibility":"private"}')`)
+  run("INSERT INTO todos (id, source_event_id, title) VALUES ('private', 'hidden', 'secret input')")
+  assert.equal((await page("status=all")).total, 5)
+  await patch("private", { status: "done", reason: "denied" }, 404)
+}
+
+async function verifyMobileActions(session: Tokens, peer: Tokens) {
+  const token = session.accessToken
+  const text = "帮我记录下周一晚上有社团大会"
+  const body = { text, requestId: "club", page: "web", deviceId: peer.deviceId, conversationId: peer.deviceId }
+  const chat = (credential: string) => request<Chat>("/v1/chat", { token: credential, body })
+  const key = { requestId: "confirm-club" }
+  const confirm = (id: string, credential: string, expected = 200, data: unknown = key) =>
+    request<Confirmation>("/v1/chat/actions/" + id + "/confirm", { token: credential, expected, body: data })
+  const webConfirm = (id: string, expected = 200) =>
+    request<Confirmation>("/api/chat/actions/" + id + "/confirm", { expected, body: key })
+  const count = () => queryOne("SELECT COUNT(*) n FROM calendar_events WHERE title = '社团大会'").n
+  const oldZone = config.timeZone
+  config.timeZone = "Asia/Shanghai"
+  // UTC is still Sunday. The user's local date is Monday 2027-03-01.
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-28T16:05:00Z") })
+  try {
+    await request("/api/chat", { body: { text, page: "android", deviceId: session.deviceId }, expected: 400 })
+    await request("/api/chat", { body, token, expected: 403 })
+    await request("/api/memory/proposals", { token, expected: 403 })
+    await request("/v1/chat", { body, token: "bad", expected: 401 })
+    const message = await chat(token)
+    const [action] = message.actions
+    assert.equal(message.reply, "[mock companion] " + text)
+    assert.deepEqual(message.actions, [{
+      sourceEventId: message.eventId, actionId: action.actionId, kind: "calendar",
+      draft: { title: "社团大会", tagId: "personal", schedule: {
+        kind: "timed", startsAt: "2027-03-08T11:00:00.000Z", endsAt: "2027-03-08T13:00:00.000Z", timeZone: "Asia/Shanghai",
+      } },
+    }])
+    assert(!JSON.stringify(message).includes(session.deviceId))
+    assert.doesNotMatch(JSON.stringify(message), /metadata|payload|deviceId|critic|memory_patch/)
+    assert.deepEqual(queryOne("SELECT origin, device_id FROM chat_actions WHERE id = ?", [action.actionId]),
+      { origin: "android", device_id: session.deviceId })
+    assert.deepEqual(await chat(token), { ...message, duplicate: true })
+    assert(!queryOne("SELECT 1 FROM background_jobs WHERE source_event_id = ?", [message.eventId]))
+    const peerChat = await chat(peer.accessToken)
+    const web = await request<Chat>("/api/chat", { body: { text, requestId: "club" } })
+    assert.equal(new Set([message.eventId, peerChat.eventId, web.eventId]).size, 3)
+    const history = await request<{ conversation: { actions?: ChatAction[] } }>("/api/conversations/" + message.conversationJobId)
+    assert.equal(history.conversation.actions, undefined)
+    await request("/api/conversation-jobs/" + message.conversationJobId + "/retry", { body: {}, expected: 404 })
+    await confirm(action.actionId, "bad", 401)
+    await confirm(action.actionId, token, 400, { ...key, draft: action.draft })
+    await confirm(action.actionId, token, 400, {})
+    await confirm("unknown", token, 404)
+    await confirm(action.actionId, peer.accessToken, 404)
+    await confirm(web.actions[0].actionId, token, 404)
+    await webConfirm(action.actionId, 404)
+    await request("/api/chat/actions/" + web.actions[0].actionId + "/confirm", { body: key, token, expected: 403 })
+    assert.equal(count(), 0)
+    const events = queryOne("SELECT count(*) n FROM events").n
+    run("CREATE TEMP TRIGGER fail_mobile BEFORE UPDATE ON chat_actions BEGIN SELECT RAISE(ABORT, 'rollback'); END")
+    try {
+      await confirm(action.actionId, token, 500)
+      assert.equal(count(), 0)
+      assert.equal(queryOne("SELECT count(*) n FROM events").n, events)
+      assert.equal(queryOne("SELECT status FROM chat_actions WHERE id = ?", [action.actionId]).status, "pending")
+    } finally {
+      run("DROP TRIGGER fail_mobile")
+    }
+    const results = await Promise.all([confirm(action.actionId, token), confirm(action.actionId, token)])
+    const result = results.find(item => !item.duplicate)!
+    assert.deepEqual(result, { eventId: result.eventId, kind: "calendar", targetId: result.targetId, duplicate: false })
+    const duplicate = { ...result, duplicate: true }
+    assert.deepEqual(results.find(item => item.duplicate), duplicate)
+    assert.deepEqual(await confirm(action.actionId, token, 200, { requestId: "fresh" }), duplicate)
+    assert.deepEqual((await chat(token)).actions, [])
+    assert.deepEqual(queryOne("SELECT occurrence_date, start_at, end_at FROM calendar_events WHERE id = ?", [result.targetId]),
+      { occurrence_date: "2027-03-08", start_at: "2027-03-08T11:00:00.000Z", end_at: "2027-03-08T13:00:00.000Z" })
+    assert.equal(queryOne("SELECT type FROM events WHERE id = ?", [result.eventId]).type, "chat_action_confirmed")
+    const denied = await confirm(action.actionId, peer.accessToken, 404)
+    assert.deepEqual(denied, { error: "chat action not found" })
+    await webConfirm(action.actionId, 404)
+    assert.equal(count(), 1)
+    assert.equal((await webConfirm(web.actions[0].actionId)).duplicate, false)
+    await confirm(web.actions[0].actionId, token, 404)
+    assert.equal((await confirm(peerChat.actions[0].actionId, peer.accessToken)).duplicate, false)
+    const pending = await request<Chat>("/v1/chat", { token, body: { text: "提醒我明天交周报" } })
+    await confirm(pending.actions[0].actionId, token, 409)
+    mock.timers.tick(86_400_000)
+    await confirm(pending.actions[0].actionId, token, 409, { requestId: "expired" })
+    assert.deepEqual(await confirm(action.actionId, token), duplicate)
+  } finally {
+    mock.timers.reset()
+    config.timeZone = oldZone
+  }
 }

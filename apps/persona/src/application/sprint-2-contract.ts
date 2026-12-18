@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
+import { mock } from "node:test"
 import { insertEvent } from "../domain/event/store.js"
 import { createWebCaptureEvent, createWorkspaceEvent } from "../domain/event/types.js"
 import { createCoolingProfileProposals } from "../domain/memory-proposal/store.js"
@@ -22,9 +23,37 @@ function api(port: number) {
   }
 }
 
+export interface ProviderRecord {
+  body: Record<string, unknown>
+  authorization?: string
+  session?: string | string[]
+  key?: string | string[]
+  aborted?: boolean
+}
+
 export function actionProviderFixture(text: string) {
-  if (text.includes("破损")) return "invalid json with hidden analysis"
-  return JSON.stringify({ critic: "private", actions: [
+  if (text.includes("破损")) return { message: { content: "invalid json with hidden analysis" } }
+  const call = (name: string, draft: unknown) => ({
+    type: "function", id: randomUUID(), function: { name, arguments: typeof draft === "string" ? draft : JSON.stringify(draft) },
+  })
+  const calls = [
+    call("terminal", { title: "社团大会" }),
+    call("create_todo", "not JSON"),
+    call("create_todo", { title: "不相关" }),
+    call("propose_memory", { key: "preference", proposedValue: "社团大会" }),
+    call("create_calendar_event", { tagId: "meeting", title: "社团大会", schedule: {
+      kind: "timed", timeZone: "Asia/Shanghai", startsAt: "2027-03-08T19:00:00+08:00", endsAt: "2027-03-08T21:00:00+08:00",
+    } }),
+  ]
+  if (text.includes("记住")) calls.push(call("propose_memory", { key: "preference", proposedValue: "回复简短" }))
+  if (text.includes("周报")) calls.push(call("create_todo", { title: "交周报", dueDate: "2027-03-02" }))
+  if (!text.includes("读书")) return {
+    finish_reason: "tool_calls", message: {
+      content: null, tool_calls: text.includes("参数非法") ? [calls[1]] : calls,
+      ...(text.includes("拒绝") ? { refusal: "provider-only" } : {}),
+    },
+  }
+  return { message: { content: JSON.stringify({ critic: "private", actions: [
     null,
     { kind: "todo", draft: { title: "读书", dueDate: "2027-02-29" } },
     { kind: "todo", draft: { title: "读书", payload: "hidden" } },
@@ -41,14 +70,14 @@ export function actionProviderFixture(text: string) {
     { kind: "calendar", draft: { title: "讨论", tagId: "meeting", schedule: {
       kind: "timed", startsAt: "2027-02-01T01:00:00Z", endsAt: "2027-02-01T02:00:00Z", timeZone: "Asia/Shanghai",
     } } },
-  ] })
+  ] }) } }
 }
 
 function count(table: string) {
   return queryOne(`SELECT count(*) AS n FROM ${table}`).n
 }
 
-export async function verifyChatActions(port: number, providerPort: number) {
+export async function verifyChatActions(port: number, providerPort: number, requests: ProviderRecord[]) {
   const request = api(port)
   const chat = (text: string, requestId = randomUUID()) => request("chat", { text, requestId })
   const confirm = (id: string, body: unknown, status = 200, headers = {}) =>
@@ -70,6 +99,7 @@ export async function verifyChatActions(port: number, providerPort: number) {
   assert.equal(getPendingBackgroundTaskCount(), 0)
   const counts = () => ["todos", "calendar_events", "memory_proposals", "profile", "timeline_events"].map(count)
   const before = counts()
+  await verifySpokenActions(request)
   const messages = ["加待办：提交周报 @2027-03-01", "安排日程：2027-03-02 项目复盘", "记住偏好：回复简短"]
   const drafts = [
     { kind: "todo", draft: { title: "提交周报", dueDate: "2027-03-01" } },
@@ -179,6 +209,7 @@ export async function verifyChatActions(port: number, providerPort: number) {
   }
   assert.equal(count("todos"), before[0] + 1)
 
+  const initialConfig = { ...config }
   config.llmProvider = "deepseek"
   try {
     const ai = { endpoint: `http://127.0.0.1:${providerPort}/v1/chat/completions`,
@@ -197,8 +228,142 @@ export async function verifyChatActions(port: number, providerPort: number) {
     const structured = await request("chat", { text: "加待办：结构泄漏", ai })
     assert.equal(structured.reply, "嗯，我在的。")
     assert.doesNotMatch(JSON.stringify(structured), /provider-only/)
+    await verifyActionProtocol(request, ai, requests)
   } finally {
-    config.llmProvider = "mock"
+    Object.assign(config, initialConfig)
+  }
+}
+
+async function verifySpokenActions(request: ReturnType<typeof api>) {
+  const zone = config.timeZone
+  config.timeZone = "Asia/Shanghai"
+  const chat = (text: string) => request("chat", { text, ai: { backgroundAnalysis: false } })
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-28T16:05:00Z") })
+  try {
+    for (const [text, title, start, end] of [
+      ["帮我记录下周一晚上有社团大会", "社团大会", "03-08T11:00", "03-08T13:00"],
+      ["明天下午3点开组会", "开组会", "03-02T07:00", "03-02T08:00"],
+      ["后天早上9点去医院", "去医院", "03-03T01:00", "03-03T02:00"],
+      ["周三晚7点健身", "健身", "03-03T11:00", "03-03T12:00"],
+      ["帮我安排本周日晚上聚餐", "聚餐", "03-07T11:00", "03-07T13:00"],
+      ["下星期一上午10点半面试", "面试", "03-08T02:30", "03-08T03:30"],
+    ]) {
+      const result = await chat(text)
+      assert.equal(result.actions.length, 1, text)
+      const [action] = result.actions
+      assert.equal(action.kind, "calendar")
+      assert.deepEqual(action.draft, { title, tagId: "personal", schedule: {
+        kind: "timed", timeZone: config.timeZone, startsAt: "2027-" + start + ":00.000Z", endsAt: "2027-" + end + ":00.000Z",
+      } })
+      const detail = await request("conversations/" + result.conversationJobId)
+      assert.deepEqual(detail.conversation.actions, result.actions)
+    }
+    for (const [text, title, dueDate] of [
+      ["周五前别忘了交报告", "交报告", "2027-03-05"],
+      ["记一下周六买菜", "买菜", "2027-03-06"],
+      ["提醒我明天交周报", "交周报", "2027-03-02"],
+    ]) {
+      const [action] = (await chat(text)).actions
+      assert.equal(action.kind, "todo")
+      assert.deepEqual(action.draft, { title, dueDate })
+    }
+    const pref = await chat("请帮我记住我喜欢简短回复")
+    assert.equal(pref.actions[0].kind, "memoryProposal")
+    assert.equal(pref.actions[0].draft.proposedValue, "我喜欢简短回复")
+    for (const text of ["周三晚上感觉好累", "明天天气怎么样", "周五晚7点有空吗？", "不用提醒我明天交周报",
+      "请不要记录下周一晚上有社团大会", "记住偏好：验证码123456", "明天上午25点开会"]) {
+      assert.deepEqual((await chat(text)).actions, [], text)
+    }
+    config.timeZone = "America/New_York"
+    mock.timers.setTime(Date.parse("2027-03-14T04:30:00Z")) // Saturday night, before the DST change
+    const sunday = await chat("明天早上9点去医院")
+    assert.deepEqual(sunday.actions[0].draft.schedule, {
+      kind: "timed", startsAt: "2027-03-14T13:00:00.000Z", endsAt: "2027-03-14T14:00:00.000Z", timeZone: config.timeZone,
+    })
+    assert.equal((await chat("提醒我周五交报告")).actions[0].draft.dueDate, "2027-03-19")
+  } finally {
+    mock.timers.reset()
+    config.timeZone = zone
+  }
+}
+
+async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpoint: string }, records: ProviderRecord[]) {
+  const custom = (text: string, status = 200) => request("chat", { text, ai, requestId: randomUUID() }, status)
+  for (const text of ["加待办：异常", "加待办：参数非法", "提醒我交周报被拒绝"]) {
+    const empty = await custom(text)
+    assert.equal(empty.reply, "custom provider reply: " + text)
+    assert.equal(empty.conversationJobStatus, "succeeded")
+    assert.deepEqual(empty.actions, [])
+  }
+  const failed = await custom("加待办：主回复失败", 500)
+  assert.deepEqual(queryOne("SELECT status, error_code FROM conversation_jobs WHERE id = ?", [failed.conversationJobId]),
+    { status: "failed", error_code: "companion_error" })
+  assert(!queryOne("SELECT 1 FROM chat_actions WHERE source_event_id = ?", [failed.eventId]))
+  const start = performance.now()
+  const slow = await custom("加待办：工具超时")
+  const elapsed = performance.now() - start
+  assert(elapsed >= 14_000 && elapsed < 20_000, "tool deadline must be independent and bounded")
+  assert.equal(slow.reply, "custom provider reply: 加待办：工具超时")
+  assert.deepEqual(slow.actions, [])
+  await new Promise(resolve => setTimeout(resolve, 1_200))
+  for (const phrase of ["主回复失败", "工具超时"]) {
+    const calls = records.filter(record => record.body.tools && JSON.stringify(record.body.messages).includes(phrase))
+    assert.equal(calls.length, 1)
+    assert(calls[0].aborted, "the pending provider transport must close")
+  }
+  assert(!queryOne("SELECT 1 FROM chat_actions WHERE source_event_id = ?", [slow.eventId]))
+
+  const text = "帮我记录下周一晚上有社团大会"
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-28T16:05:00Z") })
+  try {
+    const real = await custom(text)
+    assert.deepEqual(real.actions.map((item: { kind: string }) => item.kind), ["calendar"])
+    assert.equal(real.actions[0].draft.title, "社团大会")
+    const from = records.length
+    Object.assign(config, {
+      llmProvider: "hermes", hermesApiEndpoint: ai.endpoint, hermesApiKey: "hermes-local-fixture-12345",
+      analysisEndpoint: "", analysisModel: "contract-hermes",
+    })
+    // The first Workspace reader can claim older unscoped messages.
+    await request("conversations?source=web&conversationId=workspace:" + randomUUID())
+    const conversationId = randomUUID()
+    const input = { text, conversationId, requestId: randomUUID() }
+    const [first, second] = await Promise.all([
+      request("chat", input),
+      request("chat", { text: "提醒我明天交周报", conversationId, requestId: randomUUID() }),
+    ])
+    assert.deepEqual(first.actions[0].draft, real.actions[0].draft)
+    assert.deepEqual(second.actions[0].draft, { title: "交周报", dueDate: "2027-03-02" })
+    assert.deepEqual((await request("chat", input)).actions, first.actions)
+    const history = await request("conversations?source=web&conversationId=workspace:" + conversationId)
+    assert.equal(history.items.length, 2)
+    assert.deepEqual(history.items.find((item: { sourceEventId: string }) => item.sourceEventId === first.eventId).actions, first.actions)
+    const pref = await request("chat", { text: "记住偏好：回复简短", conversationId })
+    assert.equal(pref.actions[0].kind, "memoryProposal")
+    const calls = records.slice(from)
+    assert.equal(calls.length, 6)
+    for (const record of calls) {
+      assert.equal(record.authorization, "Bearer " + config.hermesApiKey)
+      if (!record.body.tools) {
+        assert(record.session && record.key)
+        assert.equal(record.body.response_format, undefined)
+        continue
+      }
+      assert(!record.session && !record.key)
+      assert.equal(record.body.tool_choice, "auto")
+      assert.equal(record.body.model, "contract-hermes")
+      const tools = record.body.tools as Array<{ type: string; function: { name: string; parameters: { additionalProperties: boolean } } }>
+      assert.deepEqual(tools.map(tool => tool.function.name), ["create_calendar_event", "create_todo", "propose_memory"])
+      assert(tools.every(tool => tool.type === "function" && tool.function.parameters.additionalProperties === false))
+      const messages = record.body.messages as Array<{ role: string; content: string }>
+      assert.deepEqual(messages.map(message => message.role), ["system", "user"])
+      assert.match(messages[0].content, /2027-03-01.*星期一.*Asia\/Shanghai/)
+      assert(!JSON.stringify(messages).includes(conversationId))
+      assert.doesNotMatch(messages[0].content, /memory_patch|private|working_state/)
+      if (messages[1].content === text) assert.match(messages[0].content, /下周一 = 2027-03-08/)
+    }
+  } finally {
+    mock.timers.reset()
   }
 }
 

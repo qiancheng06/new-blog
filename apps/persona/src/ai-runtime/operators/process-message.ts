@@ -3,7 +3,7 @@ import { callAnalysis, callCompanion } from "../../infra/llm/deepseek.js"
 import type { EventRow } from "../../domain/event/store.js"
 import { reserveOrderedMemoryCommit } from "../../application/ordered-memory-commit.js"
 import { scheduleAnalysisForEvent } from "../../application/analysis-jobs.js"
-import { hasActionCue, proposeChatActions } from "../../application/chat-actions.js"
+import { hasActionCue, isActionTurn, proposeChatActions } from "../../application/chat-actions.js"
 import { containsSecret, isReviewableText } from "../../application/visible-content.js"
 import { buildCompanionSystemPrompt, buildPrompts } from "../prompts/prompt-builder.js"
 import { config } from "../../infra/config/index.js"
@@ -37,6 +37,7 @@ export async function processMessage(
 ): Promise<{
   companionReply: string
   actions: Awaited<ReturnType<typeof proposeChatActions>>
+  skipAutomaticMemory: boolean
   historyEventIds: string[]
   hermesSession?: { conversationId: string; sessionId: string }
 }> {
@@ -76,8 +77,9 @@ export async function processMessage(
   const companionSystemPrompt = appendUserInstructions(baseCompanionSystemPrompt, options.instructions)
   const memoryCommit = options.callAnalysis ? reserveOrderedMemoryCommit() : null
 
+  const extraction = new AbortController()
   try {
-    const suggestions = proposeChatActions(eventRow, options)
+    const suggestions = proposeChatActions(eventRow, options, extraction.signal)
     const reply = options.callCompanion
       ? await options.callCompanion(companionSystemPrompt, userText)
       : await callCompanion(companionSystemPrompt, userText, {
@@ -103,7 +105,8 @@ export async function processMessage(
     // A suggested turn must never auto-apply its contents via either Memory path.
     // Explicit Analysis dependencies belong to governed/recovery flows. Normal
     // chat requests enqueue durable background work after the reply is persisted.
-    if (!actions.length && options.callAnalysis && memoryCommit && options.backgroundAnalysis !== false) {
+    const skipAutomaticMemory = isActionTurn(eventRow)
+    if (!skipAutomaticMemory && options.callAnalysis && memoryCommit && options.backgroundAnalysis !== false) {
       scheduleAnalysisForEvent({
         sourceEventId: eventRow.id,
         reservation: memoryCommit,
@@ -116,6 +119,7 @@ export async function processMessage(
     return {
       companionReply,
       actions,
+      skipAutomaticMemory,
       historyEventIds: recentEvents.map((event) => event.id),
       ...(usesHermesSession && conversationId && hermesSessionId
         ? { hermesSession: { conversationId, sessionId: hermesSessionId } }
@@ -124,6 +128,8 @@ export async function processMessage(
   } catch (err) {
     memoryCommit?.cancel()
     throw err
+  } finally {
+    extraction.abort()
   }
 }
 

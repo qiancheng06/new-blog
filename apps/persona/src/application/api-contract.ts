@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http"
 import { deepStrictEqual } from "node:assert/strict"
 import { format } from "util"
+import type { ProviderRecord } from "./sprint-2-contract.js"
 
 const contractTag = `codex-api-contract-${Date.now()}`
 const port = Number(process.env.API_PORT) || 3103
@@ -24,7 +25,7 @@ const { applyMemoryPatch } = await import("../domain/memory/store.js")
 const { randomUUID } = await import("crypto")
 
 initializeDb()
-const fakeProviderRequests: Array<{ body: Record<string, unknown>; authorization?: string }> = []
+const fakeProviderRequests: ProviderRecord[] = []
 const fakeProvider = await startFakeProvider(fakeProviderPort, fakeProviderRequests)
 const workingStateSnapshot = queryOne<WorkingStateSnapshot>(
   `SELECT current_project_id, active_topics, current_questions, mode,
@@ -82,7 +83,7 @@ try {
   await verifyListPagination(port)
   await verifyLongTodo(port)
   assert(Number(fakeProviderRequests.length) === 3, "mock background analysis must ignore the configured endpoint")
-  await verifyChatActions(port, fakeProviderPort)
+  await verifyChatActions(port, fakeProviderPort, fakeProviderRequests)
   await verifyDailyReview(port)
   assert(!leaked, "runtime logs must not contain Orca secrets, chat, provider errors, or memory contents")
   originalLog("api contract ok")
@@ -384,13 +385,18 @@ async function verifyAiConnectionTest(
 
 async function startFakeProvider(
   providerPort: number,
-  requests: Array<{ body: Record<string, unknown>; authorization?: string }>,
+  requests: ProviderRecord[],
 ): Promise<Server> {
   const provider = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     let raw = ""
     for await (const chunk of req) raw += chunk.toString()
     const body = JSON.parse(raw) as Record<string, unknown>
-    requests.push({ body, authorization: req.headers.authorization })
+    const record: ProviderRecord = {
+      body, authorization: req.headers.authorization,
+      session: req.headers["x-hermes-session-id"], key: req.headers["idempotency-key"],
+    }
+    requests.push(record)
+    res.on("close", () => { record.aborted = !res.writableFinished })
     if (req.url === "/failure") {
       res.writeHead(500)
       res.end(`private-provider-data-${contractTag}`)
@@ -398,9 +404,26 @@ async function startFakeProvider(
     }
     const messages = body.messages as Array<{ role?: string; content?: string }>
     const userText = [...messages].reverse().find((message) => message.role === "user")?.content ?? ""
+    if (body.tools && /超时|主回复失败/.test(userText)) {
+      // A late, otherwise valid draft must never be saved.
+      setTimeout(() => res.end(JSON.stringify({ choices: [{ message: {
+        content: JSON.stringify({ actions: [{ kind: "todo", draft: { title: userText } }] }),
+      } }] })), 16_000).unref()
+      return
+    }
+    if (body.tools ? userText.includes("异常") : userText.includes("主回复失败")) {
+      if (!body.tools) await new Promise(resolve => setTimeout(resolve, 100))
+      res.writeHead(503)
+      res.end("provider-only")
+      return
+    }
+    if (!body.tools && userText.includes("超时")) await new Promise(resolve => setTimeout(resolve, 10_500))
     res.writeHead(200, { "Content-Type": "application/json" })
-    const content = body.response_format ? actionProviderFixture(userText)
-      : userText.includes("结构泄漏") ? '{"actions":[],"critic":"provider-only"}' : `custom provider reply: ${userText}`
+    if (body.tools) {
+      res.end(JSON.stringify({ choices: [actionProviderFixture(userText)] }))
+      return
+    }
+    const content = userText.includes("结构泄漏") ? '{"actions":[],"critic":"provider-only"}' : `custom provider reply: ${userText}`
     res.end(JSON.stringify({ choices: [{ message: { content } }] }))
   })
 

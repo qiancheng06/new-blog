@@ -29,9 +29,83 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 - `GET /bootstrap?from=YYYY-MM-DD&to=YYYY-MM-DD` 返回 `deviceId`、`calendar` 和最近的 `captures`。
 - `GET /calendar?from=...&to=...` 返回 `events`、`tags` 和 `timeZone`。
 - `POST /calendar/events`、`PATCH /calendar/events/:id`、`DELETE /calendar/events/:id` 复用 Calendar 应用服务。更新和删除须携带 `version`，冲突返回 409。
-- `POST /chat` 接收 `{text, requestId?}`，返回 `reply`、`eventId` 等字段，仅使用服务端配置的模型。服务端用已认证的设备 ID 隔离会话和重复请求。客户端传入的 `conversationId` 不生效，重新配对会建立新会话。
+- `POST /chat` 获取 Companion 回复与待确认草稿。`POST /chat/actions/:actionId/confirm` 逐条确认。
+- `GET /todos`、`POST /todos`、`PATCH /todos/:id` 和工作台使用同一份待办。待办列表单独请求，`bootstrap` 保持原结构。
 - `GET /captures` 支持 `limit` 和 `offset`。`POST /captures` 接收 `{type, text, requestId?}`，类型可为 `note`、`idea` 或 `journal`。聊天和速记均沿用 Event 流程，幂等键按设备和操作隔离。
 
 日程的 `reminder` 默认是 `{"kind":"none"}`。定时事件支持 `{"kind":"before","minutes":15}`，分钟数可选 0、5、15、30、60 或 1440。全天事件支持 `{"kind":"allDayAt","time":"08:15"}`，采用本地 24 小时制。修改日程类型时需同时提交兼容的提醒或显式关闭提醒。
 
-在仓库根目录运行 `npm.cmd run contract:mobile`。测试使用独立 SQLite 和本机临时端口，覆盖旧日历迁移、配对、数据读写、版本冲突、过期、刷新与撤销。
+## 对话与确认
+
+以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，写入使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`deviceId`、`conversationId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
+
+`POST /chat` 发送 `{"text":"帮我记录下周一晚上有社团大会","requestId":"club"}`。下例为上海时间 2027-03-01 星期一的 mock 响应，HTTP `200`。定时日程的时间戳可为 UTC 或带偏移的 RFC3339，界面按 `timeZone` 显示为 3 月 8 日 19:00–21:00。
+
+```json
+{
+  "reply":"[mock companion] 帮我记录下周一晚上有社团大会",
+  "eventId":"input1","replyEventId":"reply1","duplicate":false,
+  "conversationJobId":"job1","conversationJobStatus":"succeeded",
+  "actions":[{
+    "actionId":"a1","sourceEventId":"input1","kind":"calendar",
+    "draft":{"title":"社团大会","tagId":"personal","schedule":{
+      "kind":"timed","startsAt":"2027-03-08T11:00:00.000Z",
+      "endsAt":"2027-03-08T13:00:00.000Z","timeZone":"Asia/Shanghai"
+    }}
+  }]
+}
+```
+
+`actions` 最多 5 项，字段与 [Web 动作](sprint-2-api-draft.md) 一致。全天日程的 `schedule` 示例为 `{"kind":"allDay","startDate":"2027-03-02","endDate":"2027-03-03"}`，结束日期不含在内。`todo` 草稿示例为 `{"title":"交周报","dueDate":"2027-03-02"}`，可省略日期，可带 `projectId`。`memoryProposal` 草稿示例为 `{"key":"preference","proposedValue":"回复简短"}`。闲聊、提取失败或超时均可返回 `actions: []`，正常显示 `reply`。主回复失败返回 `500`，携带 `eventId` 与 `conversationJobId` 时可用原聊天请求重试。
+
+客户端只在用户核对并点击确认后，向 `POST /chat/actions/a1/confirm` 提交 `{"requestId":"confirm-club"}`。不传草稿、版本、设备或其他字段。成功返回 `200`。
+
+```json
+{"eventId":"audit1","kind":"calendar","targetId":"calendar1","duplicate":false}
+```
+
+- 聊天的 `requestId` 可选，建议每次新消息使用一个 UUID，网络重试保留原键。相同设备、键和内容回读原回复及仍待确认的草稿，换内容返回 `409`。确认必须在正文提供独立的 `requestId`。两者均为 1–128 位，首位 ASCII 字母或数字，其后允许 ASCII 字母、数字和 `._:-`。同时发送 `Idempotency-Key` 请求头时值须一致，格式或字段错误返回 `400`。
+- 未确认不创建目标。确认响应的 `eventId` 是审计事件，`targetId` 是新日程、待办或待审记忆提案的 ID。记忆提案仍须在工作台另行审核，设备不能调用审核接口。
+- `actionId` 与来源和设备绑定。其他设备、跨 Web 与移动端、未知动作均为 `404`，包括重复确认。带设备 Bearer 访问工作台管理或 Web 确认接口返回 `403`。待确认动作从回复起有效 24 小时，过期、业务冲突或本设备确认键已用于另一动作返回 `409`。同一动作重试只返回原结果和 `duplicate:true`，已成功的确认不受过期影响。
+
+## 待办读写
+
+`POST /todos` 至少提交 `{"title":"交周报"}`。带截止日和项目的请求为 `{"title":"交周报","dueDate":"2027-03-02","projectId":"p1"}`。成功返回 `201`。请求使用驼峰字段，响应的 `todo` 沿用 Web 的下划线字段，项目由 `project_id` 标识，不内嵌项目对象。
+
+```json
+{"eventId":"e1","todo":{
+  "id":"t1","source_event_id":"e1","title":"交周报","due_date":"2027-03-02","status":"open",
+  "project_id":"p1","project_event_id":null,"project_reason":"",
+  "state_event_id":null,"state_reason":"","created_at":"2027-03-01 01:00:00",
+  "updated_at":"2027-03-01 01:00:00","completed_at":null,"cancelled_at":null
+}}
+```
+
+`GET /todos?status=open&projectId=p1&dueAfter=2027-03-02&dueBefore=2027-03-02&limit=1&offset=0` 返回 `200`。每项与写入响应的 `todo` 同形，未关联项目或没有截止日时对应字段为 `null`。
+
+```json
+{"items":[{
+  "id":"t1","source_event_id":"e1","title":"交周报","due_date":"2027-03-02","status":"open",
+  "project_id":"p1","project_event_id":null,"project_reason":"",
+  "state_event_id":null,"state_reason":"","created_at":"2027-03-01 01:00:00",
+  "updated_at":"2027-03-01 01:00:00","completed_at":null,"cancelled_at":null
+}],"total":1,"limit":1,"offset":0}
+```
+
+所有查询参数均可省略。默认 `limit=20`（1–100）、`offset=0`，按全部筛选条件统计 `total`，越界页仍返回总数。日期条件含边界并排除无截止日项。`status` 可取 `open|waiting|done|cancelled`，省略或 `all` 表示全部，排序与[工作台待办](api-smoke-test.md#todo-生命周期-api)一致。
+
+`PATCH /todos/t1` 每次执行一种操作。改状态提交 `{"status":"waiting","reason":"等回信"}`，关联项目提交 `{"projectId":"p1","reason":"归入项目"}`，解除关联传 `{"projectId":null,"reason":"单独跟进"}`。成功返回 `200`，如改为等待状态后返回以下内容。
+
+```json
+{"eventId":"e2","todo":{
+  "id":"t1","source_event_id":"e1","title":"交周报","due_date":"2027-03-02","status":"waiting",
+  "project_id":"p1","project_event_id":null,"project_reason":"",
+  "state_event_id":"e2","state_reason":"等回信","created_at":"2027-03-01 01:00:00",
+  "updated_at":"2027-03-01 01:05:00","completed_at":null,"cancelled_at":null
+}}
+```
+
+- `open` 与 `waiting` 可互转，也可改为 `done` 或 `cancelled`。后两者只可重开为 `open`。标题和人工原因均要求非空、最多 500 字符。合法 500 字标题可操作，沿用工作台对精确匹配的自动审计文案的压缩规则，等待原因只接受用户填写的有效文本。
+- 待办没有客户端 `version`、`requestId` 或幂等键协议。每次 POST 都创建新项，网络结果不明时先回读，避免盲目重发。PATCH 不接受改标题、日期或同时改状态和项目。无效输入返回 `400`，找不到待办或项目返回 `404`，重复状态、非法转换及项目状态冲突返回 `409`。
+
+仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、双设备与 Web 隔离、口述日程、确认回滚及待办读写。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。

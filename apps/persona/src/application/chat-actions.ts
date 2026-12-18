@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
-import { suggestActions } from "../ai-runtime/operators/suggest-actions.js"
+import { hasActionCue, suggestActions } from "../ai-runtime/operators/suggest-actions.js"
 import { getConversationJobBySourceEventId } from "../domain/conversation-job/store.js"
 import { isUserReadable, parseObject } from "../domain/event/feed.js"
-import { getEventById, insertEvent, isWebConversationId, type EventRow } from "../domain/event/store.js"
+import { getEventById, getEventsByIds, insertEvent, isWebConversationId, type EventRow } from "../domain/event/store.js"
 import { createChatActionConfirmedEvent } from "../domain/event/types.js"
 import { createCoolingProfileProposals } from "../domain/memory-proposal/store.js"
 import { isTodoDueDate, MAX_TODO_TITLE_LENGTH } from "../domain/todo/validation.js"
@@ -39,6 +39,8 @@ const candidate = z.discriminatedUnion("kind", [
 type Candidate = z.infer<typeof candidate>
 interface ActionRow {
   id: string
+  origin: "web" | "android"
+  device_id: string | null
   source_event_id: string
   reply_event_id: string
   kind: Candidate["kind"]
@@ -53,26 +55,40 @@ interface ActionRow {
 export class ChatActionConflictError extends Error {}
 export class ChatActionNotFoundError extends Error {}
 
-function workspaceInput(event: EventRow): string | null {
+function actionInput(event: EventRow) {
   if (event.source !== "web" || event.type !== "message") return null
   const metadata = parseObject(event.metadata)
-  const conversation = metadata?.conversation_id
-  if (!isUserReadable(metadata) || (conversation !== undefined &&
-    (typeof conversation !== "string" || !isWebConversationId(conversation) || !conversation.startsWith("workspace:")))) {
-    return null
-  }
   const payload = parseObject(event.payload)
-  return payload?.page !== "android" && typeof payload?.text === "string" ? payload.text : null
+  if (!isUserReadable(metadata) || typeof payload?.text !== "string") return null
+  const conversation = metadata?.conversation_id
+  if (conversation !== undefined && (typeof conversation !== "string" || !isWebConversationId(conversation))) return null
+  // Only createWorkspaceEvent's authenticated mobileDeviceId can set this namespace.
+  if (payload.page === "android") {
+    if (!conversation?.startsWith("mobile:")) return null
+    return { text: payload.text, origin: "android", deviceId: conversation.slice("mobile:".length) }
+  }
+  if (conversation && !conversation.startsWith("workspace:")) return null
+  return { text: payload.text, origin: "web", deviceId: null }
 }
 
-// Display only excerpts of this input. Neither private history nor free-form
-// provider explanations can supply a title or preference.
+// Permit removing separators or intervening scheduling phrases, never adding
+// words from private history or a model explanation.
+function relatedTitle(input: string, title: string): boolean {
+  const compact = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s，,。！、:]+/gu, "")
+  const original = compact(input)
+  const normalized = compact(title)
+  return original.includes(normalized) || original
+    .replace(/(?:今天|明天|后天|[本这下]?(?:星期|周)[一二三四五六日天])(?:上午|早上|下午|晚上|晚)?(?:\d{1,2}点半?)?/gu, "")
+    .includes(normalized)
+}
+
 function validateCandidate(value: unknown, input: string): Candidate | null {
   const result = candidate.safeParse(value)
   if (!result.success) return null
   const action = result.data
-  const excerpt = action.kind === "memoryProposal" ? action.draft.proposedValue : action.draft.title
-  if (!input.includes(excerpt) && !(action.kind === "todo" && input.replace(/\s+/g, " ").includes(excerpt))) return null
+  if (action.kind === "memoryProposal") {
+    if (!/记住|偏好|\bremember\b/i.test(input) || !input.includes(action.draft.proposedValue)) return null
+  } else if (!relatedTitle(input, action.draft.title)) return null
   try {
     if (action.kind === "todo") {
       if (action.draft.projectId && !input.includes(action.draft.projectId)) return null
@@ -85,19 +101,29 @@ function validateCandidate(value: unknown, input: string): Candidate | null {
   }
 }
 
-export function hasActionCue(input: string): boolean {
-  return /待办|日程|日历|提醒我|记住|偏好|\b(?:todo|schedule|remember)\b/i.test(input)
+export { hasActionCue }
+
+export function isActionTurn(source: EventRow): boolean {
+  const input = actionInput(source)
+  return Boolean(input && hasActionCue(input.text))
 }
 
-export async function proposeChatActions(source: EventRow, connection: CompanionCompletionOptions): Promise<Candidate[]> {
-  const input = workspaceInput(source)
-  if (!input || !hasActionCue(input)) return []
-  if (!isReviewableText(input) || (connection.apiKey && input.includes(connection.apiKey))) return []
+export async function proposeChatActions(source: EventRow, connection: CompanionCompletionOptions, parent?: AbortSignal): Promise<Candidate[]> {
   try {
+    const input = actionInput(source)?.text
+    if (!input || !hasActionCue(input) || !isReviewableText(input) || (connection.apiKey && input.includes(connection.apiKey))) return []
     const tags = listCalendarTags()
     const tagId = (tags.find(tag => tag.id === "personal") ?? tags[0])?.id ?? ""
     const date = getCurrentDailySummaryDate(new Date(source.timestamp))
-    const raw = await suggestActions(input, date, tagId, connection)
+    const timeout = AbortSignal.timeout(15_000)
+    const signal = parent ? AbortSignal.any([timeout, parent]) : timeout
+    if (signal.aborted) return []
+    // Abort the transport and bound the caller even if a provider ignores cancellation.
+    const raw = await Promise.race([
+      suggestActions(input, date, tagId, connection, signal),
+      new Promise<null>(resolve => signal.addEventListener("abort", () => resolve(null), { once: true })),
+    ])
+    if (signal.aborted) return []
     const parsed = z.object({ actions: z.array(z.unknown()) }).safeParse(raw)
     if (!parsed.success) return []
     const valid = new Map<string, Candidate>()
@@ -116,11 +142,13 @@ export async function proposeChatActions(source: EventRow, connection: Companion
 }
 
 export function saveChatActions(source: EventRow, reply: EventRow, actions: Candidate[]) {
+  const input = actionInput(source)
+  if (!input) return
   const expiresAt = new Date(Date.parse(reply.timestamp) + ACTION_TTL_MS).toISOString()
   for (const { kind, draft } of actions) {
-    run(`INSERT INTO chat_actions (id, source_event_id, reply_event_id, kind, draft_json, version, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [randomUUID(), source.id, reply.id, kind, JSON.stringify(draft), ACTION_VERSION, expiresAt])
+    run(`INSERT INTO chat_actions (id, source_event_id, reply_event_id, kind, draft_json, version, expires_at, origin, device_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [randomUUID(), source.id, reply.id, kind, JSON.stringify(draft), ACTION_VERSION, expiresAt, input.origin, input.deviceId])
   }
 }
 
@@ -129,26 +157,49 @@ function pendingDraft(row: ActionRow, input: string): Candidate | null {
   return validateCandidate({ kind: row.kind, draft: parseObject(row.draft_json) }, input)
 }
 
-export function listChatActions(source: EventRow, reply: EventRow) {
-  const input = workspaceInput(source)
-  if (!input || !isUserReadable(parseObject(reply.metadata)) || parseObject(reply.payload)?.in_reply_to !== source.id) return []
-  const rows = query<ActionRow>(`SELECT * FROM chat_actions
-    WHERE source_event_id = ? AND reply_event_id = ? AND status = 'pending' ORDER BY rowid`, [source.id, reply.id])
-  return rows.flatMap(row => {
-    const action = pendingDraft(row, input)
-    return action ? [{ actionId: row.id, sourceEventId: source.id, ...action }] : []
-  })
+export type ChatAction = Candidate & { actionId: string; sourceEventId: string }
+
+// Use the same projection for live replies, idempotent replay and Workspace history.
+export function chatActionsByReply(replyIds: string[], deviceId: string | null = null) {
+  const results = new Map<string, ChatAction[]>()
+  if (!replyIds.length) return results
+  const rows = query<ActionRow>(`SELECT a.* FROM chat_actions a
+    JOIN conversation_jobs j ON j.source_event_id = a.source_event_id AND j.reply_event_id = a.reply_event_id
+    WHERE j.status = 'succeeded' AND a.status = 'pending' AND a.origin = ? AND a.device_id IS ?
+      AND a.reply_event_id IN (${replyIds.map(() => "?").join(",")}) ORDER BY a.rowid`,
+    [deviceId ? "android" : "web", deviceId, ...replyIds])
+  const sources = new Map(getEventsByIds(rows.map(row => row.source_event_id)).map(event => [event.id, event]))
+  const replies = new Map(getEventsByIds(rows.map(row => row.reply_event_id)).map(event => [event.id, event]))
+  for (const row of rows) {
+    const source = sources.get(row.source_event_id)
+    const input = source && actionInput(source)
+    if (!input || input.origin !== row.origin || input.deviceId !== deviceId) continue
+    const reply = replies.get(row.reply_event_id)
+    if (reply?.source !== "system" || reply.type !== "companion_reply" || !isUserReadable(parseObject(reply.metadata)) ||
+      parseObject(reply.payload)?.in_reply_to !== row.source_event_id) continue
+    const action = pendingDraft(row, input.text)
+    if (!action) continue
+    const items = results.get(reply.id) ?? []
+    items.push({ actionId: row.id, sourceEventId: row.source_event_id, ...action })
+    results.set(reply.id, items)
+  }
+  return results
 }
 
-export function confirmChatAction(actionId: string, requestId: string) {
+export function listChatActions(replyId: string, deviceId?: string) {
+  return chatActionsByReply([replyId], deviceId).get(replyId) ?? []
+}
+
+export function confirmChatAction(actionId: string, requestId: string, deviceId: string | null = null) {
   return withImmediateTransaction(() => {
     const row = queryOne<ActionRow>("SELECT * FROM chat_actions WHERE id = ?", [actionId])
-    if (!row) throw new ChatActionNotFoundError()
+    if (!row || row.device_id !== deviceId) throw new ChatActionNotFoundError()
     const source = getEventById(row.source_event_id)
-    const input = source && workspaceInput(source)
+    const input = source && actionInput(source)
+    if (!input || input.origin !== row.origin || input.deviceId !== deviceId) throw new ChatActionNotFoundError()
     const reply = getEventById(row.reply_event_id)
     const job = getConversationJobBySourceEventId(row.source_event_id)
-    if (!input || !reply || !isUserReadable(parseObject(reply.metadata))) throw new ChatActionNotFoundError()
+    if (!reply || !isUserReadable(parseObject(reply.metadata))) throw new ChatActionNotFoundError()
     if (job?.status !== "succeeded" || job.reply_event_id !== reply.id ||
         reply.source !== "system" || reply.type !== "companion_reply" ||
         parseObject(reply.payload)?.in_reply_to !== row.source_event_id ||
@@ -158,7 +209,7 @@ export function confirmChatAction(actionId: string, requestId: string) {
     if (row.status === "confirmed") {
       return { eventId: row.confirmation_event_id, kind: row.kind, targetId: row.target_id, duplicate: true }
     }
-    const action = pendingDraft(row, input)
+    const action = pendingDraft(row, input.text)
     if (!action) throw new ChatActionConflictError()
     const event = insertEvent(createChatActionConfirmedEvent({
       action_id: row.id, source_event_id: row.source_event_id, reply_event_id: reply.id,

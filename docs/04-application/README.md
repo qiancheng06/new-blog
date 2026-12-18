@@ -24,7 +24,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 - [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
 - [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
-- [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销与数据接口。
+- [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销、对话动作确认与待办读写。
 
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../03-memory/event-schema.md](../03-memory/event-schema.md)
@@ -99,10 +99,15 @@ Capture 编排。Application 原子保存 Event 和 Analysis job，不调用 Com
 Workspace 可通过只读 Capture API 查看安全字段和后台分析状态。失败任务继续
 使用现有 `POST /api/analysis-jobs/:id/retry` 恢复。
 
-Web 对话的 `actions` 只包含用户可核对的草稿。建议与不可变输入、Companion 回复一起关联保存。
-带有效建议的回合跳过两条自动 Memory 写入路径。逐条确认通过
-`POST /api/chat/actions/:actionId/confirm` 追加 Event 并写入目标。记忆类仅创建待审提案，
-保留原输入来源，仍需另行人工审核。普通对话、Telegram 和移动端沿用原流程。
+Web 与已配对 Android 的 `actions` 只包含用户可核对的日程、待办和偏好草稿。设备身份由 Bearer 鉴权写入输入事件的会话范围。
+`chat_actions` 绑定不可变输入、成功的 Companion 回复、来源和设备。旧库原有记录迁移为 Web，原 Event 保持不变。
+提取与主回复并行，分别限时 15 秒和 30 秒。同一 Hermes 会话逐回合执行，预算从各回合开始调用模型时算起。
+提取失败只返回空动作，动作请求跳过两条自动 Memory 写入路径。普通聊天和 Telegram 保留原流程。
+
+工作台使用 `POST /api/chat/actions/:actionId/confirm`，Android 使用 `POST /api/mobile/v1/chat/actions/:actionId/confirm`。
+查询待确认动作与重复确认均核对来源和设备。确认在同一事务中追加 Event、写入目标和保存结果。
+偏好仅生成待审提案，保留原输入来源，仍需另行人工审核。
+Mobile 的 `GET/POST /api/mobile/v1/todos` 与 `PATCH /api/mobile/v1/todos/:id` 复用工作台待办用例、筛选分页与原因校验。
 
 `GET /api/reviews/daily` 复用 Capture 来源、Daily Summary 日期边界和已有 Daily Note。
 它按来源日期读取可见的待审提案，两个列表分别分页。私有来源及其衍生内容不展示，
@@ -132,6 +137,7 @@ Analysis 执行状态本身持久化在 `analysis_jobs`。Workspace 可通过
 ```bash
 npm.cmd run contract:db-schema
 npm.cmd run contract:api
+npm.cmd run contract:mobile
 npm.cmd run contract:runtime-health
 npm.cmd run smoke:api
 npm.cmd run verify:local

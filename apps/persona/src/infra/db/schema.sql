@@ -40,6 +40,10 @@ CREATE INDEX IF NOT EXISTS idx_conversation_jobs_status_updated
 -- inferred from old replies. A pending row has no business effect.
 CREATE TABLE IF NOT EXISTS chat_actions (
   id TEXT PRIMARY KEY NOT NULL,
+  origin TEXT NOT NULL DEFAULT 'web' CHECK (origin IN ('web', 'android')),
+  device_id TEXT REFERENCES mobile_devices(id) CHECK (
+    (origin = 'web' AND device_id IS NULL) OR (origin = 'android' AND device_id IS NOT NULL)
+  ),
   source_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   reply_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('todo', 'calendar', 'memoryProposal')),
