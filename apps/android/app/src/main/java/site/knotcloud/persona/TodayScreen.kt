@@ -106,7 +106,7 @@ fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
       item { Text("待办", style = MaterialTheme.typography.titleMedium) }
       items(open, key = { "todo-${it.id}" }) { TodoRow(it, list, todos) }
     }
-    list.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+    if (list.needsReview || list.error != null) item { TodoFeedback(list, todos) }
   }
   if (state.editing) EventEditor(page.date, tags, state.writing, state.writeError,
     onSave = calendar::create, onDismiss = { calendar.edit(false) })

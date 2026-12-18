@@ -103,12 +103,12 @@ class CalendarViewModel(
 
   fun create(value: CalendarWrite) {
     if (!ui.value.editing) return
-    write { repository.create(it, value) }
+    write(value.schedule) { repository.create(it, value) }
   }
 
   fun toggle(event: CachedCalendarEvent) = write { repository.complete(it, event) }
 
-  private fun write(request: suspend (String) -> CachedCalendarEvent) {
+  private fun write(draft: Schedule? = null, request: suspend (String) -> CachedCalendarEvent) {
     val device = ui.value.deviceId ?: return
     if (ui.value.writing) return
     ui.value = ui.value.copy(writing = true, writeError = null)
@@ -122,8 +122,14 @@ class CalendarViewModel(
         ui.value = ui.value.copy(editing = false)
         reloadAfterWrite(days, focus, saved)
       }.onFailure { error ->
-        ui.value = ui.value.copy(writeError = error.apiMessage())
-        if ((error as? HttpException)?.code() == 409) refresh()
+        if (draft != null && error.uncertainWrite()) {
+          ui.value = ui.value.copy(editing = false)
+          confirmed(draft)
+          ui.value = ui.value.copy(writeError = "保存结果不确定，请先核对刷新后的日程，避免重复添加。")
+        } else {
+          ui.value = ui.value.copy(writeError = error.apiMessage())
+          if ((error as? HttpException)?.code() == 409) refresh()
+        }
       }
     }
   }

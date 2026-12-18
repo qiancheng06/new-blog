@@ -241,7 +241,7 @@ private fun ChatActionCard(
     else -> "记忆提案" to "已生成提案"
   }
   val details = when (action.kind) {
-    "calendar" -> listOfNotNull(draft.schedule?.local()?.label, draft.tagId?.let { "标签 · $it" })
+    "calendar" -> listOfNotNull(draft.schedule?.reviewLabel(), draft.tagId?.let { "标签 · $it" })
     "todo" -> listOfNotNull(draft.dueDate?.let { "截止 $it" }, draft.projectId?.let { "项目 · $it" })
     else -> listOfNotNull(draft.proposedValue)
   }

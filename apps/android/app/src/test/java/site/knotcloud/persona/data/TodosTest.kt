@@ -86,4 +86,35 @@ class TodosTest {
     runCurrent()
     assertEquals("done", todos.state.value.items.first().status)
   }
+
+  @Test fun timeoutAfterCreateOnlyReadsBackUntilReview() = runTest {
+    var writes = 0
+    var reads = 0
+    val api = object : Api() {
+      override suspend fun todos(limit: Int, offset: Int): TodoPage {
+        assertEquals(20, limit)
+        reads++
+        return if (writes == 0) TodoPage(emptyList(), 0, limit, offset) else page
+      }
+      override suspend fun createTodo(value: TodoCreate): TodoResponse {
+        writes++
+        throw java.net.SocketTimeoutException()
+      }
+    }
+    val todos = Todos(this) { api }
+    todos.refresh()
+    runCurrent()
+    todos.edit(true)
+    todos.create(TodoCreate("答复"))
+    runCurrent()
+    assertEquals(2, reads)
+    assertEquals("答复", todos.state.value.items.single().title)
+    assertTrue(todos.state.value.needsReview)
+    todos.edit(true)
+    todos.create(TodoCreate("答复"))
+    runCurrent()
+    assertEquals(1, writes)
+    todos.reviewed()
+    assertFalse(todos.state.value.needsReview)
+  }
 }

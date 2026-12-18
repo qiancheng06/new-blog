@@ -6,6 +6,9 @@ import retrofit2.HttpException
 import java.io.IOException
 import java.net.SocketTimeoutException
 
+fun Throwable.uncertainWrite() = this is IOException || this is SerializationException ||
+  (this is HttpException && (code() == 408 || code() in 500..599))
+
 fun Throwable.apiMessage(pairing: Boolean = false): String = when (this) {
   is CancellationException -> throw this
   is HttpException -> when (code()) {

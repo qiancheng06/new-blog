@@ -52,6 +52,14 @@ data class LocalSchedule(val days: CalendarRange, val label: String)
 
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
 
+fun Schedule.reviewLabel(zone: ZoneId = ZoneId.systemDefault()): String {
+  val device = local(zone).label
+  if (kind != "timed" || timeZone == null) return device
+  val origin = runCatching { ZoneId.of(timeZone) }.getOrNull() ?: return device
+  val original = local(origin).label
+  return if (device == original) "$device · $timeZone" else "本地 $device\n$timeZone · $original"
+}
+
 fun Schedule.local(zone: ZoneId = ZoneId.systemDefault()): LocalSchedule {
   if (kind == "allDay") {
     val first = LocalDate.parse(startDate)

@@ -128,4 +128,25 @@ class CalendarTest {
       assertEquals(1, source.writes)
     } finally { Dispatchers.resetMain() }
   }
+
+  @Test fun confirmationRefreshesAnAlreadyVisitedFutureRange() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val source = Source()
+      val vm = CalendarViewModel(source)
+      val date = LocalDate.now().plusYears(3)
+      vm.setDevice("device")
+      vm.show(CalendarPage(date))
+      advanceUntilIdle()
+      assertTrue(vm.state.value.extra!!.events.isEmpty())
+      vm.show(CalendarPage())
+      val target = saved.copy(start = date.toString(), end = date.plusDays(2).toString())
+      source.fetch = { CalendarSnapshot(it, listOf(target)) }
+      vm.confirmed(target.schedule())
+      advanceUntilIdle()
+      assertEquals(date, vm.state.value.page.date)
+      assertEquals(target, vm.state.value.snapshot(source.cache.value).events.single())
+      assertTrue(source.cache.value.events.isEmpty())
+    } finally { Dispatchers.resetMain() }
+  }
 }

@@ -38,12 +38,12 @@ fun ToolsScreen(persona: PersonaViewModel) {
       item {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text("待办", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-          TextButton(onClick = { todos.edit(true) }, enabled = !list.loading && !list.writing) { Text("+ 待办") }
+          TextButton(onClick = { todos.edit(true) }, enabled = !list.loading && !list.writing && !list.needsReview) { Text("+ 待办") }
         }
       }
       if (list.items.isEmpty()) item { Text("还没有待办", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
-    if (!list.editing) list.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+    if (!list.editing && (list.needsReview || list.error != null)) item { TodoFeedback(list, todos) }
     items(list.items, key = { "todo-${it.id}" }) { TodoRow(it, list, todos) }
     item { Text("最近速记", style = MaterialTheme.typography.titleMedium) }
     state.capturesError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
@@ -61,10 +61,21 @@ fun ToolsScreen(persona: PersonaViewModel) {
 
 @Composable
 fun TodoRow(todo: Todo, list: TodoState, todos: Todos) {
-  CheckRow(todo.title, todo.status == "done", !list.loading && !list.writing, { todos.toggle(todo) }) {
-    val detail = listOfNotNull(if (todo.status == "waiting") "等待中" else null, todo.dueDate?.let { "截止 $it" })
+  CheckRow(todo.title, todo.status == "done", !list.loading && !list.writing && !list.needsReview, { todos.toggle(todo) }) {
+    val detail = listOfNotNull(if (todo.status == "waiting") "等待中" else null, todo.dueDate?.let { "截止 $it" }, todo.projectName)
     if (detail.isNotEmpty()) Text(detail.joinToString(" · "), style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+}
+
+@Composable
+fun TodoFeedback(list: TodoState, todos: Todos) {
+  Column {
+    if (list.needsReview) {
+      Text("待办写入结果不确定，请先核对刷新后的列表，避免重复添加。")
+      if (!list.loading && list.error == null) TextButton(onClick = todos::reviewed) { Text("已核对") }
+    }
+    list.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
   }
 }
 

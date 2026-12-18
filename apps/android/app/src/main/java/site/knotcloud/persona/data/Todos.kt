@@ -13,10 +13,12 @@ import retrofit2.http.*
   val title: String,
   val status: String,
   @SerialName("due_date") val dueDate: String? = null,
+  @SerialName("project_id") val projectId: String? = null,
+  @SerialName("project_name") val projectName: String? = null,
 )
 
 @Serializable data class TodoPage(val items: List<Todo>, val total: Int, val limit: Int, val offset: Int)
-@Serializable data class TodoCreate(val title: String, val dueDate: String? = null)
+@Serializable data class TodoCreate(val title: String, val dueDate: String? = null, val projectId: String? = null)
 @Serializable data class TodoChange(val status: String, val reason: String)
 @Serializable data class TodoResponse(val eventId: String, val todo: Todo)
 
@@ -36,6 +38,7 @@ data class TodoState(
   val items: List<Todo> = emptyList(),
   val error: String? = null,
   val editing: Boolean = false,
+  val needsReview: Boolean = false,
 )
 
 class Todos(private val scope: CoroutineScope, private val apiProvider: () -> TodoApi?) {
@@ -60,7 +63,7 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
       val items = mutableListOf<Todo>()
       val result = runCatching {
         do {
-          val page = api.todos(limit = 100, offset = items.size)
+          val page = api.todos(limit = 20, offset = items.size)
           ensureActive()
           check(page.offset == items.size)
           items.addAll(page.items)
@@ -79,7 +82,11 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
   }
 
   fun edit(open: Boolean) {
-    if (!ui.value.writing) ui.value = ui.value.copy(editing = open, error = null)
+    if (!ui.value.writing && !ui.value.needsReview) ui.value = ui.value.copy(editing = open, error = null)
+  }
+
+  fun reviewed() {
+    if (!ui.value.loading && ui.value.error == null) ui.value = ui.value.copy(needsReview = false)
   }
 
   fun create(value: TodoCreate) {
@@ -94,7 +101,7 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
 
   private fun write(request: suspend (TodoApi) -> TodoResponse) {
     val api = apiProvider() ?: return
-    if (!ui.value.available || ui.value.loading || ui.value.writing) return
+    if (!ui.value.available || ui.value.loading || ui.value.writing || ui.value.needsReview) return
     ui.value = ui.value.copy(writing = true, error = null)
     writeJob = scope.launch {
       val result = runCatching { request(api).todo }
@@ -105,7 +112,13 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
         val items = if (ui.value.editing) listOf(item) + previous.filterNot { it.id == item.id }
           else previous.map { if (it.id == item.id) item else it }
         ui.value = ui.value.copy(items = items, editing = false)
-      }.onFailure { ui.value = ui.value.copy(error = it.apiMessage()) }
+      }.onFailure { error ->
+        if (error.uncertainWrite()) {
+          // No idempotency key exists for todo writes. Only replay the collection GET.
+          ui.value = ui.value.copy(editing = false, needsReview = true)
+          refresh()
+        } else ui.value = ui.value.copy(error = error.apiMessage())
+      }
     }
   }
 }

@@ -66,7 +66,17 @@ class TokenAuthenticator(private val session: Session, private val refreshApi: M
 
 fun createJson(): Json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-private fun clientBuilder() = OkHttpClient.Builder()
+internal fun clientBuilder() = OkHttpClient.Builder()
+  // A lost response to a create cannot be safely replayed. Token refresh on 401
+  // is still handled by the authenticator, after an explicit rejection.
+  .retryOnConnectionFailure(false)
+  .addNetworkInterceptor { chain ->
+    val response = chain.proceed(chain.request())
+    // OkHttp also replays 503 + Retry-After: 0 independently of connection retries.
+    if (response.code == 503 && response.request.method != "GET") {
+      response.newBuilder().removeHeader("Retry-After").build()
+    } else response
+  }
   .connectTimeout(20, TimeUnit.SECONDS)
   .readTimeout(55, TimeUnit.SECONDS)
   .writeTimeout(45, TimeUnit.SECONDS)
