@@ -23,6 +23,14 @@ import { AiConsoleProvider, useOptionalAiConsole } from "@/features/ai-console/A
 import { AiModelsPage } from "@/features/ai-console/AiModelsPage"
 import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
 import { fetchOrcaSnapshot, type OrcaSnapshotResponse } from "@/features/orca/orcaSnapshotApi"
+import { ClientDownloadsSection } from "@/features/releases/ClientDownloadsSection"
+import {
+  CLIENT_DOWNLOADS_ANCHOR,
+  CLIENT_DOWNLOADS_FOCUS_EVENT,
+  createEmptyLatestReleasesSnapshot,
+  fetchLatestReleases,
+  type LatestReleasesSnapshot,
+} from "@/features/releases/releasesApi"
 import { getPersonaJson, PERSONA_API_BASE, postPersonaJson } from "@/shared/api/personaApi"
 import { contentUrl } from "@/shared/data/workspaceSources"
 import {
@@ -62,12 +70,62 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [healthPayload, setHealthPayload] = useState<PersonaHealthPayload | null>(null)
   const [failedJobs, setFailedJobs] = useState<FailedBackgroundJob[]>([])
   const [orcaSnapshot, setOrcaSnapshot] = useState<OrcaSnapshotResponse | null>(null)
+  const [releases, setReleases] = useState<LatestReleasesSnapshot>(() => createEmptyLatestReleasesSnapshot(false))
+  const [releasesLoading, setReleasesLoading] = useState(true)
+  const [releasesInitialized, setReleasesInitialized] = useState(false)
+  const [pendingDownloadsScroll, setPendingDownloadsScroll] = useState(false)
   const [retryingJobId, setRetryingJobId] = useState("")
   const [retryError, setRetryError] = useState("")
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
+      setTab("overview")
+      setPendingDownloadsScroll(true)
+      return
+    }
     setTab(parseSystemTab(queryTab, initialTab))
   }, [queryTab, initialTab])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const focusClientDownloads = () => {
+      setTab("overview")
+      setPendingDownloadsScroll(true)
+      if (pathname === "/system" && queryTab && queryTab !== "overview") {
+        router.replace(`/system#${CLIENT_DOWNLOADS_ANCHOR}`, { scroll: false })
+      }
+    }
+    const handleHashChange = () => {
+      if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
+        focusClientDownloads()
+      }
+    }
+    if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
+      focusClientDownloads()
+    }
+    window.addEventListener("hashchange", handleHashChange)
+    window.addEventListener(CLIENT_DOWNLOADS_FOCUS_EVENT, focusClientDownloads)
+    return () => {
+      window.removeEventListener("hashchange", handleHashChange)
+      window.removeEventListener(CLIENT_DOWNLOADS_FOCUS_EVENT, focusClientDownloads)
+    }
+  }, [pathname, queryTab, router])
+
+  useEffect(() => {
+    if (!pendingDownloadsScroll || tab !== "overview") return
+    if (typeof window === "undefined") return
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(CLIENT_DOWNLOADS_ANCHOR)
+      if (target) {
+        const reduced =
+          document.documentElement.dataset.motion === "off"
+          || window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" })
+      }
+      setPendingDownloadsScroll(false)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingDownloadsScroll, tab])
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location?.origin) {
@@ -98,9 +156,18 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
     setLoading(false)
   }, [])
 
+  const loadReleases = useCallback(async () => {
+    setReleasesLoading(true)
+    const next = await fetchLatestReleases()
+    setReleases(next)
+    setReleasesInitialized(true)
+    setReleasesLoading(false)
+  }, [])
+
   useEffect(() => {
     void loadSystemStatus()
-  }, [loadSystemStatus])
+    void loadReleases()
+  }, [loadSystemStatus, loadReleases])
 
   const snapshot = useMemo(
     () => normalizeSystemStatus({
@@ -169,8 +236,11 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
           <button
             type="button"
             className="quiet-button"
-            disabled={loading}
-            onClick={() => void loadSystemStatus()}
+            disabled={loading && releasesLoading}
+            onClick={() => {
+              void loadSystemStatus()
+              void loadReleases()
+            }}
           >
             <RefreshCw size={13} />刷新
           </button>
@@ -185,6 +255,13 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       >
         {tab === "overview" ? (
           <div className="system-overview-stack">
+            <ClientDownloadsSection
+              releases={releases}
+              loading={releasesLoading}
+              initialized={releasesInitialized}
+              onRefresh={() => void loadReleases()}
+            />
+
             <section className="system-section" aria-label="多端口与服务拓扑状态">
               <header className="system-section-head">
                 <div>
