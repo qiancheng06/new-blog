@@ -1,8 +1,10 @@
 "use client"
 
-import { BrainCircuit, CalendarDays, ChevronDown, Home, ListTodo, Settings } from "lucide-react"
+import { useEffect, useState } from "react"
+import { BrainCircuit, CalendarDays, Home, ListTodo, Settings } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import { getPersonaJson } from "@/shared/api/personaApi"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
 export interface PrimaryNavItem {
@@ -67,14 +69,32 @@ export const PRIMARY_NAV_ITEMS: PrimaryNavItem[] = [
 /** Simplified 5-entry workspace navigation shared by desktop sidebar and mobile drawer. */
 export function WorkspaceSidebar() {
   const pathname = usePathname()
-  const { runtimeTodos, runtimeLoading } = useWorkspaceSnapshot()
+  const { runtimeTodos, runtimeLoading, runtimeErrors } = useWorkspaceSnapshot()
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null)
   const openRuntimeTodoCount = runtimeTodos.filter((todo) => todo.status === "open").length
+
+  useEffect(() => {
+    let active = true
+    void getPersonaJson("/health").then(
+      () => {
+        if (active) setApiOnline(true)
+      },
+      () => {
+        if (active) setApiOnline(false)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [pathname])
+
+  const effectiveOnline = apiOnline !== null ? apiOnline : !(runtimeErrors.todos && runtimeErrors.projects)
 
   return (
     <aside className="sidebar left-sidebar workspace-sidebar" aria-label="主导航">
       <Link href="/" className="brand-mark" aria-label="返回工作台首页">
-        <span className="brand-dot" />
-        <span>PERSONA</span>
+        <span className="brand-dot" aria-hidden="true" />
+        <span className="brand-wordmark">today</span>
       </Link>
       <div className="sidebar-scroll">
         <nav className="nav-group" aria-label="核心工作区入口">
@@ -91,7 +111,7 @@ export function WorkspaceSidebar() {
                 aria-current={active ? "page" : undefined}
                 className={`nav-item ${id === "system" ? "sidebar-footer" : ""} ${active ? "active" : ""}`}
               >
-                <Icon size={15} strokeWidth={1.75} />
+                <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
                 <span>{label}</span>
                 {showCount ? (
                   <span className="nav-count" aria-hidden="true">{openRuntimeTodoCount}</span>
@@ -101,13 +121,9 @@ export function WorkspaceSidebar() {
           })}
         </nav>
       </div>
-      <Link href="/system" className="profile-card" aria-label="查看系统状态与设置">
-        <div className="avatar">我</div>
-        <div>
-          <strong>系统设置</strong>
-          <span>Persona OS</span>
-        </div>
-        <ChevronDown size={14} />
+      <Link href="/system" className="profile-card sidebar-status-bar" aria-label="查看系统连接状态与设置">
+        <span className={`sidebar-status-dot ${effectiveOnline ? "online" : "offline"}`} aria-hidden="true" />
+        <span className="sidebar-status-label">{effectiveOnline ? "Persona 在线" : "Persona 离线"}</span>
       </Link>
     </aside>
   )

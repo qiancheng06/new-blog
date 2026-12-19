@@ -1,12 +1,12 @@
 /* Reused from the approved workspace-demo; selectors scoped to avoid affecting other applications. */
-:root[data-theme=dark], :root:not([data-theme]) { color-scheme: dark; --ink: #f1f3f6; --muted: #a3a9b3; --faint: #717985; --line: #2b323b; --surface: #12171d; --surface-2: #171d24; --surface-3: #1d242d; --bg: #0d1116; --assistant-bg: #10151b; --accent: #397bf6; --success: #65b79a; --blue: var(--accent); --green: var(--accent); --shadow: 0 18px 50px rgb(0 0 0 / .18); --font-ui: "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", "Hiragino Sans GB", sans-serif; --font-mono: "SFMono-Regular", Consolas, "Roboto Mono", monospace; }
+:root[data-theme=light], :root:not([data-theme]) { color-scheme: light; --shell-bg: #F2EDE4; --canvas-bg: #FCFAF6; --ink: #26231D; --muted: #6C665A; --faint: #9A9386; --line: rgba(66, 58, 45, 0.09); --line-strong: rgba(66, 58, 45, 0.15); --surface: #FCFAF6; --surface-2: #F7F3EB; --surface-3: #EFEAE0; --bg: #F2EDE4; --assistant-bg: #FCFAF6; --accent: #4A6349; --accent-soft: rgba(74, 99, 73, 0.12); --accent-ink: #2D422C; --success: #4A6349; --red: #B84A42; --amber: #A66E1E; --blue: var(--accent); --green: var(--accent); --shadow: 0 4px 18px rgba(42, 35, 24, 0.06); --font-ui: "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", "Hiragino Sans GB", sans-serif; --font-mono: "SFMono-Regular", Consolas, "Roboto Mono", monospace; }
 * { box-sizing: border-box; }
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 .demo-shell button, .demo-shell textarea { font: inherit; }
 .demo-shell button { color: inherit; cursor: pointer; }
 .demo-shell[class] { --left-width: 220px; --right-width: 340px; width: 100vw; height: 100dvh; min-height: 0; display: grid; grid-template-columns: var(--left-width) 8px minmax(0, 1fr) 8px var(--right-width); overflow: hidden; background: var(--bg); color: var(--ink); }
-:root[data-theme=light] { color-scheme: light; --ink: #171a1f; --muted: #5f6670; --faint: #8a919b; --line: #dde1e6; --surface: #fff; --surface-2: #f8f9fa; --surface-3: #f1f3f5; --bg: #f6f7f8; --assistant-bg: #fff; --accent: #155eef; --success: #2f7d66; --blue: var(--accent); --green: var(--accent); --shadow: 0 12px 34px rgb(16 24 40 / .05); }
+:root[data-theme=dark] { color-scheme: dark; --shell-bg: #191816; --canvas-bg: #21201D; --ink: #EFEAE1; --muted: #A8A093; --faint: #756E63; --line: rgba(244, 236, 222, 0.08); --line-strong: rgba(244, 236, 222, 0.14); --surface: #21201D; --surface-2: #272521; --surface-3: #2E2C27; --bg: #191816; --assistant-bg: #21201D; --accent: #7DA17B; --accent-soft: rgba(125, 161, 123, 0.16); --accent-ink: #C8DFC7; --success: #7DA17B; --red: #E07A72; --amber: #D8A450; --blue: var(--accent); --green: var(--accent); --shadow: 0 6px 22px rgba(0, 0, 0, 0.28); }
 .demo-shell .sidebar, .demo-shell .assistant-sidebar { min-width: 0; background: var(--surface); }
 .demo-shell .assistant-sidebar { background: var(--assistant-bg); }
 .demo-shell .left-sidebar { display: flex; flex-direction: column; border-right: 1px solid var(--line); }
@@ -160,8 +160,8 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 
 /* Integration adapters for real Workspace features; the design above is recovered from workspace-demo. */
 :root { --font-ui: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif; --font-mono: "SFMono-Regular", Consolas, monospace; --text: var(--ink); --muted-2: var(--faint); --panel: var(--surface); --panel-strong: var(--surface-2); --surface-strong: var(--surface-3); }
-:root[data-theme="dark"] { --accent: oklch(.61 .19 var(--accent-hue,260)); }
-:root[data-theme="light"] { --accent: oklch(.53 .21 var(--accent-hue,260)); }
+:root[data-theme="dark"] { --accent: #7DA17B; --blue: var(--accent); --green: var(--accent); }
+:root[data-theme="light"] { --accent: #4A6349; --blue: var(--accent); --green: var(--accent); }
 .demo-shell .command-bar input { min-width: 0; flex: 1; width: 100%; background: transparent; color: var(--ink); border: 0; outline: 0; font-size: 13px; }
 .demo-shell .command-bar input::placeholder { color: var(--faint); }
 .demo-shell .quiet-button, .demo-shell .outline-button { white-space: nowrap; flex-shrink: 0; }
@@ -367,27 +367,62 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .calendar-days span.has-event::after { content: ""; position: absolute; bottom: 1px; width: 4px; height: 4px; border-radius: 50%; background: var(--blue); }
 .demo-shell .calendar-days span.today.has-event::after { background: #fff; }
 
-/* ===== Sprint 1 Round 2: Compact, Calm, Single-Screen Workspace Refinement ===== */
-:root[data-theme=light] {
-  --ink: #1a202c;
-  --muted: #5a6474;
-  --faint: #8b95a5;
-  --line: #e6e9ef;
-  --surface: #ffffff;
-  --surface-2: #f4f6f8;
-  --surface-3: #edf0f4;
-  --bg: #f7f8fa;
-  --assistant-bg: #ffffff;
-  --shadow: 0 2px 10px rgb(16 24 40 / .04);
+/* ===== Plan B: Warm Sage Tokens (Claude Modern x Mobile today Sage Green) ===== */
+:root[data-theme=light], :root:not([data-theme]) {
+  --shell-bg: #F2EDE4;
+  --canvas-bg: #FCFAF6;
+  --ink: #26231D;
+  --text: #26231D;
+  --muted: #6C665A;
+  --faint: #9A9386;
+  --muted-2: #9A9386;
+  --line: rgba(66, 58, 45, 0.09);
+  --line-strong: rgba(66, 58, 45, 0.15);
+  --surface: #FCFAF6;
+  --panel: #FCFAF6;
+  --panel-strong: #FCFAF6;
+  --surface-2: #F7F3EB;
+  --surface-3: #EFEAE0;
+  --surface-strong: #EFEAE0;
+  --bg: #F2EDE4;
+  --assistant-bg: #FCFAF6;
+  --accent: #4A6349;
+  --accent-soft: rgba(74, 99, 73, 0.12);
+  --accent-ink: #2D422C;
+  --success: #4A6349;
+  --blue: #4A6349;
+  --green: #4A6349;
+  --red: #B84A42;
+  --amber: #A66E1E;
+  --shadow: 0 4px 18px rgba(42, 35, 24, 0.06);
 }
-:root[data-theme=dark], :root:not([data-theme]) {
-  --line: #232b36;
-  --surface: #131820;
-  --surface-2: #181e27;
-  --surface-3: #1e2631;
-  --bg: #0e1217;
-  --assistant-bg: #11161d;
-  --shadow: 0 4px 16px rgb(0 0 0 / .22);
+:root[data-theme=dark] {
+  --shell-bg: #191816;
+  --canvas-bg: #21201D;
+  --ink: #EFEAE1;
+  --text: #EFEAE1;
+  --muted: #A8A093;
+  --faint: #756E63;
+  --muted-2: #756E63;
+  --line: rgba(244, 236, 222, 0.08);
+  --line-strong: rgba(244, 236, 222, 0.14);
+  --surface: #21201D;
+  --panel: #21201D;
+  --panel-strong: #21201D;
+  --surface-2: #272521;
+  --surface-3: #2E2C27;
+  --surface-strong: #2E2C27;
+  --bg: #191816;
+  --assistant-bg: #21201D;
+  --accent: #7DA17B;
+  --accent-soft: rgba(125, 161, 123, 0.16);
+  --accent-ink: #C8DFC7;
+  --success: #7DA17B;
+  --blue: #7DA17B;
+  --green: #7DA17B;
+  --red: #E07A72;
+  --amber: #D8A450;
+  --shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
 }
 
 /* Compact frame chrome: 44px topbar + slimmer rails for wider, calmer center column */
@@ -2361,6 +2396,540 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Plan B: Warm Sage Unified Shell & Compact Typography
+   Light shell #F2EDE4 / canvas #FCFAF6 / sage #4A6349
+   Dark  shell #191816 / canvas #21201D / sage #7DA17B
+   ========================================================================== */
+:root[data-theme=light], :root:not([data-theme]) {
+  --accent-on: #FFFFFF;
+}
+:root[data-theme=dark] {
+  --accent-on: #161A15;
+}
+
+body {
+  background: var(--shell-bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.demo-shell[class] {
+  --left-width: 168px;
+  --right-width: 324px;
+  background-color: var(--shell-bg);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+@media (min-width: 901px) {
+  .demo-shell[class] {
+    grid-template-columns: var(--left-width) 6px minmax(0, 1fr);
+  }
+  .demo-shell[class].has-desktop-assistant {
+    grid-template-columns: var(--left-width) 6px minmax(0, 1fr) 6px var(--right-width);
+  }
+}
+
+/* Unified Shell: Left Sidebar + Topbar share 100% identical background color */
+.demo-shell .sidebar,
+.demo-shell .left-sidebar {
+  background-color: var(--shell-bg);
+  border-right: 0;
+}
+
+.demo-shell .workspace-content {
+  background-color: var(--shell-bg);
+  grid-template-rows: 42px minmax(0, 1fr);
+}
+
+.demo-shell .topbar {
+  height: 42px;
+  padding: 0 10px 0 6px;
+  gap: 8px;
+  background-color: var(--shell-bg);
+  border-bottom: 0;
+}
+
+.demo-shell .resize-handle {
+  background-color: var(--shell-bg);
+  border: 0;
+  color: transparent;
+  transition: color .15s ease, background-color .15s ease;
+}
+.demo-shell .resize-handle svg {
+  width: 10px;
+  height: 10px;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+.demo-shell .resize-handle:hover,
+.demo-shell .resize-handle:focus-visible {
+  background-color: var(--shell-bg);
+  color: var(--accent);
+  box-shadow: none;
+}
+.demo-shell .resize-handle:hover svg,
+.demo-shell .resize-handle:focus-visible svg {
+  opacity: .75;
+}
+
+/* Left Sidebar: minimal today brand + 5 primary nav items + compact connection status */
+.demo-shell .brand-mark {
+  min-height: 42px;
+  height: 42px;
+  padding: 0 12px;
+  gap: 8px;
+  border-bottom: 0;
+  letter-spacing: -.01em;
+}
+.demo-shell .brand-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.demo-shell .brand-wordmark {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -.02em;
+  text-transform: lowercase;
+}
+.demo-shell .sidebar-scroll {
+  padding: 4px 6px 8px 8px;
+}
+.demo-shell .nav-group {
+  gap: 2px;
+}
+.demo-shell .nav-item {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 9px;
+  gap: 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .nav-item svg {
+  flex: 0 0 auto;
+  opacity: .85;
+}
+.demo-shell .nav-item:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+.demo-shell .nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: none;
+}
+.demo-shell .nav-item.active svg {
+  color: var(--accent);
+  opacity: 1;
+}
+.demo-shell .nav-count {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.demo-shell .nav-item.active .nav-count {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-ink);
+}
+.demo-shell .sidebar-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 6px 8px 8px;
+  padding: 6px 9px;
+  border-top: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .sidebar-status-bar:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.demo-shell .sidebar-status-dot.online {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.demo-shell .sidebar-status-dot.offline {
+  background: var(--faint);
+}
+.demo-shell .sidebar-status-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Topbar Controls: compact, vertically centered inside 42px unified shell */
+.demo-shell .command-bar {
+  height: 26px;
+  min-width: 160px;
+  max-width: 360px;
+  padding: 0 8px;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--canvas-bg) 72%, var(--shell-bg));
+  color: var(--faint);
+  font-size: 12px;
+}
+.demo-shell .command-bar:focus-within {
+  background: var(--canvas-bg);
+  border-color: var(--line-strong);
+}
+.demo-shell .command-bar input {
+  font-size: 12px;
+  color: var(--ink);
+}
+.demo-shell .command-bar kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 10px;
+}
+.demo-shell .global-capture-trigger {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--canvas-bg) 72%, var(--shell-bg));
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.demo-shell .global-capture-trigger:hover,
+.demo-shell .global-capture-trigger.active {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .global-capture-trigger kbd {
+  background: transparent;
+  border-color: var(--line);
+  font-size: 9.5px;
+}
+.demo-shell .topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.demo-shell .icon-button,
+.demo-shell .mobile-menu {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.demo-shell .icon-button:hover,
+.demo-shell .mobile-menu:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+.demo-shell .icon-button.active-toggle {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .topbar-pill-toggle {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--canvas-bg) 72%, var(--shell-bg));
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+.demo-shell .topbar-pill-toggle:hover {
+  background: var(--canvas-bg);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.demo-shell .topbar-pill-toggle.active {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .mini-avatar {
+  width: 23px;
+  height: 23px;
+  margin-left: 2px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* Embedded Rounded Main Canvas (non-home pages default) */
+.demo-shell .workspace-scroll {
+  min-height: 0;
+  width: auto;
+  max-width: none;
+  margin: 0 8px 8px 0;
+  padding: 14px 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: var(--canvas-bg);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.demo-shell.has-desktop-assistant .workspace-scroll {
+  margin-right: 0;
+}
+
+/* Compact Global Typography Scale (12-12.5px UI, 11px meta tabular-nums, 15px H1) */
+.demo-shell .page-heading h1,
+.demo-shell .compact-page-heading h1,
+.demo-shell .module-page-header h1,
+.demo-shell .calendar-page-header h1,
+.demo-shell .ai-page-header h1,
+.demo-shell .review-title-group h1,
+.demo-shell .today-header h1 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  color: var(--ink);
+}
+
+.demo-shell time,
+.demo-shell .nav-count,
+.demo-shell .today-count-pill,
+.demo-shell .today-stat-line,
+.demo-shell .review-stat-summary,
+.demo-shell .system-badge,
+.demo-shell .system-event-time,
+.demo-shell .client-download-meta,
+.demo-shell .client-download-sha,
+.demo-shell .mobile-pairing-countdown,
+.demo-shell .calendar-days,
+.demo-shell .inline-stats span {
+  font-variant-numeric: tabular-nums;
+}
+
+.demo-shell .quiet-button,
+.demo-shell .outline-button,
+.demo-shell .primary-button,
+.demo-shell .compact-button,
+.demo-shell .compact-link,
+.demo-shell .ai-secondary-button,
+.demo-shell .ai-primary-button,
+.demo-shell .ai-danger-button {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 9px;
+  gap: 5px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+.demo-shell .compact-button.active,
+.demo-shell .primary-button,
+.demo-shell .ai-primary-button,
+.demo-shell .client-download-btn.primary,
+.demo-shell .chat-action-btn.confirm,
+.demo-shell .send-button,
+.demo-shell .ai-composer button {
+  background: var(--accent);
+  color: var(--accent-on);
+  border-color: transparent;
+}
+.demo-shell .compact-button.active:hover:not(:disabled),
+.demo-shell .primary-button:hover:not(:disabled),
+.demo-shell .ai-primary-button:hover:not(:disabled),
+.demo-shell .client-download-btn.primary:hover:not(:disabled),
+.demo-shell .chat-action-btn.confirm:hover:not(:disabled),
+.demo-shell .send-button:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+/* Harmonized Secondary Surfaces & Hairline Borders Across Pages */
+.demo-shell .feature-panel,
+.demo-shell .module-card,
+.demo-shell .system-section,
+.demo-shell .ai-settings-panel,
+.demo-shell .ai-memory-browser,
+.demo-shell .daily-note-panel,
+.demo-shell .today-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  box-shadow: none;
+}
+.demo-shell .system-section-head,
+.demo-shell .system-node-card,
+.demo-shell .system-link-card,
+.demo-shell .client-download-card,
+.demo-shell .plan-tab-bar,
+.demo-shell .segmented-control,
+.demo-shell .review-proposal-card,
+.demo-shell .runtime-create-form,
+.demo-shell .runtime-edit-form {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.demo-shell .plan-tab-button.active,
+.demo-shell .segmented-control button.active {
+  background: var(--canvas-bg);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(42, 35, 24, 0.06);
+}
+.demo-shell .client-download-card.available {
+  border-left: 2px solid var(--accent);
+}
+.demo-shell .client-download-sha-row {
+  background: var(--canvas-bg);
+  border-color: var(--line);
+}
+.demo-shell .client-download-title strong,
+.demo-shell .system-section-head > div,
+.demo-shell .system-node-top strong,
+.demo-shell .feature-heading h2 {
+  font-size: 12.5px;
+}
+.demo-shell .client-download-changelog,
+.demo-shell .client-download-placeholder,
+.demo-shell .system-node-detail,
+.demo-shell .system-list-row strong {
+  font-size: 12px;
+}
+.demo-shell .client-download-meta,
+.demo-shell .client-download-sha,
+.demo-shell .client-download-hint,
+.demo-shell .system-node-meta,
+.demo-shell .system-list-row small,
+.demo-shell .system-badge {
+  font-size: 11px;
+}
+.demo-shell .system-badge.tone-ok {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.demo-shell .system-node-endpoint {
+  color: var(--accent);
+}
+.demo-shell .mobile-pairing-code {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--surface-2);
+}
+.demo-shell .mobile-pairing-countdown {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .mobile-pairing-code-value {
+  font-size: 18px;
+}
+
+/* Keep Mobile Pairing QR frame strictly pure white #FFFFFF in both Light & Dark */
+.demo-shell .mobile-pairing-qr-frame,
+:root[data-theme="dark"] .demo-shell .mobile-pairing-qr-frame,
+:root[data-theme="light"] .demo-shell .mobile-pairing-qr-frame {
+  background: #ffffff !important;
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+/* Global Quick Capture popover warm elevation */
+.demo-shell .global-capture-popover {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  box-shadow: var(--shadow);
+}
+.demo-shell .global-capture-types {
+  background: var(--surface-2);
+}
+.demo-shell .global-capture-types button.active {
+  background: var(--canvas-bg);
+  color: var(--ink);
+}
+.demo-shell .global-capture-form textarea {
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.demo-shell .global-capture-form textarea:focus {
+  border-color: var(--accent);
+  background: var(--canvas-bg);
+}
+
+/* Thin subtle scrollbars */
+.demo-shell ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.demo-shell ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.demo-shell ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.demo-shell ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+@media (max-width: 900px) {
+  .demo-shell .workspace-content {
+    grid-template-rows: 44px minmax(0, 1fr);
+  }
+  .demo-shell .topbar {
+    height: 44px;
+    padding: 0 10px;
+  }
+  .demo-shell .workspace-scroll {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding: 10px 12px 28px;
+  }
+  .demo-shell .mobile-workspace-drawer {
+    background: var(--shell-bg);
+  }
+}
+
 
 
 
