@@ -3,7 +3,10 @@ node_modules/
 apps/workspace/.vitepress/dist/
 apps/workspace/.vitepress/cache/
 apps/workspace/.next/
+apps/workspace/out/
 apps/blog/.next/
+apps/desktop/frontend/*
+!apps/desktop/frontend/index.html
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 .workbuddy/

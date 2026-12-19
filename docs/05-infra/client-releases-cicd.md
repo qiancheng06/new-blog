@@ -42,7 +42,7 @@ push tag vMAJOR.MINOR.PATCH (on master)
 3. **Windows 本地静态导出、Rust 单测门禁与 NSIS 打包**：
    - 在 runner 临时工作区将 `apps/desktop/src-tauri/tauri.conf.json` 与 `apps/desktop/src-tauri/Cargo.toml`（以及如存在的 `apps/desktop/package.json`）中的版本同步为 `$APP_VERSION_NAME`。
    - **静态前端导出**：先清空 `apps/desktop/frontend` 中的旧占位/缓存文件，再执行 `apps/workspace` 的 `NEXT_EXPORT=1` 静态导出（自动检测 `apps/workspace/package.json` 是否定义 `scripts["export:desktop"]`：存在则运行 `npm run export:desktop --prefix apps/workspace -- --out-dir ../desktop/frontend`，否则回退仓库根 `npm run export:desktop -- --out-dir apps/desktop/frontend`），并在导出后立即校验 `apps/desktop/frontend/index.html`、`apps/desktop/frontend/plan/index.html`、`apps/desktop/frontend/system/index.html` 均已生成（任一缺失即快速失败）。
-   - **Rust 单元测试门禁**：在耗时的 NSIS 打包前，于 `apps/desktop/src-tauri` 执行 `cargo test`（仓库不追踪 `Cargo.lock`），优先拦截 URL 白名单、路径安全与 SHA-256 校验回归。
+   - **Rust 单元测试门禁**：在耗时的 NSIS 打包前，于 `apps/desktop/src-tauri` 执行 `cargo test`（此前步骤已将 `Cargo.toml` 版本同步为 `$APP_VERSION_NAME`，因此不使用 `--locked`，允许 Cargo 同步更新已追踪的 `Cargo.lock` 中 `today` 包版本），优先拦截 URL 白名单、路径安全与 SHA-256 校验回归。
    - **NSIS 安装包构建与清理**：随后运行 `npm run desktop:build -- --bundles nsis` 产出 NSIS `.exe`（若无则回退 MSI `.msi`），打包上传后通过 `if: always()` 清理临时 `apps/desktop/frontend`。
 4. **Changelog 安全提取**：
    - 优先读取 annotated tag 正文；若为空则提取自上一个 `v*` tag 以来的近期提交标题（`git log --no-merges`），截断至 `<= 2000` 字符并写入临时文件，不经 shell 插值，杜绝命令注入。
