@@ -1,7 +1,6 @@
 import { query, queryOne, run } from "../../infra/db/pool.js"
-import { conversationInputFilter, getEventConversationId, getEventsForConversation, type EventRow } from "../event/store.js"
+import { conversationInputFilter, getEventConversationId, getEventsForConversation, isPersonalChat, type EventRow } from "../event/store.js"
 import type { ConversationJobErrorCode, ConversationJobStatus } from "./store.js"
-import { PERSONAL_CHAT } from "../event/types.js"
 import { personalContext } from "./personal.js"
 
 export type ConversationHistorySource = "telegram" | "web"
@@ -69,8 +68,8 @@ export function getConversationContext(event: EventRow, historyLimit = 10) {
   const conversationId = getEventConversationId(event)
   // Always resolve ownership and the previous input, even when history import
   // is disabled. An unscoped legacy request must never read global chat data.
-  const events = conversationId === PERSONAL_CHAT
-    ? personalContext(event.id, Math.max(historyLimit, 2))
+  const events = isPersonalChat(conversationId)
+    ? personalContext(conversationId, event.id, Math.max(historyLimit, 2))
     : conversationId
       ? getEventsForConversation(
           conversationId,

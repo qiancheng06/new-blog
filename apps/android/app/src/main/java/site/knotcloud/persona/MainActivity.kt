@@ -24,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -133,6 +134,8 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
 
+  LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.history.refresh() }
+
   LaunchedEffect(personaState.calendarKey) {
     val deviceId = personaState.calendarKey
     if (deviceId == null) SyncWorker.cancel(context)
@@ -228,36 +231,72 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
 @Composable
 private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel) {
   val state by viewModel.state.collectAsState()
-  val statuses by viewModel.cards.state.collectAsState()
+  val history = viewModel.history
+  val chat by history.state.collectAsState()
+  val statuses by history.cards.state.collectAsState()
   val sending = state.busy && state.operation == Operation.Chat
   val scroll = rememberLazyListState()
-  LaunchedEffect(state.chat.size) {
-    if (state.chat.isNotEmpty()) scroll.scrollToItem(state.chat.lastIndex)
+  val turns = chat.snapshot.turns
+  LaunchedEffect(history) { history.refresh() }
+  // Inspect the old layout before Compose anchors the previous item by key.
+  val newest = turns.lastOrNull()?.key
+  val follow = remember(newest) {
+    scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset == 0
   }
+  LaunchedEffect(newest) { if (follow) scroll.scrollToItem(0) }
 
   Column(Modifier.fillMaxSize()) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
       Text("Persona", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
       if (!state.paired) Text("本地演示", color = MaterialTheme.colorScheme.onSurfaceVariant)
+      else IconButton(onClick = history::refresh, enabled = !chat.refreshing) {
+        if (chat.refreshing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else Icon(Icons.Outlined.Refresh, contentDescription = "刷新聊天")
+      }
     }
+    chat.notice?.let { Text(it, Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall) }
+    // The bottom is index zero. Older pages extend the far end, leaving the
+    // visible turn and offset intact even when the history button disappears.
     LazyColumn(
       state = scroll, modifier = Modifier.weight(1f).fillMaxWidth(),
+      reverseLayout = true,
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
     ) {
-      if (state.chat.isEmpty()) item { ChatBubble(ChatLine(false, "今天想聊什么？")) }
-      items(state.chat) { line ->
-        Column {
-          ChatBubble(line)
-          line.actions.forEach { action ->
+      if (turns.isEmpty()) item { ChatBubble(false, "今天想聊什么？") }
+      items(turns.asReversed(), key = { it.key }) { turn ->
+        val local = turn.mine(state.deviceId)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (!local) Text(
+            if (turn.origin.channel == "web") "工作台" else turn.origin.label,
+            Modifier.align(Alignment.End).padding(end = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+          )
+          ChatBubble(true, turn.userText)
+          turn.replyText?.let { ChatBubble(false, it) }
+          if (turn.status == "failed" && !(local && chat.sendingId != null && turn.clientRequestId == chat.sendingId)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text("消息处理失败", color = MaterialTheme.colorScheme.error)
+              if (turn.retryable(state.deviceId)) TextButton(onClick = { viewModel.sendChat(turn) }, enabled = !state.busy) {
+                Text("重试")
+              }
+            }
+          } else if (turn.status != "succeeded") {
+            Text("正在思考…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          turn.actions.forEach { action ->
             val status = statuses[action.actionId] ?: ActionStatus()
-            if (!status.hidden) ChatActionCard(action, status,
+            ChatActionCard(action, status, local,
               confirm = { viewModel.confirm(action, calendar::confirmed) },
-              ignore = { viewModel.cards.ignore(action.actionId) })
+              ignore = { history.resolve(action, confirm = false) })
           }
         }
       }
-      if (sending) item { Text("正在思考…", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+      if (chat.snapshot.hasMoreBefore) item(key = "history") {
+        TextButton(onClick = history::earlier, enabled = !chat.loadingBefore, modifier = Modifier.fillMaxWidth()) {
+          Text(if (chat.loadingBefore) "加载中…" else "加载更早记录")
+        }
+      }
     }
     if (state.operation == Operation.Chat) state.error?.let {
       Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
@@ -272,7 +311,7 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
       )
       Spacer(Modifier.width(8.dp))
       FilledIconButton(
-        onClick = viewModel::sendChat,
+        onClick = { viewModel.sendChat() },
         enabled = state.chatInput.isNotBlank() && !state.busy,
         modifier = Modifier.size(48.dp),
       ) { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送") }
@@ -282,13 +321,13 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
 
 @Composable
 private fun ChatActionCard(
-  action: ChatAction, status: ActionStatus, confirm: () -> Unit, ignore: () -> Unit,
+  action: ChatAction, status: ActionStatus, local: Boolean, confirm: () -> Unit, ignore: () -> Unit,
 ) {
   val draft = action.draft
   val (kind, success) = when (action.kind) {
     "calendar" -> "日程" to "已加入日历"
     "todo" -> "待办" to "已加入待办"
-    else -> "记忆提案" to "已生成提案"
+    else -> "记忆提案" to "已生成提案，待工作台审核"
   }
   val details = when (action.kind) {
     "calendar" -> listOfNotNull(draft.schedule?.reviewLabel(), draft.tagId?.let { "标签 · $it" })
@@ -297,17 +336,31 @@ private fun ChatActionCard(
   }
   OutlinedCard(Modifier.fillMaxWidth().padding(top = 6.dp)) {
     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(kind, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+      val terminal = when (action.status) {
+        "confirmed" -> "已添加"
+        "dismissed" -> "已忽略"
+        "expired" -> "已过期"
+        else -> null
+      }
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(kind, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        if (terminal != null) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+          Text(terminal, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        }
+      }
       Text(if (action.kind == "memoryProposal") draft.key.orEmpty() else draft.title.orEmpty(),
         style = MaterialTheme.typography.titleMedium)
       details.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-      status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-      if (status.result != null) {
-        Text(success, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
-      } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = ignore, enabled = !status.pending) { Text("忽略") }
-        if (!status.blocked) Button(onClick = confirm, enabled = !status.pending) {
-          Text(if (status.pending) "确认中…" else "确认添加")
+      if (action.status == "confirmed") Text(success, color = MaterialTheme.colorScheme.primary)
+      if (action.status == "pending") {
+        status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (!local) Text("待原设备确认", style = MaterialTheme.typography.labelMedium)
+        else if (!status.blocked) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+          val enabled = !status.pending && status.result == null && status.dismissed == null
+          if (action.dismissible) TextButton(onClick = ignore, enabled = enabled) { Text("忽略") }
+          if (action.confirmable) Button(onClick = confirm, enabled = enabled) {
+            Text("确认添加")
+          }
         }
       }
     }
@@ -315,20 +368,20 @@ private fun ChatActionCard(
 }
 
 @Composable
-private fun ChatBubble(line: ChatLine) {
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start) {
+private fun ChatBubble(fromUser: Boolean, text: String) {
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = if (fromUser) Arrangement.End else Arrangement.Start) {
     Surface(
       shape = RoundedCornerShape(
         topStart = 20.dp, topEnd = 20.dp,
-        bottomStart = if (line.fromUser) 20.dp else 6.dp,
-        bottomEnd = if (line.fromUser) 6.dp else 20.dp,
+        bottomStart = if (fromUser) 20.dp else 6.dp,
+        bottomEnd = if (fromUser) 6.dp else 20.dp,
       ),
-      color = if (line.fromUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+      color = if (fromUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
       modifier = Modifier.fillMaxWidth(0.82f),
     ) {
       Text(
-        line.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        color = if (fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
       )
     }
   }

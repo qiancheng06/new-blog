@@ -2,6 +2,8 @@ import {
   jobSyncSequence, latestPersonalSequence, readPersonalTurns, validHistoryAnchor, type HistoryCursor,
 } from "../domain/conversation-job/personal.js"
 import { PERSONAL_CHAT } from "../domain/event/types.js"
+import { isPersonalChat } from "../domain/event/store.js"
+import { requireChatConversation } from "./chat-conversations.js"
 import { withImmediateTransaction } from "../infra/db/pool.js"
 import { expirePendingChatActions, listChatActions, syncedActionsByReply } from "./chat-actions.js"
 
@@ -37,20 +39,22 @@ export function syncChat(params: URLSearchParams, deviceId: string | null = null
   const limit = numberParameter(params.get("limit") ?? "30")
   const before = params.has("before") ? decodeCursor(params.get("before")!) : undefined
   const afterSeq = params.has("afterSeq") ? numberParameter(params.get("afterSeq")!) : undefined
+  const conversationId = params.get("conversationId") ?? PERSONAL_CHAT
   if (limit < 1 || limit > 100 || (before && afterSeq !== undefined) ||
-      (params.get("conversationId") ?? PERSONAL_CHAT) !== PERSONAL_CHAT) throw new ChatSyncValidationError()
+      !isPersonalChat(conversationId)) throw new ChatSyncValidationError()
 
   return withImmediateTransaction(() => {
+    requireChatConversation(conversationId)
     expirePendingChatActions()
-    const latestSyncSeq = latestPersonalSequence()
-    if (before && (before.fence > latestSyncSeq || !validHistoryAnchor(before))) throw new ChatSyncValidationError()
-    const rows = readPersonalTurns(limit + 1, before, afterSeq)
+    const latestSyncSeq = latestPersonalSequence(conversationId)
+    if (before && (before.fence > latestSyncSeq || !validHistoryAnchor(conversationId, before))) throw new ChatSyncValidationError()
+    const rows = readPersonalTurns(conversationId, limit + 1, before, afterSeq)
     const more = rows.length > limit
     if (more) rows.pop()
     const cards = syncedActionsByReply(rows.flatMap(row => row.replyEventId ? [row.replyEventId] : []), deviceId)
     const turns = rows.map(({ deviceId: owner, android, status, ...row }) => ({
       ...row,
-      conversationId: PERSONAL_CHAT,
+      conversationId,
       status: status === "pending" ? "queued" : status,
       origin: owner || android
         ? { channel: "mobile", label: "Android", ...(owner ? { deviceId: owner } : {}) }

@@ -15,7 +15,7 @@ import {
   type ConversationJobRow,
   type ConversationJobStatus,
 } from "../domain/conversation-job/store.js"
-import { getEventById, getEventConversationId, insertEvent, type EventRow } from "../domain/event/store.js"
+import { getEventById, getEventConversationId, insertEvent, isPersonalChat, type EventRow } from "../domain/event/store.js"
 import { isUserReadable, parseObject } from "../domain/event/feed.js"
 import {
   createCompanionReplyEvent,
@@ -26,6 +26,8 @@ import { withTransaction } from "../infra/db/pool.js"
 import { enqueueMemoryAnalysis } from "./background-tasks.js"
 import { saveChatActions } from "./chat-actions.js"
 import { rememberHermesConversationSession } from "../domain/conversation-job/hermes-session-store.js"
+import { recordChatActivity } from "../domain/conversation-job/personal.js"
+import { requireChatConversation } from "./chat-conversations.js"
 import { config } from "../infra/config/index.js"
 
 export interface ConversationJob {
@@ -121,6 +123,7 @@ export function executeConversationJob(
               memoryEnabled: dependencies.memoryEnabled !== false,
             })
           }
+          recordChatActivity(attempt.id, "reply")
           return {
             job: toConversationJob(getConversationJobById(attempt.id)!),
             replyEvent,
@@ -190,6 +193,8 @@ export function retryConversationJob(
   if (job.status !== "failed") throw new ConversationJobConflictError("conversation job is not retryable")
 
   const retryEvent = withTransaction(() => {
+    const conversationId = getEventConversationId(sourceEvent)
+    if (isPersonalChat(conversationId)) requireChatConversation(conversationId, true)
     const event = insertEvent(createConversationRetryRequestedEvent({
       conversation_job_id: job.id,
       source_event_id: sourceEvent.id,

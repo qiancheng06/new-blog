@@ -1,4 +1,5 @@
 import Database from "better-sqlite3"
+import { deepStrictEqual } from "node:assert/strict"
 import { existsSync, readFileSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
@@ -11,6 +12,7 @@ const db = new Database(databasePath)
 try {
   db.pragma("foreign_keys = ON")
   db.exec(schema)
+  verifyChatConversations(db)
   verifyOrcaSnapshotSchema(db)
   verifyChatActions(db)
 
@@ -285,6 +287,26 @@ try {
   rmSync(databasePath, { force: true })
 }
 
+function verifyChatConversations(database: Database.Database): void {
+  const fields = database.pragma("table_info(chat_conversations)") as Array<{
+    name: string; type: string; pk: number; notnull: number; dflt_value: string | null
+  }>
+  deepStrictEqual(fields.map(f => [f.name, f.type, f.notnull]), [
+    ["id", "TEXT", 1], ["title", "TEXT", 1], ["title_source", "TEXT", 1], ["created_at", "TEXT", 1],
+    ["updated_at", "TEXT", 1], ["archived_at", "TEXT", 0], ["sync_seq", "INTEGER", 1],
+  ])
+  assert(fields[0].pk === 1 && fields[2].dflt_value === "'default'", "conversation key and title default")
+  const main = database.prepare("SELECT * FROM chat_conversations WHERE id='personal:main'").get() as {
+    title: string; title_source: string; sync_seq: number; archived_at: string | null
+  }
+  assert(main.title === "主对话" && main.title_source === "default" && main.sync_seq > 0 &&
+    main.archived_at === null, "fresh database requires a visible main conversation")
+  assertConstraintRejects(() => database.exec("UPDATE chat_conversations SET title_source='invalid'"), "invalid title source")
+  assertConstraintRejects(() => database.exec("UPDATE chat_conversations SET archived_at=datetime('now')"), "protect main")
+  database.exec(schema)
+  deepStrictEqual(database.prepare("SELECT * FROM chat_conversations").all(), [main])
+}
+
 function verifyChatActions(database: Database.Database): void {
   database.exec(`
     INSERT INTO events (id, source, type, payload, timestamp) VALUES
@@ -336,6 +358,7 @@ async function verifyLegacyChatMigration() {
   try {
     legacy.exec(schema)
     legacy.exec(`
+      DROP TABLE chat_conversations;
       DROP TABLE chat_actions;
       DROP TRIGGER chat_sync_insert;
       DROP TRIGGER chat_sync_job;
@@ -351,6 +374,13 @@ async function verifyLegacyChatMigration() {
         ('reply', 'system', 'companion_reply', '{"text":"ok","in_reply_to":"input"}', datetime('now')),
         ('audit', 'web', 'chat_action_confirmed', '{}', datetime('now'));
       INSERT INTO conversation_jobs(id, source_event_id, status, reply_event_id) VALUES ('job','input','succeeded','reply');
+      INSERT INTO events(id, source, type, payload, timestamp, metadata) VALUES
+        ('desktop','web','message','{"text":"web history"}',datetime('now'),
+         '{"conversation_id":"workspace:00000000-0000-4000-8000-000000000001"}'),
+        ('phone','web','message','{"text":"mobile history"}',datetime('now'),
+         '{"conversation_id":"mobile:00000000-0000-4000-8000-000000000002"}'),
+        ('private','web','message','{"text":"hidden"}',datetime('now'),'{"visibility":"private"}');
+      INSERT INTO conversation_jobs(id, source_event_id) VALUES ('d','desktop'),('m','phone'),('p','private');
       INSERT INTO chat_actions VALUES
         ('done','web',NULL,'input','reply','todo','{"title":"report"}',1,'2099-01-01','confirmed','key','audit','target'),
         ('open','android','legacy-device','input','reply','calendar','{}',1,'2099-01-01','pending',NULL,NULL,NULL);
@@ -360,10 +390,32 @@ async function verifyLegacyChatMigration() {
   }
   const { initializeDb, queryOne, run } = await import("./pool.js")
   initializeDb()
+  const { readPersonalTurns } = await import("../../domain/conversation-job/personal.js")
+  const { changeChatConversation, createChatConversation } = await import("../../application/chat-conversations.js")
+  const main = "personal:main"
+  const history = readPersonalTurns(main, 100)
+  deepStrictEqual(history.map(t => t.userText).sort(), ["mobile history", "report", "web history"])
+  assert(history.find(t => t.jobId === "job")?.replyText === "ok", "the original reply must still be readable")
+  const migrated = queryOne("SELECT * FROM chat_conversations WHERE id = ?", [main])
+  // Legacy actions are imported after the turn backfill. Those inserts
+  // legitimately advance the associated turn again, past main's creation.
+  const fence = queryOne("SELECT max(coalesce(first_seq, sync_seq)) AS n FROM chat_turn_sync").n
+  assert(migrated.sync_seq > fence, "main uses the existing global sequence")
+  const created = createChatConversation({})
+  const archived = changeChatConversation(created.conversationId, { title: "保留 🌐", archived: true })
+  assert(archived.latestSyncSeq > created.latestSyncSeq && created.latestSyncSeq > migrated.sync_seq &&
+    created.latestSyncSeq > Math.max(...history.map(t => t.syncSeq)) && archived.archivedAt,
+    "metadata revisions must increase")
+  const renamed = changeChatConversation(main, { title: "主会话新名称" })
+  const stored = queryOne("SELECT * FROM chat_conversations WHERE id = ?", [created.conversationId])
   const seq = () => queryOne("SELECT sync_seq FROM chat_turn_sync WHERE job_id='job'").sync_seq
   const initial = seq()
   initializeDb()
   assert(initial > 0 && seq() === initial, "migration should assign a stable initial sequence")
+  deepStrictEqual(readPersonalTurns(main, 100), history)
+  deepStrictEqual(queryOne("SELECT * FROM chat_conversations WHERE id = ?", [created.conversationId]), stored)
+  assert(queryOne("SELECT metadata FROM events WHERE id='desktop'").metadata ===
+    '{"conversation_id":"workspace:00000000-0000-4000-8000-000000000001"}', "migration must not rewrite events")
   assert(queryOne("SELECT 1 FROM chat_actions WHERE id='done' AND target_id='target' AND confirmation_event_id='audit' AND request_id='key'"),
     "confirmation must survive migration")
   assert(queryOne("SELECT 1 FROM chat_actions WHERE id='open' AND device_id='legacy-device' AND origin='android'"),
@@ -372,10 +424,14 @@ async function verifyLegacyChatMigration() {
   run("UPDATE chat_actions SET status='expired' WHERE id='open'")
   const advanced = seq()
   assert(advanced > initial, "old card must be able to expire")
+  assert(advanced > renamed.latestSyncSeq, "a turn must advance beyond a metadata revision")
   const reopened = new Database(path)
   try {
     reopened.pragma("foreign_keys = ON")
     reopened.exec(schema)
+    deepStrictEqual(reopened.prepare("SELECT * FROM chat_conversations WHERE id = ?").get(created.conversationId), stored)
+    deepStrictEqual(reopened.prepare("SELECT title, title_source, sync_seq FROM chat_conversations WHERE id = ?").get(main),
+      { title: renamed.title, title_source: "manual", sync_seq: renamed.latestSyncSeq })
     const row = reopened.prepare("SELECT sync_seq FROM chat_turn_sync WHERE job_id='job'").get() as { sync_seq: number }
     assert(row.sync_seq === advanced, "reopening must preserve the revision")
     reopened.exec(`INSERT INTO events(id, source, type, payload, timestamp) VALUES ('next','web','message','{}',datetime('now'));

@@ -24,7 +24,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 - [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
 - [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
-- [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销、对话动作确认与待办读写。
+- [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销、个人会话管理与同步、对话动作确认与待办读写。
 
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../03-memory/event-schema.md](../03-memory/event-schema.md)
@@ -34,6 +34,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 ## 相关代码位置
 
 - `apps/persona/src/application/`（业务流程与用例）
+- `apps/persona/src/application/chat-conversations.ts`、`chat-sync.ts`（个人会话管理和按会话同步）
+- `apps/persona/src/domain/conversation-job/personal.ts`（可见轮次、列表搜索和近期上下文）
 - `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与幂等确认）
 - `apps/persona/src/application/daily-review.ts`（本地自然日只读聚合）
 - `apps/persona/src/interface/api/server.ts`（HTTP API）
@@ -71,7 +73,11 @@ Telegram 文本到 Event 的纯转换逻辑位于
 本地 Workspace 的 Companion chat 入口默认连接 Application API
 `http://127.0.0.1:3001`。在线检查使用 `GET /health`，聊天请求使用
 `POST /api/chat`；`/api/chat` 会进入 Conversation Flow，并可能按当前 LLM
-配置触发真实模型调用。省略 `conversationId` 或指定 `personal:main` 时，工作台、桌面和已配对 Android 共用主会话。见 [个人聊天同步](api-smoke-test.md#个人聊天同步)。旧浏览器传裸 UUID 仍选择独立范围，通过 `GET /api/conversations?source=web&conversationId=workspace:<UUID>` 查询。访问权限仍由工作台网关控制。
+配置触发真实模型调用。工作台、桌面和已配对 Android 省略 `conversationId` 时使用 `personal:main`，也可用服务端创建的 `personal:<UUID>` 跨端续聊。近期对话、Hermes 会话键和发送重试按会话隔离。全局记忆、待办、日历和项目继续共享。个人聊天的提示词排除能追溯到私密或 Telegram 输入的 Profile、时间线和记忆检索项，不改变记忆写入和审核流程。
+
+工作台的 [个人会话列表与管理](api-smoke-test.md#个人会话列表与管理) 使用 `/api/chat/conversations`，沿用网关与来源限制。[Mobile v1](mobile-api-v1.md#个人会话列表与管理) 使用 `/api/mobile/v1/chat/conversations`，先验证设备 Bearer。双端均支持创建、按标题及可见正文搜索、改名、软归档与恢复。归档保留历史，发送返回 `409`，主对话禁止归档。列表、搜索与 [个人聊天同步](api-smoke-test.md#个人聊天同步) 共用可见轮次边界。列表摘要包含元数据修订，客户端按 ID 独立保存 `/sync` 首屏水位和增量 `nextAfterSeq`，不能用摘要序号推进轮次进度。
+
+SQLite 初始化幂等补建 `chat_conversations` 与主对话，保留原 Event。无服务端范围标记的旧工作台、移动设备及无会话 ID 的可见聊天沿用主对话兼容读取。Web 显式传裸 UUID 或 `workspace:<UUID>` 的新消息仍选择独立范围，通过 `GET /api/conversations?source=web&conversationId=workspace:<UUID>` 查询。
 
 Workspace 可观测面板如果需要展示后端在线状态、事件概览或运行摘要，应通过
 Application 的只读接口读取。`GET /health` 用于进程存活与计数检查，`GET /ready` 检查 SQLite 与 LLM 配置，
@@ -99,7 +105,7 @@ Capture 编排。Application 原子保存 Event 和 Analysis job，不调用 Com
 Workspace 可通过只读 Capture API 查看安全字段和后台分析状态。失败任务继续
 使用现有 `POST /api/analysis-jobs/:id/retry` 恢复。
 
-Web 与已配对 Android 的 `actions` 只包含用户可核对的日程、待办和偏好草稿。设备身份由 Bearer 鉴权写入输入事件的会话范围。
+Web 与已配对 Android 的 `actions` 只包含用户可核对的日程、待办和偏好草稿。Bearer 鉴权确定移动设备身份，输入事件分别保存设备归属和所选会话范围。
 `chat_actions` 绑定不可变输入、成功的 Companion 回复、来源和设备。旧库原有记录迁移为 Web，原 Event 保持不变。
 提取与主回复并行，分别限时 15 秒和 30 秒。同一 Hermes 会话逐回合执行，预算从各回合开始调用模型时算起。
 提取失败只返回空动作，动作请求跳过两条自动 Memory 写入路径。普通聊天和 Telegram 保留原流程。

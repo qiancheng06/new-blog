@@ -8,9 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
-
-data class ChatLine(val fromUser: Boolean, val text: String, val actions: List<ChatAction> = emptyList())
 
 enum class Operation { Chat, Capture, Connection }
 
@@ -25,7 +24,6 @@ data class PersonaUiState(
   val operation: Operation = Operation.Connection,
   val chatInput: String = "",
   val error: String? = null,
-  val chat: List<ChatLine> = emptyList(),
   val captures: List<CaptureRecord> = emptyList(),
   val pairingCodeHint: String = "工作台「系统」→「外观与服务」→「移动设备」",
 )
@@ -34,13 +32,14 @@ class PersonaViewModel internal constructor(
   private val session: Session,
   private val apiProvider: () -> MobileApi?,
   internal val updates: AppUpdates,
+  private val chatFile: File,
   private val clearCalendar: () -> Unit,
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
   val state: StateFlow<PersonaUiState> = _state
 
-  val cards = ActionCards()
-  private var chatRetry: ChatRequest? = null
+  internal lateinit var history: ChatHistory
+    private set
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   internal val quickAdd = QuickAdd()
@@ -61,11 +60,14 @@ class PersonaViewModel internal constructor(
 
   private fun bindDevice() {
     val paired = session.isPaired()
+    val device = if (paired) session.deviceId() else null
+    val owner = if (paired) session.calendarKey() else null
+    history = ChatHistory(viewModelScope, device, owner, if (paired) apiProvider() else null, chatFile)
     _state.value = PersonaUiState(
       paired = paired,
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
-      deviceId = if (paired) session.deviceId() else null,
-      calendarKey = if (paired) session.calendarKey() else null,
+      deviceId = device,
+      calendarKey = owner,
     )
     updates.bind(_state.value.deviceId)
   }
@@ -74,30 +76,19 @@ class PersonaViewModel internal constructor(
     _state.value = _state.value.copy(chatInput = value)
   }
 
-  fun sendChat() = launch(Operation.Chat) {
-    val value = _state.value.chatInput.trim()
+  fun sendChat(retry: ChatTurn? = null) = launch(Operation.Chat) {
+    val value = retry?.userText ?: _state.value.chatInput.trim()
     if (value.isEmpty()) return@launch
-    val retry = chatRetry?.takeIf { it.text == value }
-    val request = retry ?: ChatRequest(value, UUID.randomUUID().toString())
-    if (retry == null) _state.value = _state.value.copy(chat = _state.value.chat + ChatLine(true, value))
-    chatRetry = request
-    val api = apiProvider()
-    val line = if (api != null) {
-      val reply = api.chat(request)
-      ChatLine(false, reply.reply, reply.suggestions())
-    } else ChatLine(false, "本地演示，配对后即可对话。")
-    chatRetry = null
-    _state.value = _state.value.copy(chat = _state.value.chat + line, chatInput = "")
+    val current = history
+    current.send(value, retry)
+    if (current === history && _state.value.chatInput.trim() == value) draft("")
   }
 
   fun confirm(action: ChatAction, onCalendar: (Schedule) -> Unit) {
-    val api = apiProvider() ?: return
-    viewModelScope.launch {
-      cards.confirm(action, api::confirm) { result ->
-        when (result.kind) {
-          "calendar" -> action.draft.schedule?.let(onCalendar)
-          "todo" -> todos.refresh(result.targetId)
-        }
+    history.resolve(action, confirm = true) { result ->
+      when (result.kind) {
+        "calendar" -> action.draft.schedule?.let(onCalendar)
+        "todo" -> todos.refresh(result.targetId)
       }
     }
   }
@@ -125,9 +116,8 @@ class PersonaViewModel internal constructor(
   private fun resetDevice() {
     updates.bind(null)
     quickAdd.reset()
-    chatRetry = null
     captureRetry = null
-    cards.clear()
+    history.clear()
     todos.clear()
   }
 
@@ -137,7 +127,8 @@ class PersonaViewModel internal constructor(
     val revoked = runCatching { api?.revoke() }.isSuccess
     session.clear()
     clearCalendar()
-    _state.value = PersonaUiState(error = if (revoked) null else "已断开本机连接。请在工作台确认设备已撤销。")
+    bindDevice()
+    if (!revoked) _state.value = _state.value.copy(error = "已断开本机连接。请在工作台确认设备已撤销。")
   }
 
   private fun launch(
@@ -164,7 +155,8 @@ class PersonaViewModel internal constructor(
       override fun <T : ViewModel> create(modelClass: Class<T>): T {
         val app = context.applicationContext
         val session = Session(TokenStore(app))
-        return PersonaViewModel(session, { if (session.isPaired()) session.client().api else null }, AppUpdates.get(app, session)) {
+        return PersonaViewModel(session, { if (session.isPaired()) session.client().api else null },
+          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json")) {
           SyncWorker.cancel(app)
           CalendarRepository.get(app).clear()
         } as T
