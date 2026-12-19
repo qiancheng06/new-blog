@@ -5,19 +5,29 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
+  rmdirSync,
   symlinkSync,
   unlinkSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const scriptDir = dirname(fileURLToPath(import.meta.url))
-const workspaceDir = resolve(scriptDir, "..")
-const repoRoot = resolve(workspaceDir, "../..")
-const repoNodeModules = join(repoRoot, "node_modules")
-const nextBin = join(repoNodeModules, "next", "dist", "bin", "next")
+function toCanonicalPath(targetPath) {
+  const resolved = resolve(targetPath)
+  try {
+    return realpathSync.native(resolved)
+  } catch {
+    return resolved
+  }
+}
+
+const scriptDir = toCanonicalPath(dirname(fileURLToPath(import.meta.url)))
+const workspaceDir = toCanonicalPath(resolve(scriptDir, ".."))
+const repoRoot = toCanonicalPath(resolve(workspaceDir, "../.."))
+const repoNodeModules = toCanonicalPath(join(repoRoot, "node_modules"))
+const nextBin = toCanonicalPath(join(repoNodeModules, "next", "dist", "bin", "next"))
 
 const REQUIRED_OUTPUT_FILES = [
   "index.html",
@@ -29,6 +39,7 @@ const REQUIRED_OUTPUT_FILES = [
 ]
 
 function parseOutDir(argv) {
+  const baseCwd = toCanonicalPath(process.cwd())
   let outDir = join(workspaceDir, "out")
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -37,17 +48,38 @@ function parseOutDir(argv) {
       if (!nextValue) {
         throw new Error("Missing value for --out-dir")
       }
-      outDir = resolve(process.cwd(), nextValue)
+      outDir = resolve(baseCwd, nextValue)
       i += 1
     } else if (arg.startsWith("--out-dir=")) {
       const value = arg.slice("--out-dir=".length)
       if (!value) {
         throw new Error("Missing value for --out-dir")
       }
-      outDir = resolve(process.cwd(), value)
+      outDir = resolve(baseCwd, value)
     }
   }
   return outDir
+}
+
+function createStagingRoot() {
+  const parentDir = dirname(repoRoot)
+  const prefixes = []
+  if (parentDir && parentDir !== repoRoot) {
+    prefixes.push(join(parentDir, "persona-workspace-desktop-export-"))
+  }
+  prefixes.push(join(repoRoot, ".desktop-export-staging-"))
+
+  const failures = []
+  for (const prefix of prefixes) {
+    try {
+      const created = mkdtempSync(prefix)
+      return toCanonicalPath(created)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      failures.push(`${prefix}: ${reason}`)
+    }
+  }
+  throw new Error(`Unable to create canonical same-drive staging directory:\n${failures.join("\n")}`)
 }
 
 function shouldCopyWorkspaceEntry(srcPath) {
@@ -65,16 +97,19 @@ function shouldCopyWorkspaceEntry(srcPath) {
 }
 
 function linkDirectory(target, linkPath) {
+  const canonicalTarget = toCanonicalPath(target)
   const linkType = process.platform === "win32" ? "junction" : "dir"
-  symlinkSync(target, linkPath, linkType)
+  symlinkSync(canonicalTarget, linkPath, linkType)
 }
 
 function safeRemoveLink(linkPath) {
-  if (!existsSync(linkPath)) return
   try {
     const stat = lstatSync(linkPath)
-    if (stat.isSymbolicLink()) {
+    if (!stat.isSymbolicLink()) return
+    try {
       unlinkSync(linkPath)
+    } catch {
+      rmdirSync(linkPath)
     }
   } catch {
     // Ignore cleanup errors for missing/already-unlinked junctions.
@@ -102,7 +137,7 @@ function main() {
   }
 
   const targetOutDir = parseOutDir(process.argv.slice(2))
-  const stagingRoot = mkdtempSync(join(tmpdir(), "persona-workspace-desktop-export-"))
+  const stagingRoot = createStagingRoot()
   const stagingWorkspace = join(stagingRoot, "apps", "workspace")
   const stagingRootNodeModules = join(stagingRoot, "node_modules")
   const stagingWorkspaceNodeModules = join(stagingWorkspace, "node_modules")
@@ -126,7 +161,7 @@ function main() {
       filter: shouldCopyWorkspaceEntry,
     })
 
-    // Link monorepo node_modules using Windows junction (no admin needed) / POSIX symlink.
+    // Link canonical monorepo node_modules using Windows junction (no admin needed) / POSIX symlink.
     linkDirectory(repoNodeModules, stagingRootNodeModules)
     if (!existsSync(stagingWorkspaceNodeModules)) {
       linkDirectory(repoNodeModules, stagingWorkspaceNodeModules)
@@ -140,18 +175,36 @@ function main() {
       NEXT_TELEMETRY_DISABLED: "1",
     }
 
-    console.log(`[export:desktop] Building static desktop bundle in ${stagingWorkspace}...`)
-    const result = spawnSync(process.execPath, [nextBin, "build", "--webpack", stagingWorkspace], {
+    const buildArgs = [nextBin, "build", "--webpack", stagingWorkspace]
+    console.log(
+      `[export:desktop] Building static desktop bundle in ${stagingWorkspace} (node_modules -> ${repoNodeModules})...`,
+    )
+    const result = spawnSync(process.execPath, buildArgs, {
       cwd: stagingRoot,
       env,
       stdio: "inherit",
     })
 
     if (result.error) {
-      throw result.error
+      const errDetails = {
+        message: result.error.message,
+        code: result.error.code,
+        errno: result.error.errno,
+        syscall: result.error.syscall,
+        path: result.error.path,
+        command: process.execPath,
+        args: buildArgs,
+        cwd: stagingRoot,
+        repoNodeModules,
+      }
+      throw new Error(`Failed to spawn next build: ${JSON.stringify(errDetails, null, 2)}`, {
+        cause: result.error,
+      })
     }
-    if (result.status !== 0) {
-      throw new Error(`next build exited with code ${result.status ?? 1}`)
+    if (result.status !== 0 || result.signal) {
+      throw new Error(
+        `next build failed (status=${result.status}, signal=${result.signal ?? "none"}, cwd=${stagingRoot}, workspace=${stagingWorkspace}, nextBin=${nextBin}, nodeModules=${repoNodeModules})`,
+      )
     }
 
     const stagedOutDir = join(stagingWorkspace, "out")
@@ -170,13 +223,13 @@ function main() {
   } finally {
     safeRemoveLink(stagingWorkspaceNodeModules)
     safeRemoveLink(stagingRootNodeModules)
-    rmSync(stagingRoot, { recursive: true, force: true })
+    rmSync(stagingRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
 
 try {
   main()
 } catch (error) {
-  console.error("[export:desktop] Failed:", error instanceof Error ? error.message : error)
+  console.error("[export:desktop] Failed:", error instanceof Error ? error.stack || error.message : error)
   process.exit(1)
 }
