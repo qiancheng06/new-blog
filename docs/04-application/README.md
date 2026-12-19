@@ -71,7 +71,7 @@ Telegram 文本到 Event 的纯转换逻辑位于
 本地 Workspace 的 Companion chat 入口默认连接 Application API
 `http://127.0.0.1:3001`。在线检查使用 `GET /health`，聊天请求使用
 `POST /api/chat`；`/api/chat` 会进入 Conversation Flow，并可能按当前 LLM
-配置触发真实模型调用。浏览器在请求体提交随机 UUID 格式的 `conversationId`，查询同一历史时使用 `GET /api/conversations?source=web&conversationId=workspace:<UUID>`。该参数仅筛选上下文，访问权限仍由工作台网关控制。
+配置触发真实模型调用。省略 `conversationId` 或指定 `personal:main` 时，工作台、桌面和已配对 Android 共用主会话。见 [个人聊天同步](api-smoke-test.md#个人聊天同步)。旧浏览器传裸 UUID 仍选择独立范围，通过 `GET /api/conversations?source=web&conversationId=workspace:<UUID>` 查询。访问权限仍由工作台网关控制。
 
 Workspace 可观测面板如果需要展示后端在线状态、事件概览或运行摘要，应通过
 Application 的只读接口读取。`GET /health` 用于进程存活与计数检查，`GET /ready` 检查 SQLite 与 LLM 配置，
@@ -105,7 +105,7 @@ Web 与已配对 Android 的 `actions` 只包含用户可核对的日程、待�
 提取失败只返回空动作，动作请求跳过两条自动 Memory 写入路径。普通聊天和 Telegram 保留原流程。
 
 工作台使用 `POST /api/chat/actions/:actionId/confirm`，Android 使用 `POST /api/mobile/v1/chat/actions/:actionId/confirm`。
-查询待确认动作与重复确认均核对来源和设备。确认在同一事务中追加 Event、写入目标和保存结果。
+两端也可用相应路径的 `/dismiss` 忽略卡片。同步接口展示完整状态，旧待确认列表和所有操作（含重放）均核对来源和设备。确认在同一事务中追加 Event、写入目标和保存结果。
 偏好仅生成待审提案，保留原输入来源，仍需另行人工审核。
 Mobile 的 `GET/POST /api/mobile/v1/todos` 与 `PATCH /api/mobile/v1/todos/:id` 复用工作台待办用例、筛选分页与原因校验。
 

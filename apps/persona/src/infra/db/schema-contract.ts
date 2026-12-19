@@ -1,5 +1,5 @@
 import Database from "better-sqlite3"
-import { readFileSync, rmSync } from "fs"
+import { existsSync, readFileSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
 import { migrateProjectTodoSchema } from "./project-todo-migration.js"
@@ -275,6 +275,7 @@ try {
   )
 
   verifyLegacyProjectTodoMigration(schema)
+  await verifyLegacyChatMigration()
 
   const integrity = db.pragma("integrity_check", { simple: true })
   assert(integrity === "ok", `fresh schema integrity check failed: ${String(integrity)}`)
@@ -315,6 +316,77 @@ function verifyChatActions(database: Database.Database): void {
     "confirmed actions must survive initialization")
   assert(database.prepare("SELECT 1 FROM chat_actions WHERE id = 'a2' AND status = 'pending' AND origin = 'android' AND device_id = 'device'").get(),
     "pending actions must survive initialization")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET status='dismissed' WHERE id='a2'"), "dismissal needs audit")
+  database.exec(`
+    INSERT INTO events(id, source, type, payload, timestamp)
+      VALUES ('dismiss-event', 'web', 'chat_action_dismissed', '{}', datetime('now'));
+    UPDATE chat_actions SET status='dismissed', request_id='skip', dismissal_event_id='dismiss-event',
+      dismissed_at=datetime('now') WHERE id='a2';
+  `)
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET target_id='forged' WHERE id='a2'"), "dismissal has no target")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET status='expired', request_id=NULL, dismissal_event_id=NULL, dismissed_at=NULL WHERE id='a2'"),
+    "dismissed must stay terminal")
+}
+
+async function verifyLegacyChatMigration() {
+  const dir = process.env.PERSONA_DATA_DIR
+  assert(dir && !existsSync(join(dir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock", "use contract:db-schema")
+  const path = join(dir, "persona-os.db")
+  const legacy = new Database(path)
+  try {
+    legacy.exec(schema)
+    legacy.exec(`
+      DROP TABLE chat_actions;
+      DROP TRIGGER chat_sync_insert;
+      DROP TRIGGER chat_sync_job;
+      DROP TABLE chat_turn_sync;
+      CREATE TABLE chat_actions (
+        id TEXT PRIMARY KEY, origin TEXT, device_id TEXT, source_event_id TEXT, reply_event_id TEXT,
+        kind TEXT, draft_json TEXT, version INTEGER, expires_at TEXT,
+        status TEXT CHECK (status IN ('pending','confirmed')), request_id TEXT, confirmation_event_id TEXT, target_id TEXT
+      );
+      INSERT INTO mobile_devices(id) VALUES ('legacy-device');
+      INSERT INTO events(id, source, type, payload, timestamp) VALUES
+        ('input', 'web', 'message', '{"text":"report"}', datetime('now')),
+        ('reply', 'system', 'companion_reply', '{"text":"ok","in_reply_to":"input"}', datetime('now')),
+        ('audit', 'web', 'chat_action_confirmed', '{}', datetime('now'));
+      INSERT INTO conversation_jobs(id, source_event_id, status, reply_event_id) VALUES ('job','input','succeeded','reply');
+      INSERT INTO chat_actions VALUES
+        ('done','web',NULL,'input','reply','todo','{"title":"report"}',1,'2099-01-01','confirmed','key','audit','target'),
+        ('open','android','legacy-device','input','reply','calendar','{}',1,'2099-01-01','pending',NULL,NULL,NULL);
+    `)
+  } finally {
+    legacy.close()
+  }
+  const { initializeDb, queryOne, run } = await import("./pool.js")
+  initializeDb()
+  const seq = () => queryOne("SELECT sync_seq FROM chat_turn_sync WHERE job_id='job'").sync_seq
+  const initial = seq()
+  initializeDb()
+  assert(initial > 0 && seq() === initial, "migration should assign a stable initial sequence")
+  assert(queryOne("SELECT 1 FROM chat_actions WHERE id='done' AND target_id='target' AND confirmation_event_id='audit' AND request_id='key'"),
+    "confirmation must survive migration")
+  assert(queryOne("SELECT 1 FROM chat_actions WHERE id='open' AND device_id='legacy-device' AND origin='android'"),
+    "migration must retain ownership")
+  assert(!queryOne("PRAGMA foreign_key_check"), "migration must preserve foreign keys")
+  run("UPDATE chat_actions SET status='expired' WHERE id='open'")
+  const advanced = seq()
+  assert(advanced > initial, "old card must be able to expire")
+  const reopened = new Database(path)
+  try {
+    reopened.pragma("foreign_keys = ON")
+    reopened.exec(schema)
+    const row = reopened.prepare("SELECT sync_seq FROM chat_turn_sync WHERE job_id='job'").get() as { sync_seq: number }
+    assert(row.sync_seq === advanced, "reopening must preserve the revision")
+    reopened.exec(`INSERT INTO events(id, source, type, payload, timestamp) VALUES ('next','web','message','{}',datetime('now'));
+      INSERT INTO conversation_jobs(id, source_event_id) VALUES ('next-job','next');`)
+    assert(reopened.prepare("SELECT 1 FROM chat_turn_sync WHERE job_id='next-job' AND sync_seq > ?").get(advanced),
+      "sequence must advance after reopen")
+    reopened.exec("DELETE FROM events WHERE id='reply'")
+    assert(seq() > advanced, "a foreign-key reply change must advance without a job identity conflict")
+  } finally {
+    reopened.close()
+  }
 }
 
 function verifyOrcaSnapshotSchema(database: Database.Database): void {

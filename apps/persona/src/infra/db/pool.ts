@@ -45,16 +45,27 @@ export function withImmediateTransaction<T>(work: () => T): T {
 export function initializeDb(): void {
   const sql = readFileSync(schemaPath, "utf-8")
 
-  _db.exec(sql)
-
-  migrateWorkspaceHistory()
-  // Only Web could produce actions before the device-bound Mobile API.
-  withTransaction(() => {
+  withImmediateTransaction(() => {
+    // Rebuild the old status CHECK using the single definition in schema.sql.
+    const columns = query<{ name: string }>("PRAGMA table_info(chat_actions)").map(row => row.name)
+    const rebuild = columns.length > 0 && !columns.includes("dismissed_at")
+    if (rebuild) _db.exec("ALTER TABLE chat_actions RENAME TO legacy_chat_actions")
+    _db.exec(sql)
+    if (rebuild) {
+      const shared = `id, source_event_id, reply_event_id, kind, draft_json, version, expires_at,
+        status, request_id, confirmation_event_id, target_id`
+      const owner = columns.includes("device_id") ? "origin, device_id" : "'web', NULL"
+      _db.exec(`INSERT INTO chat_actions (${shared}, origin, device_id)
+        SELECT ${shared}, ${owner} FROM legacy_chat_actions ORDER BY rowid;
+        DROP TABLE legacy_chat_actions;`)
+    }
+    // Only Web could produce actions before the device-bound Mobile API.
     ensureColumn("chat_actions", "origin", "TEXT NOT NULL DEFAULT 'web' CHECK (origin IN ('web', 'android'))")
     ensureColumn("chat_actions", "device_id", `TEXT REFERENCES mobile_devices(id) CHECK (
       (origin = 'web' AND device_id IS NULL) OR (origin = 'android' AND device_id IS NOT NULL)
     )`)
   })
+  migrateWorkspaceHistory()
   migrateProjectionState()
   migrateProjectTodoSchema(_db)
   migrateDailyNotes()

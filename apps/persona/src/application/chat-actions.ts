@@ -4,7 +4,7 @@ import { hasActionCue, suggestActions } from "../ai-runtime/operators/suggest-ac
 import { getConversationJobBySourceEventId } from "../domain/conversation-job/store.js"
 import { isUserReadable, parseObject } from "../domain/event/feed.js"
 import { getEventById, getEventsByIds, insertEvent, isWebConversationId, type EventRow } from "../domain/event/store.js"
-import { createChatActionConfirmedEvent } from "../domain/event/types.js"
+import { createChatActionEvent, PERSONAL_CHAT } from "../domain/event/types.js"
 import { createCoolingProfileProposals } from "../domain/memory-proposal/store.js"
 import { isTodoDueDate, MAX_TODO_TITLE_LENGTH } from "../domain/todo/validation.js"
 import { query, queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
@@ -47,8 +47,10 @@ interface ActionRow {
   draft_json: string
   version: number
   expires_at: string
-  status: "pending" | "confirmed"
+  status: "pending" | "confirmed" | "dismissed" | "expired"
   confirmation_event_id: string | null
+  dismissal_event_id: string | null
+  dismissed_at: string | null
   target_id: string | null
 }
 
@@ -61,13 +63,14 @@ function actionInput(event: EventRow) {
   const payload = parseObject(event.payload)
   if (!isUserReadable(metadata) || typeof payload?.text !== "string") return null
   const conversation = metadata?.conversation_id
-  if (conversation !== undefined && (typeof conversation !== "string" || !isWebConversationId(conversation))) return null
+  if (conversation !== undefined && conversation !== PERSONAL_CHAT &&
+      (typeof conversation !== "string" || !isWebConversationId(conversation))) return null
   // Only createWorkspaceEvent's authenticated mobileDeviceId can set this namespace.
   if (payload.page === "android") {
     if (!conversation?.startsWith("mobile:")) return null
     return { text: payload.text, origin: "android", deviceId: conversation.slice("mobile:".length) }
   }
-  if (conversation && !conversation.startsWith("workspace:")) return null
+  if (conversation && conversation !== PERSONAL_CHAT && !conversation.startsWith("workspace:")) return null
   return { text: payload.text, origin: "web", deviceId: null }
 }
 
@@ -82,16 +85,22 @@ function relatedTitle(input: string, title: string): boolean {
     .includes(normalized)
 }
 
-function validateCandidate(value: unknown, input: string): Candidate | null {
+function readBoundDraft(value: unknown, input: string): Candidate | null {
   const result = candidate.safeParse(value)
   if (!result.success) return null
   const action = result.data
   if (action.kind === "memoryProposal") {
     if (!/记住|偏好|\bremember\b/i.test(input) || !input.includes(action.draft.proposedValue)) return null
   } else if (!relatedTitle(input, action.draft.title)) return null
+  if (action.kind === "todo" && action.draft.projectId && !input.includes(action.draft.projectId)) return null
+  return action
+}
+
+function validateCandidate(value: unknown, input: string): Candidate | null {
+  const action = readBoundDraft(value, input)
+  if (!action) return null
   try {
     if (action.kind === "todo") {
-      if (action.draft.projectId && !input.includes(action.draft.projectId)) return null
       action.draft.title = validateTodoCreation(action.draft).title
     }
     if (action.kind === "calendar") validateCalendarCreation(action.draft)
@@ -159,29 +168,38 @@ function pendingDraft(row: ActionRow, input: string): Candidate | null {
 
 export type ChatAction = Candidate & { actionId: string; sourceEventId: string }
 
-// Use the same projection for live replies, idempotent replay and Workspace history.
-export function chatActionsByReply(replyIds: string[], deviceId: string | null = null) {
-  const results = new Map<string, ChatAction[]>()
-  if (!replyIds.length) return results
-  const rows = query<ActionRow>(`SELECT a.* FROM chat_actions a
+// Sync sees all bound cards. The legacy projection still returns only the
+// caller's pending, currently valid drafts.
+function boundActions(replyIds: string[]) {
+  if (!replyIds.length) return []
+  const rows = query<ActionRow & { confirmed_at: string | null }>(`SELECT a.*, audit.timestamp AS confirmed_at FROM chat_actions a
     JOIN conversation_jobs j ON j.source_event_id = a.source_event_id AND j.reply_event_id = a.reply_event_id
-    WHERE j.status = 'succeeded' AND a.status = 'pending' AND a.origin = ? AND a.device_id IS ?
+    LEFT JOIN events audit ON audit.id = a.confirmation_event_id
+    WHERE j.status = 'succeeded'
       AND a.reply_event_id IN (${replyIds.map(() => "?").join(",")}) ORDER BY a.rowid`,
-    [deviceId ? "android" : "web", deviceId, ...replyIds])
+    replyIds)
   const sources = new Map(getEventsByIds(rows.map(row => row.source_event_id)).map(event => [event.id, event]))
   const replies = new Map(getEventsByIds(rows.map(row => row.reply_event_id)).map(event => [event.id, event]))
-  for (const row of rows) {
+  return rows.flatMap(row => {
     const source = sources.get(row.source_event_id)
     const input = source && actionInput(source)
-    if (!input || input.origin !== row.origin || input.deviceId !== deviceId) continue
+    if (!input || input.origin !== row.origin || input.deviceId !== row.device_id) return []
     const reply = replies.get(row.reply_event_id)
     if (reply?.source !== "system" || reply.type !== "companion_reply" || !isUserReadable(parseObject(reply.metadata)) ||
-      parseObject(reply.payload)?.in_reply_to !== row.source_event_id) continue
+      parseObject(reply.payload)?.in_reply_to !== row.source_event_id) return []
+    return [{ row, input }]
+  })
+}
+
+export function chatActionsByReply(replyIds: string[], deviceId: string | null = null) {
+  const results = new Map<string, ChatAction[]>()
+  for (const { row, input } of boundActions(replyIds)) {
+    if (input.deviceId !== deviceId) continue
     const action = pendingDraft(row, input.text)
     if (!action) continue
-    const items = results.get(reply.id) ?? []
+    const items = results.get(row.reply_event_id) ?? []
     items.push({ actionId: row.id, sourceEventId: row.source_event_id, ...action })
-    results.set(reply.id, items)
+    results.set(row.reply_event_id, items)
   }
   return results
 }
@@ -190,8 +208,46 @@ export function listChatActions(replyId: string, deviceId?: string) {
   return chatActionsByReply([replyId], deviceId).get(replyId) ?? []
 }
 
-export function confirmChatAction(actionId: string, requestId: string, deviceId: string | null = null) {
-  return withImmediateTransaction(() => {
+export type SyncedAction = Candidate & {
+  actionId: string
+  status: ActionRow["status"]
+  expiresAt: string
+  canConfirm: boolean
+  canDismiss: boolean
+  confirmedAt?: string
+  dismissedAt?: string
+  result?: { kind: Candidate["kind"]; targetId: string }
+}
+
+export function syncedActionsByReply(replyIds: string[], deviceId: string | null) {
+  const results = new Map<string, SyncedAction[]>()
+  for (const { row, input } of boundActions(replyIds)) {
+    // A deleted calendar tag can prevent confirmation but must not erase
+    // an already saved draft or prevent dismissal.
+    const action = readBoundDraft({ kind: row.kind, draft: parseObject(row.draft_json) }, input.text)
+    if (!action) continue
+    const allowed = input.deviceId === deviceId && row.status === "pending" && row.version === ACTION_VERSION
+    const items = results.get(row.reply_event_id) ?? []
+    items.push({
+      ...action, actionId: row.id, status: row.status, expiresAt: row.expires_at,
+      canDismiss: allowed, canConfirm: allowed,
+      ...(row.confirmed_at ? { confirmedAt: row.confirmed_at } : {}),
+      ...(row.dismissed_at ? { dismissedAt: row.dismissed_at } : {}),
+      ...(row.target_id ? { result: { kind: row.kind, targetId: row.target_id } } : {}),
+    })
+    results.set(row.reply_event_id, items)
+  }
+  return results
+}
+
+export function expirePendingChatActions() {
+  run("UPDATE chat_actions SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?", [new Date().toISOString()])
+}
+
+export function resolveChatAction(
+  operation: "confirm" | "dismiss", actionId: string, requestId: string, deviceId: string | null = null,
+) {
+  const outcome = withImmediateTransaction(() => {
     const row = queryOne<ActionRow>("SELECT * FROM chat_actions WHERE id = ?", [actionId])
     if (!row || row.device_id !== deviceId) throw new ChatActionNotFoundError()
     const source = getEventById(row.source_event_id)
@@ -206,21 +262,39 @@ export function confirmChatAction(actionId: string, requestId: string, deviceId:
         queryOne("SELECT 1 FROM chat_actions WHERE request_id = ? AND id <> ?", [requestId, actionId])) {
       throw new ChatActionConflictError()
     }
-    if (row.status === "confirmed") {
+    if (row.status === "confirmed" && operation === "confirm") {
       return { eventId: row.confirmation_event_id, kind: row.kind, targetId: row.target_id, duplicate: true }
+    }
+    if (row.status === "dismissed" && operation === "dismiss") {
+      return { eventId: row.dismissal_event_id, actionId, status: row.status, dismissedAt: row.dismissed_at, duplicate: true }
+    }
+    if (row.status !== "pending" || row.version !== ACTION_VERSION) throw new ChatActionConflictError()
+    if (!(Date.parse(row.expires_at) > Date.now())) {
+      run("UPDATE chat_actions SET status = 'expired' WHERE id = ? AND status = 'pending'", [actionId])
+      return null // Commit expiration before reporting the conflict.
+    }
+    const audit = {
+      action_id: row.id, source_event_id: row.source_event_id, reply_event_id: reply.id,
+      kind: row.kind, version: row.version,
+    }
+    if (operation === "dismiss") {
+      const event = insertEvent(createChatActionEvent("chat_action_dismissed", audit))
+      const result = run(`UPDATE chat_actions SET status = 'dismissed', request_id = ?, dismissal_event_id = ?, dismissed_at = ?
+        WHERE id = ? AND status = 'pending'`, [requestId, event.id, event.timestamp, row.id])
+      if (result.changes !== 1) throw new ChatActionConflictError()
+      return { eventId: event.id, actionId, status: "dismissed", dismissedAt: event.timestamp, duplicate: false }
     }
     const action = pendingDraft(row, input.text)
     if (!action) throw new ChatActionConflictError()
-    const event = insertEvent(createChatActionConfirmedEvent({
-      action_id: row.id, source_event_id: row.source_event_id, reply_event_id: reply.id,
-      kind: action.kind, version: row.version,
-    }))
+    const event = insertEvent(createChatActionEvent("chat_action_confirmed", audit))
     const targetId = createTarget(action, row.source_event_id)
     const result = run(`UPDATE chat_actions SET status = 'confirmed', request_id = ?, confirmation_event_id = ?, target_id = ?
       WHERE id = ? AND status = 'pending' AND version = ?`, [requestId, event.id, targetId, row.id, ACTION_VERSION])
     if (result.changes !== 1) throw new ChatActionConflictError()
     return { eventId: event.id, kind: action.kind, targetId, duplicate: false }
   })
+  if (!outcome) throw new ChatActionConflictError()
+  return outcome
 }
 
 function createTarget(action: Candidate, sourceEventId: string): string {
