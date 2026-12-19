@@ -44,20 +44,24 @@ apps/workspace/
     (ai)/                      /ai、/ai/memory、/ai/review、/review + 系统兼容路由 /ai/models /ai/settings
     api/                       loopback-only /api/blog 与本地运行时控制 /api/persona/runtime
   src/features/
-    workspace/                 主外壳 ApplicationFrame、5 入口侧栏 WorkspaceSidebar、今日总览 WorkspaceOverview、
+    workspace/                 主外壳 ApplicationFrame（同色一体化外壳 + 顶层单一 WorkspaceChatProvider + 全局 ConversationHistoryModal + 非首页默认收起 Companion 抽屉）、
+                               四段式左栏 WorkspaceSidebar（180px：日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / 设备下载与扫码配对 + 沉底在线/系统单行）、
+                               首页居中 Agent 主画布 TodayAgentCanvas（顶栏当前会话标题/内联重命名/历史/+新对话 + 已归档只读恢复条）、今日总览与右侧可收起上下文栏 WorkspaceOverview（1440×900 零裁切）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
-                               WorkspaceDataProvider、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
+                               WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
     captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
     review/                    晚间复盘聚合适配层 dailyReviewApi.ts（GET /api/reviews/daily 解析、404 并行降级拼装、按需生成/归档与页内提案审核）
     orca/                      Orca 层级 2 只读摘要适配层 orcaSnapshotApi.ts（防御性归一化与优先级排序）与首页扩展槽分区 TodayOrcaFollowUpSection.tsx
     releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化）与 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx
-    plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab）
+    plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab，支持 ?project=<id> 项目筛选与 ?tab=projects&new=1 快捷新建）
     system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动与多端口拓扑）与状态归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
                                记忆与提案 AiMemoryPage、一屏三列晚间复盘 AiReviewPage、模型连接与设置页、
                                移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
-    chat/                      右侧常驻 Companion ChatDock、useWorkspaceChat、动作归一化 chatActionsApi.ts 与共享确认卡片 ChatActionCards.tsx
+    chat/                      多会话全局状态 WorkspaceChatProvider（按 conversationId 独立隔离 syncStateMap 水位线 + 跨标签页广播 + 409 已归档保护）、
+                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉 + 水位线隔离纯函数）、
+                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略 API chatActionsApi.ts、四态确认卡片 ChatActionCards.tsx
     daily-summary/             每日总结与 Obsidian 归档面板 DailySummaryPanel
     projects/                  RuntimeProjectsPanel（+ 保留冻结的 ProjectsPanel）
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
@@ -94,7 +98,8 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- WorkspaceDataProvider (监听 RUNTIME_WORK_CHANGED_EVENT + focus/visibilitychange)
   +-- runtimeWorkApi.ts (fetchAllRuntimePages 全量分页 + 500 字安全审计原因)
   +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures 幂等重试 + CAPTURES_CHANGED_EVENT、GET /api/memory/proposals?status=pending + MEMORY_PROPOSALS_CHANGED_EVENT)
-  +-- chatActionsApi.ts (POST /api/chat 可选 actions[] 归一化、POST /api/chat/actions/:actionId/confirm 幂等确认与 409 冲突处理)
+  +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、按 conversationId 独立隔离的 syncStateMap、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、409 已归档只读保护、BroadcastChannel 跨标签同步)
+  +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化、POST /api/chat/actions/:actionId/confirm & /dismiss 幂等四态持久化)
   +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 解析与 404 并行降级拼装)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- releasesApi.ts (GET /api/releases/latest 双端发布元数据防御性归一化、安全下载路径校验与 404/离线降级)
@@ -124,15 +129,15 @@ apps/workspace/scripts/sync-projects.js
 ## 设计原则
 
 1. **5 入口克制信息架构**：核心高频流聚焦在「今日 / 计划 / 日历 / 复盘与记忆 / 系统」，冻结模块移出主侧栏但不删底层代码。
-2. **一屏紧凑、弹性铺满、精简文案、视觉轻松（Sprint 1 二轮/三轮方案 A 精修）**：
-   - **紧凑小字层级**：页面主标题 `19px`（`line-height: 1.2`）、模块/卡片标题 `13.5–14px`、正文与列表项 `12.5–13px`、时间/计数/标签元数据 `11–11.5px`。
-   - **首页 `/` 方案 A 弹性整屏网格**：顶栏 `44px`，左右侧栏默认 `200px / 310px`（可拖拽调节），桌面端（`min-width: 1181px` 且 `min-height: 680px`）通过 `.today-home-frame` 使中间主栏按 `grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)` 铺满可用视口高度：顶部紧凑抬头 + 快速新建与 `TodayFocus` 并排，上半工作 B 主区 3 列（今日待办 / 纯 SQLite 日程 / 活跃项目），下半生活 A 收口区 3 列（今日随手记 / 每日总结 / 待跟进，移除与左侧栏重复的快捷入口卡片）。在 `1366×768`、`1440×900` 与 `1920×1080` 下均满足整页 `overflowY = 0`、底边与左右侧栏自然对齐；超出内容在卡片内局部轻滚动（`min-height: 0; overflow-y: auto`），移动端/窄屏自动回退为纵向堆叠。
-   - **去冗余表述**：清理空洞 `eyebrow / kicker`、重复抬头、教学/说教副标题（如「一步一步，完成计划」「先把注意力留给这件事」「个人工作区」与说明段落），模块抬头仅保留简洁名词 + 关键计数 / 必要操作。
-   - **视觉减重**：减少卡片套卡片嵌套，弱化阴影，采用柔和浅底色（`#f7f8fa` / `#0e1217`）与细边框（hairline border `#e6e9ef` / `#232b36`），提高信息密度的同时保持呼吸感。
+2. **桌面端方案 B 三轮：温润鼠尾草 + 同色一体化外壳 + 多会话管理与历史弹窗 + 1440×900 右侧栏零裁切（`feat/desktop-ui-redesign-plan-b`，合并 `develop@ee08983`）**：
+   - **同色一体化外壳与四段左栏（`180px`）**：左栏与顶栏（`42px`）统一使用 `#F2EDE4`（浅色默认）/ `#191816`（深色），左栏收纳「日常核心 / 对话（最近 4–5 条 + 搜索/新建/重命名/归档与历史弹窗）/ 活跃项目直达（联动 `/plan?project=<id>`）/ 设备（下载 & 扫码配对）」四段与底部沉底「在线 + 系统」单行；主画布以 `border-radius: 10px` 内嵌为 `#FCFAF6` / `#21201D`，全站清净无冗余解释小字。
+   - **多会话隔离同步与四态动作卡片**：`ApplicationFrame` 顶层挂载单一 `WorkspaceChatProvider` 与全局 `ConversationHistoryModal`，对接 `GET/POST/PATCH/DELETE /api/chat/conversations` 与 `GET /api/chat/sync?conversationId=...`，按 `conversationId` 独立维护 `syncStateMap` 水位线（严格禁止用会话列表 `latestSyncSeq`、`before` 翻页或 `POST /api/chat` 返回值推进 `/sync` 水位线，仅 `afterSeq` 循环续拉至 `hasMoreAfter=false` 才推进），保护 `personal:main` 不可归档，已归档会话自动切只读并支持底部一键恢复与 `409 conversation_archived` 兼容；接入 `POST /api/chat/actions/:actionId/dismiss` 与服务端权威四态动作卡片。
+   - **紧凑小字层级、右侧栏底沿零裁切与首页零外层滚动**：全局 UI 正文 `12–12.5px`，辅助标签/时间/计数 `11px`（启用 `font-variant-numeric: tabular-nums`），页面主标题 `14.5–15px`；首页中央 `TodayAgentCanvas` 独占 C 位并在顶栏轻量展示当前会话标题、历史入口与 `+ 新对话`，右侧 `324px` 面板支持一键收起，在 `1366×768`、`1440×900`、`1920×1080` 下均满足零外层滚动（`overflowY = 0`、`overflowX = 0`）且右侧 `待跟进` 卡片内 Orca 汇总行底沿零裁切。
+   - **非首页按需唤起与零重复**：`/plan`、`/calendar`、`/ai/memory`、`/ai/review`、`/system` 等页面右侧 `ChatDock` 默认收起，顶栏一键展开/收起；`/ai` 页面不挂载重复的右侧 `ChatDock`。
 3. **单一运行态事实源**：工作台核心视图只消费 Persona SQLite API，杜绝 NAS Docker 缺静态 JSON 导致的空屏与双套数据割裂。
 4. **专注交互**：对话页默认全宽干净展示，低频调参折叠至二级抽屉；今日页支持单行快速新建与行内勾选完成待办。
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
-6. **可逆演进**：Sprint 1 变更隔离在 `feat/sprint1-workspace-simplify`（基线 `develop` `1ccc1b3`，三轮方案 A 完结提交 `44664c9`）；Orca 层级 2 前端只读接入随 `dcfb83c` 合入 `develop`；Sprint 2 前台功能（顶栏全局随手记、AI 对话确认卡片与一屏晚间复盘页）在 `feat/sprint2-capture-actions-review` 完成后合入；客户端下载入口（顶栏快捷入口、`/system#client-downloads` 与 `releasesApi.ts`）随 `4a29b65` 合入 `develop`；移动设备本地二维码配对展示（`qrCodeEncoder.ts`、`mobilePairingQr.ts` 与 `MobileDevicesPanel.tsx` 改造，100% 前端本地生成白底静区 SVG + 实时倒计时与过期遮罩）隔离在独立话题分支 `feat/workspace-qr-pairing`（基线 `develop` `e029700`，功能与契约提交 `730bd6c`，未合入 `develop`/`master`、未推送远端、未打 tag），详见 [dashboard-spec.md](dashboard-spec.md) 的规格说明、三视口深/浅主题实测数据与回退记录。
+6. **可逆演进**：桌面端方案 B UI 重构隔离在独立话题分支 `feat/desktop-ui-redesign-plan-b`（基线 `develop` @ `0172632`，原子提交 `1e42303`、`11f5652` 及契约/文档同步提交，未合入 `develop`/`master`、未推送远端、未打 tag），完整规格、视觉 Token、三视口深/浅主题实测数据与一键回退命令见 [dashboard-spec.md](dashboard-spec.md)。
 
 ## 验证
 

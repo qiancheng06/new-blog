@@ -3,7 +3,7 @@
 import { Check, Clock3, Copy, KeyRound, LoaderCircle, Pencil, RefreshCw, RotateCw, Smartphone, Trash2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { deletePersonaJson, getPersonaJson, patchPersonaJson, personaUrl, postPersonaJson } from "@/shared/api/personaApi"
-import { buildMobilePairingQrPayload, getPairingCountdownState } from "./mobilePairingQr"
+import { buildMobilePairingQrPayload, getPairingCountdownState, MOBILE_PAIRING_ANCHOR } from "./mobilePairingQr"
 import { renderQrCodeSvg } from "./qrCodeEncoder"
 
 type MobileDevice = {
@@ -198,12 +198,11 @@ export function MobileDevicesPanel() {
   }
 
   return (
-    <section className="ai-settings-panel mobile-devices-panel">
+    <section id={MOBILE_PAIRING_ANCHOR} className="ai-settings-panel mobile-devices-panel">
       <header>
         <Smartphone size={17} />
         <div>
-          <strong>移动设备</strong>
-          <span>为 today 移动端生成扫码配对凭据</span>
+          <strong>移动设备配对</strong>
         </div>
         <button
           className="ai-icon-button"
@@ -225,7 +224,6 @@ export function MobileDevicesPanel() {
           {busy === "pair" ? <LoaderCircle size={16} className="spinning" /> : <KeyRound size={16} />}
           生成配对码
         </button>
-        <span>5 分钟有效，配对成功后即失效。</span>
       </div>
       {pairing && countdown ? (
         <div
@@ -275,7 +273,6 @@ export function MobileDevicesPanel() {
             </div>
           ) : null}
           <div className="mobile-pairing-info">
-            <p className="mobile-pairing-hint">打开手机 <code>today</code> App → 设置 → 扫码快速配对</p>
             <div className="mobile-pairing-code-row">
               <small>配对码</small>
               <strong className="mobile-pairing-code-value">{pairing.code}</strong>
@@ -315,8 +312,8 @@ export function MobileDevicesPanel() {
       {message ? <p className="ai-runtime-message success" role="status">{message}</p> : null}
       <div className="mobile-devices-list">
         <div className="mobile-devices-list-title">已配对设备</div>
-        {loading ? <p className="ai-analysis-note">正在加载设备列表…</p> : devices.length === 0 ? (
-          <p className="ai-analysis-note">暂无设备。点击上方按钮开始配对。</p>
+        {loading ? <p className="ai-analysis-note">加载中…</p> : devices.length === 0 ? (
+          <p className="ai-analysis-note">暂无已配对设备</p>
         ) : devices.map(device => (
           <div className="mobile-device-row" key={device.id}>
             <div className="mobile-device-icon"><Smartphone size={16} /></div>
@@ -331,7 +328,7 @@ export function MobileDevicesPanel() {
                   <input aria-label="设备名称" maxLength={80} required autoFocus value={name}
                     onChange={event => setName(event.target.value)} disabled={busy !== null} />
                 ) : (
-                  <span>撤销“{device.name}”的访问权限？此设备需要重新配对才能连接。</span>
+                  <span>确认撤销“{device.name}”？</span>
                 )}
                 <button className="ai-secondary-button" type="button" disabled={busy !== null}
                   onClick={() => setAction(null)}>取消</button>

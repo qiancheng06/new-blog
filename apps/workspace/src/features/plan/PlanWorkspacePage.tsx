@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { Archive, BellRing, CheckSquare, FolderKanban, Layers3 } from "lucide-react"
+import { Archive, BellRing, CheckSquare, FolderKanban, Layers3, X } from "lucide-react"
 import { RuntimeProjectsPanel } from "@/features/projects/RuntimeProjectsPanel"
 import { RuntimeTodosPanel } from "@/features/todos/RuntimeTodosPanel"
 import { useWorkspaceSnapshot } from "@/features/workspace/WorkspaceDataProvider"
@@ -29,20 +29,32 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
   const searchParams = useSearchParams()
   const queryTab = searchParams.get("tab")
   const searchQuery = searchParams.get("q") ?? ""
-  const [tab, setTab] = useState<PlanTab>(() => parsePlanTab(queryTab, initialTab))
+  const projectId = (searchParams.get("project") ?? "").trim()
+  const openCreateProject = searchParams.get("new") === "1"
+  const [tab, setTab] = useState<PlanTab>(() => parsePlanTab(queryTab, projectId ? "actions" : initialTab))
   const { runtimeProjects, runtimeTodos, runtimeLoading } = useWorkspaceSnapshot()
 
   useEffect(() => {
-    setTab(parsePlanTab(queryTab, initialTab))
-  }, [queryTab, initialTab])
+    setTab(parsePlanTab(queryTab, projectId ? "actions" : initialTab))
+  }, [queryTab, initialTab, projectId])
+
+  const selectedProject = useMemo(
+    () => (projectId ? runtimeProjects.find(project => project.id === projectId) ?? null : null),
+    [runtimeProjects, projectId],
+  )
+
+  const scopedTodos = useMemo(
+    () => (projectId ? runtimeTodos.filter(todo => todo.project_id === projectId) : runtimeTodos),
+    [runtimeTodos, projectId],
+  )
 
   const counts = useMemo(() => ({
     projects: runtimeProjects.filter(project => project.status === "active" || project.status === "paused").length,
-    actions: runtimeTodos.filter(todo => todo.status === "open").length,
-    waiting: runtimeTodos.filter(todo => todo.status === "waiting").length,
-    done: runtimeTodos.filter(todo => todo.status === "done").length
-      + runtimeProjects.filter(project => project.status === "done" || project.status === "archived").length,
-  }), [runtimeProjects, runtimeTodos])
+    actions: scopedTodos.filter(todo => todo.status === "open").length,
+    waiting: scopedTodos.filter(todo => todo.status === "waiting").length,
+    done: scopedTodos.filter(todo => todo.status === "done").length
+      + (projectId ? 0 : runtimeProjects.filter(project => project.status === "done" || project.status === "archived").length),
+  }), [runtimeProjects, scopedTodos, projectId])
 
   const archivedProjects = useMemo(
     () => runtimeProjects.filter(project => project.status === "done" || project.status === "archived"),
@@ -52,7 +64,20 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
   function selectTab(next: PlanTab) {
     setTab(next)
     if (pathname === "/plan") {
-      router.replace(`/plan?tab=${next}`, { scroll: false })
+      const params = new URLSearchParams()
+      params.set("tab", next)
+      if (projectId && next !== "projects") params.set("project", projectId)
+      if (searchQuery) params.set("q", searchQuery)
+      router.replace(`/plan?${params.toString()}`, { scroll: false })
+    }
+  }
+
+  function clearProjectFilter() {
+    if (pathname === "/plan") {
+      const params = new URLSearchParams()
+      params.set("tab", tab)
+      if (searchQuery) params.set("q", searchQuery)
+      router.replace(`/plan?${params.toString()}`, { scroll: false })
     }
   }
 
@@ -82,6 +107,22 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
               )
             })}
           </div>
+          {projectId ? (
+            <div className="plan-project-filter-bar" role="status" aria-label="当前项目筛选">
+              <span className="plan-project-filter-chip">
+                <FolderKanban size={12} aria-hidden="true" />
+                <span>{selectedProject ? selectedProject.name : "已选项目"}</span>
+              </span>
+              <button
+                type="button"
+                className="plan-project-filter-clear"
+                onClick={clearProjectFilter}
+              >
+                <X size={11} aria-hidden="true" />
+                <span>全部项目</span>
+              </button>
+            </div>
+          ) : null}
         </div>
         <div className="heading-actions">
           <Link href="/focus" className="quiet-button"><Layers3 size={13} />专注上下文</Link>
@@ -94,42 +135,66 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
         aria-labelledby={`plan-tab-${tab}`}
         className="plan-tab-panel"
       >
-        {tab === "projects" ? <RuntimeProjectsPanel searchQuery={searchQuery} /> : null}
-        {tab === "actions" ? <RuntimeTodosPanel key="actions" initialFilter="open" searchQuery={searchQuery} /> : null}
+        {tab === "projects" ? (
+          <RuntimeProjectsPanel
+            searchQuery={searchQuery}
+            defaultCreateOpen={openCreateProject}
+          />
+        ) : null}
+        {tab === "actions" ? (
+          <RuntimeTodosPanel
+            key={`actions-${projectId}`}
+            initialFilter="open"
+            searchQuery={searchQuery}
+            projectId={projectId}
+          />
+        ) : null}
         {tab === "waiting" ? (
-          <RuntimeTodosPanel key="waiting" initialFilter="waiting" searchQuery={searchQuery} />
+          <RuntimeTodosPanel
+            key={`waiting-${projectId}`}
+            initialFilter="waiting"
+            searchQuery={searchQuery}
+            projectId={projectId}
+          />
         ) : null}
         {tab === "done" ? (
           <div className="plan-stack">
-            <RuntimeTodosPanel key="done" initialFilter="done" searchQuery={searchQuery} />
-            <section className="feature-panel plan-archived-projects">
-              <header className="feature-heading">
-                <div className="compact-section-title">
-                  <h2>已结束项目</h2>
-                  <span className="today-count-pill">{archivedProjects.length}</span>
-                </div>
-              </header>
-              {archivedProjects.length === 0 ? (
-                <div className="plan-archived-empty">
-                  <StateBlock title="暂无已结束项目" message="" compact />
-                </div>
-              ) : (
-                <div className="runtime-record-list runtime-projects-grid">
-                  {archivedProjects.map(project => (
-                    <article key={project.id} className="runtime-project-card">
-                      <div className="runtime-card-heading">
-                        <span className={`runtime-status ${project.status}`}>
-                          <span aria-hidden="true" />
-                          {project.status === "done" ? "已完成" : "已归档"}
-                        </span>
-                      </div>
-                      <h3>{project.name}</h3>
-                      {project.summary ? <p className="runtime-summary">{project.summary}</p> : null}
-                    </article>
-                  ))}
-                </div>
-              )}
-            </section>
+            <RuntimeTodosPanel
+              key={`done-${projectId}`}
+              initialFilter="done"
+              searchQuery={searchQuery}
+              projectId={projectId}
+            />
+            {!projectId ? (
+              <section className="feature-panel plan-archived-projects">
+                <header className="feature-heading">
+                  <div className="compact-section-title">
+                    <h2>已结束项目</h2>
+                    <span className="today-count-pill">{archivedProjects.length}</span>
+                  </div>
+                </header>
+                {archivedProjects.length === 0 ? (
+                  <div className="plan-archived-empty">
+                    <StateBlock title="暂无已结束项目" message="" compact />
+                  </div>
+                ) : (
+                  <div className="runtime-record-list runtime-projects-grid">
+                    {archivedProjects.map(project => (
+                      <article key={project.id} className="runtime-project-card">
+                        <div className="runtime-card-heading">
+                          <span className={`runtime-status ${project.status}`}>
+                            <span aria-hidden="true" />
+                            {project.status === "done" ? "已完成" : "已归档"}
+                          </span>
+                        </div>
+                        <h3>{project.name}</h3>
+                        {project.summary ? <p className="runtime-summary">{project.summary}</p> : null}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : null}
           </div>
         ) : null}
       </section>

@@ -313,7 +313,7 @@ export function AiReviewPage() {
             {loading && !review ? (
               <p className="today-empty">加载中…</p>
             ) : unavailable ? (
-              <p className="today-empty">API 未连接，暂无法读取当日随手记。</p>
+              <p className="today-empty">API 未连接</p>
             ) : captures.length > 0 ? (
               <ul className="review-capture-list">
                 {captures.map((item) => (
@@ -330,7 +330,7 @@ export function AiReviewPage() {
                 ))}
               </ul>
             ) : (
-              <p className="today-empty">当日暂无随手记，可在顶部点击「随手记」或按 Alt+N 补记。</p>
+              <p className="today-empty">暂无随手记</p>
             )}
           </div>
         </section>
@@ -382,7 +382,7 @@ export function AiReviewPage() {
             {loading && !review ? (
               <p className="today-empty">加载中…</p>
             ) : unavailable ? (
-              <p className="today-empty">API 未连接，暂无法读取每日总结。</p>
+              <p className="today-empty">API 未连接</p>
             ) : summary ? (
               <div className="review-summary-content">
                 <div className="review-summary-meta">
@@ -413,7 +413,7 @@ export function AiReviewPage() {
                 ) : null}
               </div>
             ) : (
-              <p className="today-empty">当日尚未生成总结，点击右上角「生成」按需汇总。</p>
+              <p className="today-empty">暂无总结</p>
             )}
           </div>
         </section>
@@ -438,7 +438,7 @@ export function AiReviewPage() {
             {loading && !review ? (
               <p className="today-empty">加载中…</p>
             ) : unavailable ? (
-              <p className="today-empty">API 未连接，暂无法读取待审提案。</p>
+              <p className="today-empty">API 未连接</p>
             ) : proposals.length > 0 ? (
               <ul className="review-proposal-list">
                 {proposals.map((proposal) => {
@@ -468,7 +468,7 @@ export function AiReviewPage() {
                         <input
                           type="text"
                           value={proposalReasons[proposal.id] ?? ""}
-                          placeholder="填写简短审核原因（必填）"
+                          placeholder="审核原因"
                           aria-label={`提案 ${proposal.proposal_key} 审核原因`}
                           aria-invalid={Boolean(errorMsg)}
                           disabled={isBusy}
@@ -506,7 +506,7 @@ export function AiReviewPage() {
                 })}
               </ul>
             ) : (
-              <p className="today-empty">当日暂无待审记忆提案。</p>
+              <p className="today-empty">暂无待审提案</p>
             )}
           </div>
         </section>

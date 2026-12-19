@@ -33,7 +33,17 @@ export async function patchPersonaJson<T>(path: string, body: unknown, init?: Re
   return sendPersonaJson<T>("PATCH", path, body, init)
 }
 
-export async function deletePersonaJson<T>(path: string, body: unknown, init?: RequestInit): Promise<T> {
+export async function deletePersonaJson<T>(path: string, body?: unknown, init?: RequestInit): Promise<T> {
+  if (body === undefined) {
+    return requestPersonaJson<T>(path, {
+      ...init,
+      method: "DELETE",
+      headers: {
+        Accept: "application/json",
+        ...init?.headers,
+      },
+    })
+  }
   return sendPersonaJson<T>("DELETE", path, body, init)
 }
 
