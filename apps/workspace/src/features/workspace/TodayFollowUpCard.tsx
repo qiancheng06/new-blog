@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
-import { ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight } from "lucide-react"
 import { listPendingMemoryProposals, MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "./followUpApi"
 import { RUNTIME_WORK_CHANGED_EVENT, type RuntimeTodo } from "./runtimeWorkApi"
 
@@ -14,6 +14,9 @@ interface TodayFollowUpCardProps {
   extraSlot?: ReactNode
   /** Optional item count contributed by `extraSlot` to keep the card badge accurate. */
   extraCount?: number
+  collapsible?: boolean
+  collapsed?: boolean
+  onToggleCollapse?: () => void
 }
 
 export function TodayFollowUpCard({
@@ -22,6 +25,9 @@ export function TodayFollowUpCard({
   refreshTick,
   extraSlot,
   extraCount = 0,
+  collapsible = false,
+  collapsed = false,
+  onToggleCollapse,
 }: TodayFollowUpCardProps) {
   const [proposals, setProposals] = useState<PendingMemoryProposal[]>([])
   const [proposalsLoading, setProposalsLoading] = useState(true)
@@ -60,86 +66,102 @@ export function TodayFollowUpCard({
   const totalCount = waitingTodos.length + proposals.length + (extraSlot ? Math.max(0, extraCount) : 0)
 
   return (
-    <article className="today-card today-followup-card" aria-label="待跟进">
+    <article className={`today-card today-followup-card${collapsed ? " is-collapsed" : ""}`} aria-label="待跟进">
       <header className="today-card-head">
         <div className="today-card-title">
-          <h2>待跟进</h2>
+          {collapsible ? (
+            <button
+              type="button"
+              className="today-collapse-trigger"
+              aria-expanded={!collapsed}
+              onClick={onToggleCollapse}
+            >
+              {collapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+              <h2>待跟进</h2>
+            </button>
+          ) : (
+            <h2>待跟进</h2>
+          )}
           <span className="today-count-pill">{totalCount}</span>
         </div>
-        <Link href="/plan?tab=waiting" className="text-button">
-          等待队列<ChevronRight size={13} />
-        </Link>
+        <div className="daily-note-head-actions">
+          <Link href="/plan?tab=waiting" className="text-button">
+            等待队列<ChevronRight size={12} aria-hidden="true" />
+          </Link>
+        </div>
       </header>
 
-      <div className={`today-card-scroll today-followup-body${extraSlot ? " has-extension" : ""}`}>
-        <section className="today-followup-section" aria-label="等待中任务">
-          <div className="today-followup-subhead">
-            <div className="today-followup-subtitle">
-              <span>等待中任务</span>
-              <span className="today-count-pill">{waitingTodos.length}</span>
+      {!collapsed ? (
+        <div className={`today-card-scroll today-followup-body${extraSlot ? " has-extension" : ""}`}>
+          <section className="today-followup-section" aria-label="等待中任务">
+            <div className="today-followup-subhead">
+              <div className="today-followup-subtitle">
+                <span>等待中任务</span>
+                <span className="today-count-pill">{waitingTodos.length}</span>
+              </div>
+              <Link href="/plan?tab=waiting" className="text-button">查看<ChevronRight size={12} /></Link>
             </div>
-            <Link href="/plan?tab=waiting" className="text-button">查看<ChevronRight size={12} /></Link>
-          </div>
-          {waitingTodos.length > 0 ? (
-            <ul className="today-followup-list">
-              {waitingTodos.slice(0, 12).map((todo) => (
-                <li key={todo.id}>
-                  <Link href="/plan?tab=waiting" className="today-followup-row" title={todo.title}>
-                    <strong>{todo.title}</strong>
-                    <small>{todo.state_reason?.trim() || "等待外部反馈"}</small>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="today-empty-inline">
-              {runtimeLoading ? "同步中…" : "暂无等待中任务"}
-            </p>
-          )}
-        </section>
+            {waitingTodos.length > 0 ? (
+              <ul className="today-followup-list">
+                {waitingTodos.slice(0, 12).map((todo) => (
+                  <li key={todo.id}>
+                    <Link href="/plan?tab=waiting" className="today-followup-row" title={todo.title}>
+                      <strong>{todo.title}</strong>
+                      <small>{todo.state_reason?.trim() || "等待外部反馈"}</small>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="today-empty-inline">
+                {runtimeLoading ? "同步中…" : "暂无等待中任务"}
+              </p>
+            )}
+          </section>
 
-        <section className="today-followup-section" aria-label="待审记忆提案">
-          <div className="today-followup-subhead">
-            <div className="today-followup-subtitle">
-              <span>待审记忆提案</span>
-              <span className="today-count-pill">
-                {proposalsUnavailable ? "离线" : proposals.length}
-              </span>
+          <section className="today-followup-section" aria-label="待审记忆提案">
+            <div className="today-followup-subhead">
+              <div className="today-followup-subtitle">
+                <span>待审记忆提案</span>
+                <span className="today-count-pill">
+                  {proposalsUnavailable ? "离线" : proposals.length}
+                </span>
+              </div>
+              <Link href="/ai/memory" className="text-button">审核<ChevronRight size={12} /></Link>
             </div>
-            <Link href="/ai/memory" className="text-button">审核<ChevronRight size={12} /></Link>
-          </div>
-          {proposals.length > 0 ? (
-            <ul className="today-followup-list">
-              {proposals.slice(0, 10).map((proposal) => (
-                <li key={proposal.id}>
-                  <Link
-                    href="/ai/memory"
-                    className="today-followup-row"
-                    title={`${proposal.proposal_key}：${proposal.proposed_value}`}
-                  >
-                    <strong>{proposal.proposal_key}</strong>
-                    <small>{proposal.proposed_value}</small>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="today-empty-inline">
-              {proposalsLoading
-                ? "加载中…"
-                : proposalsUnavailable
-                  ? "API 未连接，暂无法读取提案"
-                  : "暂无待审记忆提案"}
-            </p>
-          )}
-        </section>
+            {proposals.length > 0 ? (
+              <ul className="today-followup-list">
+                {proposals.slice(0, 10).map((proposal) => (
+                  <li key={proposal.id}>
+                    <Link
+                      href="/ai/memory"
+                      className="today-followup-row"
+                      title={`${proposal.proposal_key}：${proposal.proposed_value}`}
+                    >
+                      <strong>{proposal.proposal_key}</strong>
+                      <small>{proposal.proposed_value}</small>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="today-empty-inline">
+                {proposalsLoading
+                  ? "加载中…"
+                  : proposalsUnavailable
+                    ? "API 未连接，暂无法读取提案"
+                    : "暂无待审记忆提案"}
+              </p>
+            )}
+          </section>
 
-        {extraSlot ? (
-          <div className="today-followup-section today-followup-extension" data-followup-slot="extension">
-            {extraSlot}
-          </div>
-        ) : null}
-      </div>
+          {extraSlot ? (
+            <div className="today-followup-section today-followup-extension" data-followup-slot="extension">
+              {extraSlot}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   )
 }

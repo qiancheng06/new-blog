@@ -54,32 +54,26 @@ export function TodayFocus() {
   const question = workingState?.current_questions[0] ?? ""
 
   return (
-    <section className="today-focus-strip" id="today-focus" aria-label="专注上下文">
-      <div className="today-focus-main">
-        <Layers3 size={13} className="today-focus-icon" aria-hidden="true" />
-        <strong className="today-focus-project" title={currentProject?.name || "未设专注项目"}>
-          {currentProject ? currentProject.name : "未设专注"}
-        </strong>
-        {topics.map((topic) => (
-          <span key={topic} className="today-focus-chip">#{topic}</span>
-        ))}
-        {!topics.length && question ? (
-          <span className="today-focus-question" title={question}>{question}</span>
-        ) : null}
-      </div>
-      <div className="today-focus-right">
-        {overdueCount > 0 ? (
-          <span className="today-focus-alert">
-            <CircleAlert size={11} aria-hidden="true" />逾期 {overdueCount}
-          </span>
-        ) : null}
-        {dueTodayCount > 0 ? (
-          <span className="today-focus-due">今日 {dueTodayCount}</span>
-        ) : null}
-        <Link href="/focus" className="today-focus-edit" aria-label="调整专注上下文">
-          专注<ChevronRight size={12} aria-hidden="true" />
-        </Link>
-      </div>
-    </section>
+    <Link href="/focus" className="today-focus-pill" id="today-focus" aria-label="调整专注上下文">
+      <Layers3 size={11} className="today-focus-icon" aria-hidden="true" />
+      <span className="today-focus-project" title={currentProject?.name || "未设专注"}>
+        {currentProject ? currentProject.name : "专注"}
+      </span>
+      {topics.slice(0, 1).map((topic) => (
+        <span key={topic} className="today-focus-chip">#{topic}</span>
+      ))}
+      {!topics.length && question ? (
+        <span className="today-focus-question" title={question}>{question}</span>
+      ) : null}
+      {overdueCount > 0 ? (
+        <span className="today-focus-alert">
+          <CircleAlert size={10} aria-hidden="true" />逾期 {overdueCount}
+        </span>
+      ) : null}
+      {dueTodayCount > 0 ? (
+        <span className="today-focus-due">今日 {dueTodayCount}</span>
+      ) : null}
+      <ChevronRight size={11} className="today-focus-chevron" aria-hidden="true" />
+    </Link>
   )
 }

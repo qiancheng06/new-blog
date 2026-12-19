@@ -1249,48 +1249,7 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
   line-height: 1.25;
 }
 
-/* Plan A desktop full-viewport elastic fill (1366x768, 1440x900, 1920x1080+) */
-@media (min-width: 1181px) and (min-height: 680px) {
-  .demo-shell.today-home-frame .workspace-scroll {
-    height: 100%;
-    min-height: 0;
-    max-width: none;
-    overflow: hidden;
-    scrollbar-gutter: auto;
-    padding: 12px 18px 14px;
-    display: flex;
-    flex-direction: column;
-  }
-  .demo-shell.today-home-frame .today-dashboard {
-    flex: 1;
-    min-height: 0;
-    height: 100%;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr);
-    gap: 10px;
-  }
-  .demo-shell.today-home-frame .today-core-grid,
-  .demo-shell.today-home-frame .today-bottom-grid {
-    height: 100%;
-    min-height: 0;
-  }
-  .demo-shell.today-home-frame .today-card {
-    height: 100%;
-    min-height: 0;
-    overflow: hidden;
-  }
-  .demo-shell.today-home-frame .today-card-scroll,
-  .demo-shell.today-home-frame .today-upcoming-list,
-  .demo-shell.today-home-frame .daily-note-compact-body {
-    flex: 1;
-    min-height: 0;
-    max-height: none;
-    overflow-y: auto;
-  }
-  .demo-shell.today-home-frame .today-followup-body {
-    overflow: hidden;
-  }
-}
+/* Plan A legacy block superseded by Plan B spatial layout at bottom of stylesheet. */
 
 /* ===== Plan (/plan) Compact & Calm ===== */
 .demo-shell .plan-workspace-page { max-width: 1160px; gap: 10px; }
@@ -2895,20 +2854,23 @@ body {
   background: var(--canvas-bg);
 }
 
-/* Thin subtle scrollbars */
+/* Thin subtle arrowless scrollbars (disable standard scrollbar-width override in Chromium so webkit styling applies) */
+.demo-shell * {
+  scrollbar-width: auto;
+}
 .demo-shell ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 .demo-shell ::-webkit-scrollbar-track {
   background: transparent;
 }
 .demo-shell ::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 16%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 .demo-shell ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--ink) 28%, transparent);
+  background: color-mix(in srgb, var(--ink) 26%, transparent);
 }
 
 @media (max-width: 900px) {
@@ -2930,8 +2892,1043 @@ body {
   }
 }
 
+/* ==========================================================================
+   Plan B Spatial Architecture:
+   - Non-home default-collapsed right Companion dock inside .workspace-stage
+   - Home (/) Center Agent C-Position + Collapsible Right Today Context Rail
+   ========================================================================== */
+.demo-shell .workspace-stage {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background-color: var(--shell-bg);
+  overflow: hidden;
+}
 
+@media (min-width: 901px) {
+  .demo-shell[class] {
+    grid-template-columns: var(--left-width) 6px minmax(0, 1fr);
+  }
+  .demo-shell .workspace-stage.has-desktop-assistant {
+    grid-template-columns: minmax(0, 1fr) 6px var(--right-width);
+  }
+  .demo-shell .workspace-stage.has-desktop-assistant .workspace-scroll {
+    margin-right: 0;
+  }
+  .demo-shell .assistant-shell {
+    display: none;
+    min-width: 0;
+    min-height: 0;
+  }
+  .demo-shell .assistant-shell.desktop-open {
+    display: block;
+    margin: 0 8px 8px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--canvas-bg);
+    overflow: hidden;
+  }
+  .demo-shell .assistant-shell.desktop-open .assistant-sidebar {
+    border-left: 0;
+    background: var(--canvas-bg);
+  }
+  .demo-shell .assistant-header-close {
+    display: grid;
+  }
+  .demo-shell .desktop-assistant-toggle,
+  .demo-shell .today-rail-toggle {
+    display: inline-flex;
+  }
+}
 
+@media (max-width: 900px) {
+  .demo-shell .desktop-assistant-toggle {
+    display: none;
+  }
+  .demo-shell .today-rail-toggle {
+    display: inline-flex;
+  }
+  .demo-shell .workspace-stage {
+    overflow: visible;
+  }
+}
 
+/* Non-home Companion Dock (ChatDock inline) — calm Plan B aesthetic */
+.demo-shell .assistant-sidebar {
+  grid-template-rows: 38px minmax(0, 1fr) auto;
+  background: var(--canvas-bg);
+}
+.demo-shell .assistant-header {
+  height: 38px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas-bg);
+}
+.demo-shell .assistant-header h2 {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.demo-shell .assistant-state-badge {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.demo-shell .conversation {
+  padding: 10px 12px 6px;
+}
+.demo-shell .dock-empty-note {
+  padding: 18px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.demo-shell .dock-empty-note p {
+  margin: 0;
+}
+.demo-shell .assistant-sidebar .message {
+  margin-bottom: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.demo-shell .assistant-sidebar .message.user {
+  margin-left: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+.demo-shell .dock-user-bubble {
+  max-width: 86%;
+  padding: 7px 10px;
+  border-radius: 10px 10px 3px 10px;
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.demo-shell .dock-user-bubble p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.demo-shell .dock-user-bubble time {
+  display: block;
+  margin-top: 3px;
+  text-align: right;
+  color: var(--faint);
+  font-size: 10px;
+}
+.demo-shell .dock-assistant-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.demo-shell .assistant-sidebar .message-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.demo-shell .assistant-sidebar .message.is-error .agent-assistant-prose {
+  padding: 6px 8px;
+  border-left: 2px solid var(--red);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--red) 7%, var(--canvas-bg));
+  color: var(--red);
+}
+.demo-shell .assistant-footer {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--canvas-bg);
+}
+.demo-shell .assistant-footer .composer textarea {
+  min-height: 44px;
+  max-height: 108px;
+  padding: 8px 36px 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.demo-shell .assistant-footer .composer textarea:focus {
+  border-color: var(--accent);
+  background: var(--canvas-bg);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.demo-shell .assistant-footer .send-button {
+  width: 26px;
+  height: 26px;
+  right: 6px;
+  bottom: 7px;
+  border-radius: 7px;
+}
 
+/* ==========================================================================
+   Home (/): Plan B Agent C-Position + Collapsible Right Today Context Rail
+   Zero outer page scroll at 1366x768, 1440x900, 1920x1080
+   ========================================================================== */
+.demo-shell.today-home-frame .workspace-scroll {
+  margin: 0;
+  padding: 0 8px 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+  display: flex;
+  flex-direction: column;
+}
 
+.demo-shell.today-home-frame .today-planb-layout {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  overflow: hidden;
+}
+
+/* Center Canvas: Companion Agent C-Position */
+.demo-shell .today-agent-canvas {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+
+.demo-shell .today-agent-header {
+  flex: 0 0 auto;
+  height: 38px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas-bg);
+}
+
+.demo-shell .today-agent-header-left {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.demo-shell .today-agent-header-left h1 {
+  margin: 0;
+  flex: 0 0 auto;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  color: var(--ink);
+}
+.demo-shell .today-agent-header-left .today-date {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.demo-shell .today-agent-header-left .today-stat-line {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.demo-shell .today-focus-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: border-color .14s ease, color .14s ease;
+}
+.demo-shell .today-focus-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: var(--ink);
+}
+.demo-shell .today-focus-pill .today-focus-icon {
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.demo-shell .today-focus-pill .today-focus-project {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.demo-shell .today-focus-pill .today-focus-chip {
+  padding: 0 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.demo-shell .today-focus-pill .today-focus-alert {
+  padding: 0 4px;
+  font-size: 10.5px;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 11%, transparent);
+}
+.demo-shell .today-focus-pill .today-focus-due {
+  padding: 0 4px;
+  font-size: 10.5px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.demo-shell .today-focus-pill .today-focus-chevron {
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
+.demo-shell .today-agent-header-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .agent-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.demo-shell .agent-sync-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.demo-shell .agent-sync-badge.online {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .agent-sync-badge.online i {
+  background: var(--accent);
+}
+.demo-shell .agent-expand-rail-btn {
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+.demo-shell .agent-expand-rail-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+/* Conversation Stream */
+.demo-shell .today-agent-stream {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px 10px;
+}
+.demo-shell .today-agent-stream-inner {
+  max-width: 720px;
+  width: 100%;
+  min-height: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.demo-shell .today-agent-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 12px;
+  text-align: center;
+}
+.demo-shell .today-agent-mark {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.demo-shell .today-agent-empty h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -.015em;
+}
+.demo-shell .today-agent-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+  max-width: 560px;
+}
+.demo-shell .today-agent-starters button {
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
+}
+.demo-shell .today-agent-starters button:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/* Message Turns (Claude Desktop style) */
+.demo-shell .agent-turn {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.demo-shell .agent-user-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+.demo-shell .agent-user-bubble {
+  max-width: min(80%, 540px);
+  padding: 8px 12px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.demo-shell .agent-turn-time {
+  color: var(--faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.demo-shell .agent-assistant-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.demo-shell .agent-assistant-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.demo-shell .agent-assistant-meta strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .agent-assistant-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.demo-shell .agent-assistant-prose {
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.demo-shell .agent-assistant-prose p {
+  margin: 0 0 7px;
+}
+.demo-shell .agent-assistant-prose p:last-child {
+  margin-bottom: 0;
+}
+.demo-shell .agent-assistant-prose ul,
+.demo-shell .agent-assistant-prose ol {
+  margin: 5px 0;
+  padding-left: 18px;
+}
+.demo-shell .agent-assistant-prose pre {
+  margin: 6px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  overflow-x: auto;
+  font-size: 11.5px;
+}
+.demo-shell .agent-assistant-prose code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+.demo-shell .agent-assistant-prose pre code {
+  padding: 0;
+  background: transparent;
+}
+.demo-shell .agent-turn.is-error .agent-assistant-prose {
+  padding: 7px 10px;
+  border-left: 2px solid var(--red);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--red) 7%, var(--canvas-bg));
+  color: var(--red);
+}
+
+/* Bottom Light Rounded Composer */
+.demo-shell .today-agent-composer-wrap {
+  flex: 0 0 auto;
+  padding: 6px 20px 14px;
+  background: var(--canvas-bg);
+}
+.demo-shell .today-agent-composer {
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+  overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+.demo-shell .today-agent-composer:focus-within {
+  border-color: var(--accent);
+  background: var(--canvas-bg);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.demo-shell .today-agent-composer textarea {
+  width: 100%;
+  min-height: 44px;
+  max-height: 128px;
+  resize: none;
+  display: block;
+  padding: 10px 12px 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.demo-shell .today-agent-composer textarea::placeholder {
+  color: var(--faint);
+}
+.demo-shell .today-agent-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 7px 12px;
+}
+.demo-shell .today-agent-composer-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 11px;
+}
+.demo-shell .today-agent-send-btn {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-on);
+  transition: filter .14s ease, opacity .14s ease;
+}
+.demo-shell .today-agent-send-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+/* Right Collapsible Today Compact Context Rail (310-340px, default 324px) */
+.demo-shell .today-context-rail {
+  flex: 0 0 324px;
+  width: 324px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+
+.demo-shell .today-rail-header {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 8px 0 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.demo-shell .today-rail-header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.demo-shell .today-rail-header-title strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .today-rail-quicklink {
+  color: var(--faint);
+  font-size: 11px;
+}
+.demo-shell .today-rail-quicklink:hover {
+  color: var(--accent);
+}
+
+/* 1. Top Minimal Quick-Add Todo Input */
+.demo-shell .today-rail-quick-add {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .today-rail-quick-add input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font-size: 12px;
+  outline: 0;
+}
+.demo-shell .today-rail-quick-add input:focus {
+  border-color: var(--accent);
+}
+.demo-shell .today-rail-quick-add input::placeholder {
+  color: var(--faint);
+}
+.demo-shell .today-rail-add-btn {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-on);
+}
+
+.demo-shell .today-rail-banner {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+}
+.demo-shell .today-rail-banner.error {
+  background: color-mix(in srgb, var(--red) 9%, var(--canvas-bg));
+  color: var(--red);
+}
+
+/* Vertical Stack Inside Rail */
+.demo-shell .today-rail-stack {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.demo-shell .today-rail-section {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.demo-shell .today-rail-sec-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+  min-height: 18px;
+}
+.demo-shell .today-rail-sec-head h2,
+.demo-shell .today-rail-bottom .today-card-head h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.demo-shell .today-rail-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 2. Today Todos inside Rail */
+.demo-shell .today-rail-todos {
+  flex: 0.85 1 0;
+  min-height: 98px;
+}
+.demo-shell .today-rail-todos .today-todo-list li {
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  min-height: 25px;
+  gap: 7px;
+  padding: 2px 1px;
+  font-size: 12px;
+}
+.demo-shell .today-rail-todos .today-todo-list .check {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border-color: var(--line-strong);
+}
+.demo-shell .today-rail-todos .today-todo-list .check:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.demo-shell .today-due-pill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.demo-shell .today-due-pill.overdue-time {
+  background: color-mix(in srgb, var(--red) 11%, var(--canvas-bg));
+  color: var(--red);
+  font-weight: 600;
+}
+
+/* 3. Mini Calendar + Time-Block Schedule Strips inside Rail */
+.demo-shell .today-rail-calendar {
+  flex: 0.92 1 0;
+  min-height: 168px;
+}
+.demo-shell .today-rail-calendar .today-mini-cal .calendar-week {
+  gap: 1px;
+  font-size: 10px;
+}
+.demo-shell .today-rail-calendar .today-mini-cal .calendar-days {
+  gap: 1px;
+  margin-top: 2px;
+}
+.demo-shell .today-rail-calendar .today-mini-cal .calendar-days span {
+  min-height: 17px;
+  font-size: 10.5px;
+}
+.demo-shell .today-rail-calendar .today-mini-cal .calendar-days .today {
+  width: 17px;
+  height: 17px;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-weight: 600;
+}
+.demo-shell .today-rail-calendar .calendar-days span.has-event::after {
+  bottom: 0;
+  width: 3px;
+  height: 3px;
+  background: var(--accent);
+}
+.demo-shell .today-rail-calendar .calendar-days span.today.has-event::after {
+  background: var(--accent-on);
+}
+.demo-shell .today-rail-schedule-list {
+  flex: 1 1 0;
+  min-height: 36px;
+  max-height: none;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  gap: 4px;
+}
+.demo-shell .today-schedule-block {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 5px 5px 0;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+.demo-shell .today-schedule-block:hover {
+  background: var(--accent-soft);
+}
+.demo-shell .today-schedule-block time {
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.demo-shell .today-schedule-block strong {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 4. Bottom Collapsible / Compact Dual Cards (Daily Summary & Follow-up / Orca) */
+.demo-shell .today-rail-bottom {
+  flex: 1.55 1 0;
+  min-height: 185px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px 8px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.demo-shell .today-rail-bottom > .today-card {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+.demo-shell .today-rail-bottom > .daily-note-compact {
+  flex: 0.82 1 0;
+}
+.demo-shell .today-rail-bottom > .today-followup-card {
+  flex: 1.28 1 0;
+}
+.demo-shell .today-rail-bottom > .today-card.is-collapsed {
+  flex: 0 0 auto;
+}
+.demo-shell .today-rail-bottom .today-card-head {
+  margin-bottom: 4px;
+  min-height: 20px;
+}
+.demo-shell .today-rail-bottom > .today-card.is-collapsed .today-card-head {
+  margin-bottom: 0;
+}
+.demo-shell .today-collapse-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.demo-shell .today-collapse-trigger svg {
+  color: var(--faint);
+}
+.demo-shell .daily-note-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.demo-shell .daily-note-inline-gen {
+  display: inline-flex;
+}
+.demo-shell .today-mini-action-btn {
+  height: 20px;
+  min-height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+}
+.demo-shell .today-mini-action-btn.subtle {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.demo-shell .today-mini-action-btn.subtle:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.demo-shell .today-rail-bottom .daily-note-compact-body {
+  max-height: none;
+  padding: 0;
+}
+.demo-shell .today-rail-bottom .daily-note-compact-body .daily-note-summary {
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.demo-shell .today-rail-bottom .daily-note-compact-highlights {
+  margin: 4px 0 0;
+  padding-left: 14px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.demo-shell .today-rail-bottom .daily-note-topics {
+  margin-top: 4px;
+  gap: 3px;
+}
+.demo-shell .today-rail-bottom .daily-note-topics span {
+  padding: 1px 5px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+}
+.demo-shell .today-rail-bottom .today-followup-body {
+  max-height: none;
+  overflow-y: auto;
+  gap: 5px;
+}
+.demo-shell .today-rail-bottom .today-followup-section {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.demo-shell .today-rail-bottom .today-followup-section + .today-followup-section {
+  padding-top: 5px;
+}
+.demo-shell .today-rail-bottom .today-followup-subhead {
+  font-size: 11px;
+}
+.demo-shell .today-rail-bottom .today-followup-list {
+  overflow-y: visible;
+}
+.demo-shell .today-rail-bottom .today-followup-row {
+  padding: 2px 3px;
+}
+.demo-shell .today-rail-bottom .today-followup-row strong {
+  font-size: 11.5px;
+}
+.demo-shell .today-rail-bottom .today-followup-row small {
+  font-size: 10.5px;
+}
+.demo-shell .today-rail-bottom .today-empty,
+.demo-shell .today-rail-bottom .today-empty-inline {
+  margin: 2px 0;
+  font-size: 11px;
+}
+.demo-shell .today-count-pill {
+  padding: 1px 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+/* Review (/ai/review) & AI Chat (/ai) height alignment with 42px Plan B topbar */
+@media (min-width: 1181px) and (min-height: 680px) {
+  .demo-shell .review-workspace {
+    height: calc(100dvh - 134px);
+  }
+  .demo-shell .ai-chat-layout-focused {
+    height: calc(100dvh - 134px);
+  }
+}
+
+.demo-shell .ai-console-topbar {
+  border-bottom: 1px solid var(--line);
+}
+.demo-shell .ai-console-section-nav a.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .ai-console-section-nav a.active svg {
+  color: var(--accent);
+}
+.demo-shell .ai-message.user .ai-message-content {
+  background: var(--accent-soft);
+  border-radius: 10px 10px 3px 10px;
+}
+.demo-shell .ai-message.assistant .ai-message-avatar {
+  background: var(--accent);
+  color: var(--accent-on);
+}
+
+/* Responsive fallback for Home (/) on narrow / mobile viewports */
+@media (max-width: 960px) {
+  .demo-shell.today-home-frame .workspace-scroll {
+    padding: 8px;
+    overflow-y: auto;
+  }
+  .demo-shell.today-home-frame .today-planb-layout {
+    height: auto;
+    flex-direction: column;
+    overflow: visible;
+  }
+  .demo-shell .today-agent-canvas {
+    min-height: 440px;
+    height: auto;
+  }
+  .demo-shell .today-context-rail {
+    flex: 0 0 auto;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .demo-shell .today-rail-stack,
+  .demo-shell .today-rail-section,
+  .demo-shell .today-rail-bottom {
+    overflow: visible;
+  }
+  .demo-shell .today-focus-pill {
+    display: none;
+  }
+}
