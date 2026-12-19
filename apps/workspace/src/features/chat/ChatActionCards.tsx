@@ -1,18 +1,20 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { AlertTriangle, Check, X } from "lucide-react"
+import { AlertTriangle, Ban, Check, Clock3, Lock } from "lucide-react"
 import {
   CHAT_ACTION_STATE_EVENT,
-  classifyChatActionConfirmError,
+  classifyChatActionError,
   confirmChatAction,
-  getOrCreateActionConfirmRequestId,
+  dismissChatAction,
+  getOrCreateActionRequestId,
   getSharedChatActionState,
   setSharedChatActionState,
   summarizeChatAction,
   type ChatActionItem,
-  type ChatActionUiState,
+  type ChatActionTransientState,
 } from "./chatActionsApi"
+import { useOptionalWorkspaceChatContext } from "./WorkspaceChatProvider"
 
 interface ChatActionCardsProps {
   actions?: ChatActionItem[]
@@ -20,8 +22,9 @@ interface ChatActionCardsProps {
 }
 
 export function ChatActionCards({ actions, compact = false }: ChatActionCardsProps) {
-  const [states, setStates] = useState<Record<string, ChatActionUiState>>(() => {
-    const initial: Record<string, ChatActionUiState> = {}
+  const chatContext = useOptionalWorkspaceChatContext()
+  const [transientStates, setTransientStates] = useState<Record<string, ChatActionTransientState>>(() => {
+    const initial: Record<string, ChatActionTransientState> = {}
     if (actions) {
       for (const action of actions) {
         const existing = getSharedChatActionState(action.actionId)
@@ -37,10 +40,21 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
   useEffect(() => {
     if (!actions || actions.length === 0) return
 
-    setStates((current) => {
+    setTransientStates((current) => {
       let changed = false
       const next = { ...current }
       for (const action of actions) {
+        // Once the server confirms a terminal status, clear any stale transient UI error/conflict state.
+        if (action.status !== "pending") {
+          if (next[action.actionId]) {
+            delete next[action.actionId]
+            changed = true
+          }
+          if (getSharedChatActionState(action.actionId)) {
+            setSharedChatActionState(action.actionId, null)
+          }
+          continue
+        }
         const shared = getSharedChatActionState(action.actionId)
         if (shared && next[action.actionId] !== shared) {
           next[action.actionId] = shared
@@ -51,10 +65,18 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
     })
 
     const onActionStateChange = (event: Event) => {
-      const detail = (event as CustomEvent<{ actionId?: string; state?: ChatActionUiState }>).detail
-      if (!detail?.actionId || !detail.state) return
+      const detail = (event as CustomEvent<{ actionId?: string; state?: ChatActionTransientState | null }>).detail
+      if (!detail?.actionId) return
       if (!actions.some((item) => item.actionId === detail.actionId)) return
-      setStates((current) => ({ ...current, [detail.actionId!]: detail.state! }))
+      setTransientStates((current) => {
+        const next = { ...current }
+        if (!detail.state) {
+          delete next[detail.actionId!]
+        } else {
+          next[detail.actionId!] = detail.state
+        }
+        return next
+      })
     }
 
     window.addEventListener(CHAT_ACTION_STATE_EVENT, onActionStateChange)
@@ -63,57 +85,102 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
 
   if (!actions || actions.length === 0) return null
 
-  const visibleActions = actions.filter((action) => states[action.actionId]?.status !== "dismissed")
-  if (visibleActions.length === 0) return null
-
   async function handleConfirm(action: ChatActionItem) {
-    const current = states[action.actionId]
+    if (action.status !== "pending" || !action.canConfirm) return
+    const current = transientStates[action.actionId]
     if (
       inFlightRef.current.has(action.actionId)
       || current?.status === "confirming"
-      || current?.status === "confirmed"
+      || current?.status === "dismissing"
     ) {
       return
     }
 
-    if (current?.requestId && !requestIdsRef.current.has(action.actionId)) {
-      requestIdsRef.current.set(action.actionId, current.requestId)
+    const key = `confirm:${action.actionId}`
+    if (current?.operation === "confirm" && current.requestId && !requestIdsRef.current.has(key)) {
+      requestIdsRef.current.set(key, current.requestId)
     }
-    const requestId = getOrCreateActionConfirmRequestId(action.actionId, requestIdsRef.current)
+    const requestId = getOrCreateActionRequestId(action.actionId, "confirm", requestIdsRef.current)
     inFlightRef.current.add(action.actionId)
 
-    const confirmingState: ChatActionUiState = { status: "confirming", requestId }
-    setStates((prev) => ({ ...prev, [action.actionId]: confirmingState }))
+    const confirmingState: ChatActionTransientState = {
+      status: "confirming",
+      operation: "confirm",
+      requestId,
+    }
+    setTransientStates((prev) => ({ ...prev, [action.actionId]: confirmingState }))
     setSharedChatActionState(action.actionId, confirmingState)
 
     try {
-      const response = await confirmChatAction(action, requestId)
-      requestIdsRef.current.delete(action.actionId)
-      const confirmedState: ChatActionUiState = {
-        status: "confirmed",
-        duplicate: Boolean(response?.duplicate),
-      }
-      setStates((prev) => ({ ...prev, [action.actionId]: confirmedState }))
-      setSharedChatActionState(action.actionId, confirmedState)
+      await confirmChatAction(action, requestId)
+      requestIdsRef.current.delete(key)
+      setSharedChatActionState(action.actionId, null)
+      chatContext?.markActionStatus(action.actionId, "confirmed")
     } catch (error) {
-      const classified = classifyChatActionConfirmError(error)
-      const nextState: ChatActionUiState = {
+      const classified = classifyChatActionError(error, "confirm")
+      const nextState: ChatActionTransientState = {
         status: classified.status,
+        operation: "confirm",
         requestId,
         errorMessage: classified.message,
       }
-      setStates((prev) => ({ ...prev, [action.actionId]: nextState }))
+      setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
       setSharedChatActionState(action.actionId, nextState)
+      if (classified.status === "conflict") {
+        void chatContext?.syncNow()
+      }
     } finally {
       inFlightRef.current.delete(action.actionId)
     }
   }
 
-  function handleDismiss(actionId: string) {
-    if (inFlightRef.current.has(actionId)) return
-    const dismissedState: ChatActionUiState = { status: "dismissed" }
-    setStates((prev) => ({ ...prev, [actionId]: dismissedState }))
-    setSharedChatActionState(actionId, dismissedState)
+  async function handleDismiss(action: ChatActionItem) {
+    if (action.status !== "pending" || !action.canDismiss) return
+    const current = transientStates[action.actionId]
+    if (
+      inFlightRef.current.has(action.actionId)
+      || current?.status === "confirming"
+      || current?.status === "dismissing"
+    ) {
+      return
+    }
+
+    const key = `dismiss:${action.actionId}`
+    if (current?.operation === "dismiss" && current.requestId && !requestIdsRef.current.has(key)) {
+      requestIdsRef.current.set(key, current.requestId)
+    }
+    const requestId = getOrCreateActionRequestId(action.actionId, "dismiss", requestIdsRef.current)
+    inFlightRef.current.add(action.actionId)
+
+    const dismissingState: ChatActionTransientState = {
+      status: "dismissing",
+      operation: "dismiss",
+      requestId,
+    }
+    setTransientStates((prev) => ({ ...prev, [action.actionId]: dismissingState }))
+    setSharedChatActionState(action.actionId, dismissingState)
+
+    try {
+      await dismissChatAction(action, requestId)
+      requestIdsRef.current.delete(key)
+      setSharedChatActionState(action.actionId, null)
+      chatContext?.markActionStatus(action.actionId, "dismissed")
+    } catch (error) {
+      const classified = classifyChatActionError(error, "dismiss")
+      const nextState: ChatActionTransientState = {
+        status: classified.status,
+        operation: "dismiss",
+        requestId,
+        errorMessage: classified.message,
+      }
+      setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
+      setSharedChatActionState(action.actionId, nextState)
+      if (classified.status === "conflict") {
+        void chatContext?.syncNow()
+      }
+    } finally {
+      inFlightRef.current.delete(action.actionId)
+    }
   }
 
   return (
@@ -122,19 +189,23 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       role="group"
       aria-label="可执行建议"
     >
-      {visibleActions.map((action) => {
+      {actions.map((action) => {
         const summary = summarizeChatAction(action)
-        const uiState = states[action.actionId] ?? { status: "idle" as const }
-        const isConfirming = uiState.status === "confirming"
-        const isConfirmed = uiState.status === "confirmed"
-        const isConflict = uiState.status === "conflict"
+        const transient = transientStates[action.actionId]
+        const isBusy = transient?.status === "confirming" || transient?.status === "dismissing"
+        const isConfirming = transient?.status === "confirming"
+        const isDismissing = transient?.status === "dismissing"
+        const isConflict = transient?.status === "conflict"
+        const visualStatus = action.status === "pending" && transient ? transient.status : action.status
+        const canAct = action.status === "pending" && (action.canConfirm || action.canDismiss)
 
         return (
           <div
             key={action.actionId}
-            className={`chat-action-card status-${uiState.status}`}
+            className={`chat-action-card status-${visualStatus}`}
             data-action-id={action.actionId}
             data-action-kind={action.kind}
+            data-action-status={action.status}
           >
             <div className="chat-action-main">
               <div className="chat-action-head">
@@ -151,47 +222,57 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
                   ))}
                 </div>
               ) : null}
-              {uiState.errorMessage ? (
+              {action.status === "pending" && transient?.errorMessage ? (
                 <p className={`chat-action-feedback ${isConflict ? "conflict" : "error"}`} role="alert">
                   <AlertTriangle size={11} aria-hidden="true" />
-                  <span>{uiState.errorMessage}</span>
+                  <span>{transient.errorMessage}</span>
                 </p>
               ) : null}
             </div>
 
             <div className="chat-action-controls">
-              {isConfirmed ? (
+              {action.status === "confirmed" ? (
                 <span className="chat-action-done" role="status">
                   <Check size={12} aria-hidden="true" />
                   已添加
                 </span>
-              ) : isConflict ? (
-                <button
-                  type="button"
-                  className="chat-action-btn dismiss"
-                  onClick={() => handleDismiss(action.actionId)}
-                >
-                  <X size={11} aria-hidden="true" />
-                  收起
-                </button>
+              ) : action.status === "dismissed" ? (
+                <span className="chat-action-muted-state" role="status">
+                  <Ban size={11} aria-hidden="true" />
+                  已忽略
+                </span>
+              ) : action.status === "expired" ? (
+                <span className="chat-action-muted-state expired" role="status">
+                  <Clock3 size={11} aria-hidden="true" />
+                  已过期
+                </span>
+              ) : !canAct ? (
+                <span className="chat-action-readonly-state" role="status">
+                  <Lock size={11} aria-hidden="true" />
+                  待原设备确认
+                </span>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    className="chat-action-btn confirm"
-                    disabled={isConfirming}
-                    onClick={() => void handleConfirm(action)}
-                  >
-                    {isConfirming ? "确认中…" : "确认"}
-                  </button>
-                  <button
-                    type="button"
-                    className="chat-action-btn dismiss"
-                    disabled={isConfirming}
-                    onClick={() => handleDismiss(action.actionId)}
-                  >
-                    忽略
-                  </button>
+                  {action.canConfirm ? (
+                    <button
+                      type="button"
+                      className="chat-action-btn confirm"
+                      disabled={isBusy}
+                      onClick={() => void handleConfirm(action)}
+                    >
+                      {isConfirming ? "确认中…" : "确认"}
+                    </button>
+                  ) : null}
+                  {action.canDismiss ? (
+                    <button
+                      type="button"
+                      className="chat-action-btn dismiss"
+                      disabled={isBusy}
+                      onClick={() => void handleDismiss(action)}
+                    >
+                      {isDismissing ? "忽略中…" : "忽略"}
+                    </button>
+                  ) : null}
                 </>
               )}
             </div>

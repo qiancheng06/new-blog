@@ -2,9 +2,10 @@ import { PersonaApiError, postPersonaJson } from "../../shared/api/personaApi"
 import { getInclusiveAllDayEndDate, toLocalDateKey } from "../workspace/dateUtils"
 import { notifyMemoryProposalsChanged } from "../workspace/followUpApi"
 import { notifyRuntimeWorkChanged } from "../workspace/runtimeWorkApi"
-import { createWorkspaceUuid } from "./conversationId"
+import { createChatRequestId } from "./conversationId"
 
 export type ChatActionKind = "todo" | "calendar" | "memoryProposal"
+export type ChatActionStatus = "pending" | "confirmed" | "dismissed" | "expired"
 
 export interface TodoActionDraft {
   title: string
@@ -27,15 +28,35 @@ export interface MemoryProposalActionDraft {
   proposedValue: string
 }
 
+interface ChatActionBase {
+  actionId: string
+  sourceEventId: string
+  status: ChatActionStatus
+  expiresAt?: string
+  canConfirm: boolean
+  canDismiss: boolean
+  confirmedAt?: string
+  dismissedAt?: string
+  result?: { kind: ChatActionKind; targetId: string }
+}
+
 export type ChatActionItem =
-  | { actionId: string; sourceEventId: string; kind: "todo"; draft: TodoActionDraft }
-  | { actionId: string; sourceEventId: string; kind: "calendar"; draft: CalendarActionDraft }
-  | { actionId: string; sourceEventId: string; kind: "memoryProposal"; draft: MemoryProposalActionDraft }
+  | (ChatActionBase & { kind: "todo"; draft: TodoActionDraft })
+  | (ChatActionBase & { kind: "calendar"; draft: CalendarActionDraft })
+  | (ChatActionBase & { kind: "memoryProposal"; draft: MemoryProposalActionDraft })
 
 export interface ConfirmChatActionResponse {
   eventId: string
   kind: ChatActionKind
   targetId: string
+  duplicate: boolean
+}
+
+export interface DismissChatActionResponse {
+  eventId: string
+  actionId: string
+  status: "dismissed"
+  dismissedAt: string | null
   duplicate: boolean
 }
 
@@ -51,25 +72,30 @@ export interface ChatActionSummary {
   details: ChatActionSummaryDetail[]
 }
 
-export type ChatActionUiStatus = "idle" | "confirming" | "confirmed" | "conflict" | "error" | "dismissed"
+/** Transient-only client UI state; authoritative terminal outcomes live on the server. */
+export type ChatActionTransientStatus = "confirming" | "dismissing" | "conflict" | "error"
 
-export interface ChatActionUiState {
-  status: ChatActionUiStatus
+export interface ChatActionTransientState {
+  status: ChatActionTransientStatus
+  operation?: "confirm" | "dismiss"
   requestId?: string
-  duplicate?: boolean
   errorMessage?: string
 }
 
 export const CHAT_ACTION_STATE_EVENT = "persona-chat-action-state-change"
 
-const sharedActionStateMap = new Map<string, ChatActionUiState>()
+const sharedActionStateMap = new Map<string, ChatActionTransientState>()
 
-export function getSharedChatActionState(actionId: string): ChatActionUiState | undefined {
+export function getSharedChatActionState(actionId: string): ChatActionTransientState | undefined {
   return sharedActionStateMap.get(actionId)
 }
 
-export function setSharedChatActionState(actionId: string, state: ChatActionUiState): void {
-  sharedActionStateMap.set(actionId, state)
+export function setSharedChatActionState(actionId: string, state: ChatActionTransientState | null): void {
+  if (state === null) {
+    sharedActionStateMap.delete(actionId)
+  } else {
+    sharedActionStateMap.set(actionId, state)
+  }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(CHAT_ACTION_STATE_EVENT, { detail: { actionId, state } }))
   }
@@ -77,6 +103,10 @@ export function setSharedChatActionState(actionId: string, state: ChatActionUiSt
 
 export function isChatActionKind(value: unknown): value is ChatActionKind {
   return value === "todo" || value === "calendar" || value === "memoryProposal"
+}
+
+export function isChatActionStatus(value: unknown): value is ChatActionStatus {
+  return value === "pending" || value === "confirmed" || value === "dismissed" || value === "expired"
 }
 
 export function chatActionKindLabel(kind: ChatActionKind): string {
@@ -118,11 +148,20 @@ function stringifyProposedValue(value: unknown): string {
   }
 }
 
+function normalizeActionResult(raw: unknown): { kind: ChatActionKind; targetId: string } | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const record = raw as Record<string, unknown>
+  const targetId = readTrimmedString(record.targetId)
+  if (!isChatActionKind(record.kind) || !targetId) return undefined
+  return { kind: record.kind, targetId }
+}
+
 /**
- * Defensively normalizes optional `actions[]` from `POST /api/chat`.
- * Drops malformed entries and strips any non-whitelisted internal analysis fields.
+ * Defensively normalizes `actions[]` from `GET /api/chat/sync` or `POST /api/chat`.
+ * Drops malformed entries, preserves authoritative 4-state sync fields, and strips
+ * any non-whitelisted internal analysis fields.
  */
-export function normalizeChatActions(raw: unknown): ChatActionItem[] {
+export function normalizeChatActions(raw: unknown, fallbackSourceEventId = ""): ChatActionItem[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   const normalized: ChatActionItem[] = []
@@ -136,7 +175,27 @@ export function normalizeChatActions(raw: unknown): ChatActionItem[] {
     if (!actionId || seen.has(actionId) || !isChatActionKind(kind) || !rawDraft || typeof rawDraft !== "object") {
       continue
     }
-    const sourceEventId = readTrimmedString(record.sourceEventId)
+    const sourceEventId = readTrimmedString(record.sourceEventId) || fallbackSourceEventId
+    const status: ChatActionStatus = isChatActionStatus(record.status) ? record.status : "pending"
+    const canConfirm = typeof record.canConfirm === "boolean" ? record.canConfirm : status === "pending"
+    const canDismiss = typeof record.canDismiss === "boolean" ? record.canDismiss : status === "pending"
+    const expiresAt = readTrimmedString(record.expiresAt) || undefined
+    const confirmedAt = readTrimmedString(record.confirmedAt) || undefined
+    const dismissedAt = readTrimmedString(record.dismissedAt) || undefined
+    const result = normalizeActionResult(record.result)
+
+    const base: ChatActionBase = {
+      actionId,
+      sourceEventId,
+      status,
+      canConfirm,
+      canDismiss,
+      ...(expiresAt ? { expiresAt } : {}),
+      ...(confirmedAt ? { confirmedAt } : {}),
+      ...(dismissedAt ? { dismissedAt } : {}),
+      ...(result ? { result } : {}),
+    }
+
     const draftObj = rawDraft as Record<string, unknown>
 
     if (kind === "todo") {
@@ -146,8 +205,7 @@ export function normalizeChatActions(raw: unknown): ChatActionItem[] {
       const projectId = readTrimmedString(draftObj.projectId)
       seen.add(actionId)
       normalized.push({
-        actionId,
-        sourceEventId,
+        ...base,
         kind: "todo",
         draft: {
           title,
@@ -165,8 +223,7 @@ export function normalizeChatActions(raw: unknown): ChatActionItem[] {
       const tagId = readTrimmedString(draftObj.tagId)
       seen.add(actionId)
       normalized.push({
-        actionId,
-        sourceEventId,
+        ...base,
         kind: "calendar",
         draft: { title, tagId, schedule },
       })
@@ -179,8 +236,7 @@ export function normalizeChatActions(raw: unknown): ChatActionItem[] {
       if (!key || !proposedValue) continue
       seen.add(actionId)
       normalized.push({
-        actionId,
-        sourceEventId,
+        ...base,
         kind: "memoryProposal",
         draft: { key, proposedValue },
       })
@@ -270,29 +326,42 @@ export function summarizeChatAction(action: ChatActionItem): ChatActionSummary {
 }
 
 /**
- * Reuses the exact same `requestId` when retrying a failed confirmation for a
- * given `actionId` so backend idempotency guarantees single execution.
+ * Reuses the exact same `requestId` when retrying a failed confirm or dismiss for
+ * a given `(actionId, operation)` so backend idempotency guarantees single execution.
  */
+export function getOrCreateActionRequestId(
+  actionId: string,
+  operation: "confirm" | "dismiss",
+  store: Map<string, string>,
+): string {
+  const key = `${operation}:${actionId}`
+  const existing = store.get(key)
+  if (existing) return existing
+  const created = createChatRequestId()
+  store.set(key, created)
+  return created
+}
+
 export function getOrCreateActionConfirmRequestId(
   actionId: string,
   store: Map<string, string>,
 ): string {
-  const existing = store.get(actionId)
-  if (existing) return existing
-  const created = createWorkspaceUuid()
-  store.set(actionId, created)
-  return created
+  return getOrCreateActionRequestId(actionId, "confirm", store)
 }
 
-export function classifyChatActionConfirmError(error: unknown): {
+export function classifyChatActionError(
+  error: unknown,
+  operation: "confirm" | "dismiss" = "confirm",
+): {
   status: "conflict" | "error"
   message: string
 } {
+  const verb = operation === "dismiss" ? "忽略" : "确认"
   if (error instanceof PersonaApiError) {
     if (error.status === 409) {
       return {
         status: "conflict",
-        message: "该建议已失效、冲突或已被处理（409）。",
+        message: "该建议已失效或已被处理（409）。",
       }
     }
     if (error.status === 404) {
@@ -304,20 +373,27 @@ export function classifyChatActionConfirmError(error: unknown): {
     if (error.status === 400) {
       return {
         status: "error",
-        message: "建议内容未通过校验，无法执行。",
+        message: "请求未通过校验，无法执行。",
       }
     }
     if (error.status && error.status >= 500) {
       return {
         status: "error",
-        message: "服务暂时不可用，可点击确认重试。",
+        message: `服务暂时不可用，可点击${verb}重试。`,
       }
     }
   }
   return {
     status: "error",
-    message: "网络异常，点击确认将复用同一请求键重试。",
+    message: `网络异常，可点击${verb}重试。`,
   }
+}
+
+export function classifyChatActionConfirmError(error: unknown): {
+  status: "conflict" | "error"
+  message: string
+} {
+  return classifyChatActionError(error, "confirm")
 }
 
 export async function confirmChatAction(
@@ -333,4 +409,14 @@ export async function confirmChatAction(
     notifyMemoryProposalsChanged()
   }
   return response
+}
+
+export async function dismissChatAction(
+  action: ChatActionItem,
+  requestId: string,
+): Promise<DismissChatActionResponse> {
+  return await postPersonaJson<DismissChatActionResponse>(
+    `/api/chat/actions/${encodeURIComponent(action.actionId)}/dismiss`,
+    { requestId },
+  )
 }

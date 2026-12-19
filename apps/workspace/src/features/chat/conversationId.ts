@@ -1,21 +1,7 @@
-const STORAGE_KEY = "persona.workspace.conversationId"
-let fallbackConversationId: string | undefined
+export const PERSONAL_CONVERSATION_ID = "personal:main"
 
-export function getWorkspaceConversationId(storage?: Pick<Storage, "getItem" | "setItem">): string {
-  if (fallbackConversationId) return fallbackConversationId
-
-  try {
-    const browser = storage ?? window.localStorage
-    const stored = browser.getItem(STORAGE_KEY)
-    if (stored && isUuid(stored)) return stored.toLowerCase()
-    const created = createWorkspaceUuid()
-    browser.setItem(STORAGE_KEY, created)
-    return created
-  } catch {
-    // Only cache in memory when browser storage is blocked. Clearing storage starts a new chat.
-    fallbackConversationId = createWorkspaceUuid()
-    return fallbackConversationId
-  }
+export function getWorkspaceConversationId(): string {
+  return PERSONAL_CONVERSATION_ID
 }
 
 export function createWorkspaceUuid(): string {
@@ -31,6 +17,10 @@ export function createWorkspaceUuid(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+export function createChatRequestId(): string {
+  return createWorkspaceUuid()
+}
+
 export interface WorkspaceChatRequest {
   conversationId: string
   requestId: string
@@ -38,12 +28,13 @@ export interface WorkspaceChatRequest {
   page: string
 }
 
-export function createChatRequest(text: string, page: string, conversationId: string, retry: WorkspaceChatRequest | null): WorkspaceChatRequest {
+export function createChatRequest(
+  text: string,
+  page: string,
+  conversationId: string = PERSONAL_CONVERSATION_ID,
+  retry: WorkspaceChatRequest | null = null,
+): WorkspaceChatRequest {
   // Persona checks the original page as well as the text when resuming a request.
   if (retry?.conversationId === conversationId && retry.text === text) return retry
-  return { text, page, conversationId, requestId: createWorkspaceUuid() }
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  return { text, page, conversationId, requestId: createChatRequestId() }
 }

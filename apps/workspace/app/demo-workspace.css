@@ -4048,6 +4048,79 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* Multi-device Chat Sync: Load Older, Cross-device Origin Badge & 4-state Action Cards */
+.demo-shell .chat-load-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 6px;
+}
+.demo-shell .chat-load-older-btn {
+  height: 24px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  transition: border-color .14s ease, color .14s ease, background-color .14s ease;
+}
+.demo-shell .chat-load-older-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.demo-shell .agent-user-meta,
+.demo-shell .dock-user-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 2px;
+}
+.demo-shell .dock-user-meta time {
+  margin-top: 0;
+}
+.demo-shell .chat-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+.demo-shell .chat-action-card.status-dismissed,
+.demo-shell .chat-action-card.status-expired {
+  opacity: .76;
+  background: var(--surface-2);
+}
+.demo-shell .chat-action-muted-state,
+.demo-shell .chat-action-readonly-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.demo-shell .chat-action-muted-state.expired {
+  color: var(--faint);
+}
+.demo-shell .chat-action-readonly-state {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+
 /* Responsive fallback for Home (/) on narrow / mobile viewports */
 @media (max-width: 960px) {
   .demo-shell.today-home-frame .workspace-scroll {

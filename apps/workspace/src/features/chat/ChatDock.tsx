@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import { BookOpen, Check, ChevronDown, FolderKanban, Layers3, MessageCircle, PanelRightClose, Send, X } from "lucide-react"
 import Link from "next/link"
@@ -28,11 +28,22 @@ export function ChatDock({
 }) {
   const [open, setOpen] = useState(false)
   const [online, setOnline] = useState(false)
-  const { input, setInput, loading, messages, send } = useWorkspaceChat(aiSettings, setOnline)
+  const {
+    input,
+    setInput,
+    loading,
+    loadingOlder,
+    hasMoreBefore,
+    loadOlder,
+    messages,
+    send,
+  } = useWorkspaceChat(aiSettings, setOnline)
   const [contextOpen, setContextOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const lastTailIdRef = useRef<string>("")
 
   useEffect(() => {
     let cancelled = false
@@ -60,9 +71,35 @@ export function ChatDock({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [open])
 
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+  useLayoutEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    if (prependAnchorRef.current) {
+      const { scrollHeight, scrollTop } = prependAnchorRef.current
+      container.scrollTop = scrollTop + (container.scrollHeight - scrollHeight)
+      prependAnchorRef.current = null
+      return
+    }
+    const tailId = messages.at(-1)?.id ?? ""
+    if (tailId !== lastTailIdRef.current || loading) {
+      lastTailIdRef.current = tailId
+      container.scrollTo({ top: container.scrollHeight })
+    }
   }, [messages, loading])
+
+  async function handleLoadOlder() {
+    const container = scrollRef.current
+    if (container) {
+      prependAnchorRef.current = {
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+      }
+    }
+    const loaded = await loadOlder()
+    if (!loaded) {
+      prependAnchorRef.current = null
+    }
+  }
 
   function openChat() {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -112,6 +149,18 @@ export function ChatDock({
       </div>
 
       <div className="conversation" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
+        {hasMoreBefore ? (
+          <div className="chat-load-older-row">
+            <button
+              type="button"
+              className="chat-load-older-btn"
+              disabled={loadingOlder}
+              onClick={() => void handleLoadOlder()}
+            >
+              {loadingOlder ? "加载中…" : "加载更早记录"}
+            </button>
+          </div>
+        ) : null}
         {messages.length === 0 ? (
           <div className="dock-empty-note">
             <p>有什么需要整理的待办、日程或想法？</p>
@@ -122,13 +171,17 @@ export function ChatDock({
             {message.role === "user" ? (
               <div className="dock-user-bubble">
                 <p>{message.text}</p>
-                <time>{message.time}</time>
+                <div className="dock-user-meta">
+                  {message.originBadge ? <span className="chat-origin-badge">{message.originBadge}</span> : null}
+                  <time>{message.time}</time>
+                </div>
               </div>
             ) : (
               <div className="dock-assistant-turn">
                 <div className="message-label">
                   <span className="agent-assistant-dot" aria-hidden="true" />
                   <span>Companion</span>
+                  {message.originBadge ? <span className="chat-origin-badge">{message.originBadge}</span> : null}
                   <time>{message.time}</time>
                 </div>
                 <div className="agent-assistant-prose">

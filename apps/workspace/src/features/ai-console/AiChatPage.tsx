@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
-import { FormEvent, useEffect, useRef, useState } from "react"
+import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Bot, Eraser, Send, SlidersHorizontal, Sparkles, UserRound, X } from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
@@ -16,15 +16,54 @@ const quickPrompts = [
 
 export function AiChatPage() {
   const { settings, setSettings, online } = useAiConsole()
-  const { messages, input, setInput, loading, historyLoading, clearMessages, send: sendChat } = useWorkspaceChat(settings)
+  const {
+    messages,
+    input,
+    setInput,
+    loading,
+    historyLoading,
+    loadingOlder,
+    hasMoreBefore,
+    loadOlder,
+    clearMessages,
+    send: sendChat,
+  } = useWorkspaceChat(settings)
   const [paramsOpen, setParamsOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const paramsTriggerRef = useRef<HTMLButtonElement>(null)
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const lastTailIdRef = useRef<string>("")
 
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+  useLayoutEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    if (prependAnchorRef.current) {
+      const { scrollHeight, scrollTop } = prependAnchorRef.current
+      container.scrollTop = scrollTop + (container.scrollHeight - scrollHeight)
+      prependAnchorRef.current = null
+      return
+    }
+    const tailId = messages.at(-1)?.id ?? ""
+    if (tailId !== lastTailIdRef.current || loading) {
+      lastTailIdRef.current = tailId
+      container.scrollTo({ top: container.scrollHeight })
+    }
   }, [messages, loading])
+
+  async function handleLoadOlder() {
+    const container = scrollRef.current
+    if (container) {
+      prependAnchorRef.current = {
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+      }
+    }
+    const loaded = await loadOlder()
+    if (!loaded) {
+      prependAnchorRef.current = null
+    }
+  }
 
   useEffect(() => {
     if (!paramsOpen) return
@@ -78,7 +117,19 @@ export function AiChatPage() {
           </header>
 
           <div className="ai-message-scroll" ref={scrollRef} role="log" aria-live="polite">
-            {historyLoading ? <div className="ai-message-state">正在读取最近对话</div> : null}
+            {hasMoreBefore ? (
+              <div className="chat-load-older-row">
+                <button
+                  type="button"
+                  className="chat-load-older-btn"
+                  disabled={loadingOlder}
+                  onClick={() => void handleLoadOlder()}
+                >
+                  {loadingOlder ? "加载中…" : "加载更早记录"}
+                </button>
+              </div>
+            ) : null}
+            {historyLoading && messages.length === 0 ? <div className="ai-message-state">同步中…</div> : null}
             {!historyLoading && messages.length === 0 ? (
               <div className="ai-chat-empty">
                 <span><Sparkles size={21} /></span>
@@ -98,6 +149,7 @@ export function AiChatPage() {
                 <div>
                   <div className="ai-message-author">
                     <strong>{message.role === "assistant" ? "Persona" : "你"}</strong>
+                    {message.originBadge ? <span className="chat-origin-badge">{message.originBadge}</span> : null}
                     <time>{message.time}</time>
                   </div>
                   <div className="ai-message-content">

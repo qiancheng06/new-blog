@@ -27,6 +27,7 @@ import {
 } from "lucide-react"
 import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
 import { ChatDock } from "@/features/chat/ChatDock"
+import { WorkspaceChatProvider } from "@/features/chat/WorkspaceChatProvider"
 import {
   AI_API_KEY_SESSION_KEY,
   AI_SETTINGS_KEY,
@@ -271,11 +272,12 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
 
   return (
     <WorkspaceShellControlsContext.Provider value={shellControls}>
-      <div
-        ref={shellRef}
-        className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"} ${className}`}
-        style={{ "--left-width": `${widths.left}px`, "--right-width": `${widths.right}px` } as CSSProperties}
-      >
+      <WorkspaceChatProvider aiSettings={aiSettings}>
+        <div
+          ref={shellRef}
+          className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"} ${className}`}
+          style={{ "--left-width": `${widths.left}px`, "--right-width": `${widths.right}px` } as CSSProperties}
+        >
         <WorkspaceSidebar />
         {separator("left")}
         <section className="workspace-content" aria-label="工作区内容">
@@ -405,7 +407,8 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
             ) : null}
           </div>
         </section>
-      </div>
+        </div>
+      </WorkspaceChatProvider>
     </WorkspaceShellControlsContext.Provider>
   )
 }

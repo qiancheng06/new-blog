@@ -1,11 +1,10 @@
 "use client"
 
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useEffect, useLayoutEffect, useRef, type FormEvent } from "react"
 import ReactMarkdown from "react-markdown"
 import { PanelRightOpen, RefreshCw, Send, Sparkles } from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
-import { getPersonaJson } from "@/shared/api/personaApi"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
 import { TodayFocus } from "./TodayFocus"
 
@@ -28,29 +27,68 @@ export function TodayAgentCanvas({
   onRefreshAll,
 }: TodayAgentCanvasProps) {
   const { aiSettings, todayRailOpen, toggleTodayRail } = useWorkspaceShellControls()
-  const [online, setOnline] = useState(false)
-  const { messages, input, setInput, loading, historyLoading, send: sendChat } = useWorkspaceChat(aiSettings, setOnline)
+  const {
+    messages,
+    input,
+    setInput,
+    loading,
+    historyLoading,
+    loadingOlder,
+    hasMoreBefore,
+    syncStatus,
+    online,
+    loadOlder,
+    syncNow,
+    send: sendChat,
+  } = useWorkspaceChat(aiSettings)
+
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const lastTailIdRef = useRef<string>("")
 
-  useEffect(() => {
-    let active = true
-    void getPersonaJson("/health").then(
-      () => {
-        if (active) setOnline(true)
-      },
-      () => {
-        if (active) setOnline(false)
-      },
-    )
-    return () => {
-      active = false
+  useLayoutEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    if (prependAnchorRef.current) {
+      const { scrollHeight, scrollTop } = prependAnchorRef.current
+      container.scrollTop = scrollTop + (container.scrollHeight - scrollHeight)
+      prependAnchorRef.current = null
+      return
     }
-  }, [])
+    const tailId = messages.at(-1)?.id ?? ""
+    if (tailId !== lastTailIdRef.current || loading) {
+      lastTailIdRef.current = tailId
+      container.scrollTo({ top: container.scrollHeight })
+    }
+  }, [messages, loading])
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
-  }, [messages, loading])
+    const container = scrollRef.current
+    if (!container || !hasMoreBefore) return
+    const onScroll = () => {
+      if (container.scrollTop <= 24 && hasMoreBefore && !loadingOlder && !prependAnchorRef.current) {
+        void handleLoadOlder()
+      }
+    }
+    container.addEventListener("scroll", onScroll, { passive: true })
+    return () => container.removeEventListener("scroll", onScroll)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasMoreBefore, loadingOlder])
+
+  async function handleLoadOlder() {
+    const container = scrollRef.current
+    if (container) {
+      prependAnchorRef.current = {
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+      }
+    }
+    const loaded = await loadOlder()
+    if (!loaded) {
+      prependAnchorRef.current = null
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     await sendChat(event)
@@ -65,6 +103,12 @@ export function TodayAgentCanvas({
     ? aiSettings.model || "自定义"
     : ""
 
+  const syncLabel = historyLoading || syncStatus === "syncing"
+    ? "同步中"
+    : online
+      ? "已同步"
+      : "离线"
+
   return (
     <section className="today-agent-canvas" aria-label="Companion 对话主画布">
       <header className="today-agent-header">
@@ -77,15 +121,18 @@ export function TodayAgentCanvas({
         <div className="today-agent-header-right">
           <span className={`agent-sync-badge ${online ? "online" : "offline"}`} role="status">
             <i aria-hidden="true" />
-            <span>{historyLoading ? "同步中" : online ? "已同步" : "离线"}</span>
+            <span>{syncLabel}</span>
           </span>
           <button
             type="button"
             className="today-card-icon-btn"
-            onClick={onRefreshAll}
+            onClick={() => {
+              onRefreshAll()
+              void syncNow()
+            }}
             disabled={runtimeLoading}
-            title="刷新数据"
-            aria-label="刷新数据"
+            title="刷新"
+            aria-label="刷新"
           >
             <RefreshCw size={12} aria-hidden="true" />
           </button>
@@ -105,9 +152,22 @@ export function TodayAgentCanvas({
 
       <div className="today-agent-stream" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
         <div className="today-agent-stream-inner">
+          {hasMoreBefore ? (
+            <div className="chat-load-older-row">
+              <button
+                type="button"
+                className="chat-load-older-btn"
+                disabled={loadingOlder}
+                onClick={() => void handleLoadOlder()}
+              >
+                {loadingOlder ? "加载中…" : "加载更早记录"}
+              </button>
+            </div>
+          ) : null}
+
           {historyLoading && messages.length === 0 ? (
             <div className="today-agent-empty">
-              <p className="today-empty">正在同步对话…</p>
+              <p className="today-empty">同步中…</p>
             </div>
           ) : null}
 
@@ -137,19 +197,28 @@ export function TodayAgentCanvas({
           {messages.map((message) => (
             <article
               key={message.id}
-              className={`agent-turn ${message.role}${message.error ? " is-error" : ""}`}
+              className={`agent-turn ${message.role}${message.error ? " is-error" : ""}${message.pending ? " pending" : ""}`}
               role={message.error ? "alert" : undefined}
+              data-job-id={message.jobId}
             >
               {message.role === "user" ? (
                 <div className="agent-user-bubble-wrap">
                   <div className="agent-user-bubble">{message.text}</div>
-                  <time className="agent-turn-time">{message.time}</time>
+                  <div className="agent-user-meta">
+                    {message.originBadge ? (
+                      <span className="chat-origin-badge">{message.originBadge}</span>
+                    ) : null}
+                    <time className="agent-turn-time">{message.time}</time>
+                  </div>
                 </div>
               ) : (
                 <div className="agent-assistant-body">
                   <div className="agent-assistant-meta">
                     <span className="agent-assistant-dot" aria-hidden="true" />
                     <strong>Companion</strong>
+                    {message.originBadge ? (
+                      <span className="chat-origin-badge">{message.originBadge}</span>
+                    ) : null}
                     <time className="agent-turn-time">{message.time}</time>
                   </div>
                   <div className="agent-assistant-prose">
