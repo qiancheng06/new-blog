@@ -107,7 +107,7 @@ export function GlobalQuickCapture() {
   }
 
   return (
-    <div ref={containerRef} className="global-capture">
+    <div ref={containerRef} className="global-capture" data-no-drag="true">
       <button
         ref={triggerRef}
         type="button"

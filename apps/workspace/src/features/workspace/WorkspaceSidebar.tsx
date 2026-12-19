@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react"
+import { Suspense, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react"
 import {
   Archive,
   BrainCircuit,
@@ -10,12 +10,14 @@ import {
   FolderKanban,
   History,
   Home,
+  ImagePlus,
   ListTodo,
   MessageSquare,
   MoreHorizontal,
   Pencil,
   Plus,
   QrCode,
+  RotateCcw,
   Search,
   Settings,
   X,
@@ -31,6 +33,14 @@ import {
 import { useOptionalWorkspaceChatContext } from "@/features/chat/WorkspaceChatProvider"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
 import { getPersonaJson } from "@/shared/api/personaApi"
+import {
+  fetchProfileAvatar,
+  processAvatarFile,
+  readLocalAvatarCache,
+  resetProfileAvatar,
+  subscribeProfileAvatarChanges,
+  uploadProfileAvatar,
+} from "./profileAvatarApi"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
 export interface PrimaryNavItem {
@@ -151,9 +161,16 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState("")
+  const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(null)
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarFeedback, setAvatarFeedback] = useState<{ tone: "info" | "error"; text: string } | null>(null)
 
   const renameInputRef = useRef<HTMLInputElement>(null)
   const conversationsSectionRef = useRef<HTMLElement>(null)
+  const avatarSectionRef = useRef<HTMLDivElement>(null)
+  const avatarTriggerRef = useRef<HTMLButtonElement>(null)
+  const avatarFileInputRef = useRef<HTMLInputElement>(null)
 
   const openRuntimeTodoCount = useMemo(
     () => runtimeTodos.filter((todo) => todo.status === "open").length,
@@ -203,6 +220,49 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
       window.removeEventListener("keydown", onKeyDown)
     }
   }, [menuOpenId])
+
+  useEffect(() => {
+    let active = true
+    const cached = readLocalAvatarCache()
+    if (cached) {
+      setAvatarDataUrl(cached)
+    }
+    void fetchProfileAvatar().then((state) => {
+      if (active) {
+        setAvatarDataUrl(state.dataUrl)
+      }
+    })
+    const unsubscribe = subscribeProfileAvatarChanges((nextDataUrl) => {
+      if (active) {
+        setAvatarDataUrl(nextDataUrl)
+      }
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!avatarMenuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (avatarSectionRef.current && !avatarSectionRef.current.contains(event.target as Node)) {
+        setAvatarMenuOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAvatarMenuOpen(false)
+        window.requestAnimationFrame(() => avatarTriggerRef.current?.focus())
+      }
+    }
+    window.addEventListener("mousedown", onPointerDown)
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown)
+      window.removeEventListener("keydown", onKeyDown)
+    }
+  }, [avatarMenuOpen])
 
   useEffect(() => {
     if (!renamingId) return
@@ -259,6 +319,46 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     if (!chat || isProtectedDefaultConversation(conv.conversationId, conv)) return
     setMenuOpenId(null)
     await chat.archiveConversation(conv.conversationId, { switchIfActive: true })
+  }
+
+  const handleAvatarFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file || avatarBusy) return
+
+    setAvatarBusy(true)
+    setAvatarFeedback(null)
+    try {
+      const processed = await processAvatarFile(file)
+      const saved = await uploadProfileAvatar(processed.dataUrl)
+      setAvatarDataUrl(saved.dataUrl)
+      if (saved.degraded) {
+        setAvatarFeedback({ tone: "info", text: "已保存到本地" })
+      } else {
+        setAvatarMenuOpen(false)
+      }
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "更换头像失败，请重试"
+      setAvatarFeedback({ tone: "error", text: message })
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
+  const handleResetAvatar = async () => {
+    if (avatarBusy) return
+    setAvatarBusy(true)
+    setAvatarFeedback(null)
+    try {
+      await resetProfileAvatar()
+      setAvatarDataUrl(null)
+      setAvatarMenuOpen(false)
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "恢复默认头像失败"
+      setAvatarFeedback({ tone: "error", text: message })
+    } finally {
+      setAvatarBusy(false)
+    }
   }
 
   return (
@@ -524,22 +624,108 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
         </section>
       </div>
 
-      {/* Bottom single-row footer: online dot + System settings */}
-      <Link
-        href="/system"
-        aria-current={systemActive ? "page" : undefined}
-        aria-label={`系统设置（${effectiveOnline ? "在线" : "离线"}）`}
-        className={`sidebar-footer sidebar-bottom-row ${systemActive ? "active" : ""}`}
-      >
-        <span className="sidebar-bottom-status">
-          <span className={`sidebar-status-dot ${effectiveOnline ? "online" : "offline"}`} aria-hidden="true" />
-          <span>{effectiveOnline ? "在线" : "离线"}</span>
-        </span>
-        <span className="sidebar-bottom-system">
+      {/* Bottom single-row footer: personal avatar with online status dot + System settings */}
+      <div ref={avatarSectionRef} className="sidebar-footer sidebar-bottom-row">
+        <button
+          ref={avatarTriggerRef}
+          type="button"
+          className={`sidebar-avatar-trigger${avatarMenuOpen ? " active" : ""}`}
+          aria-label={`个人头像（${effectiveOnline ? "在线" : "离线"}），点击更换头像`}
+          title={`个人头像 · ${effectiveOnline ? "在线" : "离线"}`}
+          aria-expanded={avatarMenuOpen}
+          aria-haspopup="menu"
+          onClick={() => {
+            setAvatarFeedback(null)
+            setAvatarMenuOpen((current) => !current)
+          }}
+        >
+          <span className="sidebar-avatar-circle">
+            {avatarDataUrl ? (
+              <img src={avatarDataUrl} alt="个人头像" className="sidebar-avatar-img" />
+            ) : (
+              <span className="sidebar-avatar-fallback" aria-hidden="true">我</span>
+            )}
+          </span>
+          <span
+            className={`sidebar-avatar-status-dot ${effectiveOnline ? "online" : "offline"}`}
+            aria-hidden="true"
+          />
+        </button>
+
+        <Link
+          href="/system"
+          aria-current={systemActive ? "page" : undefined}
+          aria-label="系统设置"
+          className={`sidebar-bottom-system-link ${systemActive ? "active" : ""}`}
+        >
           <Settings size={13} strokeWidth={1.75} aria-hidden="true" />
           <span>系统</span>
-        </span>
-      </Link>
+        </Link>
+
+        <input
+          ref={avatarFileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          hidden
+          onChange={(event) => void handleAvatarFileSelected(event)}
+        />
+
+        {avatarMenuOpen ? (
+          <div className="sidebar-avatar-popover" role="menu" aria-label="个人头像菜单">
+            <div className="sidebar-avatar-popover-head">
+              <span className="sidebar-avatar-preview">
+                {avatarDataUrl ? (
+                  <img src={avatarDataUrl} alt="当前头像" className="sidebar-avatar-img" />
+                ) : (
+                  <span className="sidebar-avatar-fallback" aria-hidden="true">我</span>
+                )}
+              </span>
+              <span className="sidebar-avatar-popover-status">
+                <span className={`sidebar-status-dot ${effectiveOnline ? "online" : "offline"}`} aria-hidden="true" />
+                <span>{effectiveOnline ? "在线" : "离线"}</span>
+              </span>
+            </div>
+
+            <div className="sidebar-avatar-popover-actions">
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-avatar-menu-item"
+                disabled={avatarBusy}
+                onClick={() => {
+                  setAvatarFeedback(null)
+                  avatarFileInputRef.current?.click()
+                }}
+              >
+                <ImagePlus size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                <span>{avatarBusy ? "处理中…" : "更换头像"}</span>
+              </button>
+
+              {avatarDataUrl ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sidebar-avatar-menu-item danger"
+                  disabled={avatarBusy}
+                  onClick={() => void handleResetAvatar()}
+                >
+                  <RotateCcw size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                  <span>恢复默认</span>
+                </button>
+              ) : null}
+            </div>
+
+            {avatarFeedback ? (
+              <p
+                className={`sidebar-avatar-feedback${avatarFeedback.tone === "error" ? " is-error" : ""}`}
+                role={avatarFeedback.tone === "error" ? "alert" : "status"}
+              >
+                {avatarFeedback.text}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </aside>
   )
 }

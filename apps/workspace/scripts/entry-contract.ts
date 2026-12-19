@@ -97,6 +97,33 @@ import {
   encodeQrCodeMatrix,
   renderQrCodeSvg,
 } from "../src/features/ai-console/qrCodeEncoder.js"
+import {
+  closeWindow,
+  getWindowMaximized,
+  isInteractiveTopbarTarget,
+  isTauriDesktop,
+  minimizeWindow,
+  resolveTopbarMouseDownAction,
+  startWindowDragging,
+  subscribeWindowMaximized,
+  toggleMaximizeWindow,
+  type TauriWindowHostLike,
+} from "../src/features/workspace/desktopWindowControls.js"
+import {
+  compressAvatarCanvasToDataUrl,
+  computeCenterSquareCrop,
+  estimateDataUrlByteLength,
+  fetchProfileAvatar,
+  normalizeProfileAvatarResponse,
+  PROFILE_AVATAR_MAX_CLIENT_BYTES,
+  PROFILE_AVATAR_STORAGE_KEY,
+  readLocalAvatarCache,
+  resetProfileAvatar,
+  uploadProfileAvatar,
+  validateAvatarDataUrl,
+  validateAvatarFile,
+  type ProfileAvatarStorageLike,
+} from "../src/features/workspace/profileAvatarApi.js"
 
 const workspaceRoot = join(process.cwd(), "apps", "workspace")
 const blogRoot = join(process.cwd(), "apps", "blog")
@@ -2137,6 +2164,367 @@ assert(
   resolveActiveConversationId(mockConvUuid, fetchedConvs.items, "personal:main") === mockConvUuid,
   "resolveActiveConversationId must retain valid existing conversationId",
 )
+
+// ============================================================================
+// Desktop Shell Window Controls (Tauri v2) & Bottom-Left Personal Avatar Contracts
+// ============================================================================
+
+// 1. Static & CSS contract checks for Tauri titlebar controls and avatar migration
+const desktopWindowControlsSource = readFileSync(
+  join(workspaceRoot, "src", "features", "workspace", "desktopWindowControls.ts"),
+  "utf-8",
+)
+assert(
+  !applicationFrame.includes("data-tauri-drag-region")
+    && !applicationFrame.includes("onDoubleClick")
+    && !applicationFrame.includes("dblclick")
+    && applicationFrame.includes("resolveTopbarMouseDownAction")
+    && applicationFrame.includes("data-desktop-shell")
+    && applicationFrame.includes('aria-label="最小化窗口"')
+    && applicationFrame.includes('"最大化窗口"')
+    && applicationFrame.includes('"还原窗口"')
+    && applicationFrame.includes('aria-label="关闭窗口"')
+    && !applicationFrame.includes("mini-avatar"),
+  "ApplicationFrame must handle topbar drag & double-click maximize via mousedown(detail=1/2) without data-tauri-drag-region/dblclick, render 3 accessible controls, and remove top-right mini-avatar",
+)
+assert(
+  !desktopWindowControlsSource.includes("onResized")
+    && desktopWindowControlsSource.includes("isMaximized")
+    && desktopWindowControlsSource.includes("minimize")
+    && desktopWindowControlsSource.includes("toggleMaximize")
+    && desktopWindowControlsSource.includes("close")
+    && desktopWindowControlsSource.includes("startDragging"),
+  "desktopWindowControls must rely strictly on the 5 authorized zero-arg Tauri window methods + native window resize",
+)
+assert(
+  compactStyles.includes(".desktop-window-btn")
+    && compactStyles.includes("width: 38px")
+    && compactStyles.includes("height: 42px")
+    && compactStyles.includes("#C42B1C")
+    && compactStyles.includes(".sidebar-avatar-trigger")
+    && compactStyles.includes(".sidebar-avatar-status-dot")
+    && compactStyles.includes("width: 7px")
+    && compactStyles.includes("height: 7px")
+    && compactStyles.includes(".sidebar-avatar-popover"),
+  "demo-workspace.css must define 38x42px window controls with #C42B1C close hover and 24px/7px sidebar avatar + popover",
+)
+assert(
+  workspaceSidebar.includes("sidebar-avatar-trigger")
+    && workspaceSidebar.includes("sidebar-avatar-status-dot")
+    && workspaceSidebar.includes("sidebar-avatar-popover")
+    && workspaceSidebar.includes("更换头像")
+    && workspaceSidebar.includes("恢复默认")
+    && workspaceSidebar.includes('accept="image/png,image/jpeg,image/webp"')
+    && workspaceSidebar.includes('href="/system"'),
+  "WorkspaceSidebar must render bottom-left avatar button with 7px status dot, upward popover, and System link",
+)
+
+// 2. SSR & normal browser safety for desktopWindowControls
+assert(!isTauriDesktop(), "SSR / Node environment without window must report isTauriDesktop() === false")
+assert(!isTauriDesktop({}), "Normal browser window without __TAURI__ must report isTauriDesktop() === false")
+assert((await minimizeWindow({})) === false, "minimizeWindow must no-op safely in normal browser")
+assert((await toggleMaximizeWindow({})) === false, "toggleMaximizeWindow must no-op safely in normal browser")
+assert((await closeWindow({})) === false, "closeWindow must no-op safely in normal browser")
+assert((await startWindowDragging({})) === false, "startWindowDragging must no-op safely in normal browser")
+assert((await getWindowMaximized({})) === false, "getWindowMaximized must return false in normal browser")
+const noopUnsub = subscribeWindowMaximized(() => {
+  throw new Error("listener must not fire in normal browser")
+}, {})
+noopUnsub()
+
+// 3. Mock Tauri v2 desktop window controls behavior (strictly 5 authorized methods) & error resilience
+let mockMaximized = false
+const tauriCalls: string[] = []
+const resizeListeners = new Set<() => void>()
+
+const mockTauriHost: TauriWindowHostLike = {
+  __TAURI__: {
+    window: {
+      getCurrentWindow: () => ({
+        minimize: async () => {
+          tauriCalls.push("minimize")
+        },
+        toggleMaximize: async () => {
+          tauriCalls.push("toggleMaximize")
+          mockMaximized = !mockMaximized
+        },
+        close: async () => {
+          tauriCalls.push("close")
+        },
+        startDragging: async () => {
+          tauriCalls.push("startDragging")
+        },
+        isMaximized: async () => mockMaximized,
+      }),
+    },
+  },
+  addEventListener: (type, fn) => {
+    if (type === "resize" && typeof fn === "function") resizeListeners.add(fn as () => void)
+  },
+  removeEventListener: (type, fn) => {
+    if (type === "resize" && typeof fn === "function") resizeListeners.delete(fn as () => void)
+  },
+}
+
+assert(isTauriDesktop(mockTauriHost) === true, "Mock __TAURI__.window.getCurrentWindow must report isTauriDesktop() === true")
+assert((await minimizeWindow(mockTauriHost)) === true, "minimizeWindow must call Tauri minimize()")
+assert((await startWindowDragging(mockTauriHost)) === true, "startWindowDragging must call Tauri startDragging()")
+assert((await getWindowMaximized(mockTauriHost)) === false, "Initial mocked window must not be maximized")
+assert((await toggleMaximizeWindow(mockTauriHost)) === true, "toggleMaximizeWindow must call Tauri toggleMaximize()")
+assert((await getWindowMaximized(mockTauriHost)) === true, "Mocked window must reflect maximized=true after toggle")
+assert((await closeWindow(mockTauriHost)) === true, "closeWindow must call Tauri close()")
+assert(
+  tauriCalls.join(",") === "minimize,startDragging,toggleMaximize,close",
+  `Unexpected Tauri call sequence: ${tauriCalls.join(",")}`,
+)
+
+const observedMaxStates: boolean[] = []
+const unsubMax = subscribeWindowMaximized((val) => observedMaxStates.push(val), mockTauriHost)
+await Promise.resolve()
+await Promise.resolve()
+assert(observedMaxStates[observedMaxStates.length - 1] === true, "subscribeWindowMaximized must sync initial maximized state")
+mockMaximized = false
+for (const fn of resizeListeners) fn()
+await Promise.resolve()
+await Promise.resolve()
+assert(observedMaxStates[observedMaxStates.length - 1] === false, "subscribeWindowMaximized must react to native window resize events")
+unsubMax()
+assert(resizeListeners.size === 0, "subscribeWindowMaximized cleanup must remove DOM resize listener")
+
+const throwingTauriHost: TauriWindowHostLike = {
+  __TAURI__: {
+    window: {
+      getCurrentWindow: () => ({
+        minimize: async () => {
+          throw new Error("denied")
+        },
+        toggleMaximize: async () => {
+          throw new Error("denied")
+        },
+        close: async () => {
+          throw new Error("denied")
+        },
+        startDragging: async () => {
+          throw new Error("denied")
+        },
+        isMaximized: async () => {
+          throw new Error("denied")
+        },
+      }),
+    },
+  },
+}
+assert((await minimizeWindow(throwingTauriHost)) === false, "minimizeWindow must swallow Tauri permission errors safely")
+assert((await toggleMaximizeWindow(throwingTauriHost)) === false, "toggleMaximizeWindow must swallow Tauri errors safely")
+assert((await closeWindow(throwingTauriHost)) === false, "closeWindow must swallow Tauri errors safely")
+assert((await startWindowDragging(throwingTauriHost)) === false, "startWindowDragging must swallow Tauri errors safely")
+assert((await getWindowMaximized(throwingTauriHost)) === false, "getWindowMaximized must return false on errors")
+const throwingUnsub = subscribeWindowMaximized(() => {}, throwingTauriHost)
+throwingUnsub()
+
+// 4. isInteractiveTopbarTarget discrimination
+const emptyTopbar = { tagName: "HEADER", getAttribute: () => null, parentElement: null }
+const dragSpacer = { tagName: "DIV", getAttribute: () => null, parentElement: emptyTopbar }
+const searchInput = { tagName: "INPUT", getAttribute: () => null, parentElement: emptyTopbar }
+const svgInsideBtn = {
+  tagName: "SVG",
+  getAttribute: () => null,
+  parentElement: { tagName: "BUTTON", getAttribute: () => null, parentElement: emptyTopbar },
+}
+const textInsideLink = {
+  nodeType: 3,
+  parentElement: { tagName: "A", getAttribute: () => null, parentElement: emptyTopbar },
+}
+const roleButtonChild = {
+  tagName: "SPAN",
+  getAttribute: () => null,
+  parentElement: {
+    tagName: "DIV",
+    getAttribute: (name: string) => (name === "role" ? "button" : null),
+    parentElement: emptyTopbar,
+  },
+}
+const noDragRegionChild = {
+  tagName: "SPAN",
+  getAttribute: () => null,
+  parentElement: {
+    tagName: "DIV",
+    getAttribute: (name: string) => (name === "data-no-drag" ? "true" : null),
+    parentElement: emptyTopbar,
+  },
+}
+assert(!isInteractiveTopbarTarget(emptyTopbar), "Empty topbar header must be draggable")
+assert(!isInteractiveTopbarTarget(dragSpacer), "Empty drag spacer must be draggable")
+assert(isInteractiveTopbarTarget(searchInput), "Search input must NOT trigger window drag")
+assert(isInteractiveTopbarTarget(svgInsideBtn), "Nested SVG inside button must NOT trigger window drag")
+assert(isInteractiveTopbarTarget(textInsideLink), "Text node inside link must NOT trigger window drag")
+assert(isInteractiveTopbarTarget(roleButtonChild), "Element inside role=button must NOT trigger window drag")
+assert(isInteractiveTopbarTarget(noDragRegionChild), "Element inside data-no-drag=true must NOT trigger window drag")
+assert(
+  resolveTopbarMouseDownAction({ button: 0, detail: 1, target: dragSpacer }) === "drag"
+    && resolveTopbarMouseDownAction({ button: 0, detail: 2, target: dragSpacer }) === "toggleMaximize"
+    && resolveTopbarMouseDownAction({ button: 0, detail: 3, target: dragSpacer }) === "none"
+    && resolveTopbarMouseDownAction({ button: 2, detail: 1, target: dragSpacer }) === "none"
+    && resolveTopbarMouseDownAction({ button: 0, detail: 1, target: searchInput }) === "none"
+    && resolveTopbarMouseDownAction({ button: 0, detail: 2, target: svgInsideBtn }) === "none",
+  "resolveTopbarMouseDownAction must route left-click detail=1 to drag, detail=2 to toggleMaximize, and block non-left/interactive targets",
+)
+
+// 5. Profile avatar validation, center-crop, compression, PUT/DELETE & 404 fallback
+const tinyPngDataUrl =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+const tinyWebpDataUrl = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+const svgDataUrl = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg=="
+const oversizedDataUrl = `data:image/png;base64,${"A".repeat(200_000)}`
+
+assert(validateAvatarFile({ type: "image/png", name: "me.png", size: 2048 }).valid, "PNG avatar file must pass validation")
+assert(validateAvatarFile({ type: "image/jpeg", name: "me.jpg", size: 2048 }).valid, "JPEG avatar file must pass validation")
+assert(validateAvatarFile({ type: "image/webp", name: "me.webp", size: 2048 }).valid, "WebP avatar file must pass validation")
+assert(!validateAvatarFile({ type: "image/svg+xml", name: "evil.svg", size: 512 }).valid, "SVG MIME must be rejected")
+assert(!validateAvatarFile({ type: "", name: "evil.svg", size: 512 }).valid, "SVG extension must be rejected")
+assert(!validateAvatarFile({ type: "image/gif", name: "anim.gif", size: 1024 }).valid, "GIF must be rejected")
+assert(!validateAvatarFile({ type: "image/png", name: "huge.png", size: 12 * 1024 * 1024 }).valid, "Files > 10MB must be rejected")
+
+assert(validateAvatarDataUrl(tinyPngDataUrl, PROFILE_AVATAR_MAX_CLIENT_BYTES - 1).valid, "Valid PNG dataUrl < 128 KiB must pass")
+assert(!validateAvatarDataUrl(svgDataUrl).valid, "SVG dataUrl must be rejected")
+assert(!validateAvatarDataUrl(oversizedDataUrl, PROFILE_AVATAR_MAX_CLIENT_BYTES - 1).valid, "Oversized dataUrl > 128 KiB must be rejected")
+assert(estimateDataUrlByteLength(tinyPngDataUrl) > 0 && estimateDataUrlByteLength("not-a-data-url") === -1, "estimateDataUrlByteLength must compute decoded bytes accurately")
+
+const landscapeCrop = computeCenterSquareCrop(320, 160)
+assert(landscapeCrop.sx === 80 && landscapeCrop.sy === 0 && landscapeCrop.size === 160, "Center crop must slice landscape images evenly")
+const portraitCrop = computeCenterSquareCrop(120, 240)
+assert(portraitCrop.sx === 0 && portraitCrop.sy === 60 && portraitCrop.size === 120, "Center crop must slice portrait images evenly")
+
+const qualityCalls: Array<[string | undefined, number | undefined]> = []
+const compressedAvatar = compressAvatarCanvasToDataUrl(
+  {
+    toDataURL: (mime, quality) => {
+      qualityCalls.push([mime, quality])
+      if (mime === "image/webp" && (quality ?? 1) > 0.75) {
+        return oversizedDataUrl
+      }
+      return tinyWebpDataUrl
+    },
+  },
+  PROFILE_AVATAR_MAX_CLIENT_BYTES,
+)
+assert(
+  compressedAvatar.dataUrl === tinyWebpDataUrl
+    && compressedAvatar.contentType === "image/webp"
+    && compressedAvatar.byteLength < PROFILE_AVATAR_MAX_CLIENT_BYTES
+    && qualityCalls.length === 3,
+  "compressAvatarCanvasToDataUrl must lower quality dynamically until output is strictly < 128 KiB",
+)
+
+let compressionOverflowThrew = false
+try {
+  compressAvatarCanvasToDataUrl({ toDataURL: () => oversizedDataUrl }, PROFILE_AVATAR_MAX_CLIENT_BYTES)
+} catch {
+  compressionOverflowThrew = true
+}
+assert(compressionOverflowThrew, "compressAvatarCanvasToDataUrl must throw if no format fits under 128 KiB")
+
+const memoryStore = new Map<string, string>()
+const mockAvatarStorage: ProfileAvatarStorageLike = {
+  getItem: (key) => memoryStore.get(key) ?? null,
+  setItem: (key, val) => {
+    memoryStore.set(key, val)
+  },
+  removeItem: (key) => {
+    memoryStore.delete(key)
+  },
+}
+
+// PUT 404 fallback writes localStorage["persona.workspace.avatar"] and returns degraded=true
+const putFallback = await uploadProfileAvatar(tinyPngDataUrl, {
+  putter: async () => {
+    throw new PersonaApiError("not found", 404)
+  },
+  storage: mockAvatarStorage,
+  skipBroadcast: true,
+})
+assert(
+  putFallback.hasAvatar
+    && putFallback.degraded
+    && putFallback.source === "local"
+    && memoryStore.get(PROFILE_AVATAR_STORAGE_KEY) === tinyPngDataUrl,
+  "PUT /api/profile/avatar 404 must gracefully persist to localStorage fallback",
+)
+
+// GET 404 fallback reads cached localStorage avatar without throwing
+const getFallback = await fetchProfileAvatar({
+  fetcher: async () => {
+    throw new PersonaApiError("not found", 404)
+  },
+  storage: mockAvatarStorage,
+})
+assert(
+  getFallback.hasAvatar
+    && getFallback.degraded
+    && getFallback.source === "local"
+    && getFallback.dataUrl === tinyPngDataUrl,
+  "GET /api/profile/avatar 404 must gracefully read localStorage fallback",
+)
+
+// PUT 200 succeeds and syncs server response
+let lastPutPath = ""
+let lastPutBody: unknown = null
+const putSuccess = await uploadProfileAvatar(tinyWebpDataUrl, {
+  putter: async <T>(path: string, body: unknown): Promise<T> => {
+    lastPutPath = path
+    lastPutBody = body
+    return {
+      hasAvatar: true,
+      contentType: "image/webp",
+      updatedAt: "2026-12-19T12:00:00Z",
+      dataUrl: tinyWebpDataUrl,
+    } as T
+  },
+  storage: mockAvatarStorage,
+  skipBroadcast: true,
+})
+assert(
+  lastPutPath === "/api/profile/avatar"
+    && (lastPutBody as { dataUrl?: string }).dataUrl === tinyWebpDataUrl
+    && putSuccess.source === "server"
+    && !putSuccess.degraded
+    && readLocalAvatarCache(mockAvatarStorage) === tinyWebpDataUrl,
+  "PUT /api/profile/avatar 200 must persist server avatar and update local cache",
+)
+
+// SVG upload must be rejected before hitting network
+let svgUploadRejected = false
+try {
+  await uploadProfileAvatar(svgDataUrl, {
+    putter: async () => {
+      throw new Error("should not call putter for SVG")
+    },
+    storage: mockAvatarStorage,
+    skipBroadcast: true,
+  })
+} catch {
+  svgUploadRejected = true
+}
+assert(svgUploadRejected, "uploadProfileAvatar must reject SVG dataUrl locally")
+
+// DELETE 404 still clears local cache cleanly
+const deleteFallback = await resetProfileAvatar({
+  deleter: async () => {
+    throw new PersonaApiError("not found", 404)
+  },
+  storage: mockAvatarStorage,
+  skipBroadcast: true,
+})
+assert(
+  !deleteFallback.hasAvatar
+    && deleteFallback.dataUrl === null
+    && deleteFallback.degraded
+    && memoryStore.get(PROFILE_AVATAR_STORAGE_KEY) === undefined,
+  "DELETE /api/profile/avatar 404 must clear local avatar cache and restore default",
+)
+
+const normalizedInvalid = normalizeProfileAvatarResponse({ hasAvatar: true, dataUrl: svgDataUrl })
+assert(!normalizedInvalid.hasAvatar && normalizedInvalid.dataUrl === null, "normalizeProfileAvatarResponse must reject invalid/SVG dataUrl")
 
 console.log("workspace entry contract ok")
 

@@ -14,7 +14,7 @@
 | 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；支持 `/plan?project=<id>` 按活跃项目筛选待办与「全部项目」一键清除，以及 `/plan?tab=projects&new=1` 快捷新建项目；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
 | 4 | **复盘与记忆** | `/ai/review` | 侧栏直达 `/ai/review`（有待审记忆提案时显示角标计数）；页内顶栏切换：对话（`/ai`，消费全局 `WorkspaceChatProvider`）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
-| 5 | **系统** | `/system` | 沉底单行整合「在线/离线」状态与系统入口；页内 Tab 切换：运行总览与精简单行事实拓扑（`overview`，含 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`，含 `#mobile-pairing` 本地二维码配对区） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
+| 5 | **系统** | `/system` | 沉底单行左侧为 `24×24px` 个人头像按钮（右下角叠 `7×7px` 在线/离线状态圆点，点击展开极简向上菜单支持更换头像与恢复默认），右侧为 `系统` 设置入口；页内 Tab 切换：运行总览与精简单行事实拓扑（`overview`，含 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`，含 `#mobile-pairing` 本地二维码配对区） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
 
 ## 变更前 vs 变更后对照表（Sprint 1）
 
@@ -355,6 +355,47 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `1440×900` | `/system` 浅色 | `rgb(242, 237, 228)`（100% 一致） | 左栏新「对话」区与系统总览卡片完整展示 | `overflowX = 0`、`docY = 0` | `0 / 0` |
 
 多会话交互实测全通过：点击 `+ 新对话` 创建 `personal:<uuid>` → 发送首条消息后后端自动标题（`titleSource: "auto"`）即时刷新至顶栏与左栏 → 打开「历史对话」弹窗确认 `personal:main` 无归档按钮、防抖关键词搜索精准命中 → 勾选「显示已归档」并归档新会话 → 点击已归档条目确认输入框禁用与底部「已归档 · 恢复对话」条 → 点击恢复后解除禁用 → 切回 `personal:main` 验证原历史与独立水位线（`afterSeq=12`）完全隔离不串台。
+
+## Windows 桌面壳无边框顶栏控制与左下角个人头像（`feat/workspace-desktop-titlebar-controls`）
+
+基于 `develop` 基线 `492916f`，在独立话题分支 `feat/workspace-desktop-titlebar-controls` 上落地两项配套桌面前台能力：
+
+### 1. 桌面壳无边框顶栏窗口控制与独立拖动区（`desktopWindowControls.ts` + `ApplicationFrame.tsx`）
+
+- **仅在 Tauri v2 桌面壳环境激活（SSR / 普通浏览器 100% 零渲染、零报错）**：
+  - `apps/workspace/src/features/workspace/desktopWindowControls.ts` 安全探测 `window.__TAURI__.window.getCurrentWindow()`，**严格仅依赖 5 个已授权无参方法**：`isMaximized()`、`minimize()`、`toggleMaximize()`、`close()`、`startDragging()`（不调用未授权内部命令，最大化状态通过初始读取、`toggleMaximize()` 后即时刷新及原生 `window.addEventListener("resize", ...)` 同步）。
+  - 客户端 `useEffect` 探测成功后于 `document.documentElement` 与 `.demo-shell` 设置 `data-desktop-shell="tauri"`（首帧 / SSR 保持普通态，零 hydration mismatch）。
+- **独立空白拖动区（严格 `mousedown detail=1/2`，禁用 `data-tauri-drag-region` 与 `dblclick`）**：
+  - 顶栏与组件 DOM 中**不包含**任何 `data-tauri-drag-region` 属性或 `onDoubleClick`/`dblclick` 处理器（避免触发 5 项授权之外的 Tauri 内部命令）。
+  - 通过 `resolveTopbarMouseDownAction` 与 `isInteractiveTopbarTarget` 精确识别独立空白拖动区（`.topbar-drag-spacer` 与非交互空白区域）：左键 `mousedown`（`button === 0`）下 `detail === 1` 触发 `startDragging()`、`detail === 2` **仅调用一次 `toggleMaximize()`** 并刷新 `isMaximized()`（不触发 `startDragging()`）；严格放行并隔离搜索框、随手记、下载/通知/主题/今日栏/Companion 与三键等所有交互子元素（`button`、`a`、`input`、`form`、`[role="button"]`、`[data-no-drag="true"]` 等）。
+- **最右侧贴边 Windows 风格三键（仅 `isTauriDesktop() === true` 渲染）**：
+  - 位于顶栏最右侧（`1px` 极轻竖向分隔线之后），顶栏在桌面态设 `padding-right: 0`，三键尺寸精确 `38×42px` 全贴顶边与右边齐平：
+    - 最小化（`aria-label="最小化窗口"`、`title="最小化"`）
+    - 最大化 / 还原（`aria-label="最大化窗口"` / `"还原窗口"`，`title="最大化"` / `"还原"`，随 `isMaximized` 自动切换单/双框极细 SVG）
+    - 关闭（`aria-label="关闭窗口"`、`title="关闭"`，hover 呈经典红底 `#C42B1C` 白字 `#FFFFFF`）
+  - 普通浏览器打开时三键与分隔线完全不渲染。
+
+### 2. 右上角「我」迁至左下角替代「在线」并支持更换头像（`profileAvatarApi.ts` + `WorkspaceSidebar.tsx`）
+
+- **位置迁移**：
+  - 彻底移除顶栏右上角原 `mini-avatar`（`我`）按钮，顶栏右侧仅保留工具按钮与桌面态三键；
+  - 左栏底部沉底单行移除 `● 在线` / `● 离线` 文字，左侧改为 `24×24px` 圆形个人头像按钮（默认鼠尾草柔底 `我` 字，已设自定义头像时展示 `object-cover` 圆形图片），右下角叠加 `7×7px` 微型在线状态圆点（绿/灰随 Persona 连接态切换，外圈采用左栏底色描边增加清晰度，`aria-label` 与 `title` 反映在线/离线状态）；同行右侧保留 `系统` 设置入口。
+- **更换头像与极简向上 Popover（`profileAvatarApi.ts`）**：
+  - 对接同构接口 `GET/PUT/DELETE /api/profile/avatar`：
+    - `GET` 遇 `404` / 离线 / 非 JSON 优雅降级读取 `localStorage["persona.workspace.avatar"]`，绝不报错白屏；
+    - 「更换头像」限制 `accept="image/png,image/jpeg,image/webp"`，前端显式拒绝 SVG 等非支持格式并提示简短中文错误；使用 Canvas 自动居中正方形裁剪并缩放至 `160×160`，动态调整 WebP/PNG/JPEG 质量确保解码字节严格 `< 128 KiB` 后调用 `PUT /api/profile/avatar`；若后端暂未上线返回 `404`，平滑回退写入 `localStorage["persona.workspace.avatar"]` 并给出轻量提示、即时生效，并通过 `BroadcastChannel` + `storage` + 自定义事件跨标签页同步；
+    - 「恢复默认」仅在已设自定义头像时显示，调用 `DELETE /api/profile/avatar`（404/离线同样清理本地缓存）并恢复默认 `我` 字头像。
+
+### 3. Headless Chrome 实测数据（普通态 & Mock `__TAURI__` 桌面态）
+
+| 模式 / 视口 / 主题 | `data-desktop-shell` / `data-tauri-drag-region` | 顶栏三键与几何 | 顶栏无 `我` / 左下角头像与状态点 | 横/纵溢出（`overflowX / docY / scrollY`） | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- | --- | --- |
+| 普通浏览器 `1440×900` 浅/深 & `1366×768` 浅 | `null` / `0` | `0` 个按钮、`0` 条分隔线；顶栏 `42px` 同色一体化 | 顶栏 `mini-avatar = 0`；左下角 `24×24px` 头像 + `7×7px` 在线点 + `系统` | `0 / 0 / 0` | `0 / 0 / 0` |
+| Mock `__TAURI__` `1440×900` 浅色 | `tauri` / `0` | `3` 键均 `38×42px`、`top=0`、关闭键 `right=1440` | 顶栏 `mini-avatar = 0`；左下角自定义头像 `24×24px` + `7×7px` 绿点 | `0 / 0 / 0` | `0 / 0 / 0` |
+| Mock `__TAURI__` `1440×900` 深色 | `tauri` / `0` | `3` 键均 `38×42px`、`top=0`、关闭键 `right=1440`，顶栏与左栏同色 `rgb(25, 24, 22)` | 顶栏 `mini-avatar = 0`；左下角自定义头像 `24×24px` + `7×7px` 绿点 | `0 / 0 / 0` | `0 / 0 / 0` |
+| Mock `__TAURI__` `1366×768` 浅色 | `tauri` / `0` | `3` 键均 `38×42px`、`top=0`、关闭键 `right=1366` | 顶栏 `mini-avatar = 0`；左下角自定义头像 `24×24px` + `7×7px` 绿点 | `0 / 0 / 0` | `0 / 0 / 0` |
+
+交互实测全通过：点击最小化触发 `minimize()`（1 次）、点击最大化触发 `toggleMaximize()` 并自动切为 `aria-label="还原窗口"`、独立空白拖动区左键 `mousedown(detail=1)` 触发 `startDragging()`（1 次且不触发 `toggleMaximize`）、左键 `mousedown(detail=2)` 仅触发一次 `toggleMaximize()` 并切回 `aria-label="最大化窗口"`（不触发 `startDragging`）、点击搜索框/随手记/下载/左下角头像均不触发 `startDragging()`、关闭按钮 hover 背景 `rgb(196, 43, 28)` 白字 `rgb(255, 255, 255)` 且点击触发 `close()`；左下角头像菜单实测通过 SVG 拒绝提示、`240×180` PNG 居中裁剪为 `160×160` WebP 并 `PUT /api/profile/avatar` 即时生效、以及「恢复默认」调用 `DELETE /api/profile/avatar` 清缓存恢复 `我`。
 
 ## 回退基线与一键回退记录
 

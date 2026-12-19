@@ -29,6 +29,10 @@ export async function postPersonaJson<T>(path: string, body: unknown, init?: Req
   return sendPersonaJson<T>("POST", path, body, init)
 }
 
+export async function putPersonaJson<T>(path: string, body: unknown, init?: RequestInit): Promise<T> {
+  return sendPersonaJson<T>("PUT", path, body, init)
+}
+
 export async function patchPersonaJson<T>(path: string, body: unknown, init?: RequestInit): Promise<T> {
   return sendPersonaJson<T>("PATCH", path, body, init)
 }
@@ -48,7 +52,7 @@ export async function deletePersonaJson<T>(path: string, body?: unknown, init?: 
 }
 
 async function sendPersonaJson<T>(
-  method: "POST" | "PATCH" | "DELETE",
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body: unknown,
   init?: RequestInit,
