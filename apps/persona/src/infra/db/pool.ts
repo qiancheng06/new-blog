@@ -46,24 +46,10 @@ export function initializeDb(): void {
   const sql = readFileSync(schemaPath, "utf-8")
 
   withImmediateTransaction(() => {
-    // Rebuild the old status CHECK using the single definition in schema.sql.
-    const columns = query<{ name: string }>("PRAGMA table_info(chat_actions)").map(row => row.name)
-    const rebuild = columns.length > 0 && !columns.includes("dismissed_at")
-    if (rebuild) _db.exec("ALTER TABLE chat_actions RENAME TO legacy_chat_actions")
     _db.exec(sql)
-    if (rebuild) {
-      const shared = `id, source_event_id, reply_event_id, kind, draft_json, version, expires_at,
-        status, request_id, confirmation_event_id, target_id`
-      const owner = columns.includes("device_id") ? "origin, device_id" : "'web', NULL"
-      _db.exec(`INSERT INTO chat_actions (${shared}, origin, device_id)
-        SELECT ${shared}, ${owner} FROM legacy_chat_actions ORDER BY rowid;
-        DROP TABLE legacy_chat_actions;`)
-    }
-    // Only Web could produce actions before the device-bound Mobile API.
-    ensureColumn("chat_actions", "origin", "TEXT NOT NULL DEFAULT 'web' CHECK (origin IN ('web', 'android'))")
-    ensureColumn("chat_actions", "device_id", `TEXT REFERENCES mobile_devices(id) CHECK (
-      (origin = 'web' AND device_id IS NULL) OR (origin = 'android' AND device_id IS NOT NULL)
-    )`)
+    ensureColumn("mobile_devices", "platform", "TEXT NOT NULL DEFAULT 'android' CHECK (platform IN ('android', 'windows'))")
+    const previous = queryOne<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='chat_actions'")
+    if (!previous?.sql.includes("'windows'")) migrateChatActions(sql)
   })
   migrateWorkspaceHistory()
   migrateProjectionState()
@@ -73,6 +59,23 @@ export function initializeDb(): void {
   rebuildMemorySearchIndex()
 
   console.log("database initialized")
+}
+
+// Copy before installing any triggers. Replaying historical inserts would
+// advance chat_turn_sync and invalidate clients' existing cursors.
+function migrateChatActions(schema: string) {
+  const definition = schema.match(/CREATE TABLE IF NOT EXISTS chat_actions \([\s\S]*?\n\);/)?.[0]
+  if (!definition) throw new Error("chat_actions definition missing")
+  const dependents = query<{ sql: string }>(`SELECT sql FROM sqlite_master
+    WHERE tbl_name = 'chat_actions' AND type IN ('index','trigger') AND sql IS NOT NULL`)
+  _db.exec(definition.replace("chat_actions", "upgraded_chat_actions"))
+  // Absent pre-device ownership defaults to Web, absent dismissal fields to NULL.
+  const columns = query<{ name: string }>(`SELECT name FROM pragma_table_info('upgraded_chat_actions')
+    INTERSECT SELECT name FROM pragma_table_info('chat_actions')`).map(row => row.name).join(", ")
+  _db.exec(`INSERT INTO upgraded_chat_actions (${columns}) SELECT ${columns} FROM chat_actions ORDER BY rowid;
+    DROP TABLE chat_actions;
+    ALTER TABLE upgraded_chat_actions RENAME TO chat_actions;`)
+  for (const { sql } of dependents) _db.exec(sql)
 }
 
 function migrateWorkspaceHistory(): void {
@@ -153,7 +156,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "profile" | "topics" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "chat_actions",
+  tableName: "profile" | "topics" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
   columnName: string,
   definition: string,
 ): boolean {

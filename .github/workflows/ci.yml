@@ -473,6 +473,50 @@ jobs:
           console.log(`Synced Windows desktop release metadata: version=${versionName} versionCode=${versionCode}`)
           NODE
 
+      - name: Export workspace static frontend for desktop bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $frontendDir = "apps/desktop/frontend"
+          if (Test-Path -LiteralPath $frontendDir) {
+            Remove-Item -LiteralPath $frontendDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $frontendDir -Force | Out-Null
+
+          $useWorkspacePkg = $false
+          if (Test-Path -LiteralPath "apps/workspace/package.json" -PathType Leaf) {
+            $workspacePkg = Get-Content -Raw -LiteralPath "apps/workspace/package.json" | ConvertFrom-Json
+            if ($workspacePkg.scripts -and $workspacePkg.scripts.PSObject.Properties["export:desktop"] -and $workspacePkg.scripts."export:desktop") {
+              $useWorkspacePkg = $true
+            }
+          }
+
+          if ($useWorkspacePkg) {
+            npm run export:desktop --prefix apps/workspace -- --out-dir ../desktop/frontend
+          } else {
+            npm run export:desktop -- --out-dir apps/desktop/frontend
+          }
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $requiredFiles = @(
+            "apps/desktop/frontend/index.html",
+            "apps/desktop/frontend/plan/index.html",
+            "apps/desktop/frontend/system/index.html"
+          )
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              Write-Error "Missing required desktop static export artifact: $file"
+              exit 1
+            }
+          }
+
+      - name: Run desktop Rust unit tests
+        working-directory: apps/desktop/src-tauri
+        shell: pwsh
+        run: cargo test
+
       - name: Build Windows Tauri installer
         shell: pwsh
         run: npm run desktop:build -- --bundles nsis
@@ -558,3 +602,11 @@ jobs:
           path: ${{ runner.temp }}/windows-release-artifact/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Clean up temporary desktop frontend bundle
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath "apps/desktop/frontend") {
+            Remove-Item -LiteralPath "apps/desktop/frontend" -Recurse -Force
+          }

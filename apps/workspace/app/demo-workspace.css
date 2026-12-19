@@ -5072,3 +5072,371 @@ body {
   background: color-mix(in srgb, var(--red) 9%, var(--canvas-bg));
   color: var(--red);
 }
+
+/* ==========================================================================
+   Desktop Local Bundle: Pairing Gate, Sidebar Version Badge & Self-Update UI
+   ========================================================================== */
+.demo-shell.desktop-pairing-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: var(--shell-bg);
+  color: var(--ink);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-topbar {
+  height: 42px;
+  min-height: 42px;
+  flex: 0 0 42px;
+  display: flex;
+  align-items: center;
+  padding: 0 0 0 12px;
+  border-bottom: 0;
+  background: var(--shell-bg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-topbar .topbar-actions {
+  height: 42px;
+  margin-left: auto;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0 8px 8px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  display: grid;
+  place-items: center;
+  overflow: auto;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-card {
+  width: 100%;
+  max-width: 368px;
+  padding: 26px 24px 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-loading {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 24px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-header h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-field > span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-field input {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-family: inherit;
+  transition: border-color .14s ease, box-shadow .14s ease;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-server-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-server-toggle {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-server-toggle:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-server-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-server-summary code {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-error {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--red) 10%, var(--canvas-bg));
+  color: var(--red);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-submit {
+  width: 100%;
+  height: 36px;
+  margin-top: 2px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: opacity .14s ease, filter .14s ease;
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-submit:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+.demo-shell.desktop-pairing-shell .desktop-pairing-submit:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.demo-shell.desktop-pairing-shell .spin,
+.demo-shell .desktop-update-section .spin {
+  animation: client-downloads-spin .85s linear infinite;
+}
+
+/* Sidebar desktop version + subtle sage update badge */
+.demo-shell .sidebar-desktop-version-item {
+  justify-content: flex-start;
+  gap: 6px;
+}
+.demo-shell .sidebar-desktop-version-label {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.demo-shell .sidebar-update-badge {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+/* /system#desktop-update card & streaming progress bar */
+.demo-shell .desktop-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.demo-shell .desktop-update-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.demo-shell .desktop-update-version-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.demo-shell .desktop-update-current {
+  font-size: 12px;
+  color: var(--muted);
+}
+.demo-shell .desktop-update-version-code {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.demo-shell .desktop-update-latest-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.demo-shell .desktop-update-release {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.demo-shell .desktop-update-feedback {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.demo-shell .desktop-update-feedback.is-error {
+  color: var(--red);
+}
+.demo-shell .desktop-update-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+}
+.demo-shell .desktop-update-progress-box.phase-error {
+  border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+  background: color-mix(in srgb, var(--red) 7%, var(--canvas-bg));
+}
+.demo-shell .desktop-update-progress-box.phase-cancelled {
+  border-color: color-mix(in srgb, var(--amber, #b67d26) 35%, var(--line));
+  background: color-mix(in srgb, var(--amber, #b67d26) 7%, var(--canvas-bg));
+}
+.demo-shell .desktop-update-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.demo-shell .desktop-update-progress-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 500;
+}
+.demo-shell .desktop-update-progress-box.phase-error .desktop-update-progress-label {
+  color: var(--red);
+}
+.demo-shell .desktop-update-progress-metrics {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.demo-shell .desktop-update-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-3);
+}
+.demo-shell .desktop-update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .16s ease;
+}
+.demo-shell .desktop-update-progress-fill.is-complete {
+  opacity: 0.92;
+}
+.demo-shell .desktop-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* /system?tab=settings desktop connection & unpair panel */
+.demo-shell .desktop-connection-panel {
+  margin-bottom: 12px;
+}
+.demo-shell .desktop-connection-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+}
+.demo-shell .desktop-connection-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.demo-shell .desktop-connection-row > span {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.demo-shell .desktop-connection-row > strong,
+.demo-shell .desktop-connection-row > code {
+  color: var(--ink);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .desktop-connection-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.demo-shell .desktop-unpair-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .desktop-unpair-confirm > span {
+  font-size: 12px;
+  color: var(--muted);
+}

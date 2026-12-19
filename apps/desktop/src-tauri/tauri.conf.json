@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "today",
         "backgroundColor": "#F2EDE4",
         "width": 1440,
@@ -28,7 +29,8 @@
       }
     ],
     "security": {
-      "capabilities": ["main-titlebar"]
+      "csp": "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; frame-ancestors 'none'; worker-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; manifest-src 'self'; connect-src 'self' ipc: http://ipc.localhost",
+      "capabilities": ["main-local"]
     }
   },
   "bundle": {

@@ -354,8 +354,6 @@ export function CalendarWorkspace() {
     if (tags.length <= 1) return false
     const fallback = tags.find((tag) => tag.id !== id)
     if (!fallback) return false
-    const affected = localEvents.filter((event) => event.tagId === id).length
-    if (affected > 0 && !window.confirm(`删除后，${affected} 个日程将移动到“${fallback.label}”。是否继续？`)) return false
     const currentTag = tags.find((tag) => tag.id === id)
     if (!currentTag) return false
     try {
@@ -579,6 +577,7 @@ function TagManager({ tags, events, hiddenTagIds, writable, onToggle, onAdd, onU
 }) {
   const [editor, setEditor] = useState<{ id: string; label: string; tone: CalendarTone } | null>(null)
   const [editorError, setEditorError] = useState("")
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState(false)
 
   async function saveTag(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -590,12 +589,17 @@ function TagManager({ tags, events, hiddenTagIds, writable, onToggle, onAdd, onU
     }
     setEditor(null)
     setEditorError("")
+    setConfirmDeleteTag(false)
   }
 
   function editTag(tag: CalendarTag) {
     setEditor({ ...tag })
     setEditorError("")
+    setConfirmDeleteTag(false)
   }
+
+  const editingAffectedCount = editor?.id ? events.filter((event) => event.tagId === editor.id).length : 0
+  const fallbackTag = editor?.id ? tags.find((tag) => tag.id !== editor.id) ?? null : null
 
   return (
     <section className="calendar-inspector-section calendar-filters">
@@ -626,9 +630,48 @@ function TagManager({ tags, events, hiddenTagIds, writable, onToggle, onAdd, onU
             </div>
           </div>
           {editorError ? <p role="alert">{editorError}</p> : null}
+          {confirmDeleteTag && editor.id && fallbackTag ? (
+            <p role="status">删除后，{editingAffectedCount} 个日程将移动到“{fallbackTag.label}”。</p>
+          ) : null}
           <footer>
-            {editor.id && tags.length > 1 ? <button className="delete" type="button" onClick={() => { void onDelete(editor.id).then((deleted) => { if (deleted) setEditor(null) }) }}><Trash2 size={13} />删除</button> : <span />}
-            <div><button type="button" title="取消" aria-label="取消标签编辑" onClick={() => { setEditor(null); setEditorError("") }}><X size={14} /></button><button type="submit">保存</button></div>
+            {editor.id && tags.length > 1 ? (
+              confirmDeleteTag ? (
+                <button
+                  className="delete"
+                  type="button"
+                  onClick={() => {
+                    void onDelete(editor.id).then((deleted) => {
+                      if (deleted) {
+                        setEditor(null)
+                        setConfirmDeleteTag(false)
+                      }
+                    })
+                  }}
+                >
+                  <Trash2 size={13} />确认删除
+                </button>
+              ) : (
+                <button
+                  className="delete"
+                  type="button"
+                  onClick={() => {
+                    if (editingAffectedCount > 0) {
+                      setConfirmDeleteTag(true)
+                      return
+                    }
+                    void onDelete(editor.id).then((deleted) => {
+                      if (deleted) {
+                        setEditor(null)
+                        setConfirmDeleteTag(false)
+                      }
+                    })
+                  }}
+                >
+                  <Trash2 size={13} />删除
+                </button>
+              )
+            ) : <span />}
+            <div><button type="button" title="取消" aria-label="取消标签编辑" onClick={() => { setEditor(null); setEditorError(""); setConfirmDeleteTag(false) }}><X size={14} /></button><button type="submit">保存</button></div>
           </footer>
         </form>
       ) : null}

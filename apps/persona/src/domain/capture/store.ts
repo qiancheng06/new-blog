@@ -42,18 +42,22 @@ export interface CaptureStats {
   journals: number
 }
 
+const visibleCapture = `CASE WHEN json_valid(e.metadata) THEN json_type(e.metadata) = 'object' AND
+  (json_type(e.metadata, '$.visibility') IS NULL OR json_extract(e.metadata, '$.visibility') = 'user') END`
+
 export function getCaptureById(id: string): CaptureRecord | null {
   return toCaptureRecord(queryOne<CaptureRow>(
     `${captureSelect()}
      WHERE e.id = ?
        AND e.type IN ('note', 'idea', 'journal')
-       AND e.source IN ('telegram', 'web')`,
+       AND e.source IN ('telegram', 'web') AND ${visibleCapture}`,
     [id],
   ))
 }
 
 export function listCaptures(options: CaptureListOptions = {}): CaptureRecord[] {
   const where = [
+    visibleCapture,
     "e.type IN ('note', 'idea', 'journal')",
     "e.source IN ('telegram', 'web')",
   ]

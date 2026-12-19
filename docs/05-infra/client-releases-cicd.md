@@ -16,7 +16,7 @@ push tag vMAJOR.MINOR.PATCH (on master)
   └─ verify (ubuntu-latest, windows-latest)
        └─ nas-image (ubuntu-latest: 校验 HEAD ∈ origin/master + Compose + 推送 GHCR)
             ├─ build-android-release (ubuntu-latest: 签名 Release APK + manifest.json)
-            ├─ build-windows-release (windows-latest: Tauri NSIS/MSI + manifest.json)
+            ├─ build-windows-release (windows-latest: Workspace 静态导出 + cargo test + Tauri NSIS + manifest.json)
             └─ deploy-vm (production 人工审批 → self-hosted VM runner)
                  ├─ 下载 client-release-android / client-release-windows
                  ├─ 执行 deploy/vm/deploy-release.sh <tag> --releases-staging-dir <tmp>
@@ -26,7 +26,7 @@ push tag vMAJOR.MINOR.PATCH (on master)
 
 关键边界：
 - `build-android-release` 与 `build-windows-release` 均设置 `if: startsWith(github.ref, 'refs/tags/v')` 且 `needs: nas-image`，因此自动继承 `nas-image` 的 `git merge-base --is-ancestor HEAD refs/remotes/origin/master` 门禁：非 `master` 提交即使被打 tag 也不会触碰签名 Secrets。
-- `deploy-vm` 依赖 `[nas-image, build-android-release, build-windows-release]`，并在结束后通过 `if: always()` 清理 `${{ runner.temp }}/client-releases`；`build-android-release` 通过 `if: always()` 删除临时解码的 `${{ runner.temp }}/today-release.jks`。
+- `deploy-vm` 依赖 `[nas-image, build-android-release, build-windows-release]`，并在结束后通过 `if: always()` 清理 `${{ runner.temp }}/client-releases`；`build-android-release` 通过 `if: always()` 删除临时解码的 `${{ runner.temp }}/today-release.jks`；`build-windows-release` 仅使用 `contents: read` 且在结束时通过 `if: always()` 清理临时生成的 `apps/desktop/frontend`，不会将构建产物回写到 Git。
 - 全部 Actions 均使用 Node 24 兼容主版本（`actions/checkout@v7`、`actions/setup-node@v7`、`actions/setup-java@v6`、`android-actions/setup-android@v4`、`gradle/actions/setup-gradle@v6`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`）或 composite action（`dtolnay/rust-toolchain@stable`）。
 
 ---
@@ -39,8 +39,11 @@ push tag vMAJOR.MINOR.PATCH (on master)
 2. **Android 构建参数**：
    - `./gradlew :app:assembleRelease -PpersonaApiBaseUrl=https://workbench.knotcloud.me/persona-api/ -PappVersionName=$APP_VERSION_NAME -PappVersionCode=$APP_VERSION_CODE --no-daemon`
    - 签名凭据通过环境变量传入 Gradle：`ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
-3. **Windows 构建版本同步**：
-   - 在 runner 临时工作区将 `apps/desktop/src-tauri/tauri.conf.json` 与 `apps/desktop/src-tauri/Cargo.toml`（以及如存在的 `apps/desktop/package.json`）中的版本同步为 `$APP_VERSION_NAME`，随后运行 `npm run desktop:build -- --bundles nsis` 产出 NSIS `.exe`（若无则回退 MSI `.msi`）。
+3. **Windows 本地静态导出、Rust 单测门禁与 NSIS 打包**：
+   - 在 runner 临时工作区将 `apps/desktop/src-tauri/tauri.conf.json` 与 `apps/desktop/src-tauri/Cargo.toml`（以及如存在的 `apps/desktop/package.json`）中的版本同步为 `$APP_VERSION_NAME`。
+   - **静态前端导出**：先清空 `apps/desktop/frontend` 中的旧占位/缓存文件，再执行 `apps/workspace` 的 `NEXT_EXPORT=1` 静态导出（自动检测 `apps/workspace/package.json` 是否定义 `scripts["export:desktop"]`：存在则运行 `npm run export:desktop --prefix apps/workspace -- --out-dir ../desktop/frontend`，否则回退仓库根 `npm run export:desktop -- --out-dir apps/desktop/frontend`），并在导出后立即校验 `apps/desktop/frontend/index.html`、`apps/desktop/frontend/plan/index.html`、`apps/desktop/frontend/system/index.html` 均已生成（任一缺失即快速失败）。
+   - **Rust 单元测试门禁**：在耗时的 NSIS 打包前，于 `apps/desktop/src-tauri` 执行 `cargo test`（此前步骤已将 `Cargo.toml` 版本同步为 `$APP_VERSION_NAME`，因此不使用 `--locked`，允许 Cargo 同步更新已追踪的 `Cargo.lock` 中 `today` 包版本），优先拦截 URL 白名单、路径安全与 SHA-256 校验回归。
+   - **NSIS 安装包构建与清理**：随后运行 `npm run desktop:build -- --bundles nsis` 产出 NSIS `.exe`（若无则回退 MSI `.msi`），打包上传后通过 `if: always()` 清理临时 `apps/desktop/frontend`。
 4. **Changelog 安全提取**：
    - 优先读取 annotated tag 正文；若为空则提取自上一个 `v*` tag 以来的近期提交标题（`git log --no-merges`），截断至 `<= 2000` 字符并写入临时文件，不经 shell 插值，杜绝命令注入。
 
@@ -103,10 +106,13 @@ push tag vMAJOR.MINOR.PATCH (on master)
    - `persona-api` 以 `USER node`（UID/GID `1000:1000`）运行，并将宿主机 `${PERSONA_DATA_DIR}` 绑定挂载至 `/app/data`。因此宿主机 `${PERSONA_DATA_DIR}/releases/<platform>/` 在原子切换后立即可由容器内 `/app/data/releases/<platform>/` 读取，无需重建容器。
 3. **大文件下载流式反代（`deploy/nas/Caddyfile`）**：
    - `@compressible` 排除 `/persona-api/api/releases/*` 与 `/persona-api/api/mobile/v1/releases/*`，避免 Caddy 对已压缩的 `.apk`/`.exe` 做二次压缩或破坏 `Content-Length`。
-   - `reverse_proxy persona-api:3001` 启用 `flush_interval -1` 与 `response_header_timeout 60s`（且不设会中断慢速大文件下载的 `read_timeout`），确保 20–60 MiB 客户端安装包边读边发、不缓冲截断。
+   - `reverse_proxy persona-api:3001` 启用 `flush_interval -1` 与 `response_header_timeout 60s`（且不设会中断慢速大文件下载的 `read_timeout`），确保 `/persona-api/api/mobile/v1/releases/latest?platform={android,windows}` 与 `/persona-api/api/mobile/v1/releases/{android,windows}/download` 对 Android 与 Windows 完全一致地边读边发、不缓冲截断（20–60 MiB 客户端安装包）。
 4. **部署后健康探针（`deploy/vm/deploy-release.sh`）**：
    - 支持可选参数 `--releases-staging-dir <dir>`（省略时完全兼容原有调用方式）。
    - 在容器健康后执行原子同步，并探测 `http://127.0.0.1:3001/api/releases/latest`；当后端路由已就绪并返回 HTTP `200` 时，继续通过 `gateway` 验证 `http://127.0.0.1/persona-api/api/releases/latest`。
+5. **Cloudflare Access 零变更边界**：
+   - Windows 桌面端切换为本地静态包模式（`apps/workspace` 静态导出内置于安装包）后，**无需新增或修改任何 Cloudflare Access 规则**。
+   - 原因：内置静态前端直接从本地资源加载页面，业务与更新请求统一走既有的 `/persona-api/api/mobile/v1/*`（后端对应 `/api/mobile/v1/*`）Cloudflare Access **Bypass** 规则 + 设备 **Bearer Token** 鉴权；同时 `/persona-api/api/mobile/v1/releases/*` 更新元数据与安装包流式下载对 Android 与 Windows 复用完全相同的路径与鉴权/反代边界。
 
 ---
 

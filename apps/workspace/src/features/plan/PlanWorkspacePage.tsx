@@ -7,6 +7,7 @@ import { Archive, BellRing, CheckSquare, FolderKanban, Layers3, X } from "lucide
 import { RuntimeProjectsPanel } from "@/features/projects/RuntimeProjectsPanel"
 import { RuntimeTodosPanel } from "@/features/todos/RuntimeTodosPanel"
 import { useWorkspaceSnapshot } from "@/features/workspace/WorkspaceDataProvider"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { StateBlock } from "@/shared/ui/StateBlock"
 
 export type PlanTab = "projects" | "actions" | "waiting" | "done"
@@ -25,7 +26,7 @@ function parsePlanTab(value: string | null | undefined, fallback: PlanTab): Plan
 
 function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab }) {
   const router = useRouter()
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const searchParams = useSearchParams()
   const queryTab = searchParams.get("tab")
   const searchQuery = searchParams.get("q") ?? ""

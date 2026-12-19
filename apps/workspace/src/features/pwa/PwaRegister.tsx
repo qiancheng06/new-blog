@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect } from "react"
+import { isDesktopBundle } from "@/shared/desktop/desktopBridge"
 
 export function PwaRegister() {
   useEffect(() => {
@@ -16,7 +17,7 @@ export function PwaRegister() {
     const themeObserver = new MutationObserver(syncThemeColor)
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
 
-    if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) {
+    if (isDesktopBundle() || process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) {
       return () => themeObserver.disconnect()
     }
 

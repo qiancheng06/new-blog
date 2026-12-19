@@ -6,6 +6,7 @@ import { query, withTransaction } from "../infra/db/pool.js"
 import {
   DailySummaryNotFoundError, DailySummaryValidationError, getDailySummary, getUtcRangeForDate, resolveDailySummaryDate,
 } from "./daily-summary.js"
+import { deviceEventVisible } from "./events.js"
 import { isReviewableText } from "./visible-content.js"
 
 interface ReviewOptions {
@@ -28,7 +29,20 @@ interface Proposal {
 const inDay = `e.timestamp >= date(?, '-1 day') AND e.timestamp < date(?, '+2 days')
   AND julianday(e.timestamp) >= julianday(?) AND julianday(e.timestamp) < julianday(?)`
 
-export function getDailyReview(options: ReviewOptions) {
+export function getDailyReview(options: ReviewOptions, device = false) {
+  return readDailyReview(options, device).review
+}
+
+// Check the same inputs as the review before generation, and the actual
+// persisted summary before returning or archiving any derived content.
+export function requireDeviceSummary(date: string, generating = false) {
+  const { summaryAllowed, review } = readDailyReview({ date }, true)
+  if (!summaryAllowed || (!generating && !review.dailySummary)) {
+    throw new DailySummaryNotFoundError("daily summary not found")
+  }
+}
+
+function readDailyReview(options: ReviewOptions, device: boolean) {
   const date = resolveDailySummaryDate(options.date)
   if (options.date !== undefined && options.date !== date) throw new DailySummaryValidationError("invalid date")
   const timeZone = config.timeZone
@@ -59,12 +73,13 @@ export function getDailyReview(options: ReviewOptions) {
     const safe = reviewFilter([...events, ...sources])
     const visible = new Set<string>()
     const captures = []
-    let summaryAllowed = sources.every(source => isUserReadable(parseObject(source.metadata)))
+    const readable = (source: EventRow) => device ? deviceEventVisible(source) : isUserReadable(parseObject(source.metadata))
+    let summaryAllowed = sources.every(readable)
     for (const event of events) {
       const { id, source, type, timestamp } = event
       const payload = parseObject(event.payload)
       const text = payload?.text
-      if (!isUserReadable(parseObject(event.metadata)) || typeof text !== "string" || !safe(text)) {
+      if (!readable(event) || typeof text !== "string" || !safe(text)) {
         if (["message", "note", "idea", "journal", "todo", "companion_reply"].includes(type)) summaryAllowed = false
         continue
       }
@@ -83,12 +98,13 @@ export function getDailyReview(options: ReviewOptions) {
       }
     })
 
-    return {
+    const review = {
       date, timeZone,
       captures: page(captures, options.captureOffset),
       dailySummary: summaryAllowed ? existingSummary(date, safe) : null,
       pendingProposals: page(pending, options.proposalOffset),
     }
+    return { review, summaryAllowed }
   })
 }
 

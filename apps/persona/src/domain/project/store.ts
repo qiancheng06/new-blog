@@ -64,8 +64,13 @@ export function ensureProjectForEvent(event: EventRow): ProjectRecord | null {
   return project
 }
 
+const visibleProject = `(p.source_event_id IS NULL OR EXISTS (
+  SELECT 1 FROM events e WHERE e.id = p.source_event_id AND CASE WHEN json_valid(e.metadata) THEN
+    json_type(e.metadata) = 'object' AND
+    (json_type(e.metadata, '$.visibility') IS NULL OR json_extract(e.metadata, '$.visibility') = 'user') END))`
+
 export function getProjectById(id: string): ProjectRecord | null {
-  return toProjectRecord(queryOne<ProjectRow>("SELECT * FROM projects WHERE id = ?", [id]))
+  return toProjectRecord(queryOne<ProjectRow>(`SELECT * FROM projects p WHERE id = ? AND ${visibleProject}`, [id]))
 }
 
 export function getProjectByName(name: string): ProjectRecord | null {
@@ -77,7 +82,7 @@ export function getProjectBySourceEventId(sourceEventId: string): ProjectRecord 
 }
 
 function projectFilter(options: ProjectListOptions) {
-  const where: string[] = []
+  const where: string[] = [visibleProject]
   const params: unknown[] = []
   if (options.status) {
     where.push("p.status = ?")

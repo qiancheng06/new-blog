@@ -8,6 +8,11 @@ import type { ConversationJobStatus } from "./store.js"
 const hex = "[0-9a-f]"
 const uuid = `${hex.repeat(8)}-${hex.repeat(4)}-[1-8]${hex.repeat(3)}-[89ab]${hex.repeat(3)}-${hex.repeat(12)}`
 const namespace = "lower(json_extract(input.metadata, '$.conversation_id'))"
+// Old mobile turns may predate platform recording. Only the authenticated
+// mobile namespace can designate a Windows turn.
+const mobileLabel = `CASE
+  WHEN ${namespace} LIKE 'mobile:%' AND json_extract(input.payload, '$.page') = 'windows' THEN 'Windows'
+  WHEN ${namespace} LIKE 'mobile:%' OR json_extract(input.payload, '$.page') = 'android' THEN 'Android' END`
 const scope = `CASE WHEN json_valid(input.metadata)
   THEN coalesce(json_extract(input.metadata, '$.chat_scope'), '${PERSONAL_CHAT}') END`
 // Keep the revision range as the outer loop. Otherwise SQLite can prefer
@@ -68,7 +73,7 @@ interface PersonalTurn {
   updatedAt: string
   status: ConversationJobStatus
   deviceId: string | null
-  android: number
+  mobile: string | null
   userText: string
   replyText: string | null
 }
@@ -94,7 +99,7 @@ export function readPersonalTurns(conversationId: string, limit: number, before?
         THEN json_extract(input.metadata, '$.client_request_id') END AS clientRequestId,
       sync.sync_seq AS syncSeq, input.timestamp AS createdAt, sync.updated_at AS updatedAt, job.status,
       CASE WHEN ${namespace} LIKE 'mobile:%' THEN substr(${namespace}, 8) END AS deviceId,
-      json_extract(input.payload, '$.page') IS 'android' AS android,
+      ${mobileLabel} AS mobile,
       json_extract(input.payload, '$.text') AS userText, json_extract(reply.payload, '$.text') AS replyText
     ${afterSeq !== undefined ? bySequence : byTime} ${inConversation} ${boundary}
     ORDER BY ${afterSeq !== undefined ? "sync.sync_seq ASC" : "input.timestamp DESC, job.id DESC"}
@@ -132,7 +137,7 @@ interface SummaryRow {
   latestSyncSeq: number
   turnCount: number
   lastMessagePreview: string | null
-  mobile: number | null
+  mobile: string | null
 }
 
 export function conversationSummaries(options: {
@@ -147,7 +152,7 @@ export function conversationSummaries(options: {
   ), visible AS (
     SELECT ${scope} AS conversation, input.timestamp AS time, job.id AS jobId, sync.sync_seq AS seq,
       json_extract(input.payload, '$.text') AS userText, json_extract(reply.payload, '$.text') AS replyText,
-      (${namespace} LIKE 'mobile:%' OR json_extract(input.payload, '$.page') IS 'android') AS mobile
+      ${mobileLabel} AS mobile
     ${byInput} ${personalTurns} AND ${scope} IN (SELECT id FROM candidates)
   ), ranked AS (
     SELECT conversation, mobile, substr(coalesce(nullif(replyText, ''), userText), 1, 160) AS preview,
@@ -168,7 +173,7 @@ export function conversationSummaries(options: {
     ...row,
     isDefault: row.conversationId === PERSONAL_CHAT,
     lastOrigin: !row.turnCount ? null : mobile
-      ? { channel: "mobile", label: "Android" }
+      ? { channel: "mobile", label: mobile }
       : { channel: "web", label: "Workspace" },
   }))
 }

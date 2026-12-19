@@ -4,9 +4,11 @@ import { Activity, ArrowRight, BookOpen, BrainCircuit, CalendarClock, Database, 
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
+import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
 import { useSidebarFavorites, type SidebarFavorite } from "@/features/workspace/sidebarFavorites"
-import { getPersonaJson, postPersonaJson } from "@/shared/api/personaApi"
+import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { contentUrl } from "@/shared/data/workspaceSources"
+import { isDesktopBundle } from "@/shared/desktop/desktopBridge"
 
 interface StatusResponse {
   status: string
@@ -41,6 +43,7 @@ const toolLinks = [
 ]
 
 export function ToolsPage() {
+  const { isDesktop } = useDesktopSession()
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -51,13 +54,24 @@ export function ToolsPage() {
   async function loadStatus() {
     setLoading(true)
     setError("")
+    const desktop = isDesktop || isDesktopBundle()
     try {
-      const [nextStatus, jobs] = await Promise.all([
-        getPersonaJson<StatusResponse>("/api/status"),
-        getPersonaJson<{ items: BackgroundJobSummary[] }>("/api/background-jobs?status=failed&limit=10"),
-      ])
+      const nextStatus = await getPersonaJson<StatusResponse>("/api/status")
       setStatus(nextStatus)
-      setFailedJobs(jobs.items)
+      if (desktop) {
+        setFailedJobs([])
+      } else {
+        try {
+          const jobs = await getPersonaJson<{ items?: BackgroundJobSummary[] }>("/api/background-jobs?status=failed&limit=10")
+          setFailedJobs(Array.isArray(jobs.items) ? jobs.items : [])
+        } catch (jobsError) {
+          if (jobsError instanceof PersonaApiError && jobsError.status === 404) {
+            setFailedJobs([])
+          } else {
+            setFailedJobs([])
+          }
+        }
+      }
     } catch {
       setStatus(null)
       setFailedJobs([])
@@ -67,16 +81,21 @@ export function ToolsPage() {
     }
   }
 
-  useEffect(() => { void loadStatus() }, [])
+  useEffect(() => { void loadStatus() }, [isDesktop])
 
   async function retryJob(id: string) {
+    if (isDesktop || isDesktopBundle()) return
     setRetryingJobId(id)
     setError("")
     try {
       await postPersonaJson(`/api/background-jobs/${encodeURIComponent(id)}/retry`, {})
       await loadStatus()
-    } catch {
-      setError("后台任务重试失败。")
+    } catch (retryErr) {
+      if (retryErr instanceof PersonaApiError && retryErr.status === 404) {
+        setFailedJobs([])
+      } else {
+        setError("后台任务重试失败。")
+      }
     } finally {
       setRetryingJobId("")
     }
@@ -106,7 +125,7 @@ export function ToolsPage() {
           <Metric label="记忆条目" value={String((status?.memory?.topics ?? 0) + (status?.memory?.profile ?? 0) + (status?.memory?.timelineEvents ?? 0))} />
           <Metric label="后台任务" value={String(status?.background_tasks?.pending ?? 0)} />
         </div>
-        {failedJobs.length > 0 ? (
+        {!isDesktop && failedJobs.length > 0 ? (
           <div className="tool-job-list" aria-label="失败的后台任务">
             {failedJobs.map((job) => (
               <div key={job.id}>

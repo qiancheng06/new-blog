@@ -18,6 +18,7 @@ import {
   type AiSettingsConfig,
 } from "@/features/chat/aiSettings"
 import { getPersonaJson } from "@/shared/api/personaApi"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { ApplicationFrame } from "@/features/workspace/ApplicationFrame"
 
 export interface AiConsoleContextValue {
@@ -85,14 +86,16 @@ export function AiConsoleProvider({ children }: { children: ReactNode }) {
 
 export function AiConsoleShell({ children }: { children: ReactNode }) {
   return (
-    <AiConsoleProvider>
-      <AiConsoleShellInner>{children}</AiConsoleShellInner>
-    </AiConsoleProvider>
+    <ApplicationFrame className="ai-console-frame">
+      <AiConsoleProvider>
+        <AiConsoleShellInner>{children}</AiConsoleShellInner>
+      </AiConsoleProvider>
+    </ApplicationFrame>
   )
 }
 
 function AiConsoleShellInner({ children }: { children: ReactNode }) {
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const { settings, online } = useAiConsole()
   const [dark, setDark] = useState(false)
 
@@ -119,45 +122,41 @@ function AiConsoleShellInner({ children }: { children: ReactNode }) {
     window.dispatchEvent(new Event("persona-appearance-change"))
   }
 
-  return (
-    <ApplicationFrame className="ai-console-frame">
-      {isSystemSubRoute ? (
-        children
-      ) : (
-        <div className="ai-console-shell">
-          <header className="ai-console-topbar">
-            <div className="ai-console-context">
-              <span className={`ai-health-dot ${online ? "online" : "offline"}`} />
-              <span>{online ? "API 在线" : "API 离线"}</span>
-              <i />
-              <span>{modelLabel}</span>
-            </div>
-            <nav className="ai-console-section-nav" aria-label="复盘与记忆导航">
-              {reviewNavigation.map((item) => {
-                const active = item.href === "/ai"
-                  ? pathname === "/ai"
-                  : item.href === "/ai/review"
-                    ? pathname.startsWith("/ai/review") || pathname === "/review"
-                    : pathname.startsWith(item.href)
-                return (
-                  <Link key={item.href} className={active ? "active" : ""} href={item.href}>
-                    <item.icon size={15} />
-                    <span>{item.label}</span>
-                  </Link>
-                )
-              })}
-            </nav>
-            <div className="ai-console-tools">
-              <button type="button" title={dark ? "切换到明亮主题" : "切换到暗色主题"} aria-label={dark ? "切换到明亮主题" : "切换到暗色主题"} onClick={toggleTheme}>
-                {dark ? <Sun size={17} /> : <Moon size={17} />}
-              </button>
-            </div>
-          </header>
-
-          <main className="ai-console-main">{children}</main>
+  return isSystemSubRoute ? (
+    <>{children}</>
+  ) : (
+    <div className="ai-console-shell">
+      <header className="ai-console-topbar">
+        <div className="ai-console-context">
+          <span className={`ai-health-dot ${online ? "online" : "offline"}`} />
+          <span>{online ? "API 在线" : "API 离线"}</span>
+          <i />
+          <span>{modelLabel}</span>
         </div>
-      )}
-    </ApplicationFrame>
+        <nav className="ai-console-section-nav" aria-label="复盘与记忆导航">
+          {reviewNavigation.map((item) => {
+            const active = item.href === "/ai"
+              ? pathname === "/ai"
+              : item.href === "/ai/review"
+                ? pathname.startsWith("/ai/review") || pathname === "/review"
+                : pathname.startsWith(item.href)
+            return (
+              <Link key={item.href} className={active ? "active" : ""} href={item.href}>
+                <item.icon size={15} />
+                <span>{item.label}</span>
+              </Link>
+            )
+          })}
+        </nav>
+        <div className="ai-console-tools">
+          <button type="button" title={dark ? "切换到明亮主题" : "切换到暗色主题"} aria-label={dark ? "切换到明亮主题" : "切换到暗色主题"} onClick={toggleTheme}>
+            {dark ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+        </div>
+      </header>
+
+      <main className="ai-console-main">{children}</main>
+    </div>
   )
 }
 

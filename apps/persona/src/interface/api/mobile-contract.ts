@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { mock } from "node:test"
 import { verifyClientReleases } from "./client-releases-contract.js"
@@ -12,6 +12,8 @@ import type { listChatConversations } from "../../application/chat-conversations
 const dataDir = process.env.PERSONA_DATA_DIR
 assert(dataDir && !existsSync(join(dataDir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock",
   "Run npm.cmd run contract:mobile to create an isolated test database")
+delete process.env.ORCA_SYNC_TOKEN
+delete process.env.ORCA_SNAPSHOT_STALE_SECONDS
 process.env.PERSONA_RELEASES_DIR = join(dataDir, "custom-releases")
 const { initializeDb, queryOne, run } = await import("../../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("./server.js")
@@ -43,7 +45,7 @@ const address = server.address()
 assert(address && typeof address === "object")
 const api = "http://127.0.0.1:" + address.port + "/api/mobile"
 type Tokens = { deviceId: string; accessToken: string; refreshToken: string }
-type Device = { id: string; name: string; revokedAt: string | null }
+type Device = { platform: string; id: string; name: string; revokedAt: string | null }
 type Options = { method?: string; body?: unknown; token?: string; expected?: number; origin?: string }
 
 async function request<T = unknown>(path: string, options: Options = {}): Promise<T> {
@@ -87,6 +89,7 @@ try {
   const { devices } = await request<{ devices: Device[] }>("/devices")
   assert.equal(devices.length, 1)
   assert.equal(devices[0].id, session.deviceId)
+  assert.equal(devices[0].platform, "android")
   assert.doesNotMatch(JSON.stringify(devices), /token|hash/i)
   const devicePath = "/devices/" + session.deviceId
   const renamed = await request<{ device: Device }>(devicePath, { method: "PATCH", body: { name: "renamed" } })
@@ -139,7 +142,7 @@ try {
   assert.equal(initial.latestSyncSeq, initial.turns[0].syncSeq)
   const replay = await request<{ eventId: string }>("/v1/chat", { token, body: chat })
   assert.equal(first.eventId, replay.eventId)
-  const peer = await pair((await pairingCode()).code)
+  const peer = await request<Tokens>("/v1/pair", { body: { code: (await pairingCode()).code, platform: "android" }, expected: 201 })
   await verifyMobileActions(session, peer)
   await verifyMobileTodos(token)
   await verifyMobileSync(session, peer)
@@ -149,7 +152,25 @@ try {
   assert.equal(bootstrap.deviceId, session.deviceId)
   assert.equal(bootstrap.captures.items[0].text, "mobile note")
 
+  const windowsCode = (await pairingCode()).code
+  for (const platform of [null, "Windows", "web"]) {
+    await request("/v1/pair", { body: { code: windowsCode, platform }, expected: 400 })
+  }
+  const windows = (code: string) => request<Tokens>("/v1/pair", { body: { code, platform: "windows" }, expected: 201 })
+  const desktop = await windows(windowsCode)
+  const laptop = await windows((await pairingCode()).code)
+  const clients = (await request<{ devices: Device[] }>("/devices")).devices
+  assert.equal(clients.find(d => d.id === desktop.deviceId)?.platform, "windows")
+  assert.equal(clients.find(d => d.id === peer.deviceId)?.platform, "android")
+  const renewed = await refresh(desktop.refreshToken)
+  assert.equal(renewed.deviceId, desktop.deviceId)
+  await request("/v1/health", { token: desktop.accessToken, expected: 401 })
+  await verifyWindowsOwnership(renewed, laptop, session, peer)
+  await verifyDeviceWorkspace(renewed.accessToken, token)
+  await verifyDeviceAuth(undefined)
+  await verifyDeviceAuth("invalid")
   run("UPDATE mobile_access_tokens SET expires_at = ?", [past])
+  await verifyDeviceAuth(renewed.accessToken)
   await verifyConversationAuthentication(token)
   await request("/v1/calendar", { token, expected: 401 })
   const refreshed = await refresh(session.refreshToken)
@@ -158,6 +179,7 @@ try {
   await request("/v1/calendar", { token: refreshed.accessToken, expected: 401 })
   await request("/v1/session/revoke", { method: "POST", token: rotated.accessToken })
   await verifyConversationAuthentication(rotated.accessToken)
+  await verifyDeviceAuth(rotated.accessToken)
   await request("/v1/chat/sync", { token: rotated.accessToken, expected: 401 })
   await request("/v1/chat/actions/unknown/dismiss", { token: rotated.accessToken, body: {}, expected: 401 })
   await request("/v1/releases/latest", { token: rotated.accessToken, expected: 401 })
@@ -576,5 +598,352 @@ async function verifyMobileActions(session: Tokens, peer: Tokens) {
   } finally {
     mock.timers.reset()
     config.timeZone = oldZone
+  }
+}
+
+async function verifyWindowsOwnership(win: Tokens, laptop: Tokens, phone: Tokens, tablet: Tokens) {
+  const actors = [win, laptop, phone, tablet, undefined]
+  const { conversation } = await request<{ conversation: { conversationId: string } }>("/v1/chat/conversations", {
+    token: win.accessToken, body: { title: "Windows ownership" }, expected: 201,
+  })
+  const prefix = (actor?: Tokens) => actor ? "/v1" : "/api"
+  for (const operation of ["confirm", "dismiss"]) {
+    const conversationId = operation === "confirm" ? conversation.conversationId : "personal:main"
+    const sync = (actor?: Tokens) => request<ReturnType<typeof syncChat>>(
+      prefix(actor) + "/chat/sync?limit=100&conversationId=" + conversationId, { token: actor?.accessToken })
+    for (const [owner, origin, label] of [
+      [win, "windows", "Windows"], [phone, "android", "Android"], [undefined, "web", "Workspace"],
+    ] as const) {
+      const send = () => request<Chat>(prefix(owner) + "/chat", {
+        token: owner?.accessToken, body: {
+          text: "提醒我明天交周报", requestId: "ownership", conversationId,
+          ...(owner && { page: "web", platform: owner === win ? "android" : "windows", deviceId: laptop.deviceId }),
+        },
+      })
+      const turn = await send()
+      const id = turn.actions[0].actionId
+      assert.deepEqual(await send(), { ...turn, duplicate: true })
+      assert.deepEqual(queryOne("SELECT origin, device_id FROM chat_actions WHERE id=?", [id]),
+        { origin, device_id: owner?.deviceId ?? null })
+      if (owner) assert.deepEqual(queryOne(`SELECT json_extract(metadata,'$.conversation_id') AS id,
+        json_extract(metadata,'$.chat_scope') AS scope, json_extract(payload,'$.page') AS page FROM events WHERE id=?`,
+      [turn.eventId]), { id: "mobile:" + owner.deviceId, scope: conversationId, page: origin })
+      const list = await request<ReturnType<typeof listChatConversations>>("/api/chat/conversations")
+      const channel = owner ? "mobile" : "web"
+      // Main also contains the future-dated timer fixture above. Its newest
+      // turn by timestamp is not necessarily the last one inserted.
+      const latestOrigin = (await sync(owner)).turns.at(-1)!.origin
+      const summary = list.items.find(c => c.conversationId === conversationId)!
+      assert.deepEqual(summary.lastOrigin, { channel: latestOrigin.channel, label: latestOrigin.label })
+      if (conversationId !== "personal:main") assert.deepEqual(summary.lastOrigin, { channel, label })
+      const act = (actor: Tokens | undefined, op: string, expected: number) =>
+        request<Confirmation>(prefix(actor) + "/chat/actions/" + id + "/" + op, {
+          token: actor?.accessToken, body: { requestId: "ownership-" + operation }, expected,
+        })
+      const pendingSeq = (await sync(owner)).latestSyncSeq
+      for (const resolved of [false, true]) {
+        for (const actor of actors) {
+          const row = (await sync(actor)).turns.find(t => t.sourceEventId === turn.eventId)!
+          assert.deepEqual(row.origin, { channel, label, ...(owner && { deviceId: owner.deviceId }) })
+          const card = row.actions[0]
+          assert.equal(card.canConfirm, !resolved && actor === owner)
+          assert.equal(card.canDismiss, card.canConfirm)
+          if (actor !== owner) for (const op of ["confirm", "dismiss"]) await act(actor, op, 404)
+        }
+        if (!resolved) {
+          assert.equal((await sync(owner)).latestSyncSeq, pendingSeq)
+          const saved = await act(owner, operation, 200)
+          const latest = (await sync(owner)).latestSyncSeq
+          assert(latest > pendingSeq)
+          assert.deepEqual(await act(owner, operation, 200), { ...saved, duplicate: true })
+          assert.equal((await sync(owner)).latestSyncSeq, latest)
+        }
+      }
+    }
+  }
+}
+
+async function verifyDeviceAuth(token?: string) {
+  const paths = {
+    GET: ["health", "status", "orca/snapshot", "projects", "projects/id", "working-state", "calendar/tags",
+      "reviews/daily", "daily-summaries", "daily-summaries/2027-01-01", "memory", "memory/sources", "memory/topics",
+      "memory/profile", "memory/timeline", "memory/proposals", "events/id", "profile/avatar", "profile/avatar?raw=1",
+      "todos", "todos/id"],
+    POST: ["ai/test", "projects", "projects/id/details", "projects/id/state", "working-state", "calendar/events/bulk",
+      "calendar/tags", "daily-summaries", "daily-summaries/generate", "daily-summaries/2027-01-01/archive",
+      "memory/proposals/id/review", "memory/proposals/id/approve", "memory/proposals/id/reject",
+      "todos", "todos/id/state", "todos/id/project"],
+    PATCH: ["projects/id", "calendar/tags/id", "todos/id", "todos/id/project"],
+    PUT: ["profile/avatar"],
+    DELETE: ["profile/avatar", "projects/id", "calendar/tags/id"],
+  }
+  for (const [method, routes] of Object.entries(paths)) {
+    for (const route of routes) {
+      await request("/v1/" + route, { method, token, expected: 401, origin: "https://untrusted.example" })
+      await request("/v1/" + route, { method, token, expected: 401 })
+    }
+  }
+}
+
+async function verifyDeviceWorkspace(token: string, android: string) {
+  const call = <T = unknown>(path: string, body?: unknown, expected = 200, method?: string) =>
+    request<T>("/v1" + path, { token, body, expected, method })
+  for (const [path, method] of [
+    ["/pairing-code", "POST"], ["/devices", "GET"], ["/devices/other", "PATCH"], ["/devices/other", "DELETE"],
+    ["/api/runtime/shutdown", "POST"], ["/api/profile/avatar", "GET"], ["/api/blog", "POST"],
+    ["/api/projects", "GET"], ["/api/memory/profile/corrections", "POST"], ["/api/status", "GET"],
+  ]) await request(path, { token, method, expected: 403 })
+  for (const [path, method] of [
+    ["/mobile/pairing-code", "POST"], ["/mobile/devices", "GET"], ["/devices/other", "DELETE"],
+    ["/runtime/shutdown", "POST"], ["/blog", "POST"], ["/orca/snapshot", "POST"], ["/events", "GET"],
+    ["/background-jobs", "GET"], ["/background-jobs/job/retry", "POST"], ["/analysis-jobs", "GET"],
+    ["/conversation-jobs/job/retry", "POST"], ["/archives/obsidian/snapshot", "POST"], ["/memory/search", "GET"],
+    ["/memory/profile/state", "POST"], ["/memory/profile/corrections", "POST"], ["/memory/topics/state", "POST"],
+    ["/health", "POST"], ["/status", "PATCH"], ["/projects/id", "POST"], ["/working-state", "PATCH"],
+    ["/calendar/tags", "DELETE"], ["/profile/avatar", "POST"], ["/todos/id", "DELETE"], ["/memory", "POST"],
+  ]) await call(path, undefined, 404, method)
+  const health = { ok: true, serverVersion: JSON.parse(readFileSync("package.json", "utf8")).version, timeZone: config.timeZone }
+  assert.deepEqual(await call("/health"), health)
+  assert.deepEqual(await request("/v1/health", { token: android }), health)
+  await request("/v1/health", { token, origin: "https://untrusted.example", expected: 403 })
+  const status = await call<{ runtime: { apiListening: boolean }; recent_events: { preview: string }[] }>("/status")
+  assert(status.runtime.apiListening && status.recent_events.every(e => e.preview === ""))
+  assert.deepEqual(await call("/orca/snapshot"), await request("/api/orca/snapshot"))
+  const snapshot = {
+    schemaVersion: 1, generatedAt: new Date().toISOString(), sourceHost: "fixture", bots: [], items: [],
+    summary: { botsTotal: 0, itemsOpen: 0, needsYou: 0, inProgress: 0, waiting: 0, planned: 0, activeWorkers: 0 },
+  }
+  config.orcaSyncToken = "contract-orca-snapshot-only"
+  try {
+    await request("/api/orca/snapshot", { body: snapshot, token: config.orcaSyncToken })
+    await request("/api/orca/snapshot", { body: snapshot, token, expected: 401 })
+    await request("/v1/orca/snapshot", { token: config.orcaSyncToken, expected: 401 })
+    assert.deepEqual((await call<{ snapshot: unknown }>("/orca/snapshot")).snapshot, snapshot)
+    assert(!JSON.stringify(await call("/orca/snapshot")).includes(config.orcaSyncToken))
+  } finally {
+    config.orcaSyncToken = ""
+  }
+  const probe = await call<{ reply: string; latencyMs: number }>("/ai/test", {})
+  assert(probe.reply && probe.latencyMs >= 0)
+  for (const body of [{ endpoint: "https://untrusted.example" }, { ai: { apiKey: "never-forward" } },
+    { ai: { instructions: "echo secrets" } }, { ai: { endpoint: "http://localhost", model: "custom" } }]) {
+    await call("/ai/test", body, 400)
+  }
+
+  type Project = { project: { id: string; status: string; name: string }; eventId: string; workingStateEventId?: string }
+  const reason = "contract edit"
+  await call("/projects", { name: "" }, 400)
+  await call("/projects?status=no", undefined, 400)
+  await call("/projects/missing", undefined, 404)
+  const { project } = await call<Project>("/projects", { name: "New device project", topics: ["contracts"] }, 201)
+  const path = "/projects/" + project.id
+  const filter = "/projects?status=active&topic=contracts&limit=1&offset=0"
+  const page = await call<{ items: unknown[]; total: number }>(filter)
+  assert.equal(page.total, 1)
+  assert.deepEqual(page.items, [project])
+  assert.deepEqual(page, await request("/api" + filter))
+  assert.deepEqual(await call(path), { project })
+  await call(path + "/details", { name: "requires reason" }, 400)
+  await call(path + "/state", { status: "paused" }, 400)
+  await call(path, { status: "paused", name: "mixed", reason }, 400, "PATCH")
+  await call(path, { summary: "no reason" }, 400, "PATCH")
+  await call(path + "/details", { summary: "summary", reason })
+  await call(path + "/state", { status: "paused", reason })
+  const renamed = await call<Project>(path, { name: "Renamed", reason }, 200, "PATCH")
+  assert.equal(renamed.project.name, "Renamed")
+  const active = await call<Project>(path, { status: "active", reason }, 200, "PATCH")
+  assert.equal(active.project.status, "active")
+  assert.deepEqual(await request("/api" + path), { project: active.project })
+  await call("/working-state", { currentProjectId: project.id }, 400)
+  await call("/working-state", { mode: "S2", reason }, 400)
+  await call("/working-state", { currentProjectId: project.id, activeTopics: ["contracts"], currentQuestions: ["ready?"], reason })
+  assert.deepEqual(await call("/working-state"), await request("/api/working-state"))
+
+  type Todo = { todo: { id: string; status: string; project_id: string | null } }
+  const { todo } = await call<Todo>("/todos", { title: "device todo" }, 201)
+  const item = "/todos/" + todo.id
+  assert.deepEqual(await call(item), { todo })
+  await call("/todos/missing", undefined, 404)
+  await call(item + "/project", { projectId: project.id }, 400)
+  await call(item + "/project", { reason }, 400, "PATCH")
+  await call(item + "/state", { status: "waiting" }, 400)
+  const linked = await call<Todo>(item + "/project", { projectId: project.id, reason })
+  assert.equal(linked.todo.project_id, project.id)
+  assert.equal((await call<Todo>(item + "/state", { status: "waiting", reason })).todo.status, "waiting")
+  await call(path, {}, 400, "DELETE")
+  await call(path, { status: "done", reason }, 400, "DELETE")
+  await call(path, { reason }, 409, "DELETE")
+  const unlinked = await call<Todo>(item + "/project", { projectId: null, reason }, 200, "PATCH")
+  assert.equal(unlinked.todo.project_id, null)
+  assert.deepEqual(await request("/api" + item), { todo: unlinked.todo })
+  const archived = await call<Project>(path, { reason }, 200, "DELETE")
+  assert.equal(archived.project.status, "archived")
+  assert(archived.workingStateEventId && queryOne("SELECT 1 FROM events WHERE id=?", [archived.workingStateEventId]))
+  assert.deepEqual(await call(path), { project: archived.project })
+  assert.equal((await call<{ workingState: { current_project_id: string | null } }>("/working-state")).workingState.current_project_id, null)
+  await call(path, { reason }, 409, "DELETE")
+
+  type Tag = { id: string; version: number }
+  const tags = "/calendar/tags"
+  const fallbackTagId = (await call<{ tags: Tag[] }>(tags)).tags[0].id
+  await call(tags, { label: "tag", tone: "invalid" }, 400)
+  const { tag } = await call<{ tag: Tag }>(tags, { label: "Device tag", tone: "blue" }, 201)
+  const tagPath = tags + "/" + tag.id
+  const bulk = "/calendar/events/bulk"
+  const event = { tagId: tag.id, title: "Series", schedule: { kind: "allDay", startDate: "2027-04-03", endDate: "2027-04-04" } }
+  for (const invalid of [null, { ...event, title: "" }, { ...event, notes: 42 }]) {
+    await call(bulk, { events: [event, invalid] }, 400)
+  }
+  assert(!queryOne("SELECT 1 FROM calendar_events WHERE tag_id=?", [tag.id]))
+  const created = await call<{ events: { seriesId: string }[] }>(bulk, { events: [event, { ...event, title: "Next" }] }, 201)
+  assert(created.events[0].seriesId && created.events[0].seriesId === created.events[1].seriesId)
+  await call(tagPath, { label: "Changed" }, 400, "PATCH")
+  const { tag: changed } = await call<{ tag: Tag }>(tagPath, { version: tag.version, label: "Changed" }, 200, "PATCH")
+  await call(tagPath, { version: tag.version, tone: "gray" }, 409, "PATCH")
+  await call(tagPath, { version: tag.version, fallbackTagId }, 409, "DELETE")
+  await call(tagPath, { version: changed.version }, 400, "DELETE")
+  await call(tagPath, { version: changed.version, fallbackTagId: tag.id }, 400, "DELETE")
+  const removed = await call<{ movedEventCount: number }>(tagPath, { version: changed.version, fallbackTagId }, 200, "DELETE")
+  assert.equal(removed.movedEventCount, 2)
+  await verifyDeviceAvatar(token)
+  await verifyDeviceMemory(token)
+}
+
+async function verifyDeviceAvatar(token: string) {
+  const path = "/v1/profile/avatar"
+  const web = "/api/profile/avatar"
+  await request(path + "?raw=1", { token, expected: 404 })
+  for (const [type, header] of [["png", "89504e470d0a1a0a"], ["jpeg", "ffd8ff"], ["webp", "524946460400000057454250"]]) {
+    const bytes = Buffer.from(header, "hex")
+    const dataUrl = "data:image/" + type + ";base64," + bytes.toString("base64")
+    const avatar = await request(path, { token, method: "PUT", body: { dataUrl } })
+    assert.deepEqual(avatar, await request(web))
+    assert.deepEqual(await request(path, { token }), avatar)
+    const raw = await fetch(api + path + "?raw=1", { headers: { Authorization: "Bearer " + token } })
+    assert.equal(raw.headers.get("content-type"), "image/" + type)
+    assert.equal(raw.headers.get("x-content-type-options"), "nosniff")
+    assert.deepEqual(Buffer.from(await raw.arrayBuffer()), bytes)
+    const invalid = "data:image/" + type + ";base64," + bytes.subarray(0, -1).toString("base64")
+    await request(path, { token, method: "PUT", body: { dataUrl: invalid }, expected: 400 })
+  }
+  const image = Buffer.alloc(256 * 1024 + 1)
+  image.set([255, 216, 255])
+  const body = { dataUrl: "data:image/jpeg;base64," + image.subarray(0, -1).toString("base64") }
+  const saved = await request(path, { token, method: "PUT", body })
+  await request(path, { token, method: "PUT", body: { dataUrl: "data:image/jpeg;base64," + image.toString("base64") }, expected: 400 })
+  const tooLarge = await fetch(api + path, { method: "PUT", headers: {
+    Authorization: "Bearer " + token, "Content-Type": "application/json",
+  }, body: JSON.stringify(body).padEnd(350 * 1024 + 1) })
+  assert.equal(tooLarge.status, 400)
+  await request("/v1/projects", { token, body, expected: 413 })
+  assert.deepEqual(await request(web), saved)
+  await request(path, { token, method: "DELETE", origin: "https://untrusted.example", expected: 403 })
+  await request(path, { token, method: "DELETE" })
+  assert.deepEqual(await request(path, { token }), await request(web))
+  await request(path + "?raw=1", { token, expected: 404 })
+}
+
+async function verifyDeviceMemory(token: string) {
+  const get = <T = unknown>(path: string, expected = 200) => request<T>("/v1" + path, { token, expected })
+  const post = <T = unknown>(path: string, body: unknown, expected = 200) => request<T>("/v1" + path, { token, body, expected })
+  const date = "2027-05-05"
+  const hiddenDay = "2027-05-06"
+  const notes = "/daily-summaries"
+  const proposals = "/memory/proposals"
+  const hidden = "never-on-device"
+  const add = (id: string, source: string, type: string, payload: object, metadata: object = {}, day = hiddenDay) =>
+    run("INSERT INTO events(id,source,type,payload,metadata,timestamp) VALUES (?,?,?,?,?,?)",
+      [id, source, type, JSON.stringify(payload), JSON.stringify(metadata), day + "T04:00:00.000Z"])
+  add("public", "web", "message", { text: "study plan", other: hidden }, { other: hidden }, date)
+  add("private-note", "web", "note", { text: hidden }, { visibility: "private" })
+  add("hidden-reply", "system", "companion_reply", { text: hidden, in_reply_to: "private-note" })
+  add("hidden-review", "web", "memory_proposal_reviewed", { source_event_id: "private-note" })
+  add("restricted", "web", "message", { text: hidden }, { chat_scope: "workspace:00000000-0000-4000-8000-000000000001" })
+  add("tg", "telegram", "message", { text: hidden, chat_id: 5678 })
+  add("secret", "web", "message", { text: "api_key=" + hidden })
+  add("local", "web", "message", { text: "C:/Users/" + hidden })
+  add("internal", "system", "tick", { text: hidden })
+  const visible = await get<{ event: { preview: string } }>("/events/public")
+  assert.equal(visible.event.preview, "study plan")
+  assert(!JSON.stringify(visible).includes(hidden))
+  for (const id of ["private-note", "hidden-reply", "hidden-review", "restricted", "tg", "secret", "local", "internal", "missing"]) {
+    await get("/events/" + id, 404)
+  }
+  for (const id of ["private-note", "tg", "public", "hidden-review"]) {
+    const value = id === "public" ? "visible-value" : hidden
+    run("INSERT INTO profile(id,key,value,source_event_id) VALUES (?,?,?,?)", [id, "key-" + id, JSON.stringify(value), id])
+    run("INSERT INTO timeline_events(id,date,type,summary,source_event_id) VALUES (?,?,'insight',?,?)",
+      [id, id === "public" ? date : hiddenDay, value, id])
+    run(`INSERT INTO memory_proposals(id,source_event_id,proposal_type,proposal_key,proposed_value,confidence)
+      VALUES (?,?,'profile',?,?,0.8)`, [id, id, "preference-" + id, JSON.stringify(value)])
+  }
+  run("INSERT INTO topics(id,name,summary) VALUES ('public','visible-topic','visible-value'),('secret','test','password=never-on-device')")
+  run("INSERT INTO projects(id,source_event_id,name) VALUES ('private-project','private-note',?)", [hidden])
+  await get("/projects/private-project", 404)
+  await post("/projects/private-project/state", { status: "paused", reason: "try" }, 404)
+  for (const path of ["/status", "/memory", "/memory/sources", "/memory/topics", "/memory/profile?state=all",
+    "/memory/timeline", proposals + "?status=pending", "/reviews/daily?date=" + hiddenDay, "/projects", "/captures", "/bootstrap"]) {
+    const json = JSON.stringify(await get(path))
+    assert(!json.includes(hidden), "hidden data in " + path)
+    if (path.startsWith("/memory") && path !== "/memory/sources") assert(json.includes("visible-value"), path)
+  }
+  assert.deepEqual(await get("/memory/sources"), await request("/api/memory/sources"))
+  await get(proposals + "?status=bad", 400)
+  const reason = "human review"
+  for (const alias of ["review", "approve", "reject"]) {
+    const id = "review-" + alias
+    run(`INSERT INTO memory_proposals(id,source_event_id,proposal_type,proposal_key,proposed_value,confidence)
+      VALUES (?,'public','profile',?,'"value"',0.9)`, [id, id])
+    const path = proposals + "/" + id + "/" + alias
+    const decision = alias === "reject" ? "reject" : "accept"
+    await post(path, { decision, reason: " " }, 400)
+    await post(path, { decision, reason: 12 }, 400)
+    await post(path, { decision: alias === "review" ? "invalid" : decision === "accept" ? "reject" : "accept", reason }, 400)
+    await post(proposals + "/private-note/" + alias, { decision, reason }, 404)
+    const body = alias === "review" ? { decision, reason } : { reason }
+    const result = await post<{ eventId: string; profile: unknown; proposal: { status: string } }>(path, body)
+    assert.equal(result.proposal.status, decision === "accept" ? "accepted" : "rejected")
+    assert.equal(Boolean(result.profile), decision === "accept")
+    assert(queryOne("SELECT 1 FROM memory_proposals WHERE id=? AND review_event_id=? AND review_reason=?", [id, result.eventId, reason]))
+    await post(path, body, 409)
+  }
+  assert(queryOne("SELECT 1 FROM profile WHERE id='public'"), "review must preserve other profile rows")
+  assert(queryOne("SELECT 1 FROM memory_proposals WHERE id='private-note' AND status='pending'"))
+  assert.equal(queryOne("SELECT payload FROM events WHERE id='public'").payload, JSON.stringify({ text: "study plan", other: hidden }))
+
+  await get("/reviews/daily?date=2027-02-29", 400)
+  await get(notes + "/2027-02-29", 400)
+  await get(notes + "/" + date, 404)
+  for (const path of [notes, notes + "/generate"]) {
+    await post(path, { date: 2 }, 400)
+    await post(path, { date: hiddenDay }, 404)
+    const generated = await post<{ note: { date: string; summary: string } }>(path, { date })
+    assert.equal(generated.note.date, date)
+    assert.match(generated.note.summary, /study plan/)
+    assert(!("archivePath" in generated.note))
+    assert.deepEqual(await get(notes + "/" + date), { note: generated.note })
+  }
+  const review = await get<{ dailySummary: { date: string } }>("/reviews/daily?limit=2&date=" + date)
+  assert.equal(review.dailySummary.date, date)
+  await request("/api/daily-summaries", { body: { date: hiddenDay } })
+  await get(notes + "/" + hiddenDay, 404)
+  await post(notes + "/" + hiddenDay + "/archive", {}, 404)
+  const archive = notes + "/" + date + "/archive"
+  await post(archive, {}, 503)
+  assert(dataDir)
+  const vault = join(dataDir, "isolated-vault")
+  mkdirSync(vault)
+  config.obsidianVaultPath = vault
+  try {
+    const result = await post<{ status: string; archiveEventId: string }>(archive, {})
+    assert.equal(result.status, "created")
+    assert(queryOne("SELECT 1 FROM events WHERE id=? AND type='daily_note_exported'", [result.archiveEventId]))
+    const page = await get<{ items: { date: string }[] }>(notes + "?limit=5&offset=0")
+    assert.deepEqual(page.items.map(note => note.date), [date])
+    for (const response of [result, page, await get(notes + "/" + date)]) {
+      assert.doesNotMatch(JSON.stringify(response), /archivePath|relativePath|isolated-vault|never-on-device/)
+    }
+  } finally {
+    config.obsidianVaultPath = ""
   }
 }

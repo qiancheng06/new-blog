@@ -42,6 +42,12 @@ import {
   type MemoryProjectionState,
 } from "../domain/event/types.js"
 
+import { deviceSourceVisible } from "./events.js"
+
+function visibleToDevice(row: { source_event_id?: string | null; state_event_id?: string | null; review_event_id?: string | null }) {
+  return [row.source_event_id, row.state_event_id, row.review_event_id].every(id => id == null || deviceSourceVisible(id))
+}
+
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 
@@ -99,40 +105,40 @@ export function getMemoryOverview(options: {
   topicLimit?: number
   profileLimit?: number
   timelineLimit?: number
-} = {}): MemoryInspection {
-  return inspectMemory({
+} = {}, device = false): MemoryInspection {
+  const inspection = inspectMemory({
     topicLimit: clampLimit(options.topicLimit),
     profileLimit: clampLimit(options.profileLimit),
     timelineLimit: clampLimit(options.timelineLimit),
   })
+  if (device) {
+    inspection.topics = inspection.topics.filter(visibleToDevice)
+    inspection.profile = inspection.profile.filter(visibleToDevice)
+    inspection.timelineEvents = inspection.timelineEvents.filter(visibleToDevice)
+  }
+  return inspection
 }
 
 export function getMemoryStatusStats() {
   return getMemoryStats()
 }
 
-export function getMemoryTopics(options: TopicListOptions = {}): PagedMemoryResult<TopicRow> {
+export function getMemoryTopics(options: TopicListOptions = {}, device = false): PagedMemoryResult<TopicRow> {
   const paging = normalizePaging(options)
-  return {
-    items: listMemoryTopics({ ...options, ...paging }),
-    ...paging,
-  }
+  const items = listMemoryTopics({ ...options, ...paging })
+  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
 }
 
-export function getMemoryProfile(options: ProfileListOptions = {}): PagedMemoryResult<ProfileRow> {
+export function getMemoryProfile(options: ProfileListOptions = {}, device = false): PagedMemoryResult<ProfileRow> {
   const paging = normalizePaging(options)
-  return {
-    items: listMemoryProfile({ ...options, ...paging }),
-    ...paging,
-  }
+  const items = listMemoryProfile({ ...options, ...paging })
+  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
 }
 
-export function getMemoryTimelineEvents(options: TimelineListOptions = {}): PagedMemoryResult<TimelineEventRow> {
+export function getMemoryTimelineEvents(options: TimelineListOptions = {}, device = false): PagedMemoryResult<TimelineEventRow> {
   const paging = normalizePaging(options)
-  return {
-    items: listMemoryTimelineEvents({ ...options, ...paging }),
-    ...paging,
-  }
+  const items = listMemoryTimelineEvents({ ...options, ...paging })
+  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
 }
 
 export function getMemorySourceInspection(): MemorySourceInspection {
@@ -140,13 +146,11 @@ export function getMemorySourceInspection(): MemorySourceInspection {
 }
 
 export function getMemoryProposals(
-  options: MemoryProposalListOptions = {},
+  options: MemoryProposalListOptions = {}, device = false,
 ): PagedMemoryResult<MemoryProposalRow> {
   const paging = normalizePaging(options)
-  return {
-    items: listMemoryProposals({ ...options, ...paging }),
-    ...paging,
-  }
+  const items = listMemoryProposals({ ...options, ...paging })
+  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
 }
 
 export function getMemorySearch(input: { query: string; limit?: number }): MemorySearchResponse {
@@ -216,9 +220,9 @@ export function changeMemoryTopicState(input: MemoryStateChangeInput): TopicStat
   })
 }
 
-export function reviewMemoryProposal(input: MemoryProposalReviewInput): MemoryProposalReviewResult {
+export function reviewMemoryProposal(input: MemoryProposalReviewInput, device = false): MemoryProposalReviewResult {
   const id = input.id.trim()
-  const reason = input.reason.trim()
+  const reason = typeof input.reason === "string" ? input.reason.trim() : ""
   if (!id) throw new MemoryValidationError("proposal id is required")
   if (input.decision !== "accept" && input.decision !== "reject") {
     throw new MemoryValidationError("proposal decision is invalid")
@@ -227,7 +231,7 @@ export function reviewMemoryProposal(input: MemoryProposalReviewInput): MemoryPr
 
   return withTransaction(() => {
     const current = getMemoryProposalById(id)
-    if (!current) throw new MemoryNotFoundError("memory proposal not found")
+    if (!current || (device && !visibleToDevice(current))) throw new MemoryNotFoundError("memory proposal not found")
     if (current.status !== "pending") throw new MemoryConflictError("memory proposal is already reviewed")
 
     const event = insertEvent(createMemoryProposalReviewEvent({
