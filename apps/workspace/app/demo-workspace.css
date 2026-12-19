@@ -5440,3 +5440,746 @@ body {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* ===== Memory v2: Full-Lifecycle Governance (/ai/memory), directApply & injectedMemories ===== */
+.demo-shell .memory-v2-header {
+  min-height: 36px;
+  margin-bottom: 10px;
+  align-items: center;
+  gap: 10px;
+}
+.demo-shell .memory-v2-header h1 {
+  font-size: 15px;
+  margin: 0;
+}
+.demo-shell .memory-v2-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.demo-shell .memory-v2-tabs button {
+  min-height: 26px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-tabs button:hover {
+  color: var(--ink);
+}
+.demo-shell .memory-v2-tabs button.active {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.demo-shell .memory-v2-tabs .ai-memory-tab-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+.demo-shell .memory-v2-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.demo-shell .memory-v2-primary-btn,
+.demo-shell .memory-v2-ghost-btn,
+.demo-shell .memory-v2-danger-btn {
+  height: 27px;
+  min-height: 27px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-primary-btn {
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #fff;
+}
+:root[data-theme=dark] .demo-shell .memory-v2-primary-btn {
+  color: #161A15;
+}
+.demo-shell .memory-v2-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.demo-shell .memory-v2-ghost-btn {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.demo-shell .memory-v2-ghost-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.demo-shell .memory-v2-danger-btn {
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line));
+  background: color-mix(in srgb, var(--red) 7%, var(--surface));
+  color: var(--red);
+}
+.demo-shell .memory-v2-danger-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 13%, var(--surface));
+}
+.demo-shell .memory-v2-primary-btn:disabled,
+.demo-shell .memory-v2-ghost-btn:disabled,
+.demo-shell .memory-v2-danger-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.demo-shell .memory-v2-refresh-btn {
+  height: 27px;
+  min-height: 27px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.demo-shell .memory-v2-browser {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.demo-shell .memory-v2-toolbar {
+  min-height: 40px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .memory-v2-search {
+  width: min(300px, 100%);
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--faint);
+}
+.demo-shell .memory-v2-search:focus-within {
+  border-color: var(--accent);
+}
+.demo-shell .memory-v2-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .memory-v2-search-clear,
+.demo-shell .memory-v2-icon-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.demo-shell .memory-v2-search-clear:hover,
+.demo-shell .memory-v2-icon-btn:hover {
+  color: var(--ink);
+  background: var(--surface-3);
+}
+.demo-shell .memory-v2-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.demo-shell .memory-v2-pill {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-pill:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.demo-shell .memory-v2-pill.active {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.demo-shell .memory-v2-total-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.demo-shell .memory-v2-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .memory-v2-create-head,
+.demo-shell .memory-v2-create-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.demo-shell .memory-v2-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 7px;
+  align-items: center;
+}
+.demo-shell .memory-v2-form-grid input[type="text"],
+.demo-shell .memory-v2-form-grid input[type="date"],
+.demo-shell .memory-v2-form-grid input:not([type="checkbox"]),
+.demo-shell .memory-v2-form-grid select {
+  height: 28px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .memory-v2-form-grid input:focus,
+.demo-shell .memory-v2-form-grid select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.demo-shell .memory-v2-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-checkbox input {
+  accent-color: var(--accent);
+}
+
+.demo-shell .memory-v2-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+}
+.demo-shell .memory-v2-banner.is-error {
+  background: color-mix(in srgb, var(--red) 10%, var(--surface));
+  color: var(--red);
+}
+.demo-shell .memory-v2-banner button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-grid;
+  place-items: center;
+}
+
+.demo-shell .memory-v2-list {
+  max-height: calc(100dvh - 232px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.demo-shell .memory-v2-item,
+.demo-shell .memory-v2-proposal-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.demo-shell .memory-v2-proposal-card {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 10px 12px;
+}
+.demo-shell .memory-v2-item:last-child,
+.demo-shell .memory-v2-proposal-card:last-child {
+  border-bottom: 0;
+}
+.demo-shell .memory-v2-item:hover {
+  background: color-mix(in srgb, var(--surface-2) 60%, var(--surface));
+}
+.demo-shell .memory-v2-item.is-pinned {
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+}
+.demo-shell .memory-v2-item-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.demo-shell .memory-v2-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.demo-shell .memory-v2-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.demo-shell .memory-v2-icon.timeline {
+  color: var(--amber);
+}
+.demo-shell .memory-v2-item-title {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-pin-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.demo-shell .memory-v2-meta-chip {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.demo-shell .memory-v2-tier-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .memory-v2-tier-tag.tier-timeline {
+  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
+  color: var(--amber);
+}
+.demo-shell .memory-v2-time {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-item-body {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.demo-shell .memory-v2-state-reason,
+.demo-shell .memory-v2-proposal-source {
+  margin: 0;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.demo-shell .memory-v2-item-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.demo-shell .memory-v2-action-btn {
+  height: 23px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-action-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.demo-shell .memory-v2-action-btn.active,
+.demo-shell .memory-v2-action-btn.good {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+.demo-shell .memory-v2-action-btn.warn:hover:not(:disabled) {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+}
+.demo-shell .memory-v2-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.demo-shell .memory-v2-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.demo-shell .memory-v2-inline-edit textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.demo-shell .memory-v2-inline-edit textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.demo-shell .memory-v2-inline-edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .memory-v2-inline-edit-row input:not([type="checkbox"]) {
+  flex: 1;
+  min-width: 140px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.demo-shell .memory-v2-state-confirm {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.demo-shell .memory-v2-state-confirm-label {
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-source-preview {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 5px 5px 0;
+  background: var(--surface-2);
+  font-size: 11.5px;
+}
+.demo-shell .memory-v2-source-preview > span {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.demo-shell .memory-v2-source-preview > p {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.demo-shell .memory-v2-conflict-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--amber) 11%, var(--surface));
+  color: var(--amber);
+  font-size: 11px;
+}
+.demo-shell .memory-v2-proposal-edit-grid {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.36fr) minmax(0, 1fr);
+  gap: 7px;
+}
+.demo-shell .memory-v2-proposal-edit-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.demo-shell .memory-v2-proposal-edit-grid label > span {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.demo-shell .memory-v2-proposal-edit-grid input {
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .memory-v2-proposal-edit-grid input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.demo-shell .memory-v2-proposal-review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .memory-v2-quick-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.demo-shell .memory-v2-quick-pill {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.demo-shell .memory-v2-quick-pill:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.demo-shell .memory-v2-quick-pill.active {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.demo-shell .memory-v2-reason-input {
+  flex: 1;
+  min-width: 150px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.demo-shell .memory-v2-reason-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.demo-shell .memory-v2-inline-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.demo-shell .memory-v2-inline-error {
+  margin: 0;
+  color: var(--red);
+  font-size: 11px;
+}
+.demo-shell .memory-v2-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.demo-shell .memory-focus-embedded {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ChatActionCards secondary button ("加入待审") */
+.demo-shell .chat-action-btn.secondary {
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .chat-action-btn.secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+/* Injected Memories collapsible badge */
+.demo-shell .chat-injected-memories {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.demo-shell .chat-injected-toggle {
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.demo-shell .chat-injected-toggle:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.demo-shell .chat-injected-list {
+  margin: 0;
+  padding: 6px 8px;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  max-width: 100%;
+}
+.demo-shell .chat-injected-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 11px;
+}
+.demo-shell .chat-injected-tier {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .chat-injected-tier.tier-timeline {
+  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
+  color: var(--amber);
+}
+.demo-shell .chat-injected-label {
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .review-quick-pills {
+  margin-bottom: 1px;
+}
+
+@media (max-width: 760px) {
+  .demo-shell .memory-v2-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .demo-shell .memory-v2-item-actions {
+    justify-content: flex-start;
+  }
+  .demo-shell .memory-v2-proposal-edit-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .demo-shell .memory-v2-list {
+    max-height: none;
+    overflow-y: visible;
+  }
+}
