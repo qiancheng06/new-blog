@@ -34,6 +34,7 @@ import {
 } from "@/features/releases/releasesApi"
 import { getPersonaJson, PERSONA_API_BASE, postPersonaJson } from "@/shared/api/personaApi"
 import { contentUrl } from "@/shared/data/workspaceSources"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   normalizeSystemStatus,
   type FailedBackgroundJob,
@@ -60,7 +61,7 @@ function parseSystemTab(value: string | null | undefined, fallback: SystemTab): 
 
 function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: SystemTab }) {
   const router = useRouter()
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const searchParams = useSearchParams()
   const queryTab = searchParams.get("tab")
   const [tab, setTab] = useState<SystemTab>(() => parseSystemTab(queryTab, initialTab))

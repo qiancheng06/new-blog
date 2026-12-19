@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react"
 import { PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { buildAiRequest, defaultAiSettings, getAiSettingsError, type AiSettingsConfig } from "./aiSettings"
 import { normalizeChatActions, type ChatActionStatus } from "./chatActionsApi"
 import {
@@ -795,7 +796,7 @@ export function WorkspaceChatProvider({
 
       const request = createChatRequest(
         text,
-        typeof window !== "undefined" ? window.location.pathname : "/",
+        typeof window !== "undefined" ? normalizeWorkspacePathname(window.location.pathname) : "/",
         targetConversationId,
         retryRequestMapRef.current.get(targetConversationId) ?? null,
       )

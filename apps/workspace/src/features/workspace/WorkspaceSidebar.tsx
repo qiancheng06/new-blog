@@ -33,6 +33,7 @@ import {
 import { useOptionalWorkspaceChatContext } from "@/features/chat/WorkspaceChatProvider"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
 import { getPersonaJson } from "@/shared/api/personaApi"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   fetchProfileAvatar,
   processAvatarFile,
@@ -57,39 +58,48 @@ export const PRIMARY_NAV_ITEMS: PrimaryNavItem[] = [
     href: "/",
     label: "今日",
     icon: Home,
-    matches: (pathname) => pathname === "/" || pathname === "/focus",
+    matches: (pathname) => {
+      const normalized = normalizeWorkspacePathname(pathname)
+      return normalized === "/" || normalized === "/focus"
+    },
   },
   {
     id: "plan",
     href: "/plan",
     label: "计划",
     icon: ListTodo,
-    matches: (pathname, activeProjectId) =>
-      !activeProjectId && (
-        pathname === "/plan" ||
-        pathname === "/projects" ||
-        pathname === "/actions" ||
-        pathname === "/waiting" ||
-        pathname === "/archive"
-      ),
+    matches: (pathname, activeProjectId) => {
+      const normalized = normalizeWorkspacePathname(pathname)
+      return !activeProjectId && (
+        normalized === "/plan" ||
+        normalized === "/projects" ||
+        normalized === "/actions" ||
+        normalized === "/waiting" ||
+        normalized === "/archive"
+      )
+    },
   },
   {
     id: "calendar",
     href: "/calendar",
     label: "日历",
     icon: CalendarDays,
-    matches: (pathname) => pathname === "/calendar",
+    matches: (pathname) => normalizeWorkspacePathname(pathname) === "/calendar",
   },
   {
     id: "review",
     href: "/ai/review",
     label: "复盘与记忆",
     icon: BrainCircuit,
-    matches: (pathname) =>
-      pathname === "/ai" ||
-      pathname.startsWith("/ai/memory") ||
-      pathname.startsWith("/ai/review") ||
-      pathname === "/review",
+    matches: (pathname) => {
+      const normalized = normalizeWorkspacePathname(pathname)
+      return (
+        normalized === "/ai" ||
+        normalized.startsWith("/ai/memory") ||
+        normalized.startsWith("/ai/review") ||
+        normalized === "/review"
+      )
+    },
   },
 ]
 
@@ -97,11 +107,12 @@ const MAX_SIDEBAR_CONVERSATIONS = 5
 const MAX_SIDEBAR_PROJECTS = 5
 
 function isSystemRoute(pathname: string): boolean {
+  const normalized = normalizeWorkspacePathname(pathname)
   return (
-    pathname === "/system" ||
-    pathname === "/tools" ||
-    pathname.startsWith("/ai/settings") ||
-    pathname.startsWith("/ai/models")
+    normalized === "/system" ||
+    normalized === "/tools" ||
+    normalized.startsWith("/ai/settings") ||
+    normalized.startsWith("/ai/models")
   )
 }
 
@@ -147,7 +158,7 @@ function TodayBrandIcon() {
 }
 
 function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const router = useRouter()
   const {
     runtimeTodos,

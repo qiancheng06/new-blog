@@ -48,6 +48,7 @@ import {
   subscribeWindowMaximized,
   toggleMaximizeWindow,
 } from "./desktopWindowControls"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { MobileWorkspaceNav } from "./MobileWorkspaceNav"
 import { WorkspaceDataProvider } from "./WorkspaceDataProvider"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
@@ -93,7 +94,7 @@ export function ApplicationFrame(props: ApplicationFrameProps) {
 
 /** Plan B unified warm-sage desktop shell with Agent C-position home & default-collapsed module dock. */
 function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const isHome = pathname === "/"
   const isFullAiChat = pathname === "/ai"
   const allowRightCompanionDock = !isHome && !isFullAiChat

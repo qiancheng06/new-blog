@@ -18,6 +18,7 @@ import {
   type AiSettingsConfig,
 } from "@/features/chat/aiSettings"
 import { getPersonaJson } from "@/shared/api/personaApi"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { ApplicationFrame } from "@/features/workspace/ApplicationFrame"
 
 export interface AiConsoleContextValue {
@@ -92,7 +93,7 @@ export function AiConsoleShell({ children }: { children: ReactNode }) {
 }
 
 function AiConsoleShellInner({ children }: { children: ReactNode }) {
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const { settings, online } = useAiConsole()
   const [dark, setDark] = useState(false)
 
