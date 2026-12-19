@@ -4793,3 +4793,282 @@ body {
     display: none;
   }
 }
+
+/* ==========================================================================
+   Desktop Shell Window Controls (Tauri v2 Frameless Titlebar) &
+   Bottom-Left Personal Avatar + Minimal Upward Popover
+   ========================================================================== */
+.demo-shell .topbar-drag-spacer {
+  flex: 1 1 0;
+  min-width: 12px;
+  height: 100%;
+}
+.demo-shell .topbar-actions {
+  margin-left: 0;
+}
+.demo-shell[data-desktop-shell="tauri"] .topbar {
+  padding-right: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.demo-shell[data-desktop-shell="tauri"] .topbar .command-bar input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.demo-shell[data-desktop-shell="tauri"] .topbar-actions {
+  height: 42px;
+}
+.demo-shell .desktop-window-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px 0 6px;
+  flex: 0 0 1px;
+  background: var(--line-strong);
+}
+.demo-shell .desktop-window-controls {
+  display: inline-flex;
+  align-items: stretch;
+  height: 42px;
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+.demo-shell .desktop-window-btn {
+  width: 38px;
+  height: 42px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color .12s ease, color .12s ease;
+}
+.demo-shell .desktop-window-btn:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .demo-shell .desktop-window-btn:hover {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+}
+.demo-shell .desktop-window-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.demo-shell .desktop-window-btn.desktop-window-close:hover {
+  background: #C42B1C;
+  color: #FFFFFF;
+}
+.demo-shell .desktop-window-btn.desktop-window-close:active {
+  background: #A72417;
+  color: #FFFFFF;
+}
+
+@media (max-width: 900px) {
+  .demo-shell .topbar-drag-spacer {
+    display: none;
+  }
+  .demo-shell .topbar-actions {
+    margin-left: auto;
+  }
+  .demo-shell[data-desktop-shell="tauri"] .topbar-actions,
+  .demo-shell .desktop-window-controls,
+  .demo-shell .desktop-window-btn {
+    height: 44px;
+  }
+}
+
+/* Bottom-left single-row footer: 24px personal avatar (with 7px status dot) + System link */
+.demo-shell .sidebar-footer.sidebar-bottom-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 6px 8px 8px;
+  padding: 7px 6px 2px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+.demo-shell .sidebar-footer.sidebar-bottom-row:hover {
+  background: transparent;
+}
+.demo-shell .sidebar-avatar-trigger {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  flex: 0 0 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  transition: box-shadow .14s ease, transform .14s ease;
+}
+.demo-shell .sidebar-avatar-trigger:hover,
+.demo-shell .sidebar-avatar-trigger.active {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.demo-shell .sidebar-avatar-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.demo-shell .sidebar-avatar-circle {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+.demo-shell .sidebar-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: 50%;
+}
+.demo-shell .sidebar-avatar-fallback {
+  user-select: none;
+  line-height: 1;
+}
+.demo-shell .sidebar-avatar-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+  box-shadow: 0 0 0 1.5px var(--shell-bg);
+  pointer-events: none;
+}
+.demo-shell .sidebar-avatar-status-dot.online {
+  background: var(--accent);
+}
+.demo-shell .sidebar-avatar-status-dot.offline {
+  background: var(--faint);
+}
+.demo-shell .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link {
+  min-height: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* Minimal Upward Avatar Popover */
+.demo-shell .sidebar-avatar-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 120;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.demo-shell .sidebar-avatar-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.demo-shell .sidebar-avatar-preview {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.demo-shell .sidebar-avatar-popover-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.demo-shell .sidebar-avatar-popover-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.demo-shell .sidebar-avatar-menu-item {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color .12s ease, color .12s ease;
+}
+.demo-shell .sidebar-avatar-menu-item:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.demo-shell .sidebar-avatar-menu-item.danger {
+  color: var(--red);
+}
+.demo-shell .sidebar-avatar-menu-item.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 9%, var(--canvas-bg));
+}
+.demo-shell .sidebar-avatar-feedback {
+  margin: 0;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.demo-shell .sidebar-avatar-feedback.is-error {
+  background: color-mix(in srgb, var(--red) 9%, var(--canvas-bg));
+  color: var(--red);
+}

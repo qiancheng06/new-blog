@@ -38,6 +38,16 @@ import {
 } from "@/features/chat/aiSettings"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
 import { parseWorkspaceAppearance, WORKSPACE_APPEARANCE_KEY } from "./appearance"
+import {
+  closeWindow,
+  getWindowMaximized,
+  isTauriDesktop,
+  minimizeWindow,
+  resolveTopbarMouseDownAction,
+  startWindowDragging,
+  subscribeWindowMaximized,
+  toggleMaximizeWindow,
+} from "./desktopWindowControls"
 import { MobileWorkspaceNav } from "./MobileWorkspaceNav"
 import { WorkspaceDataProvider } from "./WorkspaceDataProvider"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
@@ -89,6 +99,8 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const allowRightCompanionDock = !isHome && !isFullAiChat
 
   const [dark, setDark] = useState(false)
+  const [tauriDesktop, setTauriDesktop] = useState(false)
+  const [windowMaximized, setWindowMaximized] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [desktopAssistantOpen, setDesktopAssistantOpen] = useState(false)
   const [todayRailOpen, setTodayRailOpen] = useState(true)
@@ -104,6 +116,25 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
 
   const toggleTodayRail = useCallback(() => {
     setTodayRailOpen((current) => !current)
+  }, [])
+
+  useEffect(() => {
+    const detected = isTauriDesktop()
+    setTauriDesktop(detected)
+    if (!detected) {
+      document.documentElement.removeAttribute("data-desktop-shell")
+      return
+    }
+    document.documentElement.dataset.desktopShell = "tauri"
+    let active = true
+    const unsubscribe = subscribeWindowMaximized((maximized) => {
+      if (active) setWindowMaximized(maximized)
+    })
+    return () => {
+      active = false
+      unsubscribe()
+      document.documentElement.removeAttribute("data-desktop-shell")
+    }
   }, [])
 
   useEffect(() => {
@@ -269,6 +300,12 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     [aiSettings, todayRailOpen, toggleTodayRail],
   )
 
+  const handleToggleMaximize = useCallback(async () => {
+    await toggleMaximizeWindow()
+    const next = await getWindowMaximized()
+    setWindowMaximized(next)
+  }, [])
+
   const showDesktopDock = allowRightCompanionDock && desktopAssistantOpen
 
   return (
@@ -277,14 +314,27 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         <div
           ref={shellRef}
           className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"} ${className}`}
+          data-desktop-shell={tauriDesktop ? "tauri" : undefined}
           style={{ "--left-width": `${widths.left}px`, "--right-width": `${widths.right}px` } as CSSProperties}
         >
         <WorkspaceSidebar />
         {separator("left")}
         <section className="workspace-content" aria-label="工作区内容">
-          <header className="topbar">
+          <header
+            className="topbar"
+            onMouseDown={(event) => {
+              if (!tauriDesktop) return
+              const action = resolveTopbarMouseDownAction(event)
+              if (action === "drag") {
+                void startWindowDragging()
+              } else if (action === "toggleMaximize") {
+                event.preventDefault()
+                void handleToggleMaximize()
+              }
+            }}
+          >
             <MobileWorkspaceNav compact />
-            <form className="command-bar" action="/plan" method="get">
+            <form className="command-bar" action="/plan" method="get" data-no-drag="true">
               <Search size={13} aria-hidden="true" />
               <input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" />
               <kbd>
@@ -292,6 +342,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
               </kbd>
             </form>
             <GlobalQuickCapture />
+            <div className="topbar-drag-spacer" aria-hidden="true" />
             <div className="topbar-actions">
               <Link
                 className="icon-button client-downloads-topbar-button"
@@ -360,9 +411,62 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
                   </button>
                 </>
               ) : null}
-              <Link href="/system" className="mini-avatar" aria-label="系统与设置">
-                我
-              </Link>
+              {tauriDesktop ? (
+                <>
+                  <span className="desktop-window-divider" aria-hidden="true" />
+                  <div className="desktop-window-controls" data-no-drag="true" role="group" aria-label="窗口控制">
+                    <button
+                      type="button"
+                      className="desktop-window-btn desktop-window-minimize"
+                      aria-label="最小化窗口"
+                      title="最小化"
+                      onClick={() => void minimizeWindow()}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                        <line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" strokeWidth="1" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      className="desktop-window-btn desktop-window-maximize"
+                      aria-label={windowMaximized ? "还原窗口" : "最大化窗口"}
+                      title={windowMaximized ? "还原" : "最大化"}
+                      onClick={() => void handleToggleMaximize()}
+                    >
+                      {windowMaximized ? (
+                        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                          <path
+                            d="M3 3V1.5H8.5V7H7M1.5 3H7V8.5H1.5Z"
+                            stroke="currentColor"
+                            strokeWidth="1"
+                            fill="none"
+                          />
+                        </svg>
+                      ) : (
+                        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                          <rect x="1.5" y="1.5" width="7" height="7" stroke="currentColor" strokeWidth="1" fill="none" />
+                        </svg>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="desktop-window-btn desktop-window-close"
+                      aria-label="关闭窗口"
+                      title="关闭"
+                      onClick={() => void closeWindow()}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                        <path
+                          d="M1.75 1.75L8.25 8.25M8.25 1.75L1.75 8.25"
+                          stroke="currentColor"
+                          strokeWidth="1.05"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                </>
+              ) : null}
             </div>
           </header>
 
