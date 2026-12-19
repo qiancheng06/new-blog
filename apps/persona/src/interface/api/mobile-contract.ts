@@ -7,6 +7,7 @@ import { verifyClientReleases } from "./client-releases-contract.js"
 import type { TodoRow } from "../../domain/todo/store.js"
 import type { ChatAction } from "../../application/chat-actions.js"
 import type { syncChat } from "../../application/chat-sync.js"
+import type { listChatConversations } from "../../application/chat-conversations.js"
 
 const dataDir = process.env.PERSONA_DATA_DIR
 assert(dataDir && !existsSync(join(dataDir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock",
@@ -142,18 +143,21 @@ try {
   await verifyMobileActions(session, peer)
   await verifyMobileTodos(token)
   await verifyMobileSync(session, peer)
+  await verifyMobileConversations(session, peer)
   await request("/v1/captures", { token, body: { type: "note", text: "mobile note" }, expected: 201 })
   const bootstrap = await request<{ deviceId: string; captures: { items: { text: string }[] } }>("/v1/bootstrap", { token })
   assert.equal(bootstrap.deviceId, session.deviceId)
   assert.equal(bootstrap.captures.items[0].text, "mobile note")
 
   run("UPDATE mobile_access_tokens SET expires_at = ?", [past])
+  await verifyConversationAuthentication(token)
   await request("/v1/calendar", { token, expected: 401 })
   const refreshed = await refresh(session.refreshToken)
   await refresh(session.refreshToken, 401)
   const rotated = await refresh(refreshed.refreshToken)
   await request("/v1/calendar", { token: refreshed.accessToken, expected: 401 })
   await request("/v1/session/revoke", { method: "POST", token: rotated.accessToken })
+  await verifyConversationAuthentication(rotated.accessToken)
   await request("/v1/chat/sync", { token: rotated.accessToken, expected: 401 })
   await request("/v1/chat/actions/unknown/dismiss", { token: rotated.accessToken, body: {}, expected: 401 })
   await request("/v1/releases/latest", { token: rotated.accessToken, expected: 401 })
@@ -175,6 +179,121 @@ try {
 
 type Chat = { reply: string; eventId: string; replyEventId: string; conversationJobId: string; duplicate: boolean; actions: ChatAction[] }
 type Confirmation = { eventId: string; kind: string; targetId: string; duplicate: boolean }
+
+async function verifyConversationAuthentication(token?: string) {
+  for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+    const path = "/v1/chat/conversations" + (method === "GET" ? "?limit=bad" : method === "POST" ? "" : "/personal%3Amain")
+    await request(path, { method, token, expected: 401, origin: "https://untrusted.example" })
+    await request(path, { method, token, expected: 401 })
+  }
+}
+
+async function verifyMobileConversations(session: Tokens, peer: Tokens) {
+  type Page = ReturnType<typeof syncChat>
+  type List = ReturnType<typeof listChatConversations>
+  type Created = { conversation: List["items"][number] }
+  const token = session.accessToken
+  const path = "/v1/chat/conversations"
+  const web = "/api/chat/conversations"
+  const main = "personal:main"
+  const list = (query = "") => request<List>(path + query, { token })
+  const sync = (id: string, after = 0, credential?: string) => request<Page>(
+    (credential ? "/v1" : "/api") + "/chat/sync?conversationId=" + id + "&afterSeq=" + after, { token: credential })
+  await verifyConversationAuthentication()
+  await verifyConversationAuthentication("bad")
+  await request(web, { token, expected: 403 })
+  await request(path, { token, origin: "https://untrusted.example", expected: 403 })
+  const baseline = await sync(main, 0, token)
+  const initial = await list()
+  assert.equal(initial.defaultConversationId, main)
+  assert.equal(initial.items.length, 1)
+  assert.equal(initial.items[0].title, "主对话")
+  assert.equal(initial.items[0].turnCount, baseline.turns.length)
+  const { conversation: a } = await request<Created>(path, { method: "POST", token, expected: 201 })
+  const id = a.conversationId
+  assert.match(id, /^personal:[0-9a-f-]{36}$/)
+  assert(a.latestSyncSeq > baseline.latestSyncSeq && Date.parse(a.createdAt))
+  assert.deepEqual(a, {
+    conversationId: id, title: "新对话", titleSource: "default", isDefault: false, turnCount: 0,
+    createdAt: a.createdAt, updatedAt: a.createdAt, archivedAt: null, lastMessagePreview: null,
+    lastOrigin: null, latestSyncSeq: a.latestSyncSeq,
+  })
+  assert.deepEqual((await request<List>(web)).items[0], a)
+  const { conversation: b } = await request<Created>(web, { body: { title: "  固定标题  " }, expected: 201 })
+  assert.equal(b.titleSource, "manual")
+  assert.deepEqual((await list("?q=固定")).items, [b])
+  assert.equal((await sync(id)).latestSyncSeq, 0)
+  const unknown = "personal:00000000-0000-4000-8000-000000000001"
+  const jobs = () => queryOne("SELECT count(*) AS n FROM conversation_jobs").n
+  const before = jobs()
+  for (const query of ["?limit=0", "?limit=101", "?includeArchived=true", "?limit=1&limit=2", "?q=x&q=y"]) {
+    await request(path + query, { token, expected: 400 })
+  }
+  await request(path, { token, body: { title: "😀".repeat(61) }, expected: 400 })
+  await request(path + "/" + id, { token, method: "PATCH", body: { title: " ", archived: true }, expected: 400 })
+  for (const method of ["PATCH", "DELETE"]) {
+    const body = method === "PATCH" ? { title: "should roll back", archived: true } : undefined
+    assert.deepEqual(await request(path + "/personal%3Amain", { token, method, body, expected: 400 }),
+      { error: "default_conversation_protected" })
+    assert.deepEqual(await request(path + "/" + unknown, { token, method, body, expected: 404 }),
+      { error: "conversation_not_found" })
+  }
+  assert.deepEqual(await request("/v1/chat", { token, body: { conversationId: unknown, text: "missing" }, expected: 404 }),
+    { error: "conversation_not_found" })
+  assert.deepEqual(await request("/v1/chat/sync?conversationId=" + unknown, { token, expected: 404 }),
+    { error: "conversation_not_found" })
+  assert.equal(jobs(), before)
+  const body = { conversationId: id, text: "  提醒我\r\n  明天交周报  ", requestId: "same-key" }
+  const send = (conversationId: string) => request<Chat>("/v1/chat", { token, body: { ...body, conversationId } })
+  const first = await send(id)
+  const other = await send(b.conversationId)
+  assert.notEqual(first.eventId, other.eventId)
+  assert.deepEqual(await send(id), { ...first, duplicate: true })
+  const summaries = await list("?q=" + encodeURIComponent(body.text.trim()))
+  assert.deepEqual(summaries.items.map(c => c.title), ["固定标题", "提醒我 明天交周报"])
+  assert.deepEqual(summaries.items[1].lastOrigin, { channel: "mobile", label: "Android" })
+  assert.equal(summaries.items[1].lastMessagePreview, first.reply)
+  assert(!JSON.stringify(summaries).includes(session.deviceId))
+  const phone = await sync(id, 0, token)
+  assert.equal(phone.turns.length, 1)
+  assert.equal(phone.turns[0].sourceEventId, first.eventId)
+  assert.equal(phone.turns[0].conversationId, id)
+  for (const credential of [token, peer.accessToken, undefined]) {
+    const [action] = (await sync(id, 0, credential)).turns[0].actions
+    assert.equal(action.actionId, first.actions[0].actionId)
+    assert.equal(action.canConfirm, credential === token)
+    assert.equal(action.canDismiss, credential === token)
+  }
+  const otherPage = await sync(b.conversationId)
+  const dismiss = "/v1/chat/actions/" + first.actions[0].actionId + "/dismiss"
+  const key = { requestId: "dismiss-in-a" }
+  await request(dismiss, { token: peer.accessToken, body: key, expected: 404 })
+  await request(dismiss, { token, body: key })
+  const delta = await sync(id, phone.latestSyncSeq)
+  assert.equal(delta.turns[0].actions[0].status, "dismissed")
+  assert.deepEqual(await sync(b.conversationId), otherPage)
+  assert.deepEqual(await sync(main, 0, token), baseline)
+  const encoded = path + "/" + encodeURIComponent(id)
+  const { conversation: renamed } = await request<Created>(encoded,
+    { token, method: "PATCH", body: { title: "  手机改名  ", archived: true } })
+  assert.equal(renamed.title, "手机改名")
+  assert(renamed.archivedAt && renamed.latestSyncSeq > delta.latestSyncSeq)
+  assert.deepEqual((await list("?q=手机改名")).items, [])
+  assert.deepEqual((await request<List>(web + "?q=手机改名&includeArchived=1")).items, [renamed])
+  const archived = { ok: true, conversationId: id, archivedAt: renamed.archivedAt }
+  assert.deepEqual(await request(encoded, { token, method: "DELETE" }), archived)
+  assert.deepEqual(await request(web + "/" + id, { method: "DELETE" }), archived)
+  assert.deepEqual(await request("/v1/chat", { token, body: { text: "blocked", conversationId: id }, expected: 409 }),
+    { error: "conversation_archived" })
+  assert.equal(jobs(), before + 2)
+  initializeDb()
+  assert.deepEqual((await list("?includeArchived=1&q=手机改名")).items, [renamed])
+  assert.equal((await sync(id, 0, token)).latestSyncSeq, delta.latestSyncSeq)
+  const { conversation: restored } = await request<Created>(encoded, { token, method: "PATCH", body: { archived: false } })
+  assert.equal(restored.archivedAt, null)
+  assert(restored.latestSyncSeq > renamed.latestSyncSeq)
+  assert.deepEqual((await request<List>(web + "?limit=1")).items, [restored])
+}
 
 async function verifyMobileSync(session: Tokens, peer: Tokens) {
   const token = session.accessToken

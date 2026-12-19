@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);
 CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_events_chat_scope ON events(
+  CASE WHEN json_valid(metadata) THEN coalesce(json_extract(metadata, '$.chat_scope'), 'personal:main') END,
+  timestamp DESC
+) WHERE source = 'web' AND type = 'message';
 CREATE INDEX IF NOT EXISTS idx_events_telegram_identity ON events(
   source,
   json_extract(payload, '$.chat_id'),
@@ -88,6 +92,27 @@ INSERT INTO chat_turn_sync(job_id, updated_at)
   WHERE e.source = 'web' AND e.type = 'message'
     AND NOT EXISTS (SELECT 1 FROM chat_turn_sync WHERE job_id = j.id)
   ORDER BY j.created_at, j.id;
+
+CREATE TABLE IF NOT EXISTS chat_conversations (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  title_source TEXT NOT NULL DEFAULT 'default' CHECK (title_source IN ('default', 'auto', 'manual')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT CHECK (id <> 'personal:main' OR archived_at IS NULL),
+  sync_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_recent
+  ON chat_conversations(updated_at DESC, created_at DESC, id);
+
+-- The backfill above initializes the AUTOINCREMENT counter even on an empty
+-- database. Reserve one number for the built-in conversation exactly once.
+UPDATE sqlite_sequence SET seq = seq + 1
+  WHERE name = 'chat_turn_sync' AND NOT EXISTS (SELECT 1 FROM chat_conversations WHERE id = 'personal:main');
+INSERT INTO chat_conversations(id, title, created_at, updated_at, sync_seq)
+  SELECT 'personal:main', '主对话', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'), seq
+  FROM sqlite_sequence WHERE name = 'chat_turn_sync'
+    AND NOT EXISTS (SELECT 1 FROM chat_conversations WHERE id = 'personal:main');
 
 CREATE TRIGGER IF NOT EXISTS chat_sync_insert AFTER INSERT ON conversation_jobs
 WHEN EXISTS (SELECT 1 FROM events WHERE id = NEW.source_event_id AND source = 'web' AND type = 'message')

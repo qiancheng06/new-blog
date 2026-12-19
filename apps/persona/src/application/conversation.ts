@@ -3,7 +3,9 @@ import type {
   ProcessMessageOptions,
 } from "../ai-runtime/operators/process-message.js"
 import { callAnalysis } from "../infra/llm/deepseek.js"
-import { countEventsToday, getRecentEvents, insertEventOnce, type EventRow } from "../domain/event/store.js"
+import { countEventsToday, getRecentEvents, insertEventOnce, isPersonalChat, type EventRow } from "../domain/event/store.js"
+import { recordChatActivity } from "../domain/conversation-job/personal.js"
+import { requireChatConversation } from "./chat-conversations.js"
 import type { Event } from "../domain/event/types.js"
 import type { ProjectRecord } from "../domain/project/store.js"
 import type { TodoRow } from "../domain/todo/store.js"
@@ -63,6 +65,9 @@ export async function handleConversationEvent(
     processOptions.callAnalysis = callAnalysis
   }
   const input = withTransaction(() => {
+    if (event.source === "web" && event.type === "message" && isPersonalChat(event.metadata.chat_scope)) {
+      requireChatConversation(event.metadata.chat_scope, true)
+    }
     const inserted = insertEventOnce(event)
     const todo = captureTodoEvent(inserted.event)
     const project = captureProjectEvent(inserted.event)
@@ -78,6 +83,7 @@ export async function handleConversationEvent(
       : undefined
     const shouldEnsureJob = shouldReply && (inserted.inserted || options.resumeDuplicate === true)
     const job = shouldEnsureJob ? ensureConversationJobForEvent(inserted.event.id) : undefined
+    if (inserted.inserted && job) recordChatActivity(job.id, "input")
     return { ...inserted, job, todo, project, analysisJob }
   })
   const saved = input.event
