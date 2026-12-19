@@ -19,8 +19,10 @@ data class CalendarUiState(
   val error: String? = null,
   val writing: Boolean = false,
   val writeError: String? = null,
-  val editing: Boolean = false,
+  val review: CalendarWrite? = null,
 ) {
+  val reviewDate get() = review?.schedule?.local()?.days?.first
+
   fun snapshot(cache: CalendarSnapshot): CalendarSnapshot =
     if (page.visible in cache.range) cache else extra?.takeIf { page.visible in it.range } ?: cache
 }
@@ -97,20 +99,28 @@ class CalendarViewModel(
     }
   }
 
-  fun edit(open: Boolean) {
-    if (!ui.value.writing) ui.value = ui.value.copy(editing = open, writeError = null)
+  fun reviewed() {
+    val current = ui.value
+    if (!current.loading && current.error == null && current.page.date == current.reviewDate) {
+      ui.value = current.copy(review = null)
+    }
   }
 
-  fun create(value: CalendarWrite) {
-    if (!ui.value.editing) return
-    write(value.schedule) { repository.create(it, value) }
+  fun create(value: CalendarWrite, onResult: (Throwable?) -> Unit) {
+    write(value, onResult) { repository.create(it, value) }
   }
 
   fun toggle(event: CachedCalendarEvent) = write { repository.complete(it, event) }
 
-  private fun write(draft: Schedule? = null, request: suspend (String) -> CachedCalendarEvent) {
-    val device = ui.value.deviceId ?: return
-    if (ui.value.writing) return
+  private fun write(
+    draft: CalendarWrite? = null, onCreate: ((Throwable?) -> Unit)? = null,
+    request: suspend (String) -> CachedCalendarEvent,
+  ) {
+    val device = ui.value.deviceId
+    if (device == null || ui.value.writing || (draft != null && ui.value.reviewDate != null)) {
+      onCreate?.invoke(IllegalStateException())
+      return
+    }
     ui.value = ui.value.copy(writing = true, writeError = null)
     writeJob = viewModelScope.launch {
       val result = runCatching { request(device) }
@@ -118,19 +128,18 @@ class CalendarViewModel(
       ui.value = ui.value.copy(writing = false)
       result.onSuccess { saved ->
         val days = saved.schedule().local().days
-        val focus = if (ui.value.editing) days.first else ui.value.page.date
-        ui.value = ui.value.copy(editing = false)
+        val focus = if (draft != null) days.first else ui.value.page.date
         reloadAfterWrite(days, focus, saved)
       }.onFailure { error ->
         if (draft != null && error.uncertainWrite()) {
-          ui.value = ui.value.copy(editing = false)
-          confirmed(draft)
-          ui.value = ui.value.copy(writeError = "保存结果不确定，请先核对刷新后的日程，避免重复添加。")
+          ui.value = ui.value.copy(review = draft)
+          confirmed(draft.schedule)
         } else {
-          ui.value = ui.value.copy(writeError = error.apiMessage())
+          if (onCreate == null) ui.value = ui.value.copy(writeError = error.apiMessage())
           if ((error as? HttpException)?.code() == 409) refresh()
         }
       }
+      onCreate?.invoke(result.exceptionOrNull())
     }
   }
 

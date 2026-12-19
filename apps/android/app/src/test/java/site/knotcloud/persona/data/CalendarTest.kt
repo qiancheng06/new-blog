@@ -57,7 +57,7 @@ class CalendarTest {
   }
 
   private val saved = CachedCalendarEvent("e", "云端日程", "", "tag", false, "2028-02-29", "2028-03-01", "", 2, "")
-  private class Source : CalendarSource {
+  internal class Source : CalendarSource {
     override val cache = MutableStateFlow(CalendarSnapshot(CalendarRange.offline(), emptyList()))
     var syncs = 0
     var writes = 0
@@ -113,12 +113,12 @@ class CalendarTest {
       source.save = { target }
       source.fetch = { throw java.io.IOException() }
       val draft = CalendarWrite("出差", tagId = "tag", schedule = target.schedule())
-      vm.edit(true)
-      repeat(2) { vm.create(draft) }
+      var acknowledged = 0
+      repeat(2) { vm.create(draft) { if (it == null) acknowledged++ } }
       advanceUntilIdle()
       assertEquals(1, source.writes)
       assertNotNull(vm.state.value.error)
-      assertFalse(vm.state.value.editing)
+      assertEquals(1, acknowledged)
       assertEquals(listOf(target), vm.state.value.extra?.events)
       assertTrue(source.cache.value.events.isEmpty())
       source.fetch = { CalendarSnapshot(it, listOf(target)) }
@@ -126,6 +126,35 @@ class CalendarTest {
       advanceUntilIdle()
       assertNull(vm.state.value.error)
       assertEquals(1, source.writes)
+    } finally { Dispatchers.resetMain() }
+  }
+
+  @Test fun uncertainCreateRequiresSuccessfulReadbackOfTargetAndReview() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val source = Source()
+      val vm = CalendarViewModel(source)
+      val day = LocalDate.now().plusYears(2)
+      vm.setDevice("device")
+      val value = CalendarWrite("出差", tagId = "tag", schedule = Schedule("allDay",
+        startDate = day.toString(), endDate = day.plusDays(1).toString()))
+      var attempts = 0
+      source.save = { attempts++; throw java.net.SocketTimeoutException() }
+      source.fetch = { throw java.io.IOException() }
+      vm.create(value) { assertTrue(it is java.net.SocketTimeoutException) }
+      advanceUntilIdle()
+      assertEquals(day, vm.state.value.page.date)
+      vm.reviewed()
+      vm.create(value) {}
+      advanceUntilIdle()
+      assertEquals(day, vm.state.value.reviewDate)
+      assertEquals(1, attempts)
+      source.fetch = { CalendarSnapshot(it, emptyList()) }
+      vm.refresh()
+      advanceUntilIdle()
+      vm.reviewed()
+      assertNull(vm.state.value.reviewDate)
+      assertEquals(1, attempts)
     } finally { Dispatchers.resetMain() }
   }
 

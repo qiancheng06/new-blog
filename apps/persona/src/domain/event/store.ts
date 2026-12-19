@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto"
 import { query, queryOne, run } from "../../infra/db/pool.js"
-import type { Event } from "./types.js"
+import { PERSONAL_CHAT, type Event } from "./types.js"
+import { isUserReadable, parseObject } from "./feed.js"
 
 export interface EventRow {
   id: string
@@ -63,7 +64,11 @@ export function isWebConversationId(id: string): boolean {
 
 export function getEventConversationId(event: EventRow): string | undefined {
   if (event.source === "web") {
+    const metadata = parseObject(event.metadata)
+    if (event.type !== "message" || !isUserReadable(metadata)) return undefined
+    if (metadata?.chat_scope === PERSONAL_CHAT) return PERSONAL_CHAT
     const id = readMetadataConversationId(event.metadata)
+    if (id === PERSONAL_CHAT) return id
     return id && isWebConversationId(id) ? id.toLowerCase() : undefined
   }
   if (event.source !== "telegram") return undefined
@@ -208,9 +213,10 @@ function assertIdentityContent(row: EventRow, event: Event): void {
   const contentChanged = row.source !== event.source
     || row.type !== event.type
     || row.payload !== JSON.stringify(event.payload)
-  const workspaceConversationChanged = event.source === "web"
-    && event.type === "message"
-    && readMetadataConversationId(row.metadata) !== readMetadataConversationId(JSON.stringify(event.metadata))
+  const workspaceConversationChanged = event.source === "web" && event.type === "message" && (
+    !isUserReadable(parseObject(row.metadata)) ||
+    (readMetadataConversationId(row.metadata) ?? PERSONAL_CHAT) !== (event.metadata.conversation_id ?? PERSONAL_CHAT)
+  )
   if (contentChanged || workspaceConversationChanged) {
     throw new EventIdentityConflictError(`event identity conflict: ${row.id}`)
   }

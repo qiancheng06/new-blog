@@ -22,6 +22,7 @@ const { startApiServer, stopApiServer } = await import("../interface/api/server.
 const { verifyClientReleases } = await import("../interface/api/client-releases-contract.js")
 const { verifyOrcaSnapshot } = await import("./orca-snapshot-contract.js")
 const { verifyChatActions, verifyDailyReview, actionProviderFixture } = await import("./sprint-2-contract.js")
+const { verifyChatSync } = await import("./chat-sync-contract.js")
 const { applyMemoryPatch } = await import("../domain/memory/store.js")
 const { randomUUID } = await import("crypto")
 
@@ -87,6 +88,7 @@ try {
   assert(Number(fakeProviderRequests.length) === 3, "mock background analysis must ignore the configured endpoint")
   await verifyChatActions(port, fakeProviderPort, fakeProviderRequests)
   await verifyDailyReview(port)
+  await verifyChatSync(port, fakeProviderPort, fakeProviderRequests)
   assert(!leaked, "runtime logs must not contain Orca secrets, chat, provider errors, or memory contents")
   originalLog("api contract ok")
 } finally {
