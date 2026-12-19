@@ -22,7 +22,15 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
+import java.time.LocalTime
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,7 +58,7 @@ class MainActivity : ComponentActivity() {
         }
       }
       Intent.ACTION_SEND -> {
-        setIntent(incoming)
+        setIntent(Intent(this, MainActivity::class.java))
         share = incoming
       }
     }
@@ -60,8 +68,8 @@ class MainActivity : ComponentActivity() {
     super.onCreate(state)
     enableEdgeToEdge()
     try {
-      if (state == null || intent.action == Intent.ACTION_SEND) receive(intent)
-      else if (intent.action == Intent.ACTION_VIEW) setIntent(Intent(this, MainActivity::class.java))
+      if (state == null) receive(intent)
+      else if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) setIntent(Intent(this, MainActivity::class.java))
       setContent {
         PersonaTheme {
           val context = LocalContext.current
@@ -110,9 +118,18 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val personaState by persona.state.collectAsState()
   val nav = rememberNavController()
   val currentRoute = nav.currentBackStackEntryAsState().value?.destination?.route ?: "today"
-  val sharedText = share?.getStringExtra(Intent.EXTRA_TEXT)
-  var sharedConsumed by rememberSaveable(share) { mutableStateOf(false) }
-  var captureOpen by rememberSaveable(share) { mutableStateOf(!sharedText.isNullOrBlank()) }
+  val editor = persona.quickAdd
+  val add: (AddMode) -> Unit = { editor.open(it, calendar.state.value.page.date) }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val today by produceState(LocalDate.now(), lifecycle) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      while (true) {
+        value = LocalDate.now()
+        delay(minOf(60_000L, 86_400_000L - LocalTime.now().toNanoOfDay() / 1_000_000))
+      }
+    }
+  }
+  val notices = remember { SnackbarHostState() }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
 
@@ -123,15 +140,23 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     if (deviceId != null) persona.todos.refresh()
   }
 
-  LaunchedEffect(personaState.captureSaved) {
-    if (personaState.captureSaved) {
-      captureOpen = false
-      sharedConsumed = true
-      persona.clearError()
+  LaunchedEffect(share) {
+    val text = share?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    if (!text.isNullOrBlank()) {
+      snapshotFlow { editor.saving }.first { !it }
+      editor.open(AddMode.Capture, calendar.state.value.page.date, text)
+    }
+  }
+
+  LaunchedEffect(editor) {
+    snapshotFlow { editor.receipt }.filterNotNull().collectLatest { message ->
+      editor.clearReceipt()
+      notices.showSnackbar(message, duration = SnackbarDuration.Short)
     }
   }
 
   Scaffold(
+    snackbarHost = { SnackbarHost(notices) },
     containerColor = MaterialTheme.colorScheme.background,
     bottomBar = {
       if (!WindowInsets.isImeVisible) PersonaBottomBar(
@@ -144,36 +169,23 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
             restoreState = true
           }
         },
-        onCapture = { captureOpen = true },
+        onAdd = { add(AddMode.Event) },
       )
     },
   ) { padding ->
     NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
-      composable("today") { TodayScreen(calendar, persona.todos) }
-      composable("tools") { ToolsScreen(persona) }
+      composable("today") { TodayScreen(calendar, persona.todos, today, add) }
+      composable("tools") { ToolsScreen() }
       composable("chat") { ChatScreen(persona, calendar) }
       composable("settings") { SettingsScreen(persona) }
     }
   }
 
-  if (captureOpen) {
-    ModalBottomSheet(
-      onDismissRequest = {
-        if (!personaState.busy) {
-          captureOpen = false
-          sharedConsumed = true
-        }
-      },
-      sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-      containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-      key(share) { CaptureSheet(persona, if (sharedConsumed) "" else sharedText.orEmpty()) }
-    }
-  }
+  editor.draft?.let { QuickAddSheet(it, persona, calendar, today) }
 }
 
 @Composable
-private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNavigate: (String) -> Unit, onCapture: () -> Unit) {
+private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNavigate: (String) -> Unit, onAdd: () -> Unit) {
   NavigationBar(
     containerColor = MaterialTheme.colorScheme.surface,
     tonalElevation = 3.dp,
@@ -188,7 +200,7 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
     }
     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
       FloatingActionButton(
-        onClick = onCapture,
+        onClick = onAdd,
         modifier = Modifier.offset(y = (-10).dp).size(58.dp),
         shape = CircleShape,
         containerColor = MaterialTheme.colorScheme.primary,
@@ -319,41 +331,6 @@ private fun ChatBubble(line: ChatLine) {
         color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
       )
     }
-  }
-}
-
-@Composable
-private fun CaptureSheet(viewModel: PersonaViewModel, initialText: String) {
-  var text by rememberSaveable { mutableStateOf(initialText) }
-  var type by rememberSaveable { mutableStateOf("note") }
-  val state by viewModel.state.collectAsState()
-
-  Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
-    .padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-    Text(if (state.paired) "快速记录" else "快速记录 · 本地演示", style = MaterialTheme.typography.titleLarge)
-    Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      listOf("note" to "笔记", "idea" to "想法", "journal" to "日记").forEach { (value, label) ->
-        FilterChip(enabled = !state.busy, selected = type == value, onClick = { type = value }, label = { Text(label) })
-      }
-    }
-    Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
-      value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth(),
-      minLines = 3, maxLines = 6, enabled = !state.busy,
-      placeholder = { Text("此刻在想什么？") }, shape = RoundedCornerShape(20.dp),
-    )
-    if (state.operation == Operation.Capture) state.error?.let {
-      Spacer(Modifier.height(8.dp))
-      Text(it, color = MaterialTheme.colorScheme.error)
-    }
-    Spacer(Modifier.height(16.dp))
-    Button(
-      onClick = { viewModel.saveCapture(type, text.trim()) },
-      enabled = text.isNotBlank() && !state.busy,
-      modifier = Modifier.fillMaxWidth().height(54.dp),
-      shape = RoundedCornerShape(18.dp),
-    ) { Text(if (state.busy) "正在保存…" else "保存记录") }
   }
 }
 

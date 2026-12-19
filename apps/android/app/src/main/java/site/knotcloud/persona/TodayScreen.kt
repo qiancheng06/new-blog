@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,15 +26,14 @@ import site.knotcloud.persona.data.*
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
+
 
 @Composable
-fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
+internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, today: LocalDate, add: (AddMode) -> Unit) {
   val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
   val cache by calendar.cache.collectAsState()
   val page = state.page
-  val today = LocalDate.now()
   val demo = state.deviceId == null
   val snapshot = state.snapshot(cache)
   val zone = ZoneId.systemDefault()
@@ -50,7 +50,9 @@ fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
     }
   }
   val selected = days[page.date].orEmpty()
-  val tags = snapshot.tags.ifEmpty { cache.tags }
+  val groups = remember(list.items) { list.items.groups() }
+  var expanded by rememberSaveable { mutableStateOf(false) }
+  val colors = MaterialTheme.colorScheme
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -82,34 +84,81 @@ fun TodayScreen(calendar: CalendarViewModel, todos: Todos) {
     }
     item {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(page.date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)),
-          Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        if (!demo) {
-          TextButton(enabled = !state.writing, onClick = { calendar.edit(true) }) { Text("+ 日程") }
+        val title = if (page.date == today) "今日日程" else page.date.format(DateTimeFormatter.ofPattern("M月d日 日程"))
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = { add(AddMode.Event) }) { Text("＋日程") }
+      }
+    }
+    state.writeError?.let { item { Text(it, color = colors.error) } }
+    if (state.reviewDate != null) item { CalendarReview(state, calendar) }
+    if (selected.isEmpty() && state.error == null && !state.loading) {
+      item { Text("这一天没有安排", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    }
+    items(selected, key = { "event-${it.first.id}" }) { (event, local) ->
+      val label = if (local.days.first == local.days.last) local.label.removePrefix("${page.date} ") else local.label
+      EventBlock(event, label, !demo && !state.writing) { calendar.toggle(event) }
+    }
+
+    item {
+      HorizontalDivider(Modifier.padding(top = 10.dp), color = colors.outline.copy(alpha = .45f))
+      Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text("待办", style = MaterialTheme.typography.titleMedium)
+          Text(if (list.available) "全局清单 · ${groups.active.size} 项未完成" else "全局清单",
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        }
+        TextButton(onClick = { add(AddMode.Todo) }) { Text("＋新建") }
+      }
+      todoHint(demo, list)?.let {
+        Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+      }
+      if (list.needsReview) TodoReview(list, todos)
+      list.error?.let { Text(it, color = colors.error) }
+    }
+    if (list.available) {
+      if (groups.active.isEmpty() && list.error == null && !list.loading) {
+        item { Text("没有未完成的待办", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+      }
+      val enabled = !list.loading && !list.writing && !list.needsReview
+      items(groups.active, key = { "todo-${it.id}" }) {
+        TodoRow(it, today, enabled, Modifier.animateItem()) { todos.toggle(it) }
+      }
+      item(key = "completed") {
+        Row(Modifier.animateItem().fillMaxWidth().heightIn(min = 48.dp)
+          .clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+          Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            if (expanded) "收起" else "展开", tint = colors.onSurfaceVariant)
+          Text("已完成 (${groups.completed.size})", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
         }
       }
-    }
-    if (!state.editing) state.writeError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-    if (selected.isEmpty() && state.error == null && !state.loading) {
-      item { Text("这一天没有安排", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
-    items(selected, key = { it.first.id }) { (event, local) ->
-      CheckRow(event.title, event.completed, !demo && !state.writing, { calendar.toggle(event) }) {
-        val label = if (local.days.first == local.days.last) local.label.removePrefix("${page.date} ") else local.label
-        Text(label, style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.primary)
-        if (event.notes.isNotBlank()) Text(event.notes, style = MaterialTheme.typography.bodyMedium)
+      if (expanded) items(groups.completed, key = { "todo-${it.id}" }) {
+        TodoRow(it, today, enabled, Modifier.animateItem()) { todos.toggle(it) }
       }
     }
-    val open = list.items.filter { it.status == "open" || it.status == "waiting" }.take(3)
-    if (open.isNotEmpty()) {
-      item { Text("待办", style = MaterialTheme.typography.titleMedium) }
-      items(open, key = { "todo-${it.id}" }) { TodoRow(it, list, todos) }
-    }
-    if (list.needsReview || (list.error != null && list.error != state.error)) item { TodoFeedback(list, todos) }
   }
-  if (state.editing) EventEditor(page.date, tags, state.writing, state.writeError,
-    onSave = calendar::create, onDismiss = { calendar.edit(false) })
+}
+
+@Composable
+private fun EventBlock(event: CachedCalendarEvent, label: String, enabled: Boolean, toggle: () -> Unit) {
+  val colors = MaterialTheme.colorScheme
+  Surface(shape = RoundedCornerShape(16.dp), color = colors.surface) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 10.dp, top = 12.dp, bottom = 12.dp),
+      verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.width(4.dp).fillMaxHeight().clip(CircleShape)
+        .background(if (event.completed) colors.outline else colors.primary))
+      Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = colors.primary)
+        Text(event.title, style = MaterialTheme.typography.titleMedium,
+          textDecoration = if (event.completed) TextDecoration.LineThrough else null)
+        if (event.notes.isNotBlank()) Text(event.notes, style = MaterialTheme.typography.bodyMedium,
+          color = colors.onSurfaceVariant)
+      }
+      IconToggleButton(checked = event.completed, onCheckedChange = { toggle() }, enabled = enabled) {
+        Icon(if (event.completed) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+          if (event.completed) "重开日程 ${event.title}" else "完成日程 ${event.title}")
+      }
+    }
+  }
 }
 
 @Composable
@@ -121,16 +170,32 @@ fun RefreshButton(loading: Boolean, description: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun CheckRow(title: String, done: Boolean, enabled: Boolean, toggle: () -> Unit, detail: @Composable () -> Unit) {
-  Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+private fun TodoRow(todo: Todo, today: LocalDate, enabled: Boolean, modifier: Modifier, toggle: () -> Unit) {
+  val colors = MaterialTheme.colorScheme
+  val done = todo.status == "done"
+  Surface(modifier, shape = RoundedCornerShape(16.dp), color = colors.surface) {
     Row(Modifier.fillMaxWidth().toggleable(done, enabled, Role.Checkbox) { toggle() }
-      .padding(end = 14.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+      .heightIn(min = 52.dp).padding(end = 12.dp, top = 10.dp, bottom = 10.dp),
+      verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
         Checkbox(checked = done, onCheckedChange = null, enabled = enabled)
       }
       Column(Modifier.weight(1f)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge, textDecoration = if (done) TextDecoration.LineThrough else null)
-        detail()
+        Text(todo.title, style = MaterialTheme.typography.bodyLarge,
+          textDecoration = if (done) TextDecoration.LineThrough else null)
+        val detail = listOfNotNull(if (todo.status == "waiting") "等待中" else null, todo.projectName)
+        if (detail.isNotEmpty()) Text(detail.joinToString(" · "), style = MaterialTheme.typography.bodyMedium,
+          color = colors.onSurfaceVariant)
+      }
+      todo.dueDate?.let { due ->
+        val (label, background, foreground) = when (todo.dueKind(today)) {
+          DueKind.Overdue -> Triple("已逾期", colors.errorContainer, colors.onErrorContainer)
+          DueKind.Today -> Triple("今天", colors.primaryContainer, colors.onPrimaryContainer)
+          else -> Triple(due.takeLast(5), colors.surfaceVariant, colors.onSurfaceVariant)
+        }
+        Text(label, Modifier.padding(start = 6.dp).semantics { contentDescription = "截止 $due，$label" }
+          .background(background, CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
+          color = foreground, style = MaterialTheme.typography.labelMedium)
       }
     }
   }
