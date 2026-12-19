@@ -32,7 +32,7 @@ Next.js Workspace 主应用 (:5173)  ── 5 入口：今日 / 计划 / 日历 
 
 - **运行态唯一事实源为 SQLite（经 Persona API）**：首页 `/`、侧栏计数、`计划`、`日历`、`复盘与记忆`、`系统` 全部经 `:3001` Application API 读写，不再读取 `todos.json` / `projects.json`。
 - **Obsidian 隔离**：React 页面不直接读写 Obsidian Vault；Daily Note / Snapshot 归档由 Persona 后端受管导出；博客本机管理页保留 loopback-only Node route（冻结）。
-- **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 对 `GET /api/orca/snapshot` 执行防御性归一化，在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径；`dailyReviewApi.ts` 在 `GET /api/reviews/daily` 返回 `404` 时自动并行聚合 `/api/captures` + `/api/daily-summaries` + `/api/memory/proposals?status=pending`，保障晚间复盘页在后端未合入前仍完整可用；`chatActionsApi.ts` 对 `POST /api/chat` 可选 `actions[]` 执行白名单归一化，无动作时完全不占位；`releasesApi.ts` 对 `GET /api/releases/latest` 执行防御性归一化与站内安全相对路径校验（拒绝 `javascript:`、`//` 等非法协议与路径穿越），在 `404`、离线、非 JSON 或字段缺失/非法时安全降级为双端未上架态（`available: false`）。
+- **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 对 `GET /api/orca/snapshot` 执行防御性归一化，在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径；`dailyReviewApi.ts` 在 `GET /api/reviews/daily` 返回 `404` 时自动并行聚合 `/api/captures` + `/api/daily-summaries` + `/api/memory/proposals?status=pending`，保障晚间复盘页在后端未合入前仍完整可用；`chatActionsApi.ts` 对 `POST /api/chat` 可选 `actions[]` 执行白名单归一化，无动作时完全不占位；`releasesApi.ts` 对 `GET /api/releases/latest` 执行防御性归一化与站内安全相对路径校验（拒绝 `javascript:`、`//` 等非法协议与路径穿越），在 `404`、离线、非 JSON 或字段缺失/非法时安全降级为双端未上架态（`available: false`）；`desktopWindowControls.ts` 安全探测 Tauri v2 全局窗口对象（仅调用 5 个授权无参方法 `isMaximized / minimize / toggleMaximize / close / startDragging` + 原生 `resize`），普通浏览器与 SSR 零渲染、零报错；`profileAvatarApi.ts` 对接 `GET/PUT/DELETE /api/profile/avatar` 并在 `404`/离线/非 JSON 时平滑降级读写 `localStorage["persona.workspace.avatar"]`，绝不报错白屏。
 
 ## 目录地图
 
@@ -44,8 +44,10 @@ apps/workspace/
     (ai)/                      /ai、/ai/memory、/ai/review、/review + 系统兼容路由 /ai/models /ai/settings
     api/                       loopback-only /api/blog 与本地运行时控制 /api/persona/runtime
   src/features/
-    workspace/                 主外壳 ApplicationFrame（同色一体化外壳 + 顶层单一 WorkspaceChatProvider + 全局 ConversationHistoryModal + 非首页默认收起 Companion 抽屉）、
-                               四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / 设备下载与扫码配对 + 沉底在线/系统单行）、
+    workspace/                 主外壳 ApplicationFrame（同色一体化外壳 + Tauri v2 桌面壳无边框顶栏拖拽区与最右侧三键 + 顶层单一 WorkspaceChatProvider + 全局 ConversationHistoryModal + 非首页默认收起 Companion 抽屉）、
+                               desktopWindowControls.ts（Tauri v2 桌面壳安全探测与 5 个授权无参窗口方法封装 + mousedown(detail=1/2) 拖拽/双击最大化分发 + 交互节点隔离）、
+                               profileAvatarApi.ts（GET/PUT/DELETE /api/profile/avatar 适配、PNG/JPG/WebP 校验与 SVG 拒绝、Canvas 160×160 居中正方形裁剪与 <128 KiB 压缩、404 本地降级缓存与跨标签同步）、
+                               四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / 设备下载与扫码配对 + 沉底 24px 个人头像含 7px 在线状态点/向上弹出更换菜单与系统单行）、
                                首页居中 Agent 主画布 TodayAgentCanvas（顶栏当前会话标题/内联重命名/历史/+新对话 + 已归档只读恢复条）、今日总览与右侧可收起上下文栏 WorkspaceOverview（1440×900 零裁切）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
@@ -103,6 +105,8 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 解析与 404 并行降级拼装)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- releasesApi.ts (GET /api/releases/latest 双端发布元数据防御性归一化、安全下载路径校验与 404/离线降级)
+  +-- desktopWindowControls.ts (Tauri v2 桌面壳探测、仅 5 个授权无参方法 isMaximized/minimize/toggleMaximize/close/startDragging、mousedown detail=1/2 分发与交互目标隔离)
+  +-- profileAvatarApi.ts (GET/PUT/DELETE /api/profile/avatar、160×160 裁剪压缩 <128 KiB、SVG 拒绝、localStorage["persona.workspace.avatar"] 404 降级与 BroadcastChannel 跨标签同步)
   +-- mobilePairingQr.ts & qrCodeEncoder.ts (today://pair?v=1&code=...&api=... 规范化、倒计时/过期判定与 100% 本地 SVG QR 编码)
   +-- dateUtils.ts & useLocalNow.ts (本地日期键、全天 exclusive 边界修正、跨午夜自动刷新)
   +-- systemStatus.ts (/api/status + /ready + /health + /api/background-jobs + Orca 同步状态归一化)
@@ -130,7 +134,7 @@ apps/workspace/scripts/sync-projects.js
 
 1. **5 入口克制信息架构**：核心高频流聚焦在「今日 / 计划 / 日历 / 复盘与记忆 / 系统」，冻结模块移出主侧栏但不删底层代码。
 2. **桌面端方案 B 三轮：温润鼠尾草 + 同色一体化外壳 + 多会话管理与历史弹窗 + 1440×900 右侧栏零裁切（`feat/desktop-ui-redesign-plan-b`，合并 `develop@ee08983`）**：
-   - **同色一体化外壳与四段左栏（`180px`）**：左栏与顶栏（`42px`）统一使用 `#F2EDE4`（浅色默认）/ `#191816`（深色），左上角采用鼠尾草绿几何徽章 + `Today` 字标；左栏收纳「日常核心 / 对话（最近 4–5 条 + 搜索/新建/重命名/归档与历史弹窗）/ 活跃项目直达（联动 `/plan?project=<id>`）/ 设备（下载 & 扫码配对）」四段与底部沉底「在线 + 系统」单行；主画布以 `border-radius: 10px` 内嵌为 `#FCFAF6` / `#21201D`，全站清净无冗余解释小字。
+   - **同色一体化外壳、无边框桌面顶栏控制与四段左栏（`180px`）**：左栏与顶栏（`42px`）统一使用 `#F2EDE4`（浅色默认）/ `#191816`（深色），左上角采用鼠尾草绿几何徽章 + `Today` 字标；在 Tauri v2 桌面壳环境（客户端 `useEffect` 探测并设置 `data-desktop-shell="tauri"`，避免 SSR hydration mismatch）下，顶栏最右侧贴边融入 `38×42px` Windows 风格最小化 / 最大化（随状态切还原）/ 关闭（hover `#C42B1C` 白字）三键，独立空白拖动区仅通过左键 `mousedown`（`detail=1` 触发 `startDragging()`、`detail=2` 仅触发一次 `toggleMaximize()` 并刷新 `isMaximized()`，严禁叠加 `data-tauri-drag-region` 或 `dblclick`）支持拖拽与双击最大化，普通浏览器完全不渲染三键；顶栏移除右上角 `我` 头像，左栏底部沉底单行以 `24×24px` 个人头像按钮（右下角叠 `7×7px` 在线/离线状态点，点击弹出极简向上菜单支持 `160×160` 居中裁剪上传与恢复默认）替代原 `● 在线` 文字并与右侧 `系统` 入口并排；主画布以 `border-radius: 10px` 内嵌为 `#FCFAF6` / `#21201D`，全站清净无冗余解释小字。
    - **多会话隔离同步与四态动作卡片**：`ApplicationFrame` 顶层挂载单一 `WorkspaceChatProvider` 与全局 `ConversationHistoryModal`，对接 `GET/POST/PATCH/DELETE /api/chat/conversations` 与 `GET /api/chat/sync?conversationId=...`，按 `conversationId` 独立维护 `syncStateMap` 水位线（严格禁止用会话列表 `latestSyncSeq`、`before` 翻页或 `POST /api/chat` 返回值推进 `/sync` 水位线，仅 `afterSeq` 循环续拉至 `hasMoreAfter=false` 才推进），保护 `personal:main` 不可归档，已归档会话自动切只读并支持底部一键恢复与 `409 conversation_archived` 兼容；接入 `POST /api/chat/actions/:actionId/dismiss` 与服务端权威四态动作卡片。
    - **紧凑小字层级、右侧栏底沿零裁切与首页零外层滚动**：全局 UI 正文 `12–12.5px`，辅助标签/时间/计数 `11px`（启用 `font-variant-numeric: tabular-nums`），页面主标题 `14.5–15px`；首页中央 `TodayAgentCanvas` 独占 C 位并在顶栏轻量展示当前会话标题、历史入口与 `+ 新对话`，右侧 `324px` 面板支持一键收起，在 `1366×768`、`1440×900`、`1920×1080` 下均满足零外层滚动（`overflowY = 0`、`overflowX = 0`）且右侧 `待跟进` 卡片内 Orca 汇总行底沿零裁切。
    - **非首页按需唤起与零重复**：`/plan`、`/calendar`、`/ai/memory`、`/ai/review`、`/system` 等页面右侧 `ChatDock` 默认收起，顶栏一键展开/收起；`/ai` 页面不挂载重复的右侧 `ChatDock`。
