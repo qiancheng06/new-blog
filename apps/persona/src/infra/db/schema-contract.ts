@@ -321,6 +321,7 @@ function verifyChatActions(database: Database.Database): void {
   insert.run("a1", "action-reply", "todo", '{"title":"report"}')
   insert.run("a2", "action-reply", "calendar", '{}')
   assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'android'"), "device required")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'windows'"), "Windows requires a device")
   assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'telegram'"), "invalid origin")
   assertConstraintRejects(() => database.exec("UPDATE chat_actions SET origin = 'android', device_id = 'missing'"), "unknown device")
   database.exec("INSERT INTO mobile_devices (id) VALUES ('device')")
@@ -369,6 +370,7 @@ async function verifyLegacyChatMigration() {
         kind TEXT, draft_json TEXT, version INTEGER, expires_at TEXT,
         status TEXT CHECK (status IN ('pending','confirmed')), request_id TEXT, confirmation_event_id TEXT, target_id TEXT
       );
+      ALTER TABLE mobile_devices DROP COLUMN platform;
       INSERT INTO mobile_devices(id) VALUES ('legacy-device');
       INSERT INTO events(id, source, type, payload, timestamp) VALUES
         ('input', 'web', 'message', '{"text":"report"}', datetime('now')),
@@ -398,8 +400,9 @@ async function verifyLegacyChatMigration() {
   deepStrictEqual(history.map(t => t.userText).sort(), ["mobile history", "report", "web history"])
   assert(history.find(t => t.jobId === "job")?.replyText === "ok", "the original reply must still be readable")
   const migrated = queryOne("SELECT * FROM chat_conversations WHERE id = ?", [main])
-  // Legacy actions are imported after the turn backfill. Those inserts
-  // legitimately advance the associated turn again, past main's creation.
+  assert(queryOne("SELECT platform FROM mobile_devices WHERE id='legacy-device'").platform === "android",
+    "pre-platform devices must retain Android semantics")
+  assert(!queryOne("SELECT 1 FROM chat_turn_sync WHERE first_seq IS NOT NULL"), "imports must not advance turns")
   const fence = queryOne("SELECT max(coalesce(first_seq, sync_seq)) AS n FROM chat_turn_sync").n
   assert(migrated.sync_seq > fence, "main uses the existing global sequence")
   const created = createChatConversation({})
@@ -426,21 +429,62 @@ async function verifyLegacyChatMigration() {
   const advanced = seq()
   assert(advanced > initial, "old card must be able to expire")
   assert(advanced > renamed.latestSyncSeq, "a turn must advance beyond a metadata revision")
+  // Reproduce the immediately preceding CHECK with its live sync and
+  // terminal triggers, including all four states and a non-schema index.
+  const oldSchema = schema.replaceAll("'web', 'android', 'windows'", "'web', 'android'")
+    .replaceAll("origin IN ('android', 'windows')", "origin = 'android'")
+  run("ALTER TABLE chat_actions RENAME TO prior_actions")
+  const db = new Database(path)
+  try {
+    db.exec(oldSchema)
+    db.exec(`INSERT INTO chat_actions SELECT * FROM prior_actions;
+      DROP TABLE prior_actions;
+      INSERT INTO events(id,source,type,payload,timestamp) VALUES ('skip','web','chat_action_dismissed','{}',datetime('now'));
+      INSERT INTO chat_actions(id,origin,device_id,source_event_id,reply_event_id,kind,draft_json,expires_at,status,
+        request_id,dismissal_event_id,dismissed_at) VALUES
+        ('ignored','android','legacy-device','input','reply','todo','{"title":"later"}','2099-01-01','dismissed','ignore','skip','2026-01-01'),
+        ('waiting','web',NULL,'input','reply','todo','{"title":"now"}','2099-01-01','pending',NULL,NULL,NULL);
+      CREATE INDEX custom_action_index ON chat_actions(kind);
+      CREATE TRIGGER custom_action_trigger BEFORE DELETE ON chat_actions BEGIN SELECT 1; END;`)
+    db.exec(oldSchema)
+    const cards = () => db.prepare("SELECT * FROM chat_actions ORDER BY id").all()
+    const rows = cards()
+    const watermarks = () => db.prepare("SELECT * FROM chat_turn_sync ORDER BY job_id").all()
+    const before = watermarks()
+    for (let pass = 0; pass < 2; pass++) {
+      initializeDb()
+      deepStrictEqual(cards(), rows)
+      deepStrictEqual(watermarks(), before)
+      for (const name of ["idx_chat_pending_expiry", "chat_action_terminal", "chat_sync_action_insert",
+        "chat_sync_action_status", "custom_action_index", "custom_action_trigger"]) {
+        assert(queryOne("SELECT 1 FROM sqlite_master WHERE name = ? AND tbl_name = 'chat_actions'", [name]), name)
+      }
+      assert(!queryOne("PRAGMA foreign_key_check"), "upgraded foreign keys")
+    }
+    assertConstraintRejects(() => db.exec("UPDATE chat_actions SET status='pending' WHERE id='ignored'"), "terminal dismiss")
+    db.exec("INSERT INTO mobile_devices(id,platform) VALUES ('win','windows')")
+    db.exec("UPDATE chat_actions SET origin='windows', device_id='win' WHERE id='waiting'")
+    db.exec("UPDATE chat_actions SET status='expired' WHERE id='waiting'")
+    assert(seq() > advanced, "restored status trigger must advance the turn")
+  } finally {
+    db.close()
+  }
   const reopened = new Database(path)
   try {
     reopened.pragma("foreign_keys = ON")
+    const afterUpgrade = seq()
     reopened.exec(schema)
     deepStrictEqual(reopened.prepare("SELECT * FROM chat_conversations WHERE id = ?").get(created.conversationId), stored)
     deepStrictEqual(reopened.prepare("SELECT title, title_source, sync_seq FROM chat_conversations WHERE id = ?").get(main),
       { title: renamed.title, title_source: "manual", sync_seq: renamed.latestSyncSeq })
     const row = reopened.prepare("SELECT sync_seq FROM chat_turn_sync WHERE job_id='job'").get() as { sync_seq: number }
-    assert(row.sync_seq === advanced, "reopening must preserve the revision")
+    assert(row.sync_seq === afterUpgrade, "reopening must preserve the revision")
     reopened.exec(`INSERT INTO events(id, source, type, payload, timestamp) VALUES ('next','web','message','{}',datetime('now'));
       INSERT INTO conversation_jobs(id, source_event_id) VALUES ('next-job','next');`)
-    assert(reopened.prepare("SELECT 1 FROM chat_turn_sync WHERE job_id='next-job' AND sync_seq > ?").get(advanced),
+    assert(reopened.prepare("SELECT 1 FROM chat_turn_sync WHERE job_id='next-job' AND sync_seq > ?").get(afterUpgrade),
       "sequence must advance after reopen")
     reopened.exec("DELETE FROM events WHERE id='reply'")
-    assert(seq() > advanced, "a foreign-key reply change must advance without a job identity conflict")
+    assert(seq() > afterUpgrade, "a foreign-key reply change must advance without a job identity conflict")
   } finally {
     reopened.close()
   }

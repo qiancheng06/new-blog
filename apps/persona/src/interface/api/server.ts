@@ -1,5 +1,7 @@
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
 import { createHash, timingSafeEqual } from "node:crypto"
+import { findPackageJSON } from "node:module"
+import { readFileSync } from "node:fs"
 import { pipeline } from "node:stream/promises"
 import { config } from "../../infra/config/index.js"
 import { createWorkspaceEvent, PERSONAL_CHAT } from "../../domain/event/types.js"
@@ -8,7 +10,8 @@ import {
   changeChatConversation, ChatConversationError, createChatConversation, listChatConversations,
 } from "../../application/chat-conversations.js"
 import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../application/client-releases.js"
-import { getDailyReview } from "../../application/daily-review.js"
+import { unsafeDisplayText } from "../../application/visible-content.js"
+import { getDailyReview, requireDeviceSummary } from "../../application/daily-review.js"
 import { EventIdentityConflictError, isPersonalChat, isWebConversationId } from "../../domain/event/store.js"
 import {
   ChatActionConflictError,
@@ -61,6 +64,7 @@ import {
   deleteCalendarEvent,
   deleteCalendarTag,
   getCalendar,
+  listCalendarTags,
   updateCalendarEvent,
   updateCalendarTag,
   type CalendarEventInput,
@@ -97,7 +101,7 @@ import {
   DailySummaryArchiveUnavailableError,
   DailySummaryValidationError,
   archiveDailySummary,
-  generateDailySummary,
+  generateDailySummary, resolveDailySummaryDate,
   getDailySummaries,
   getDailySummary,
 } from "../../application/daily-summary.js"
@@ -153,7 +157,7 @@ import {
 import {
   EventFeedNotFoundError,
   EventFeedValidationError,
-  getEventFeed,
+  deviceSourceVisible, getEventFeed,
   getEventFeedItem,
   parseEventFeedSource,
 } from "../../application/events.js"
@@ -168,8 +172,10 @@ import {
 import {
   authenticateMobileDevice, createMobilePairingCode, listMobileDevices, pairMobileDevice,
   renameMobileDevice, revokeMobileDevice, rotateMobileTokens,
-  MobileDeviceNotFoundError, MobileDeviceValidationError,
+  MobileDeviceNotFoundError, MobileDeviceValidationError, type AuthenticatedDevice,
 } from "../../application/mobile-sessions.js"
+
+const serverVersion: string = JSON.parse(readFileSync(findPackageJSON(".", import.meta.url)!, "utf8")).version
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
@@ -179,9 +185,17 @@ const CORS_HEADERS = {
 const MAX_JSON_BODY_BYTES = 64 * 1024
 const MAX_AVATAR_BODY_BYTES = 350 * 1024 // 349,528 Base64 bytes plus the data URL and JSON wrapper
 
+// Apply the additional display boundary only to authenticated workspace
+// data. Pair/refresh credentials and binary responses never use this filter.
+const deviceData = new WeakSet<ServerResponse>()
+function deviceField(key: string, value: unknown) {
+  if (key === "archivePath" || key === "relativePath") return undefined
+  return typeof value === "string" && unsafeDisplayText(value) ? "[redacted]" : value
+}
+
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { "Content-Type": "application/json", ...CORS_HEADERS })
-  res.end(JSON.stringify(data))
+  res.end(JSON.stringify(data, deviceData.has(res) ? deviceField : undefined))
 }
 
 function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
@@ -220,7 +234,8 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   })
 }
 
-async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDeviceId?: string) {
+async function handleChat(req: IncomingMessage, res: ServerResponse, device?: AuthenticatedDevice) {
+  const mobileDeviceId = device?.id
   const parsed = await readJsonObject<{
     text?: string
     page?: string
@@ -233,7 +248,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
 
   const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
-  if (!mobileDeviceId && (parsed.page === "android" || "deviceId" in parsed)) {
+  if (!mobileDeviceId && (parsed.page === "android" || parsed.page === "windows" || "platform" in parsed || "deviceId" in parsed)) {
     return json(res, 400, { error: "mobile identity requires the mobile chat endpoint" })
   }
   const chatScope = parseChatScope(parsed.conversationId, Boolean(mobileDeviceId))
@@ -253,7 +268,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
   // Preserve pre-upgrade event identities for main, devices and legacy workspaces.
   const eventKey = key && chatScope !== PERSONAL_CHAT && isPersonalChat(chatScope) ? `${chatScope}/${key}` : key
   const event = createWorkspaceEvent(
-    mobileDeviceId ? { text, page: "android" } : { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
+    device ? { text, page: device.platform } : { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
     { requestId: eventKey, mobileDeviceId, chatScope, clientRequestId: requestId },
   )
 
@@ -346,9 +361,14 @@ async function handleChatAction(req: IncomingMessage, res: ServerResponse, match
   }
 }
 
-async function handleAiConnectionTest(req: IncomingMessage, res: ServerResponse) {
-  const parsed = await readJsonObject<{ ai?: unknown }>(req, res)
+async function handleAiConnectionTest(req: IncomingMessage, res: ServerResponse, device: boolean) {
+  const parsed = await readJsonObject<{ ai?: unknown }>(req, res, device)
   if (!parsed) return
+  if (device && (Object.keys(parsed).some(key => key !== "ai") ||
+      (parsed.ai !== undefined && (!parsed.ai || typeof parsed.ai !== "object" ||
+       Array.isArray(parsed.ai) || Object.keys(parsed.ai).length > 0)))) {
+    return json(res, 400, { error: "device probes use the configured model only" })
+  }
   const ai = parseChatAiParameters(parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
@@ -357,7 +377,8 @@ async function handleAiConnectionTest(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    json(res, 200, await testModelConnection(ai.value))
+    const result = await testModelConnection(ai.value)
+    json(res, 200, device ? { reply: "OK", latencyMs: result.latencyMs } : result)
   } catch {
     console.error("[ai connection test error] model connection failed")
     json(res, 502, { error: "model connection failed" })
@@ -501,9 +522,9 @@ function handleEvents(url: URL, res: ServerResponse) {
   }
 }
 
-function handleEventById(id: string, res: ServerResponse) {
+function handleEventById(id: string, res: ServerResponse, device: boolean) {
   try {
-    json(res, 200, { event: getEventFeedItem(id) })
+    json(res, 200, { event: getEventFeedItem(id, device) })
   } catch (err) {
     handleEventFeedError(err, res)
   }
@@ -534,7 +555,7 @@ function handleConversationHistoryById(id: string, res: ServerResponse) {
   }
 }
 
-function handleStatus(apiListening: boolean, res: ServerResponse) {
+function handleStatus(apiListening: boolean, res: ServerResponse, device: boolean) {
   const snapshot = getRuntimeStatusSnapshot(apiListening)
   let health = snapshot.health
   let eventsToday = 0
@@ -585,7 +606,7 @@ function handleStatus(apiListening: boolean, res: ServerResponse) {
     projects,
     captures,
     working_state: workingState,
-    recent_events: recentEvents.map((event) => ({
+    recent_events: recentEvents.filter(event => !device || deviceSourceVisible(event.id)).map((event) => ({
       id: event.id,
       source: event.source,
       type: event.type,
@@ -719,33 +740,33 @@ function handleBackgroundJobRetry(id: string, res: ServerResponse): void {
   }
 }
 
-function handleMemoryOverview(url: URL, res: ServerResponse) {
+function handleMemoryOverview(url: URL, res: ServerResponse, device: boolean) {
   json(res, 200, getMemoryOverview({
     topicLimit: readNumber(url, "topicLimit"),
     profileLimit: readNumber(url, "profileLimit"),
     timelineLimit: readNumber(url, "timelineLimit"),
-  }))
+  }, device))
 }
 
-function handleMemoryTopics(url: URL, res: ServerResponse) {
+function handleMemoryTopics(url: URL, res: ServerResponse, device: boolean) {
   json(res, 200, getMemoryTopics({
     limit: readNumber(url, "limit"),
     offset: readNumber(url, "offset"),
     name: readText(url, "name"),
     state: parseMemoryListState(readText(url, "state")),
-  }))
+  }, device))
 }
 
-function handleMemoryProfile(url: URL, res: ServerResponse) {
+function handleMemoryProfile(url: URL, res: ServerResponse, device: boolean) {
   json(res, 200, getMemoryProfile({
     limit: readNumber(url, "limit"),
     offset: readNumber(url, "offset"),
     key: readText(url, "key"),
     state: parseMemoryListState(readText(url, "state")),
-  }))
+  }, device))
 }
 
-function handleMemoryTimeline(url: URL, res: ServerResponse) {
+function handleMemoryTimeline(url: URL, res: ServerResponse, device: boolean) {
   const type = readText(url, "type")
   json(res, 200, getMemoryTimelineEvents({
     limit: readNumber(url, "limit"),
@@ -753,7 +774,7 @@ function handleMemoryTimeline(url: URL, res: ServerResponse) {
     type: isTimelineType(type) ? type : undefined,
     date: readText(url, "date"),
     sourceEventId: readText(url, "sourceEventId"),
-  }))
+  }, device))
 }
 
 function handleMemorySources(_url: URL, res: ServerResponse) {
@@ -794,17 +815,6 @@ async function handleTodoCreate(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-async function handleTodoProject(req: IncomingMessage, id: string, res: ServerResponse) {
-  const parsed = await readJsonObject<{ projectId?: unknown; reason?: unknown }>(req, res)
-  if (!parsed) return
-  try {
-    const result = assignTodoProject({ id, projectId: parsed.projectId ?? null, reason: parsed.reason })
-    json(res, 200, { eventId: result.event.id, todo: result.todo })
-  } catch (err) {
-    handleTodoError(err, res)
-  }
-}
-
 function handleProjects(url: URL, res: ServerResponse) {
   try {
     json(res, 200, getProjects({
@@ -837,33 +847,19 @@ async function handleProjectCreate(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-async function handleProjectDetails(req: IncomingMessage, id: string, res: ServerResponse) {
-  const parsed = await readJsonObject<{
-    name?: unknown
-    summary?: unknown
-    topics?: unknown
-    reason?: unknown
-  }>(req, res)
+async function handleProjectChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string) {
+  const parsed = await readJsonObject(req, res)
   if (!parsed) return
-  try {
-    const result = changeProjectDetails({
-      id,
-      name: parsed.name,
-      summary: parsed.summary,
-      topics: parsed.topics,
-      reason: parsed.reason,
-    })
-    json(res, 200, { eventId: result.event.id, project: result.project })
-  } catch (err) {
-    handleProjectError(err, res)
+  const details = operation === "details" || (operation === "patch" && !("status" in parsed))
+  const keys = details ? ["name", "summary", "topics", "reason"] : operation === "archive" ? ["reason"] : ["status", "reason"]
+  if ((operation === "patch" || operation === "archive") && Object.keys(parsed).some(key => !keys.includes(key))) {
+    return json(res, 400, { error: "supply reason and one project operation" })
   }
-}
-
-async function handleProjectState(req: IncomingMessage, id: string, res: ServerResponse) {
-  const parsed = await readJsonObject<{ status?: unknown; reason?: unknown }>(req, res)
-  if (!parsed) return
+  const { name, summary, topics, reason } = parsed
   try {
-    const result = changeProjectStatus({ id, status: parsed.status, reason: parsed.reason })
+    const result = details
+      ? changeProjectDetails({ id, name, summary, topics, reason })
+      : changeProjectStatus({ id, status: operation === "archive" ? "archived" : parsed.status, reason })
     json(res, 200, {
       eventId: result.event.id,
       project: result.project,
@@ -962,17 +958,17 @@ async function handleWorkingStateChange(req: IncomingMessage, res: ServerRespons
   }
 }
 
-async function handleTodoState(req: IncomingMessage, id: string, res: ServerResponse) {
+async function handleTodoChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string) {
   const parsed = await readJsonObject(req, res)
   if (!parsed) return
   const patch = req.method === "PATCH"
-  if (patch && (("status" in parsed) === ("projectId" in parsed) ||
+  if (patch && ((operation === "project" && !("projectId" in parsed)) || ("status" in parsed) === ("projectId" in parsed) ||
     Object.keys(parsed).some(key => !["status", "projectId", "reason"].includes(key)))) {
     return json(res, 400, { error: "supply reason and exactly one of status or projectId" })
   }
   try {
-    const result = patch && "projectId" in parsed
-      ? assignTodoProject({ id, projectId: parsed.projectId, reason: parsed.reason })
+    const result = operation === "project" || (operation === "patch" && "projectId" in parsed)
+      ? assignTodoProject({ id, projectId: parsed.projectId ?? null, reason: parsed.reason })
       : changeTodoStatus({ id, status: parsed.status, reason: parsed.reason })
     json(res, 200, { eventId: result.event.id, todo: result.todo })
   } catch (err) {
@@ -980,14 +976,14 @@ async function handleTodoState(req: IncomingMessage, id: string, res: ServerResp
   }
 }
 
-function handleMemoryProposals(url: URL, res: ServerResponse) {
+function handleMemoryProposals(url: URL, res: ServerResponse, device: boolean) {
   try {
     json(res, 200, getMemoryProposals({
       status: parseMemoryProposalStatus(readText(url, "status")),
       sourceEventId: readText(url, "sourceEventId"),
       limit: readNumber(url, "limit"),
       offset: readNumber(url, "offset"),
-    }))
+    }, device))
   } catch (err) {
     handleMemoryWriteError(err, res)
   }
@@ -1144,19 +1140,20 @@ async function handleReleases(
   }
 }
 
-async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL) {
+async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL, apiListening: boolean) {
   res.setHeader("Cache-Control", "no-store")
   const path = url.pathname
   const method = req.method
-  const conversations = path.startsWith("/api/mobile/v1/") && conversationRoute.exec(path.slice("/api/mobile/v1".length))
-  const forbiddenOrigin = req.headers.origin && !config.allowedOrigins.includes(req.headers.origin)
-  if (forbiddenOrigin && !conversations) {
+  const v1 = path.startsWith("/api/mobile/v1/")
+  const route = path.slice("/api/mobile/v1".length)
+  const forbiddenOrigin = req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)
+  if (forbiddenOrigin && (!v1 || (method === "POST" && (route === "/pair" || route === "/token/refresh")))) {
     return json(res, 403, { error: "origin not allowed" })
   }
   try {
     // Management shares the protected Workspace boundary. A device token is not a web session.
-    if (!path.startsWith("/api/mobile/v1/")) {
-      if (req.headers.authorization) return json(res, 403, { error: "workspace access required" })
+    if (!v1) {
+      if (req.headersDistinct.authorization) return json(res, 403, { error: "workspace access required" })
       if (path === "/api/mobile/pairing-code" && method === "POST") {
         return json(res, 201, createMobilePairingCode())
       }
@@ -1173,7 +1170,6 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       return json(res, 404, { error: "not found" })
     }
 
-    const route = path.slice("/api/mobile/v1".length)
     if (route === "/pair" && method === "POST") {
       if (!allowPairingAttempt(req.socket.remoteAddress ?? "unknown")) {
         return json(res, 429, { error: "too many pairing attempts" })
@@ -1192,20 +1188,25 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       return json(res, 200, issued)
     }
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
-    const deviceId = token && authenticateMobileDevice(token)
-    if (!deviceId) return json(res, 401, { error: "valid mobile bearer token is required" })
+    const device = token && req.headersDistinct.authorization?.length === 1 && authenticateMobileDevice(token)
+    if (!device) return json(res, 401, { error: "valid mobile bearer token is required" })
+    const deviceId = device.id
     if (forbiddenOrigin) return json(res, 403, { error: "origin not allowed" })
+    const conversations = conversationRoute.exec(route)
     if (conversations) return await handleChatConversations(req, res, url, conversations[1])
     if (route.startsWith("/releases/")) return await handleReleases(req, res, url, "/api/mobile/v1/releases")
     if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
-    if (route === "/chat" && method === "POST") return await handleChat(req, res, deviceId)
+    if (route === "/chat" && method === "POST") return await handleChat(req, res, device)
     if (route === "/chat/sync" && method === "GET") return handleChatSync(url, res, deviceId)
     const action = /^\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(route)
     if (action && method === "POST") return await handleChatAction(req, res, action, deviceId)
-    if (route === "/todos" && method === "GET") return handleTodos(url, res)
-    if (route === "/todos" && method === "POST") return await handleTodoCreate(req, res)
-    const todo = /^\/todos\/([^/]+)$/.exec(route)
-    if (todo && method === "PATCH") return await handleTodoState(req, todo[1], res)
+    if (route === "/health" && method === "GET") return json(res, 200, { ok: true, timeZone: config.timeZone, serverVersion })
+    if (route === "/profile/avatar" && (method === "GET" || method === "PUT" || method === "DELETE")) {
+      return await handleProfileAvatar(req, res, url)
+    }
+    deviceData.add(res)
+    if (route === "/reviews/daily" && method === "GET") return handleDailyReview(url, res, true)
+    if (route === "/calendar/tags" && method === "GET") return json(res, 200, { tags: listCalendarTags() })
     if (route === "/captures" && method === "GET") return handleCaptures(url, res)
     if (route === "/captures" && method === "POST") return await handleCaptureCreate(req, res, deviceId)
     if ((route === "/bootstrap" || route === "/calendar") && method === "GET") {
@@ -1216,11 +1217,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       })
       return json(res, 200, route === "/bootstrap" ? { deviceId, calendar, captures: getCaptures() } : calendar)
     }
-    if (route === "/calendar/events" && method === "POST") return await handleCalendarEventCreate(req, res)
-    const event = /^\/calendar\/events\/([^/]+)$/.exec(route)
-    if (event && method === "PATCH") return await handleCalendarEventUpdate(req, event[1], res)
-    if (event && method === "DELETE") return await handleCalendarEventDelete(req, event[1], res)
-    return json(res, 404, { error: "not found" })
+    return await handleSharedRoutes(req, res, url, route, apiListening, true)
   } catch (err) {
     if (err instanceof MobileDeviceValidationError) return json(res, 400, { error: err.message })
     if (err instanceof MobileDeviceNotFoundError) return json(res, 404, { error: err.message })
@@ -1328,9 +1325,9 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       return
     }
 
-    if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl)
+    if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl, apiListening)
     // A device credential never grants Workspace access. Snapshot uploads have their own bearer.
-    if (req.headers.authorization && url.startsWith("/api/") && !(url === "/api/orca/snapshot" && req.method === "POST")) {
+    if (req.headersDistinct.authorization && url.startsWith("/api/") && !(url === "/api/orca/snapshot" && req.method === "POST")) {
       res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "workspace access required" })
     }
@@ -1346,13 +1343,10 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       }
       if (avatar) return await handleProfileAvatar(req, res, requestUrl)
       if (releases) return await handleReleases(req, res, requestUrl, "/api/releases")
-      if (dailyReview) return handleDailyReview(requestUrl, res)
+      if (dailyReview) return handleDailyReview(requestUrl, res, false)
       if (chatSync) return handleChatSync(requestUrl, res)
       if (conversations) return await handleChatConversations(req, res, requestUrl, conversations[1])
       return action ? await handleChatAction(req, res, action) : await handleChat(req, res)
-    }
-    if (url === "/api/ai/test" && req.method === "POST") {
-      return await handleAiConnectionTest(req, res)
     }
     if (url === "/health" && req.method === "GET") {
       return handleHealth(req, res)
@@ -1366,10 +1360,6 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     if (url === "/api/events" && req.method === "GET") {
       return handleEvents(requestUrl, res)
     }
-    const eventMatch = /^\/api\/events\/([^/]+)$/.exec(url)
-    if (eventMatch && req.method === "GET") {
-      return handleEventById(eventMatch[1], res)
-    }
     if (url === "/api/conversations" && req.method === "GET") {
       return handleConversations(requestUrl, res)
     }
@@ -1377,37 +1367,11 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     if (conversationHistoryMatch && req.method === "GET") {
       return handleConversationHistoryById(conversationHistoryMatch[1], res)
     }
-    if (url === "/api/status" && req.method === "GET") {
-      return handleStatus(apiListening, res)
-    }
-    if (url === "/api/orca/snapshot" && (req.method === "GET" || req.method === "POST")) {
+    if (url === "/api/orca/snapshot" && req.method === "POST") {
       return await handleOrcaSnapshot(req, res)
     }
     if (url === "/api/calendar" && req.method === "GET") {
       return handleCalendar(requestUrl, res)
-    }
-    if (url === "/api/calendar/events" && req.method === "POST") {
-      return await handleCalendarEventCreate(req, res)
-    }
-    if (url === "/api/calendar/events/bulk" && req.method === "POST") {
-      return await handleCalendarEventBulkCreate(req, res)
-    }
-    const calendarEventMatch = /^\/api\/calendar\/events\/([^/]+)$/.exec(url)
-    if (calendarEventMatch && req.method === "PATCH") {
-      return await handleCalendarEventUpdate(req, decodeURIComponent(calendarEventMatch[1]), res)
-    }
-    if (calendarEventMatch && req.method === "DELETE") {
-      return await handleCalendarEventDelete(req, decodeURIComponent(calendarEventMatch[1]), res)
-    }
-    if (url === "/api/calendar/tags" && req.method === "POST") {
-      return await handleCalendarTagCreate(req, res)
-    }
-    const calendarTagMatch = /^\/api\/calendar\/tags\/([^/]+)$/.exec(url)
-    if (calendarTagMatch && req.method === "PATCH") {
-      return await handleCalendarTagUpdate(req, decodeURIComponent(calendarTagMatch[1]), res)
-    }
-    if (calendarTagMatch && req.method === "DELETE") {
-      return await handleCalendarTagDelete(req, decodeURIComponent(calendarTagMatch[1]), res)
     }
     if (url === "/api/background-jobs" && req.method === "GET") {
       return handleBackgroundJobs(requestUrl, res)
@@ -1415,12 +1379,6 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     const retryJobMatch = /^\/api\/background-jobs\/([^/]+)\/retry$/.exec(url)
     if (retryJobMatch && req.method === "POST") {
       return handleBackgroundJobRetry(decodeURIComponent(retryJobMatch[1]), res)
-    }
-    if (url === "/api/working-state" && req.method === "GET") {
-      return handleWorkingState(res)
-    }
-    if (url === "/api/working-state" && req.method === "POST") {
-      return await handleWorkingStateChange(req, res)
     }
     if (url === "/api/captures" && req.method === "GET") {
       return handleCaptures(requestUrl, res)
@@ -1431,42 +1389,6 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     const captureMatch = /^\/api\/captures\/([^/]+)$/.exec(url)
     if (captureMatch && req.method === "GET") {
       return handleCaptureById(captureMatch[1], res)
-    }
-    if (url === "/api/todos" && req.method === "GET") {
-      return handleTodos(requestUrl, res)
-    }
-    if (url === "/api/todos" && req.method === "POST") {
-      return await handleTodoCreate(req, res)
-    }
-    const todoProjectMatch = /^\/api\/todos\/([^/]+)\/project$/.exec(url)
-    if (todoProjectMatch && req.method === "POST") {
-      return await handleTodoProject(req, todoProjectMatch[1], res)
-    }
-    const todoStateMatch = /^\/api\/todos\/([^/]+)\/state$/.exec(url)
-    if (todoStateMatch && req.method === "POST") {
-      return await handleTodoState(req, todoStateMatch[1], res)
-    }
-    const todoMatch = /^\/api\/todos\/([^/]+)$/.exec(url)
-    if (todoMatch && req.method === "GET") {
-      return handleTodoById(todoMatch[1], res)
-    }
-    if (url === "/api/projects" && req.method === "GET") {
-      return handleProjects(requestUrl, res)
-    }
-    if (url === "/api/projects" && req.method === "POST") {
-      return await handleProjectCreate(req, res)
-    }
-    const projectDetailsMatch = /^\/api\/projects\/([^/]+)\/details$/.exec(url)
-    if (projectDetailsMatch && req.method === "POST") {
-      return await handleProjectDetails(req, projectDetailsMatch[1], res)
-    }
-    const projectStateMatch = /^\/api\/projects\/([^/]+)\/state$/.exec(url)
-    if (projectStateMatch && req.method === "POST") {
-      return await handleProjectState(req, projectStateMatch[1], res)
-    }
-    const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(url)
-    if (projectMatch && req.method === "GET") {
-      return handleProjectById(projectMatch[1], res)
     }
     if (url === "/api/analysis-jobs" && req.method === "GET") {
       return handleAnalysisJobs(requestUrl, res)
@@ -1482,30 +1404,8 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     if (analysisJobRetryMatch && req.method === "POST") {
       return await handleAnalysisJobRetry(req, analysisJobRetryMatch[1], res)
     }
-    if (url === "/api/memory" && req.method === "GET") {
-      return handleMemoryOverview(requestUrl, res)
-    }
-    if (url === "/api/memory/topics" && req.method === "GET") {
-      return handleMemoryTopics(requestUrl, res)
-    }
-    if (url === "/api/memory/profile" && req.method === "GET") {
-      return handleMemoryProfile(requestUrl, res)
-    }
-    if (url === "/api/memory/timeline" && req.method === "GET") {
-      return handleMemoryTimeline(requestUrl, res)
-    }
-    if (url === "/api/memory/sources" && req.method === "GET") {
-      return handleMemorySources(requestUrl, res)
-    }
-    if (url === "/api/memory/proposals" && req.method === "GET") {
-      return handleMemoryProposals(requestUrl, res)
-    }
     if (url === "/api/memory/search" && req.method === "GET") {
       return handleMemorySearch(requestUrl, res)
-    }
-    const memoryProposalReviewMatch = /^\/api\/memory\/proposals\/([^/]+)\/review$/.exec(url)
-    if (memoryProposalReviewMatch && req.method === "POST") {
-      return await handleMemoryProposalReview(req, memoryProposalReviewMatch[1], res)
     }
     if (url === "/api/memory/profile/corrections" && req.method === "POST") {
       return await handleMemoryProfileCorrection(req, res)
@@ -1516,22 +1416,11 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     if (url === "/api/memory/topics/state" && req.method === "POST") {
       return await handleMemoryTopicState(req, res)
     }
-    if (url === "/api/daily-summaries" && req.method === "POST") {
-      return await handleDailySummaryGeneration(req, res)
-    }
-    if (url === "/api/daily-summaries" && req.method === "GET") {
-      return handleDailySummaries(requestUrl, res)
-    }
     if (url === "/api/archives/obsidian/snapshot" && req.method === "POST") {
       return await handlePersonaSnapshotArchive(req, res)
     }
-    const dailySummaryArchiveMatch = /^\/api\/daily-summaries\/(\d{4}-\d{2}-\d{2})\/archive$/.exec(url)
-    if (dailySummaryArchiveMatch && req.method === "POST") {
-      return await handleDailySummaryArchive(req, dailySummaryArchiveMatch[1], res)
-    }
-    const dailySummaryMatch = /^\/api\/daily-summaries\/(\d{4}-\d{2}-\d{2})$/.exec(url)
-    if (dailySummaryMatch && req.method === "GET") {
-      return handleDailySummaryByDate(dailySummaryMatch[1], res)
+    if (url.startsWith("/api/")) {
+      return await handleSharedRoutes(req, res, requestUrl, url.slice("/api".length), apiListening, false)
     }
     json(res, 404, { error: "not found" })
   } catch (err) {
@@ -1542,6 +1431,78 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     console.error("[api error] request failed")
     json(res, 500, { error: "internal error" })
   }
+}
+
+// Explicit shared allowlist. Both callers have already enforced their own
+// credential and origin boundary. No fallback to the Web dispatcher.
+async function handleSharedRoutes(
+  req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean, device: boolean,
+) {
+  const method = req.method
+  if (method === "GET") {
+    switch (route) {
+      case "/status": return handleStatus(apiListening, res, device)
+      case "/orca/snapshot": return handleOrcaSnapshot(req, res)
+      case "/working-state": return handleWorkingState(res)
+      case "/projects": return handleProjects(url, res)
+      case "/todos": return handleTodos(url, res)
+      case "/daily-summaries": return handleDailySummaries(url, res, device)
+      case "/memory": return handleMemoryOverview(url, res, device)
+      case "/memory/sources": return handleMemorySources(url, res)
+      case "/memory/topics": return handleMemoryTopics(url, res, device)
+      case "/memory/profile": return handleMemoryProfile(url, res, device)
+      case "/memory/timeline": return handleMemoryTimeline(url, res, device)
+      case "/memory/proposals": return handleMemoryProposals(url, res, device)
+    }
+    const item = /^\/(events|projects|todos)\/([^/]+)$/.exec(route)
+    if (item?.[1] === "events") return handleEventById(item[2], res, device)
+    if (item?.[1] === "projects") return handleProjectById(item[2], res)
+    if (item?.[1] === "todos") return handleTodoById(item[2], res)
+    const summary = /^\/daily-summaries\/(\d{4}-\d{2}-\d{2})$/.exec(route)
+    if (summary) return handleDailySummaryByDate(summary[1], res, device)
+  }
+  if (method === "POST") {
+    switch (route) {
+      case "/ai/test": return handleAiConnectionTest(req, res, device)
+      case "/working-state": return handleWorkingStateChange(req, res)
+      case "/projects": return handleProjectCreate(req, res)
+      case "/todos": return handleTodoCreate(req, res)
+      case "/calendar/events": return handleCalendarEventCreate(req, res)
+      case "/calendar/events/bulk": return handleCalendarEventBulkCreate(req, res)
+      case "/calendar/tags": return handleCalendarTagCreate(req, res)
+      case "/daily-summaries": return handleDailySummaryGeneration(req, res, device)
+    }
+    if (device && route === "/daily-summaries/generate") return handleDailySummaryGeneration(req, res, device)
+    const project = /^\/projects\/([^/]+)\/(details|state)$/.exec(route)
+    if (project) return handleProjectChange(req, project[1], res, project[2])
+    const todo = /^\/todos\/([^/]+)\/(state|project)$/.exec(route)
+    if (todo) return handleTodoChange(req, todo[1], res, todo[2])
+    const review = /^\/memory\/proposals\/([^/]+)\/(review|approve|reject)$/.exec(route)
+    if (review && (device || review[2] === "review")) {
+      return handleMemoryProposalReview(req, review[1], res, device, review[2])
+    }
+    const archive = /^\/daily-summaries\/(\d{4}-\d{2}-\d{2})\/archive$/.exec(route)
+    if (archive) return handleDailySummaryArchive(req, archive[1], res, device)
+  }
+  if (method === "PATCH" || method === "DELETE") {
+    const calendar = /^\/calendar\/(events|tags)\/([^/]+)$/.exec(route)
+    if (calendar) {
+      let id: string
+      try {
+        id = decodeURIComponent(calendar[2])
+      } catch {
+        return json(res, 400, { error: "invalid calendar id" })
+      }
+      if (calendar[1] === "events") return method === "PATCH"
+        ? handleCalendarEventUpdate(req, id, res) : handleCalendarEventDelete(req, id, res)
+      return method === "PATCH" ? handleCalendarTagUpdate(req, id, res) : handleCalendarTagDelete(req, id, res)
+    }
+    const project = device && /^\/projects\/([^/]+)$/.exec(route)
+    if (project) return handleProjectChange(req, project[1], res, method === "DELETE" ? "archive" : "patch")
+    const todo = device && method === "PATCH" && /^\/todos\/([^/]+)(?:\/(project))?$/.exec(route)
+    if (todo) return handleTodoChange(req, todo[1], res, todo[2] ?? "patch")
+  }
+  json(res, 404, { error: "not found" })
 }
 
 async function readJsonObject<T extends Record<string, unknown>>(
@@ -1827,41 +1788,46 @@ function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   }
 }
 
-function handleDailyReview(url: URL, res: ServerResponse) {
+function handleDailyReview(url: URL, res: ServerResponse, device: boolean) {
   try {
     json(res, 200, getDailyReview({
       date: url.searchParams.get("date") ?? undefined,
       limit: readNumber(url, "limit"),
       captureOffset: readNumber(url, "captureOffset"),
       proposalOffset: readNumber(url, "proposalOffset"),
-    }))
+    }, device))
   } catch (err) {
     handleDailySummaryError(err, res)
   }
 }
 
-async function handleDailySummaryGeneration(req: IncomingMessage, res: ServerResponse) {
+async function handleDailySummaryGeneration(req: IncomingMessage, res: ServerResponse, device: boolean) {
   const parsed = await readJsonObject<{ date?: string }>(req, res)
   if (!parsed) return
 
   try {
-    json(res, 200, await generateDailySummary({ date: parsed.date }))
+    const date = resolveDailySummaryDate(parsed.date)
+    if (device) requireDeviceSummary(date, true)
+    const result = await generateDailySummary({ date })
+    if (device) requireDeviceSummary(date)
+    json(res, 200, result)
   } catch (err) {
     handleDailySummaryError(err, res)
   }
 }
 
-function handleDailySummaries(url: URL, res: ServerResponse) {
+function handleDailySummaries(url: URL, res: ServerResponse, device: boolean) {
   json(res, 200, {
     items: getDailySummaries({
       limit: readNumber(url, "limit"),
       offset: readNumber(url, "offset"),
-    }),
+    }).filter(note => !device || getDailyReview({ date: note.date }, true).dailySummary !== null),
   })
 }
 
-function handleDailySummaryByDate(date: string, res: ServerResponse) {
+function handleDailySummaryByDate(date: string, res: ServerResponse, device: boolean) {
   try {
+    if (device) requireDeviceSummary(date)
     json(res, 200, { note: getDailySummary(date) })
   } catch (err) {
     handleDailySummaryError(err, res)
@@ -1911,16 +1877,19 @@ function getSafeHealthCounters(): {
   }
 }
 
-async function handleMemoryProposalReview(req: IncomingMessage, id: string, res: ServerResponse) {
+async function handleMemoryProposalReview(
+  req: IncomingMessage, id: string, res: ServerResponse, device: boolean, operation: string,
+) {
   const parsed = await readJsonObject<{ decision?: string; reason?: string }>(req, res)
   if (!parsed) return
 
+  const decision = operation === "review" ? parsed.decision : operation === "approve" ? "accept" : "reject"
+  if ((decision !== "accept" && decision !== "reject") ||
+      (parsed.decision !== undefined && parsed.decision !== decision)) {
+    return json(res, 400, { error: "proposal decision is invalid" })
+  }
   try {
-    const result = reviewMemoryProposal({
-      id,
-      decision: parsed.decision as never,
-      reason: parsed.reason ?? "",
-    })
+    const result = reviewMemoryProposal({ id, decision, reason: parsed.reason ?? "" }, device)
     json(res, 200, {
       eventId: result.event.id,
       proposal: result.proposal,
@@ -1995,11 +1964,12 @@ async function handleAnalysisJobRetry(req: IncomingMessage, id: string, res: Ser
   }
 }
 
-async function handleDailySummaryArchive(req: IncomingMessage, date: string, res: ServerResponse) {
+async function handleDailySummaryArchive(req: IncomingMessage, date: string, res: ServerResponse, device: boolean) {
   const parsed = await readJsonObject<Record<string, never>>(req, res)
   if (!parsed) return
 
   try {
+    if (device) requireDeviceSummary(date)
     json(res, 200, archiveDailySummary(date))
   } catch (err) {
     handleDailySummaryError(err, res)

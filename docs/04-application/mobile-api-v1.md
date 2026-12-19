@@ -1,6 +1,6 @@
 # Persona Mobile API v1
 
-Workspace 的设备管理和 Android 数据同步使用两组独立路由。开发时默认连接本机 Persona API，部署时路径前加网关前缀 `/persona-api`。
+Workspace 的设备管理和 Android、Windows 配对设备数据同步使用两组独立路由。开发时默认连接本机 Persona API，部署时路径前加网关前缀 `/persona-api`。
 
 ## Workspace 设备管理
 
@@ -13,16 +13,69 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 | `PATCH /api/mobile/devices/:id` | 提交 `{name}` 重命名，最多 80 字符 |
 | `DELETE /api/mobile/devices/:id` | 撤销设备，同时使该设备的访问和刷新令牌失效 |
 
-## Android 会话
+## Android 与 Windows 设备会话
 
 以下路径均相对于 `/api/mobile/v1`。会话不读取浏览器 Cookie。移动端需要能访问这些路由的受信网络或符合部署要求的网关，设备令牌无法替代网关认证。
 
-1. `POST /pair` 提交 `{code, name, appVersion}`。每个连接来源在 5 分钟内最多尝试 10 次。成功后返回 `deviceId`、`accessToken`、`accessExpiresAt`、`refreshToken` 和 `refreshExpiresAt`。
+1. `POST /pair` 提交 `{code, name?, appVersion?, platform?}`。平台仅接受小写 `android`、`windows`，省略沿用 Android，非法值含 null 返回 400 且不消费配对码。每个连接来源在 5 分钟内最多尝试 10 次。成功后返回 `deviceId`、`accessToken`、`accessExpiresAt`、`refreshToken` 和 `refreshExpiresAt`。
 2. 数据接口使用 `Authorization: Bearer <accessToken>`。访问令牌有效期 15 分钟。
 3. `POST /token/refresh` 通过 `{refreshToken}` 更新会话。刷新令牌有效期 90 天，轮换成功后前一对令牌均失效。客户端应串行刷新，并保存整体响应。
 4. `POST /session/revoke` 使用访问令牌撤销本机。已过期、已使用或已撤销的凭据返回 401。
 
 服务端只在 SQLite 持久化凭据的 SHA-256 哈希。一次性配对码的消费、设备创建与令牌签发在同一事务中完成。令牌轮换与撤销也分别在事务内执行。
+
+`mobile_devices.platform` 随配对持久化，旧库缺列时默认补为 Android。认证直接读取设备 ID 和平台，后续请求中的自报身份不改平台或权限。聊天输入仍经现有 Web Event 管道，服务端以设备平台写入 page，`mobile:<deviceId>` 记录拥有者，`chat_scope` 独立记录所选个人会话。Web 拒绝设备 page、platform、deviceId。工作台网页和加载网页的 WebView 仍使用 Web 来源。
+
+动作表升级在同一事务中保留旧卡、确认和忽略审计、终态、索引与触发器，复制时不重复推进同步序号。同步的 `origin` 和摘要的 `lastOrigin` 均用 channel=mobile，label 为 Windows 或 Android。旧移动记录无平台时按 Android 展示，无设备 ID 的旧记录不授予设备操作权。摘要不含设备 ID。跨 Web、跨平台或不同设备的确认、忽略和重放均返回 404，`canConfirm`、`canDismiss` 均为 false。
+
+## 工作台与设备路由对照表
+
+W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标注根路径的除外。代理在转给 Persona 前剥离外部前缀 `/persona-api`。例如外部 `GET /persona-api/api/mobile/v1/health` 对应后端 `GET /api/mobile/v1/health`。W 沿用工作台网关与各路由的来源限制。除配对、刷新和 CORS 预检外，M 先验设备访问令牌，缺失、错误、过期、已撤销均为 `401`，有效令牌带不受信任的 Origin 为 `403`。Web 管理面拒绝设备凭据，M 未列出的方法或路由为 `404`。设备种类不改变权限。
+
+| W 方法与路径 | M 方法与路径 | 参数、结果及边界 |
+| --- | --- | --- |
+| POST /mobile/pairing-code | — | 仅 Web，201 一次性码，5 分钟 |
+| GET /mobile/devices · PATCH、DELETE /mobile/devices/:id | — | 仅 Web，列表含 platform，改名传 name，撤销使两种令牌失效 |
+| — | POST /pair · POST /token/refresh | 配对传 code、name?、appVersion?、platform?，仅 android（默认）或 windows。201 签发，刷新传 refreshToken，200 轮换，均返回 deviceId、两种令牌与过期时间 |
+| — | POST /session/revoke · GET /bootstrap | 仅撤销本机。启动可传 from、to，返回 deviceId、calendar、captures |
+| 根路径 GET /health · GET /ready | GET /health | 根探针保留原行为，M 仅 200 {ok:true,timeZone,serverVersion}，版本取运行包 package.json，M 无 ready |
+| GET /status · GET /orca/snapshot | GET /status · GET /orca/snapshot | 脱敏状态聚合，M 最近事件仅列可见来源且预览为空。Orca 仅最新快照与时效 |
+| POST /orca/snapshot | — | 仅无 Origin 的同步脚本，专用同步 Bearer，设备不能上传 |
+| POST /ai/test | POST /ai/test | W 支持原 ai 参数，M 传 {} 或空正文，仅探测服务端配置，拒绝外部连接参数、指令和密钥，成功返回固定 reply=OK 与实测 latencyMs |
+| GET、PUT、DELETE /profile/avatar | GET、PUT、DELETE /profile/avatar | 共用 user_avatar。GET 默认 {hasAvatar,contentType,updatedAt,dataUrl}，raw=1 取原图，无图 404。PUT {dataUrl} 校验 PNG/JPEG/WebP 文件头、规范 Base64、350 KiB JSON 和 256 KiB 解码上限，DELETE 清空 |
+| GET、POST /projects · GET /projects/:id | GET、POST /projects · GET /projects/:id | status、topic、limit、offset → {items,total,limit,offset}。创建 name、summary?、topics? → 201 {eventId,project}，详情 {project} |
+| POST /projects/:id/details · POST /projects/:id/state | POST /projects/:id/details · POST /projects/:id/state | 必传 reason，详情至少一项 name、summary、topics。状态 status 为 active、paused、done、archived，返回 {eventId,project,workingStateEventId?} |
+| 复用上述两个 POST | PATCH、DELETE /projects/:id | PATCH 传 reason 加详情或 status，禁止混写。DELETE 仅 {reason}，等价于 status=archived，保留记录。有未解决待办或转换非法为 409，完成或归档同步清空当前项目 |
+| GET、POST /working-state | GET、POST /working-state | GET {workingState}。实际写法 POST，reason 加 currentProjectId、activeTopics、currentQuestions、mode 的部分更新，仅 S1，返回 eventId 与 workingState |
+| GET、POST /todos · GET /todos/:id | GET、POST /todos · GET /todos/:id | status、projectId、dueBefore、dueAfter、limit、offset，分页同项目。创建 title、dueDate?、projectId? → 201 {eventId,todo}，详情 {todo} |
+| POST /todos/:id/state · POST /todos/:id/project | POST /todos/:id/state · POST /todos/:id/project | reason 加 status 或 projectId，null 解除项目关联，返回 {eventId,todo} |
+| 复用上述两个 POST | PATCH /todos/:id · PATCH /todos/:id/project | 前者仅 reason 加 status、projectId 二选一，后者仅 reason 加 projectId |
+| GET /calendar | GET /calendar · GET /calendar/tags | 日历 from、to → {events,tags,timeZone}。M 省略范围默认前 30 天到后 90 天。W 从日历读标签，M 可单读 {tags} |
+| POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
+| PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
+| POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
+| GET /reviews/daily | GET /reviews/daily | date、limit、captureOffset、proposalOffset → 当地自然日的 captures、pendingProposals、dailySummary，不触发生成 |
+| GET、POST /daily-summaries | GET、POST /daily-summaries · POST /daily-summaries/generate | GET limit、offset → {items}。两个 M POST 均传 {date?} → {note,summaryEventId,eventCount}，日期 YYYY-MM-DD |
+| GET /daily-summaries/:date · POST /daily-summaries/:date/archive | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | 详情 {note}，归档传 {} → {note,archiveEventId,status}，M 隐去 relativePath 和 archivePath，来源不可见为 404，未配置 Vault 为 503 |
+| GET /memory · GET /memory/sources | GET /memory · GET /memory/sources | topicLimit、profileLimit、timelineLimit → stats、topics、profile、timelineEvents。sources 仅来源计数 |
+| GET /memory/topics · GET /memory/profile · GET /memory/timeline | GET /memory/topics · GET /memory/profile · GET /memory/timeline | limit、offset → {items,limit,offset}。依次可筛 name/state、key/state、type/date/sourceEventId |
+| GET /memory/proposals · POST /memory/proposals/:id/review | GET /memory/proposals · POST /memory/proposals/:id/review | status、sourceEventId、limit、offset。审核 decision=accept 或 reject 加人工 reason → {eventId,proposal,profile}，仅接受时增量更新，重复审核 409 |
+| 复用 review | POST /memory/proposals/:id/approve · POST /memory/proposals/:id/reject | 传 {reason}，分别映射 accept、reject，冲突决定 400，隐藏来源 404 |
+| GET /events/:id | GET /events/:id | 仅 {event} 安全投影。M 对私密、不可见父来源、Telegram、独立会话及无权项返回 404，不开放原始 payload、metadata |
+| GET、POST /chat/conversations · PATCH、DELETE /chat/conversations/:id | GET、POST /chat/conversations · PATCH、DELETE /chat/conversations/:id | includeArchived、limit、q。创建 title?，修改 title 或 archived，删除为软归档，主会话禁止归档 |
+| POST /chat · GET /chat/sync | POST /chat · GET /chat/sync | text、requestId?、conversationId? → Companion、actions 与回执。同步 conversationId、limit、before 或 afterSeq，按会话保存水位。M 只选个人会话，无自定义模型 |
+| POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | 仅 {requestId}。原来源和原设备可操作，跨端、跨设备含重放均 404，原端重复成功 duplicate=true |
+| GET、POST /captures · GET /captures/:id | GET、POST /captures | type、source、q、limit、offset。创建 type、text、requestId?，W 新建 202，M 新建 201，重复 200。详情仅 W |
+| GET /releases/latest | GET /releases/latest | W 返回 {android,windows}。M 按单个 platform 查询，默认 android，Windows 更新须显式传 windows，downloadPath 含对应前缀 |
+| GET、HEAD /releases/:platform/download | GET、HEAD /releases/:platform/download | android 或 windows，GET 文件流，HEAD 同响应头，无可用版本 404 |
+| GET /background-jobs · POST /background-jobs/:id/retry | — | Web 系统页实际调用，列表含自由文本 lastError，重试会让后台重新分析历史并可能写回记忆，均保留 Web-only |
+| GET /analysis-jobs · GET /conversation-jobs · POST /analysis-jobs/:id/retry · POST /conversation-jobs/:id/retry | — | 仅 Web，任务与恢复管理 |
+| GET /events · GET /conversations · GET /conversations/:id · GET /memory/search | — | 仅 Web，完整查询和历史回放 |
+| POST /memory/profile/corrections · POST /memory/profile/state · POST /memory/topics/state · POST /archives/obsidian/snapshot | — | 仅 Web，画像与主题治理、整库快照 |
+| POST /runtime/shutdown · GET、POST、DELETE /persona/runtime | — | 本机进程管理。后者属 Workspace Next.js，均无设备路由 |
+| GET、POST /blog · GET、PUT、PATCH /blog/:id | — | Workspace Next.js 本机博客发布，不经 Persona 设备接口 |
+
+写入使用 `application/json`。除头像外正文仍限 64 KiB。项目、待办、工作状态、审核都沿用原用例和审计事务。设备数据接口省略归档路径，含可识别密钥、凭据或本机路径的展示字段会被遮盖。记忆和总结列表按原分页窗口剔除不可见来源，可能出现短页，来源计数等聚合依然为全局值。复盘、生成、读取和归档均核对当日可见性，无法安全展示的总结不下发。设备不能通过审核别名绕过人工理由或修改其他画像字段。
 
 ## 数据接口
 
@@ -88,7 +141,7 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 
 ## 对话与确认
 
-以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，发送 JSON 使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`deviceId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
+以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，发送 JSON 使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`platform`、`deviceId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
 
 指定会话发送示例为 `{"conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","text":"继续写周报","requestId":"weekly-1"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，已归档返回 `409 {"error":"conversation_archived"}`，均不创建轮次。发送键按设备和个人会话隔离，重试沿用原会话、原键和原输入。旧移动请求中非个人命名空间的标识仍被忽略，不能选择 Telegram、工作台独立会话或冒充其他设备。
 
@@ -213,4 +266,4 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 - `open` 与 `waiting` 可互转，也可改为 `done` 或 `cancelled`。后两者只可重开为 `open`。标题和人工原因均要求非空、最多 500 字符。合法 500 字标题可操作，沿用工作台对精确匹配的自动审计文案的压缩规则，等待原因只接受用户填写的有效文本。
 - 待办没有客户端 `version`、`requestId` 或幂等键协议。每次 POST 都创建新项，网络结果不明时先回读，避免盲目重发。PATCH 不接受改标题、日期或同时改状态和项目。无效输入返回 `400`，找不到待办或项目返回 `404`，重复状态、非法转换及项目状态冲突返回 `409`。
 
-仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、双设备与 Web 隔离、口述日程、确认回滚及待办读写。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
+仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。

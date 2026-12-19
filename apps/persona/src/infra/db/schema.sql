@@ -44,9 +44,9 @@ CREATE INDEX IF NOT EXISTS idx_conversation_jobs_status_updated
 -- inferred from old replies. A pending row has no business effect.
 CREATE TABLE IF NOT EXISTS chat_actions (
   id TEXT PRIMARY KEY NOT NULL,
-  origin TEXT NOT NULL DEFAULT 'web' CHECK (origin IN ('web', 'android')),
+  origin TEXT NOT NULL DEFAULT 'web' CHECK (origin IN ('web', 'android', 'windows')),
   device_id TEXT REFERENCES mobile_devices(id) CHECK (
-    (origin = 'web' AND device_id IS NULL) OR (origin = 'android' AND device_id IS NOT NULL)
+    (origin = 'web' AND device_id IS NULL) OR (origin IN ('android', 'windows') AND device_id IS NOT NULL)
   ),
   source_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   reply_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -403,7 +403,7 @@ CREATE INDEX IF NOT EXISTS idx_mobile_pairing_codes_expiry
 CREATE TABLE IF NOT EXISTS mobile_devices (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL DEFAULT 'Android device',
-  platform TEXT NOT NULL DEFAULT 'android',
+  platform TEXT NOT NULL DEFAULT 'android' CHECK (platform IN ('android', 'windows')),
   app_version TEXT NOT NULL DEFAULT '',
   revoked_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),

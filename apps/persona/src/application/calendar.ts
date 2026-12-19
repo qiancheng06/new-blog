@@ -347,6 +347,10 @@ export class CalendarConflictError extends Error {}
 export class CalendarVersionConflictError extends CalendarConflictError {}
 
 function validateEventInput(input: CalendarEventInput): ValidatedCalendarEventInput {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new CalendarValidationError("event must be an object")
+  }
+  if (input.notes != null && typeof input.notes !== "string") throw new CalendarValidationError("notes must be text")
   const title = typeof input.title === "string" ? input.title.trim() : ""
   if (!title || title.length > 80) throw new CalendarValidationError("title must contain 1 to 80 characters")
   const notes = input.notes?.trim() ?? ""
@@ -387,7 +391,7 @@ function validateSchedule(schedule: CalendarSchedule): CalendarSchedule {
     const startsAt = validateTimestamp(schedule.startsAt, "schedule.startsAt")
     const endsAt = validateTimestamp(schedule.endsAt, "schedule.endsAt")
     if (Date.parse(endsAt) <= Date.parse(startsAt)) throw new CalendarValidationError("endsAt must be after startsAt")
-    const timeZone = schedule.timeZone?.trim()
+    const timeZone = typeof schedule.timeZone === "string" ? schedule.timeZone.trim() : ""
     if (!timeZone || !isValidTimeZone(timeZone)) throw new CalendarValidationError("timeZone must be a valid IANA time zone")
     return { kind: "timed", startsAt, endsAt, timeZone }
   }

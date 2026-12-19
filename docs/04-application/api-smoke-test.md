@@ -4,6 +4,8 @@
 
 ## 当前 HTTP 契约
 
+[工作台与设备完整路由对照表](mobile-api-v1.md#工作台与设备路由对照表) 按方法列出 W（`/api`）与 M（`/api/mobile/v1`）的参数、返回差异、设备别名、管理面和仅 Web 例外。下文根路径及 W 示例继续使用原工作台权限。Windows 配对设备使用 M，访问工作台网页的 Windows WebView 仍使用 W。外部网关剥离 `/persona-api`，设备访问令牌不替代网关登录。
+
 ### `GET /health`
 
 响应 `200`:
@@ -81,7 +83,7 @@ SQLite 初始化幂等创建 `user_avatar`，只保留当前设置，随 `person
 
 ### 个人会话列表与管理
 
-工作台与 Windows 桌面壳使用 `/api/chat/conversations`，Android 使用 `/api/mobile/v1/chat/conversations`。两端的请求和响应一致，响应设 `Cache-Control: no-store`。Web 受工作台网关和来源白名单保护，非法来源或携带设备 Bearer 返回 `403`。Mobile 在解析参数、路径 ID 与正文前验证配对设备 Bearer，缺失、无效、过期或已撤销返回 `401`。路径中的冒号可保留或写成 `%3A`。
+工作台与 Windows 桌面壳使用 `/api/chat/conversations`，已配对 Android 和 Windows 使用 `/api/mobile/v1/chat/conversations`。两端的请求和响应一致，响应设 `Cache-Control: no-store`。Web 受工作台网关和来源白名单保护，非法来源或携带设备 Bearer 返回 `403`。Mobile 在解析参数、路径 ID 与正文前验证配对设备 Bearer，缺失、无效、过期或已撤销返回 `401`。路径中的冒号可保留或写成 `%3A`。
 
 | 请求 | 行为与响应 |
 | --- | --- |
@@ -107,7 +109,7 @@ SQLite 初始化幂等创建 `user_avatar`，只保留当前设置，随 `person
 ```
 
 - `isDefault` 仅主对话为真。主对话初始标题“主对话”，可改名，不能归档。只有非主会话在 `titleSource:"default"` 时，用首条可见用户输入去首尾空白、折叠换行及周围空白后取前 24 个 Unicode 码点，随后为 `auto`。手动标题去首尾空白后须为 1–60 个 Unicode 码点，来源为 `manual`，后续消息不会覆盖。
-- `turnCount` 统计可见用户轮次，包括处理中和失败的轮次。`lastMessagePreview` 取最新轮次可见回复的前 160 个码点，无可见回复取用户正文。`lastOrigin` 为该轮输入来源 `{"channel":"web","label":"Workspace"}` 或 `{"channel":"mobile","label":"Android"}`，不含设备 ID。空会话两者均为 `null`。
+- `turnCount` 统计可见用户轮次，包括处理中和失败的轮次。`lastMessagePreview` 取最新轮次可见回复的前 160 个码点，无可见回复取用户正文。`lastOrigin` 为该轮输入来源 `{"channel":"web","label":"Workspace"}` 或 `{"channel":"mobile","label":"Android"}`（配对 Windows 的 label 为 Windows），不含设备 ID。空会话两者均为 `null`。
 - 时间使用 UTC ISO 8601。创建、新用户消息、完成回复、改名、归档和恢复会刷新 `updatedAt` 与序号，重复操作不刷新。未归档时 `archivedAt:null`。摘要 `latestSyncSeq` 取该会话元数据与可见轮次的最大修订号，空会话也有创建序号。**不得把摘要序号用作已消费的轮次游标**。
 - 列表参数重复、未知、越界，创建或更新字段非法，返回 `400 {"error":"invalid_conversation_parameters"}`。主对话归档返回 `400 {"error":"default_conversation_protected"}`，同时请求的改名也不会生效。未知个人会话返回 `404 {"error":"conversation_not_found"}`。
 
@@ -126,7 +128,7 @@ SQLite 初始化幂等创建 `user_avatar`，只保留当前设置，随 `person
 
 `requestId` 是 1–128 字符的幂等键，首位 ASCII 字母或数字，后续也可用 `._:-`。浏览器也可以改走 `Idempotency-Key` 请求头发送相同的值。两者同时出现时必须一致。Web 与每台配对设备各有独立键空间。建议每次发送生成 UUID，同一发送重试沿用原键。
 
-工作台、Windows 桌面壳和已配对 Android 省略 `conversationId` 或明确传 `"personal:main"` 都进入主对话。选中会话后发送 `{"text":"本周进展","requestId":"web-01","conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，归档会话返回 `409 {"error":"conversation_archived"}`，均不写入轮次。重试须沿用会话、来源、原输入与请求键。不同个人会话可复用同一键。近期上下文与 Hermes 会话按所选 ID 隔离，同一会话跨端续聊。全局 Persona 记忆、待办、日历和项目继续共享，动作权限由原来源和设备决定。
+工作台、Windows 桌面壳和已配对 Android 和 Windows 省略 `conversationId` 或明确传 `"personal:main"` 都进入主对话。选中会话后发送 `{"text":"本周进展","requestId":"web-01","conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，归档会话返回 `409 {"error":"conversation_archived"}`，均不写入轮次。重试须沿用会话、来源、原输入与请求键。不同个人会话可复用同一键。近期上下文与 Hermes 会话按所选 ID 隔离，同一会话跨端续聊。全局 Persona 记忆、待办、日历和项目继续共享，动作权限由原来源和设备决定。
 
 Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `workspace:<UUID>`。升级后这类新轮次只在旧范围回放，继续用 `GET /api/conversations?source=web&conversationId=workspace:<UUID>`。升级前没有服务端范围标记的可见 Web 聊天任务（`workspace:<UUID>`、`mobile:<设备 UUID>` 或无会话 ID）自动纳入主会话，原 Event 保持不变。旧历史接口继续按原规则筛选。
 
@@ -170,7 +172,7 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 
 ### 个人聊天同步
 
-工作台与桌面壳调用 `GET /api/chat/sync`，已配对 Android 调用 `GET /api/mobile/v1/chat/sync`。两者返回相同结构并设 `Cache-Control: no-store`。工作台沿用网关保护和浏览器来源白名单，带移动 Bearer 或来源不允许返回 `403`。移动端先校验设备 Bearer，无效、缺失、过期或撤销返回 `401`。
+工作台与桌面壳调用 `GET /api/chat/sync`，已配对 Android 和 Windows 调用 `GET /api/mobile/v1/chat/sync`。两者返回相同结构并设 `Cache-Control: no-store`。工作台沿用网关保护和浏览器来源白名单，带移动 Bearer 或来源不允许返回 `403`。移动端先校验设备 Bearer，无效、缺失、过期或撤销返回 `401`。
 
 | 参数 | 约定 |
 | --- | --- |
@@ -200,7 +202,7 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 }
 ```
 
-- 每轮用稳定的 `jobId` 合并。无请求键或旧记录的 `clientRequestId` 为 `null`。两端键空间不同，不能仅用它去重。移动来源为 `{"channel":"mobile","deviceId":"d1","label":"Android"}`，设备身份来自已验证凭据。旧记录无法确定设备时省略 `deviceId`。桌面和浏览器共用 Web 来源。
+- 每轮用稳定的 `jobId` 合并。无请求键或旧记录的 `clientRequestId` 为 `null`。两端键空间不同，不能仅用它去重。移动来源为 `{"channel":"mobile","deviceId":"d1","label":"Android"}`，设备身份来自已验证凭据。旧记录无法确定设备时省略 `deviceId`。网页和 WebView 共用 Web 来源，配对 Windows 设备的 label 为 Windows。
 - `createdAt` 取输入时间，`updatedAt` 取最近变更时间。状态为 `queued | running | succeeded | failed`。无可见回复时 `replyEventId`、`replyText` 为 `null`，`actions` 为 `[]`。失败时 `errorMessage` 为 `"processing failed"`，其余为 `null`。仅纳入有对话任务的可见 `web/message`，排除 Telegram、私密输入及其回复、非聊天记录。仅关联可见且指回输入的成功 Companion 回复和对应卡片。不会下发原始 metadata、模型错误或内部分析。
 - 同步始终返回完整有效卡片草稿。三种 `kind` 和 `draft` 见 [动作示例](sprint-2-api-draft.md)。`status` 为 `pending | confirmed | dismissed | expired`。仅原端的待处理卡片可操作，Web 卡限工作台，移动卡限原设备。其他端和终态的 `canConfirm`、`canDismiss` 都为 `false`。权限标志不保证目标仍满足业务校验。确认后可有 `confirmedAt` 和 `result:{"kind":"todo","targetId":"t1"}`，忽略后有 `dismissedAt`。不适用的可选字段省略。
 
@@ -234,6 +236,18 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 必须在允许列表中。详见 [Sprint 2 字段、错误与隐私约束](sprint-2-api-draft.md)。
 
 ### Mobile v1 冒烟
+
+使用 `npm.cmd run contract:db-schema`、`npm.cmd run contract:api`、`npm.cmd run contract:mobile`。测试使用临时 SQLite、回环 HTTP、模拟模型和隔离 Vault，避免真实配对码、凭据和生产数据。
+
+| 交叉检查 | 预期结果 |
+| --- | --- |
+| W 申请一次性码，M 配对省略 platform 或传 windows，W 列设备，M 刷新 | 旧设备默认 android，windows 保持真实平台和原 ID，错误平台 400 |
+| M GET /health、/status、/orca/snapshot，POST /ai/test 传 {} | 缺失、错误、过期和撤销令牌均先返回 401。有效令牌可查版本和脱敏状态，不能自选模型地址、上传快照或调用 W 管理面 |
+| W、M 互读项目、待办与工作状态，M PATCH /projects/:id，DELETE 传 {reason} | PATCH 单选详情或状态，DELETE 软归档，有未解决待办 409，正常归档原子清空当前项目，原始 Event 不变 |
+| M 批量写日历，修改和删除标签，跨端读头像原图 | 批量失败无部分写入，旧 version 为 409，删除须 fallbackTagId。头像共用单行与大小、签名校验，其他请求未放宽 |
+| M 查询来源、审核提案、生成和归档总结 | 私密或无权来源及其可追溯衍生内容不可读，审核需 reason，approve/reject 仍走原审核事务，归档不返回本机路径 |
+| 两台 Windows、两台 Android 和 Web 读取个人会话与动作 | 来源匹配，跨设备含同平台重放 404，原设备幂等重放不推进水位，旧库重复初始化保留卡片与索引触发器 |
+
 
 运行 `npm.cmd run contract:mobile`。使用本机临时配对设备向 `POST /api/mobile/v1/chat` 提交
 `{"text":"帮我记录下周一晚上有社团大会","requestId":"club"}`。核对回复与 `calendar` 草稿，确认前日历无目标。
