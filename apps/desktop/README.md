@@ -6,6 +6,8 @@
 
 ## 当前范围
 
+方案 B 启动底色为 `#F2EDE4`。Rust 入口通过 `tauri::generate_context!()` 使用 `tauri.conf.json`，主窗口的 `backgroundColor` 同时设置窗口和 WebView 底色。默认入口由 `frontendDist` 指向的 `frontend/index.html` 提供，连接、离线重试和系统深色模式都沿用这一底色。导航成功后由远程页面控制外观。
+
 ```text
 today
   └─ Tauri / WebView2

@@ -3,16 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#f6f7f8" />
+    <meta name="theme-color" content="#F2EDE4" />
     <title>Persona 工作台</title>
     <style>
       :root {
-        color-scheme: light dark;
+        color-scheme: light;
         font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
         font-synthesis: none;
         text-rendering: optimizeLegibility;
-        background: #f6f7f8;
-        color: #20242a;
+        background: #F2EDE4;
+        color: #302F29;
       }
 
       * { box-sizing: border-box; }
@@ -24,16 +24,16 @@
         display: grid;
         place-items: center;
         padding: 32px;
-        background: radial-gradient(ellipse at 50% 38%, #fff 0, #f6f7f8 68%);
+        background: inherit;
       }
 
       main {
         width: min(100%, 420px);
         padding: 36px;
-        border: 1px solid #e3e6e9;
+        border: 1px solid #DFD8CA;
         border-radius: 16px;
-        background: rgb(255 255 255 / 82%);
-        box-shadow: 0 20px 60px rgb(24 34 44 / 8%);
+        background: #FCFAF5;
+        box-shadow: 0 20px 60px rgb(69 57 36 / 8%);
       }
 
       .mark {
@@ -42,22 +42,22 @@
         display: grid;
         place-items: center;
         border-radius: 12px;
-        background: #e9efff;
-        color: #315ee8;
+        background: #E5EADF;
+        color: #485F50;
       }
 
       .mark svg { width: 22px; height: 22px; }
 
       .eyebrow {
         margin: 24px 0 8px;
-        color: #69717c;
+        color: #68655D;
         font-size: 11px;
         font-weight: 700;
         letter-spacing: .16em;
       }
 
       h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
-      p { min-height: 44px; margin: 10px 0 24px; color: #69717c; font-size: 14px; line-height: 1.65; }
+      p { min-height: 44px; margin: 10px 0 24px; color: #68655D; font-size: 14px; line-height: 1.65; }
 
       button, a {
         min-height: 42px;
@@ -73,24 +73,14 @@
       button {
         width: 100%;
         border: 0;
-        background: #315ee8;
+        background: #485F50;
         color: #fff;
         cursor: pointer;
       }
 
       button:disabled { cursor: progress; opacity: .7; }
-      a { margin-top: 8px; color: #4c5663; }
-      a:hover { background: #f0f2f5; }
-
-      @media (prefers-color-scheme: dark) {
-        :root { background: #0d1116; color: #eef1f4; }
-        body { background: radial-gradient(ellipse at 50% 38%, #171e27 0, #0d1116 70%); }
-        main { border-color: #2a323d; background: rgb(23 30 39 / 88%); box-shadow: 0 20px 60px rgb(0 0 0 / 24%); }
-        .mark { background: #1d2b4d; color: #80a2ff; }
-        .eyebrow, p { color: #a0a9b5; }
-        a { color: #c5cbd3; }
-        a:hover { background: #252d37; }
-      }
+      a { margin-top: 8px; color: #485F50; }
+      a:hover { background: #F2EDE4; }
     </style>
   </head>
   <body>
