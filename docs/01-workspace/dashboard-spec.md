@@ -10,11 +10,11 @@
 
 | 序号 | 侧栏入口 | 主路由 | 核心内容 | 高亮匹配路由 |
 | --- | --- | --- | --- | --- |
-| 1 | **今日** | `/` | **方案 B（温润鼠尾草 + Agent 放中间 C 位 + 小字紧凑）**：左栏（`168px`）与顶栏（`42px`）完全同色一体化外壳（`#F2EDE4` / `#191816`）+ 中间圆角主画布（`border-radius: 10px`，`TodayAgentCanvas` 独占 C 位，复用 `useWorkspaceChat` + `ChatActionCards`）+ 右侧可一键收起/展开的「今日紧凑上下文栏」（`324px`，收纳极简快速新建待办、今日待办、迷你日历与今日日程、底部可折叠「每日总结」与「待跟进 / Orca 摘要」双卡） | `/`、`/focus` |
-| 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
+| 1 | **今日** | `/` | **方案 B 二轮（温润鼠尾草 + 180px 三段左栏 + 清净去冗余文案 + 统一多端对话同步）**：左栏（`180px`，三段「日常核心 / 活跃项目 / 设备」+ 底部沉底「在线 + 系统」单行）与顶栏（`42px`）完全同色一体化外壳（`#F2EDE4` / `#191816`）+ 中间圆角主画布（`border-radius: 10px`，`TodayAgentCanvas` 独占 C 位，消费顶层单一 `WorkspaceChatProvider`、`personal:main` 与四态 `ChatActionCards`）+ 右侧可一键收起/展开的「今日紧凑上下文栏」（`324px`，收纳极简快速新建待办、今日待办、迷你日历与今日日程、底部可折叠「每日总结」与「待跟进 / Orca 摘要」双卡） | `/`、`/focus` |
+| 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；支持 `/plan?project=<id>` 按活跃项目筛选待办与「全部项目」一键清除，以及 `/plan?tab=projects&new=1` 快捷新建项目；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
-| 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉，支持可执行动作确认卡片）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`，一屏三列聚合随手记、每日总结与页内提案审核） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
-| 5 | **系统** | `/system` | 页内 Tab 切换：运行总览与多端口拓扑（`overview`，含首屏 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
+| 4 | **复盘与记忆** | `/ai/review` | 侧栏直达 `/ai/review`（有待审记忆提案时显示角标计数）；页内顶栏切换：对话（`/ai`，消费全局 `WorkspaceChatProvider`）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
+| 5 | **系统** | `/system` | 沉底单行整合「在线/离线」状态与系统入口；页内 Tab 切换：运行总览与精简单行事实拓扑（`overview`，含 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`，含 `#mobile-pairing` 本地二维码配对区） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
 
 ## 变更前 vs 变更后对照表（Sprint 1）
 
@@ -268,12 +268,54 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `1366×768` / `1440×900` / `1920×1080` | `/system?tab=settings` QR 浅色 & 深色 | 外框 `188×188px` / SVG `180×180px` | 外框计算背景严格 `rgb(255, 255, 255)` | `clipped = false`（无裁剪） | `overflowX = 0` | `0 / 0` |
 | `1440×900` | `/plan`、`/calendar`、`/ai`、`/ai/review` | `rgb(242, 237, 228)`（100% 一致） | `42px` / `168px` / `15px` / `12.5px` | 非首页 dock 默认收起；`/ai` 不挂载重复 dock | `0 / 0 / 0` | `0 / 0` |
 
+## 方案 B 二轮精修（左栏三段重规划 + 全站清净去冗余小字 + 统一多端对话同步）
+
+基于合并本地 `develop@16e2e89` 后端多端对话同步能力后的 `feat/desktop-ui-redesign-plan-b` 分支，完成三项核心改造：
+
+### 1. 左栏三段 + 沉底单行重规划（`180px` 紧凑宽，盘活网页端真实内容）
+
+- **段 1 · 日常核心**（无冗长组标题）：`今日`（`/`）、`计划`（`/plan`，带 SQLite 实时未完成待办数）、`日历`（`/calendar`）、`复盘与记忆`（`/ai/review`，存在待审提案时展示角标数）。
+- **段 2 · 活跃项目（`项目` + 右侧 `+` 按钮）**：动态展示真实 SQLite 中最多 5 条 `active` 项目（单行截断、当前选中高亮），点击直达 `/plan?project=<id>` 筛选该项目待办，页内同步提供轻量项目筛选胶囊与「全部项目」一键清除；点击 `+` 直达 `/plan?tab=projects&new=1` 自动展开新建表单；无活跃项目时仅显示单行 `+ 新建项目`。
+- **段 3 · 设备（`设备`）**：`客户端下载`（直达 `/system#client-downloads`）与 `扫码配对`（直达 `/system?tab=settings#mobile-pairing`，自动切换 Tab 并滚动定位至二维码配对区）。
+- **底部沉底单行**：紧凑单行整合 `● 在线 / 离线` 状态与 `系统` 设置入口（`/system`），与 `#F2EDE4` / `#191816` 外壳自然融合。
+
+### 2. 全站彻底清理冗余/解释性小字规范
+
+- **首页 `/`**（`TodayAgentCanvas` / `WorkspaceOverview` / `TodayFocus`）：移除输入框底部 `服务端模型 · Enter 发送 · Shift+Enter 换行` 教学长句；移除中间顶栏重复的统计堆砌，仅保留简洁日期 + 有内容时才占位的专注胶囊 + 极简同步状态；移除右侧「今日上下文」顶栏重复的 `计划 日历` 文字链接。
+- **系统页 `/system`**（`ClientDownloadsSection` / `systemStatus.ts` / `SystemWorkspacePage` / `MobileDevicesPanel` / `AiModelsPage`）：
+  - 客户端下载卡移除 `安装后可在 App 设置页内直接检查并覆盖更新` 与正文内重复的版本号；
+  - 服务拓扑 6 张卡删除所有架构科普与重复副文案，每卡仅保留「服务名 + 状态徽标 + 1 行实时事实」；
+  - 后台队列移除重复的 `队列空闲，无积压`；
+  - 移动设备配对区保留纯白静区二维码（`#ffffff` + `#000000`）+ 配对码 + 倒计时 + 复制/重新生成，删除教学长段。
+- **其余页面（`/plan`、`/calendar`、`/ai`、`/ai/review`、`/ai/memory`）**：同步清净空态长段指南、解释性副标题与重复标签。
+
+### 3. 统一多端对话同步契约（对齐 `develop@16e2e89`）
+
+- **单一全局 `WorkspaceChatProvider`**（`apps/workspace/src/features/chat/WorkspaceChatProvider.tsx` + `chatSyncApi.ts`）：挂载于 `ApplicationFrame.tsx` 顶层，首页 `TodayAgentCanvas`、`/ai` 页面与非首页 `ChatDock` 全部消费同一全局状态与发送锁；`useWorkspaceChat.ts` 重构为薄 Hook。
+- **统一个人对话 `personal:main`**：废弃 `localStorage` 随机 UUID 真相源，Web / 桌面端与 Android 共享同一份个人历史与上下文（保留 `createChatRequestId` 幂等键生成能力）。
+- **严格水位线与翻页规则**：
+  - 首屏调用 `GET /api/chat/sync?conversationId=personal:main&limit=30`，记录 `latestSyncSeq`、`hasMoreBefore`、`nextBeforeCursor`；
+  - 对话顶部按需展示「加载更早记录」（并支持滚顶触发），携带 `before=<nextBeforeCursor>` 拉取更早轮次并保持滚动锚点，**绝不用 `before` 分页或 `POST /api/chat` 返回值推进 `latestSyncSeq`**；
+  - 在 `focus`、`visibilitychange`、`online`、可见态 `15s` 低频轮询及跨标签页 `BroadcastChannel`（降级 `storage`）触发时，循环拉取 `GET /api/chat/sync?conversationId=personal:main&afterSeq=...` 直至 `hasMoreAfter === false` 才推进 `latestSyncSeq`；按 `jobId`（及 `clientRequestId` / `sourceEventId` 对齐乐观发送）合并，同 `jobId` 始终保留更高 `syncSeq` 版本，移除旧 `.slice(-50)` 与按文本合并；非 Web 来源（如 Android / Telegram）展示极轻的 `手机` / `Telegram` 来源徽标。
+- **动作卡片服务端权威四态与 `dismiss`**：点击「忽略」调用 `POST /api/chat/actions/:actionId/dismiss`（带幂等 `{ requestId }`，失败重试复用同一 `requestId`）；完整渲染 `pending`（结合 `canConfirm`/`canDismiss` 展示可操作按钮或只读「待原设备确认」）、`confirmed`（「已添加」）、`dismissed`（「已忽略」）、`expired`（「已过期」）；客户端 `sharedActionStateMap` 降级仅存瞬态 UI 状态。
+
+### 4. Headless Chrome 二轮实测数据（`feat/desktop-ui-redesign-plan-b`）
+
+| 视口 | 页面 / 主题 | 顶栏 & 左栏背景色 | 左栏宽 / 顶栏高 | 关键功能与布局验证 | 横/纵溢出（`overflowX / docY / scrollY`） | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1440×900` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)` | `180px` / `42px` | 三段左栏（3 活跃项目 + 设备双入口 + 沉底在线/系统）、`/api/chat/sync` 首屏 + `加载更早记录`（不推进水位）+ `afterSeq` 增量同步 + `手机` 徽标 + `POST /dismiss` + 四态卡片全通过 | `0 / 0 / 0` | `0 / 0` |
+| `1366×768` | `/` 浅色 | `rgb(242, 237, 228)` | `180px` / `42px` | 首页零外层滚动，输入框无教学小字 | `0 / 0 / 0` | `0 / 0` |
+| `1440×900` / `1366×768` | `/system` 浅色 & 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)` | `180px` / `42px` | 下载卡无重复版本/提示，拓扑 1 行事实，后台队列无「队列空闲，无积压」 | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/plan?project=proj-alpha` | `rgb(242, 237, 228)` | `180px` / `42px` | 点击左栏活跃项目即时筛选待办（2 条）并支持「全部项目」清除恢复（3 条） | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/system?tab=settings#mobile-pairing` | `rgb(242, 237, 228)` / `rgb(25, 24, 22)` | `180px` / `42px` | 左栏「扫码配对」直达配对区，浅/深主题 QR 外框严格 `rgb(255, 255, 255)`（`188px`） | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/calendar`、`/ai/review` | `rgb(242, 237, 228)` | `180px` / `42px` | 回归无溢出、无报错 | `overflowX = 0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
-- **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（基于最新 `develop` @ **`0172632`** 拉出，**未合并至 `develop` / `master`，未推送远端，未打 tag**）：
-  - `1e42303`：`feat(workspace): apply Plan B warm sage tokens, unified shell, and compact typography`
-  - `11f5652`：`feat(workspace): center Companion Agent on home with collapsible Today rail and default-collapsed module dock`
-  - 后续契约与文档同步提交：更新 `apps/workspace/scripts/entry-contract.ts`、`docs/01-workspace/dashboard-spec.md`、`docs/01-workspace/design.md`
+- **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@16e2e89`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
+  - 一轮提交：`1e42303`、`11f5652`、`61517cb`
+  - 合并后端多端同步基线：`develop@16e2e89`
+  - 二轮提交：`6343813`（左栏三段重规划 + `/plan?project=` 筛选 + 全站清理解释小字）、`51c8c9e`（`WorkspaceChatProvider` + `/api/chat/sync` 水位线 + `dismiss` 四态动作卡片）及随后的契约/文档同步提交
 - **历史阶段基线记录**：
   - Sprint 1：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`
   - Orca 层级 2：`feat/orca-snapshot-frontend`（`c118294` → `dcfb83c` 合入 `develop`）
