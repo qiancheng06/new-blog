@@ -32,12 +32,13 @@ class ChatHistoryTest {
     val reads = mutableListOf<Pair<Long?, String?>>()
     var page: suspend () -> ChatPage = { error("unexpected read") }
     var post: suspend (ChatRequest) -> ChatResponse = { error("unexpected post") }
+    var confirmation = Confirmation("audit", "todo", "target", false)
     override suspend fun syncChat(afterSeq: Long?, before: String?, conversationId: String?): ChatPage {
       reads += afterSeq to before
       return page()
     }
     override suspend fun chat(value: ChatRequest) = post(value)
-    override suspend fun confirm(actionId: String, value: ConfirmRequest) = Confirmation("audit", "todo", "target", false)
+    override suspend fun confirm(actionId: String, value: ConfirmRequest) = confirmation
     override suspend fun dismiss(actionId: String, value: ConfirmRequest) =
       Dismissal("audit", actionId, "dismissed", "2027-01-01T00:01:00Z", false)
   }
@@ -48,6 +49,67 @@ class ChatHistoryTest {
     withTimeout(5000) { this@idle.coroutineContext.job.children.filter { it != coroutineContext.job }.toList().joinAll() }
   }
   private val ChatHistory.saved get() = state.value.snapshot
+
+  @Test fun memoryOutcomesFollowFirstReceiptAndSurviveSyncRestartAndLegacyProjection() = runBlocking {
+    val card = pending.copy(kind = "memoryProposal", draft = ActionDraft(key = "style", proposedValue = "short"))
+    for ((request, actual) in listOf(true to null, false to true, true to true, false to false)) {
+      val chat = history()
+      val old = turn(1).copy(origin = mine, actions = listOf(card))
+      client.page = { first(old, before = "cursor") }
+      chat.refresh()
+      idle()
+      chat.setArchived(true)
+      chat.resolve(card, true, request) { fail() }
+      idle()
+      assertTrue(chat.cards.state.value.isEmpty())
+      chat.setArchived(false)
+      val flag = actual?.let { ""","directApply":$it""" }.orEmpty()
+      client.confirmation = createJson().decodeFromString(
+        """{"kind":"memoryProposal","eventId":"e","targetId":"target","duplicate":${request != actual}$flag}""")
+      client.page = { throw IOException() }
+      chat.resolve(card, true, request)
+      idle()
+      val expected = if (actual == true) "已直接记住" else "已提交待审"
+      assertEquals(expected, chat.saved.turns.single().actions.single().memoryOutcome)
+      val restored = history()
+      idle()
+      assertEquals(1L, restored.saved.watermark)
+      assertEquals(expected, restored.saved.turns.single().actions.single().memoryOutcome)
+      val synced = card.copy(status = "confirmed", result = ActionResult(card.kind, "target"))
+      client.page = { delta(2, old.copy(syncSeq = 2, actions = listOf(synced))) }
+      restored.refresh()
+      idle()
+      assertEquals("cursor", restored.saved.nextBeforeCursor)
+      assertEquals(2L, restored.saved.watermark)
+      assertEquals(expected, restored.saved.turns.single().actions.single().memoryOutcome)
+      restored.clear()
+    }
+    val synced = createJson().decodeFromString<ActionResult>("""{"kind":"memoryProposal","targetId":"p","directApply":true}""")
+    assertEquals("已直接记住", card.copy(status = "confirmed", result = synced).memoryOutcome)
+    assertNull(card.copy(status = "expired", result = synced).memoryOutcome)
+  }
+
+  @Test fun replyDuringOlderSyncStillFetchesReferencesWithoutSkippingHistory() = runBlocking {
+    val chat = history()
+    val gate = CompletableDeferred<ChatPage>()
+    client.page = { gate.await() }
+    chat.refresh()
+    withTimeout(5000) { chat.state.first { it.refreshing } }
+    client.post = { ChatResponse("reply", "eventjob2", jobId = "job2", syncSeq = 2) }
+    chat.send("test")
+    val reference = MemoryReference("profile", "id", "name")
+    client.page = { delta(2, turn(2).copy(origin = mine, injectedMemories = listOf(reference))) }
+    gate.complete(first(turn(1), before = "more"))
+    idle()
+    assertEquals(2L, chat.saved.watermark)
+    assertEquals("more", chat.saved.nextBeforeCursor)
+    assertEquals(listOf(reference), chat.saved.turns.last().injectedMemories)
+    assertEquals(1L, client.reads.last().first)
+    client.page = { delta(3, turn(2).copy(syncSeq = 3, origin = mine)) }
+    chat.refresh()
+    idle()
+    assertTrue(chat.saved.turns.last().injectedMemories.isEmpty())
+  }
 
   @Test fun emptyPageIsInitializedAndPartialRunReplaysFromCommittedZero() = runBlocking {
     val chat = history()

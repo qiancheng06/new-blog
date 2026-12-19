@@ -39,6 +39,8 @@ class PersonaViewModel internal constructor(
 
   internal lateinit var conversations: Conversations
     private set
+  internal lateinit var memories: Memories
+    private set
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   internal val quickAdd = QuickAdd()
@@ -61,7 +63,9 @@ class PersonaViewModel internal constructor(
     val paired = session.isPaired()
     val device = if (paired) session.deviceId() else null
     val owner = if (paired) session.calendarKey() else null
-    conversations = Conversations(viewModelScope, device, owner, if (paired) apiProvider() else null, chatFile)
+    val api = if (paired) apiProvider() else null
+    conversations = Conversations(viewModelScope, device, owner, api, chatFile)
+    memories = Memories(viewModelScope, api)
     _state.value = PersonaUiState(
       paired = paired,
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
@@ -71,11 +75,13 @@ class PersonaViewModel internal constructor(
     updates.bind(_state.value.deviceId)
   }
 
-  internal fun confirm(history: ChatHistory, action: ChatAction, onCalendar: (Schedule) -> Unit) {
-    history.resolve(action, confirm = true) { result ->
+  internal fun confirm(history: ChatHistory, action: ChatAction, directApply: Boolean, onCalendar: (Schedule) -> Unit) {
+    val binding = memories
+    history.resolve(action, confirm = true, directApply = directApply) { result ->
       when (result.kind) {
         "calendar" -> action.draft.schedule?.let(onCalendar)
         "todo" -> todos.refresh(result.targetId)
+        "memoryProposal" -> binding.refresh()
       }
     }
   }
@@ -105,6 +111,7 @@ class PersonaViewModel internal constructor(
     quickAdd.reset()
     captureRetry = null
     conversations.clear()
+    memories.clear()
     todos.clear()
   }
 
