@@ -15,13 +15,38 @@ data class ChatResponse(
   val reply: String? = null, val eventId: String? = null, val actions: JsonElement? = null,
   val conversationId: String? = null, val jobId: String? = null, val conversationJobId: String? = null,
   val sourceEventId: String? = null, val replyEventId: String? = null, val syncSeq: Long? = null,
+  @Serializable(with = MemoryReferences::class)
+  val injectedMemories: List<MemoryReference> = emptyList(),
 )
-@Serializable data class ConfirmRequest(val requestId: String)
-@Serializable data class Confirmation(val eventId: String, val kind: String, val targetId: String, val duplicate: Boolean)
+@Serializable data class ConfirmRequest(val requestId: String, val directApply: Boolean? = null)
+@Serializable data class Confirmation(
+  val eventId: String, val kind: String, val targetId: String, val duplicate: Boolean, val directApply: Boolean? = null,
+)
 @Serializable data class Dismissal(
   val eventId: String, val actionId: String, val status: String, val dismissedAt: String, val duplicate: Boolean,
 )
-@Serializable data class ActionResult(val kind: String, val targetId: String)
+@Serializable data class ActionResult(val kind: String, val targetId: String, val directApply: Boolean? = null)
+
+@Serializable data class MemoryReference(val tier: String, val id: String, val label: String)
+
+// Keep only the public, displayable fields. A bad optional reference cannot invalidate a sync page.
+internal object MemoryReferences : JsonTransformingSerializer<List<MemoryReference>>(
+  kotlinx.serialization.builtins.ListSerializer(MemoryReference.serializer()),
+) {
+  override fun transformDeserialize(element: JsonElement): JsonElement {
+    val references = (element as? JsonArray).orEmpty().mapNotNull { raw ->
+      val item = raw as? JsonObject ?: return@mapNotNull null
+      fun text(name: String) = (item[name] as? JsonPrimitive)?.takeIf { it.isString }
+        ?.content?.trim()?.takeIf { it.isNotEmpty() }
+      val tier = text("tier") ?: return@mapNotNull null
+      if (tier !in setOf("profile", "topic", "timeline")) return@mapNotNull null
+      val id = text("id") ?: return@mapNotNull null
+      val label = text("label") ?: return@mapNotNull null
+      buildJsonObject { put("tier", tier); put("id", id); put("label", label) }
+    }.distinctBy { it["tier"] to it["id"] }
+    return JsonArray(references)
+  }
+}
 
 @Serializable
 data class ChatAction(
@@ -32,6 +57,11 @@ data class ChatAction(
 ) {
   val confirmable get() = status == "pending" && canConfirm
   val dismissible get() = status == "pending" && canDismiss
+  val memoryOutcome get() = when {
+    kind != "memoryProposal" || status != "confirmed" -> null
+    result?.kind == kind && result.directApply == true -> "已直接记住"
+    else -> "已提交待审"
+  }
 }
 
 @Serializable
@@ -76,6 +106,7 @@ data class ActionStatus(
   val error: String? = null,
   val blocked: Boolean = false,
   val dismissed: Dismissal? = null,
+  val directBlocked: Boolean = false,
 )
 
 class ActionCards {
@@ -87,10 +118,12 @@ class ActionCards {
   suspend fun confirm(
     action: ChatAction,
     send: suspend (String, ConfirmRequest) -> Confirmation,
+    directApply: Boolean = false,
     onSaved: suspend (Confirmation) -> Unit,
   ) {
     if (!action.confirmable) return
-    submit(action, "confirm", { request ->
+    val mode = directApply.takeIf { action.kind == "memoryProposal" }
+    submit(action, "confirm", mode, { request ->
       val receipt = send(action.actionId, request)
       check(receipt.kind == action.kind && receipt.eventId.isNotBlank() && receipt.targetId.isNotBlank())
       ActionStatus(result = receipt)
@@ -103,7 +136,7 @@ class ActionCards {
     onSaved: suspend (Dismissal) -> Unit,
   ) {
     if (!action.dismissible) return
-    submit(action, "dismiss", { request ->
+    submit(action, "dismiss", null, { request ->
       val receipt = send(action.actionId, request)
       check(receipt.actionId == action.actionId && receipt.status == "dismissed" &&
         receipt.eventId.isNotBlank() && receipt.dismissedAt.isNotBlank())
@@ -112,15 +145,17 @@ class ActionCards {
   }
 
   private suspend fun submit(
-    action: ChatAction, operation: String,
+    action: ChatAction, operation: String, directApply: Boolean?,
     send: suspend (ConfirmRequest) -> ActionStatus,
     onSaved: suspend (ActionStatus) -> Unit,
   ) {
     val id = action.actionId
     val current = statuses.value[id] ?: ActionStatus()
     if (current.pending || current.blocked || current.result != null || current.dismissed != null) return
-    // Confirm and dismiss share a key space. Keep the same operation id even across restarts.
-    val request = ConfirmRequest(UUID.nameUUIDFromBytes("today:$operation:$id".toByteArray()).toString())
+    if (directApply == true && current.directBlocked) return
+    // Keep legacy confirm/dismiss keys and a stable, distinct key for direct retries.
+    val key = if (directApply == true) "apply" else operation
+    val request = ConfirmRequest(UUID.nameUUIDFromBytes("today:$key:$id".toByteArray()).toString(), directApply)
     val pending = ActionStatus(pending = true)
     statuses.value += id to pending
     val result = runCatching { send(request) }
@@ -131,6 +166,11 @@ class ActionCards {
       onSaved(saved)
     }.onFailure { error ->
       val code = (error as? HttpException)?.code()
+      // Ambiguous preferences can be refused for direct application while the draft is still pending.
+      if (directApply == true && code == 409) {
+        statuses.value += id to ActionStatus(error = "无法直接记住。若卡片仍有效，可加入待审。", directBlocked = true)
+        return
+      }
       val message = when (code) {
         409 -> "动作已冲突或过期。"
         403, 404 -> "该动作不可用，请在原设备处理。"

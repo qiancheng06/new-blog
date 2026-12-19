@@ -39,7 +39,10 @@ import { contentUrl } from "@/shared/data/workspaceSources"
 import { DESKTOP_UPDATE_ANCHOR, DESKTOP_UPDATE_FOCUS_EVENT, isDesktopBundle } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
+  formatAnalysisJobErrorCode,
+  normalizeFailedAnalysisJobs,
   normalizeSystemStatus,
+  type FailedAnalysisJob,
   type FailedBackgroundJob,
   type PersonaHealthPayload,
   type PersonaReadyPayload,
@@ -75,6 +78,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [readyPayload, setReadyPayload] = useState<PersonaReadyPayload | null>(null)
   const [healthPayload, setHealthPayload] = useState<PersonaHealthPayload | null>(null)
   const [failedJobs, setFailedJobs] = useState<FailedBackgroundJob[]>([])
+  const [failedAnalysisJobs, setFailedAnalysisJobs] = useState<FailedAnalysisJob[]>([])
   const [orcaSnapshot, setOrcaSnapshot] = useState<OrcaSnapshotResponse | null>(null)
   const [releases, setReleases] = useState<LatestReleasesSnapshot>(() => createEmptyLatestReleasesSnapshot(false))
   const [releasesLoading, setReleasesLoading] = useState(true)
@@ -84,6 +88,8 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [pendingPairingScroll, setPendingPairingScroll] = useState(false)
   const [retryingJobId, setRetryingJobId] = useState("")
   const [retryError, setRetryError] = useState("")
+  const [retryingAnalysisJobId, setRetryingAnalysisJobId] = useState("")
+  const [analysisRetryError, setAnalysisRetryError] = useState("")
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -227,8 +233,9 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const loadSystemStatus = useCallback(async () => {
     setLoading(true)
     setRetryError("")
+    setAnalysisRetryError("")
     const desktop = isDesktop || isDesktopBundle()
-    const [statusResult, readyResult, healthResult, jobsResult, orcaResult] = await Promise.allSettled([
+    const [statusResult, readyResult, healthResult, jobsResult, analysisJobsResult, orcaResult] = await Promise.allSettled([
       getPersonaJson<PersonaStatusPayload>("/api/status"),
       desktop
         ? Promise.resolve<PersonaReadyPayload | null>(null)
@@ -237,6 +244,9 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       desktop
         ? Promise.resolve<{ items?: FailedBackgroundJob[] }>({ items: [] })
         : getPersonaJson<{ items?: FailedBackgroundJob[] }>("/api/background-jobs?status=failed&limit=10"),
+      desktop
+        ? Promise.resolve<{ items?: FailedAnalysisJob[] }>({ items: [] })
+        : getPersonaJson<{ items?: FailedAnalysisJob[] }>("/api/analysis-jobs?status=failed&limit=20&offset=0"),
       fetchOrcaSnapshot(),
     ])
 
@@ -246,6 +256,11 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
     setFailedJobs(
       !desktop && jobsResult.status === "fulfilled" && Array.isArray(jobsResult.value.items)
         ? jobsResult.value.items
+        : [],
+    )
+    setFailedAnalysisJobs(
+      !desktop && analysisJobsResult.status === "fulfilled"
+        ? normalizeFailedAnalysisJobs(analysisJobsResult.value)
         : [],
     )
     setOrcaSnapshot(orcaResult.status === "fulfilled" ? orcaResult.value : null)
@@ -283,9 +298,10 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       readyPayload,
       healthPayload,
       failedJobs,
+      failedAnalysisJobs,
       orcaSnapshot,
     }),
-    [session?.apiBaseUrl, workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs, orcaSnapshot],
+    [session?.apiBaseUrl, workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs, failedAnalysisJobs, orcaSnapshot],
   )
 
   async function retryJob(id: string) {
@@ -303,6 +319,24 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       }
     } finally {
       setRetryingJobId("")
+    }
+  }
+
+  async function retryAnalysisJob(id: string) {
+    if (isDesktop || isDesktopBundle()) return
+    setRetryingAnalysisJobId(id)
+    setAnalysisRetryError("")
+    try {
+      await postPersonaJson(`/api/analysis-jobs/${encodeURIComponent(id)}/retry`, {})
+      await loadSystemStatus()
+    } catch (error) {
+      if (error instanceof PersonaApiError && (error.status === 404 || error.status === 409)) {
+        await loadSystemStatus()
+      } else {
+        setAnalysisRetryError("分析任务重试失败，请稍后重试。")
+      }
+    } finally {
+      setRetryingAnalysisJobId("")
     }
   }
 
@@ -487,6 +521,43 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                         onClick={() => void retryJob(job.id)}
                       >
                         <RefreshCw size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {!isDesktop && (snapshot.failedAnalysisJobs.length > 0 || analysisRetryError) ? (
+              <section className="system-section" aria-label="失败的分析任务">
+                <header className="system-section-head">
+                  <div>
+                    <Cpu size={14} />
+                    <strong>随手记分析失败</strong>
+                  </div>
+                  <span>{snapshot.failedAnalysisJobs.length} 项</span>
+                </header>
+                {analysisRetryError ? <p className="tool-runtime-error" role="alert">{analysisRetryError}</p> : null}
+                <div className="tool-job-list">
+                  {snapshot.failedAnalysisJobs.map((job) => (
+                    <div key={job.id} data-analysis-job-id={job.id}>
+                      <span>
+                        <strong>{formatAnalysisJobErrorCode(job.errorCode)}</strong>
+                        <small>
+                          {job.sourceEventId ? `事件 ${job.sourceEventId.slice(0, 8)} · ` : ""}
+                          尝试 {job.attemptCount} 次
+                          {job.updatedAt ? ` · ${formatEventTime(job.updatedAt)}` : ""}
+                        </small>
+                      </span>
+                      <button
+                        className="compact-button"
+                        type="button"
+                        aria-label={`重试分析任务 ${job.id}`}
+                        disabled={retryingAnalysisJobId === job.id}
+                        onClick={() => void retryAnalysisJob(job.id)}
+                      >
+                        <RefreshCw size={11} aria-hidden="true" />
+                        <span>{retryingAnalysisJobId === job.id ? "重试中…" : "重试"}</span>
                       </button>
                     </div>
                   ))}

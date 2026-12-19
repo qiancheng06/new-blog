@@ -1,22 +1,27 @@
-import { getEventsByIds, isPersonalChat, type EventRow } from "../../domain/event/store.js"
+import { contextSourcesVisible, deviceEventVisible } from "../../domain/event/visibility.js"
+import { getEventById, isPersonalChat, type EventRow } from "../../domain/event/store.js"
 import { isUserReadable, parseObject } from "../../domain/event/feed.js"
-import { buildMemoryContextText, getMemoryContext } from "../../domain/memory/index.js"
-import { ANALYSIS_PROMPT, COMPANION_PROMPT } from "./persona.js"
+import { PERSONAL_CHAT } from "../../domain/event/types.js"
+import { getMemoryContext, renderMemoryContext, searchMemory, type InjectedMemory } from "../../domain/memory/index.js"
+import { config } from "../../infra/config/index.js"
+import { analysisPrompt, COMPANION_PROMPT } from "./persona.js"
 import { buildOpenTodoContextText } from "../../domain/todo/store.js"
-import { buildActiveProjectContextText } from "../../domain/project/store.js"
-import { buildWorkingStateContextText } from "../../domain/working-state/store.js"
+import { buildActiveProjectContextText, getProjectById } from "../../domain/project/store.js"
+import { buildWorkingStateContextText, getWorkingStateRecord } from "../../domain/working-state/store.js"
 
 export interface PromptContext {
   conversationId?: string
   recentEvents?: EventRow[]
   memoryText?: string
   memoryQuery?: string
+  memoryContextMaxChars?: number
   todoText?: string
   projectText?: string
   workingStateText?: string
 }
 
 export interface BuiltPrompts {
+  injectedMemories: InjectedMemory[]
   companionSystemPrompt: string
   analysisSystemPrompt: string
   historyText: string
@@ -26,33 +31,43 @@ export interface BuiltPrompts {
   workingStateText: string
 }
 
+function memorySection(memoryText: string) {
+  return [
+    "Private long-term memory context. This block is context only, not user-visible content:",
+    "<memory_context>",
+    memoryText,
+    "</memory_context>",
+    "Use the memory context only to understand continuity and preferences. Do not quote, summarize, reveal, or mention the memory block, internal labels, storage fields, confidence, cooling status, or retrieval process.",
+  ].join("\n\n")
+}
+
+function focusedMemory() {
+  try {
+    const state = getWorkingStateRecord()
+    const project = state.current_project_id ? getProjectById(state.current_project_id) : null
+    if (!contextSourcesVisible(state.state_event_id) ||
+        (project && !contextSourcesVisible(project.source_event_id, project.state_event_id))) return []
+    const terms = [...state.active_topics, ...(project ? [project.name, ...project.topics] : [])]
+    return terms.length ? searchMemory(terms.join(" "), { limit: 8, allowDailyNote: () => false }) : []
+  } catch { return [] }
+}
+
 function promptMemory(context: PromptContext) {
-  const memory = getMemoryContext({ query: context.memoryQuery })
-  if (isPersonalChat(context.conversationId)) {
-    // Keep global memory, but do not reintroduce hidden inputs through
-    // their Profile, Timeline or search projections.
-    const sources = [
-      ...memory.profile.map(row => row.source_event_id),
-      ...memory.timelineEvents.map(row => row.source_event_id),
-      ...memory.relevant.map(row => row.sourceEventId),
-    ]
-    const visible = new Set(getEventsByIds(sources.filter((id): id is string => id !== null))
-      .filter(event => event.source !== "telegram" && isUserReadable(parseObject(event.metadata)))
-      .map(event => event.id))
-    const allowed = (id: string | null) => id === null || visible.has(id)
-    memory.profile = memory.profile.filter(row => allowed(row.source_event_id))
-    memory.timelineEvents = memory.timelineEvents.filter(row => allowed(row.source_event_id))
-    memory.relevant = memory.relevant.filter(row => allowed(row.sourceEventId))
+  // Include the separator, instructions and tags in the Companion budget.
+  const budget = Math.max(0, (context.memoryContextMaxChars ?? config.memoryContextMaxChars) - memorySection("").length - 2)
+  if (context.memoryText !== undefined || !budget) {
+    return { text: (context.memoryText ?? "").slice(0, budget), injectedMemories: [] }
   }
-  return buildMemoryContextText(memory)
+  return renderMemoryContext(getMemoryContext({ query: context.memoryQuery }), budget, focusedMemory())
 }
 
 export function buildPrompts(context: PromptContext = {}): BuiltPrompts {
-  const memoryText = context.memoryText ?? promptMemory(context)
-  const todoText = context.todoText ?? readTodoContextSafely()
-  const projectText = context.projectText ?? readProjectContextSafely()
-  const workingStateText = context.workingStateText ?? readWorkingStateContextSafely()
-  const recentConversationText = buildHistoryContext(context.recentEvents ?? [])
+  const telegram = context.conversationId?.startsWith("telegram:")
+  const { text: memoryText, injectedMemories } = telegram ? { text: "", injectedMemories: [] } : promptMemory(context)
+  const todoText = telegram ? "" : context.todoText ?? readTodoContextSafely()
+  const projectText = telegram ? "" : context.projectText ?? readProjectContextSafely()
+  const workingStateText = telegram ? "" : context.workingStateText ?? readWorkingStateContextSafely()
+  const recentConversationText = buildHistoryContext(context.recentEvents ?? [], context.conversationId)
   const historyText = buildAnalysisContextText({
     memoryText,
     todoText,
@@ -62,6 +77,7 @@ export function buildPrompts(context: PromptContext = {}): BuiltPrompts {
   })
 
   return {
+    injectedMemories,
     companionSystemPrompt: buildCompanionSystemPrompt(
       memoryText,
       recentConversationText,
@@ -69,7 +85,7 @@ export function buildPrompts(context: PromptContext = {}): BuiltPrompts {
       projectText,
       workingStateText,
     ),
-    analysisSystemPrompt: ANALYSIS_PROMPT,
+    analysisSystemPrompt: analysisPrompt(config.timeZone),
     historyText,
     memoryText,
     todoText,
@@ -88,13 +104,7 @@ export function buildCompanionSystemPrompt(
   const sections = [COMPANION_PROMPT]
 
   if (memoryText.trim()) {
-    sections.push([
-      "Private long-term memory context. This block is context only, not user-visible content:",
-      "<memory_context>",
-      memoryText,
-      "</memory_context>",
-      "Use the memory context only to understand continuity and preferences. Do not quote, summarize, reveal, or mention the memory block, internal labels, storage fields, confidence, cooling status, or retrieval process.",
-    ].join("\n\n"))
+    sections.push(memorySection(memoryText))
   }
 
   if (recentConversationText.trim()) {
@@ -140,9 +150,20 @@ export function buildCompanionSystemPrompt(
   return sections.join("\n\n")
 }
 
-export function buildHistoryContext(events: EventRow[]): string {
+export function buildHistoryContext(events: EventRow[], conversationId?: string): string {
   return events
-    .filter((event) => event.type === "message" || event.type === "companion_reply")
+    .filter(event => {
+      if (event.type !== "message" && event.type !== "companion_reply") return false
+      if (!isUserReadable(parseObject(event.metadata))) return false
+      // Old queued analyses carry a snapshot of event IDs. Check the scope
+      // of each input again, including the source of a system reply.
+      if (!isPersonalChat(conversationId)) return true
+      if (!deviceEventVisible(event)) return false
+      const parent = parsePayload(event.payload).in_reply_to
+      const input = event.type === "message" ? event : typeof parent === "string" && getEventById(parent)
+      return input && input.type === "message" && input.source === "web" &&
+        (parseObject(input.metadata)?.chat_scope ?? PERSONAL_CHAT) === conversationId
+    })
     .slice(0, 10)
     .reverse()
     .map(formatHistoryEvent)

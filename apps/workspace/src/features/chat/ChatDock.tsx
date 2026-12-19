@@ -7,6 +7,7 @@ import Link from "next/link"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { defaultAiSettings, type AiSettingsConfig } from "./aiSettings"
 import { ChatActionCards } from "./ChatActionCards"
+import { InjectedMemoriesBadge } from "./InjectedMemoriesBadge"
 import { useWorkspaceChat } from "./useWorkspaceChat"
 
 const quickPrompts = [
@@ -192,6 +193,7 @@ export function ChatDock({
                 <div className="agent-assistant-prose">
                   <ReactMarkdown>{message.text}</ReactMarkdown>
                 </div>
+                {!message.error ? <InjectedMemoriesBadge memories={message.injectedMemories} compact /> : null}
                 {!message.error ? <ChatActionCards actions={message.actions} compact /> : null}
               </div>
             )}
@@ -293,6 +295,7 @@ export function ChatDock({
         {messages.map((message) => (
           <div key={message.id} className={`chat-message ${message.role}`} role={message.error ? "alert" : undefined}>
             {message.text}
+            {message.role === "assistant" && !message.error ? <InjectedMemoriesBadge memories={message.injectedMemories} compact /> : null}
             {message.role === "assistant" && !message.error ? <ChatActionCards actions={message.actions} compact /> : null}
             <span className="chat-time">{message.time}</span>
           </div>

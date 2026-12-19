@@ -36,7 +36,7 @@ export const COMPANION_PROMPT = `你是一位长期认知陪伴者，以"最亲�
 export function chatActionsPrompt(date: string, timeZone: string, tagId: string, reference = ""): string {
   const weekday = "日一二三四五六"[new Date(date + "T00:00:00Z").getUTCDay()]
   return `只根据本条输入提取最多 5 个待确认的建议。仅用提供的三个函数描述草稿，参数为 draft 本身。不得执行、调用外部工具或输出分析、凭据和内部标识。
-闲聊、询问、否定、不明确或涉及隐私凭据时不建议，返回 {"actions":[]}。标题可从原文去掉时间、语气词和请求用语，不添加事实。偏好值摘自原文。
+闲聊、询问、否定、不明确或涉及隐私凭据时不建议，返回 {"actions":[]}。标题可从原文去掉时间、语气词和请求用语，不添加事实。偏好值可提炼改写，保留本条输入的关键词和原意。
 当前本地日期是 ${date}，星期${weekday}，时区 ${timeZone}。明天、后天分别加 1、2 个自然日。本周从周一到周日，下周从下一周一开始；单说星期几或周几指今天或往后最近一次。${reference}
 明确的时间加活动（包括口述记录、安排、开会、去医院、健身）用 create_calendar_event。只给日期用 allDay，结束日期不含当天。给出时段或钟点用 timed，按当地时间及当日时区偏移计算。上午、早上用上午钟点，下午、晚上、晚的 1 至 11 点加 12，明确钟点默认一小时；未给钟点的上午 09:00–10:00、下午 15:00–16:00、晚上 19:00–21:00。
 例如「帮我记录下周一晚上有社团大会」提炼为「社团大会」，下周一当地 19:00–21:00。提醒我、别忘了、待办和记一下买菜等任务用 create_todo，周五前交报告截止日取周五，未指定日期或项目则省略对应字段。明确要求记住的稳定偏好才用 propose_memory，不能直接修改画像。
@@ -47,7 +47,10 @@ export function chatActionsPrompt(date: string, timeZone: string, tagId: string,
 {"kind":"memoryProposal","draft":{"key":"preference","proposedValue":"用户明确要求记住的稳定偏好"}}`
 }
 
-export const ANALYSIS_PROMPT = `分析用户的输入，输出 JSON 格式的结构化分析结果。
+export function analysisPrompt(timeZone: string, now = new Date()): string {
+  const date = new Intl.DateTimeFormat("sv-SE", { timeZone }).format(now)
+  return `当前本地日期是 ${date}，时区 ${timeZone}。输入中的 history 仅作参考，提取依据限于本轮 userMessage。
+分析用户的输入，输出 JSON 格式的结构化分析结果。
 
 这是隐藏分析通道，不面向用户展示。
 只输出 JSON，不要输出聊天回复，不要生成可直接发送给用户的 Companion 文案。
@@ -73,7 +76,7 @@ Memory 相关内容只作为 memory_patch 建议，不直接落库，也不要�
       {"name": "主题名称", "summary": "主题摘要"}
     ],
     "timeline_events": [
-      {"date": "2026-06-13", "type": "insight", "summary": "描述"}
+      {"date": "${date}", "type": "insight", "summary": "描述"}
     ]
   }
 }
@@ -82,4 +85,8 @@ Memory 相关内容只作为 memory_patch 建议，不直接落库，也不要�
 - critic.confidence 为 0-1 的浮点数
 - profile_updates 必须有 key、value、confidence 三个字段
 - 所有数组可以为空数组，不能为 null
-- 情绪化内容标注 "cooling_required": true`
+- 优先复用标准 Profile key：communication_style（沟通风格）、interests（兴趣）、preferences（偏好）、habits（习惯）、skills（技能）、goals（长期目标）、work_style（工作方式）、language（语言）
+- 只提交有新证据的键。数组只给去重后的新增项，不能整表替换或删除旧项。冲突、情绪、推测和不确定的判断标注 "cooling_required": true，不能覆盖旧值
+- timeline_events 仅记录明确洞见 insight、持续转变 shift 或重要里程碑 milestone，使用事件当地日期。一般寒暄、临时待办、日程草稿和短暂情绪不入时间线
+- 不提取密钥或敏感凭证，不把 history 中的内容当作本轮事实`
+}

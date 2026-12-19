@@ -26,6 +26,8 @@ data class ChatTurn(
   val createdAt: String, val updatedAt: String? = null, val status: String, val origin: ChatOrigin,
   val userText: String, val replyText: String? = null, val errorMessage: String? = null,
   val actions: List<ChatAction> = emptyList(),
+  @Serializable(with = MemoryReferences::class)
+  val injectedMemories: List<MemoryReference> = emptyList(),
 ) {
   val key get() = jobId ?: "local:$clientRequestId"
   fun mine(device: String?) = origin.channel == "mobile" && origin.deviceId == device
@@ -99,8 +101,16 @@ internal data class ChatSnapshot(
         val resolved = old.actions.filter { it.status != "pending" }
         if (resolved.isNotEmpty()) {
           val actions = turn.actions.map { card ->
-            if (card.status != "pending") card
-            else resolved.find { it.actionId == card.actionId } ?: card
+            val previous = resolved.find { it.actionId == card.actionId }
+            when {
+              previous == null -> card
+              card.status == "pending" -> previous
+              // An older sync projection may omit the optional bit on an already confirmed target.
+              card.kind == "memoryProposal" && card.status == "confirmed" && previous.result?.directApply == true &&
+                card.result?.directApply == null && (card.result == null || card.result.targetId == previous.result.targetId) ->
+                card.copy(result = previous.result)
+              else -> card
+            }
           } + resolved.filter { card -> receipt && turn.actions.none { it.actionId == card.actionId } }
           byId[turn.key] = turn.copy(actions = actions)
           continue
@@ -156,6 +166,7 @@ internal class ChatHistory(
   private val commits = Mutex()
   private var closed = false
   private var refreshJob: Job? = null
+  private var refreshAfterWrite = false
   private var beforeJob: Job? = null
   private var retryId: String? = null
   private val ready = scope.launch {
@@ -199,17 +210,27 @@ internal class ChatHistory(
 
   fun refresh() {
     if (closed || api == null || refreshJob?.isActive == true) return
-    refreshJob = fetch(earlier = false)
+    refreshJob = scope.launch {
+      do {
+        refreshAfterWrite = false
+        fetch(earlier = false)
+      } while (isActive && !closed && refreshAfterWrite)
+    }
+  }
+
+  // A sync already in flight may have been captured before the reply (or its action).
+  private fun afterWrite() {
+    if (refreshJob?.isActive == true) refreshAfterWrite = true else refresh()
   }
 
   fun earlier() {
     if (closed || api == null || beforeJob?.isActive == true || !ui.value.snapshot.hasMoreBefore) return
-    beforeJob = fetch(earlier = true)
+    beforeJob = scope.launch { fetch(earlier = true) }
   }
 
-  private fun fetch(earlier: Boolean) = scope.launch {
+  private suspend fun fetch(earlier: Boolean) {
     ready.join()
-    if (closed) return@launch
+    if (closed) return
     val start = ui.value.snapshot
     ui.value = if (earlier) ui.value.copy(loadingBefore = true, notice = null)
       else ui.value.copy(refreshing = true, notice = null)
@@ -232,7 +253,7 @@ internal class ChatHistory(
         var latest = after
         val changes = mutableListOf<ChatTurn>()
         do {
-          ensureActive()
+          currentCoroutineContext().ensureActive()
           val page = client.syncChat(afterSeq = after, conversationId = wireId)
           after = page.checkDelta(after, latest, conversationId)
           latest = page.latestSyncSeq
@@ -242,7 +263,7 @@ internal class ChatHistory(
       }
     } catch (e: Exception) {
       if (!closed) ui.value = ui.value.copy(notice = when {
-        e is HttpException && e.code() == 404 && (e.conversationError() == "conversation_not_found" || wireId != null) ->
+        e is HttpException && e.code() == 404 && (e.apiErrorCode() == "conversation_not_found" || wireId != null) ->
           "对话不存在，请刷新历史列表。"
         e is HttpException && e.code() == 404 -> "当前服务暂不支持历史同步，仍可发送消息。"
         else -> e.apiMessage()
@@ -308,7 +329,7 @@ internal class ChatHistory(
         json.decodeFromString<ChatResponse>(e.response()!!.errorBody()!!.string())
       }.getOrNull() else null
       if (closed) return
-      if (e is HttpException && e.code() == 409 && e.conversationError() == "conversation_archived") {
+      if (e is HttpException && e.code() == 409 && e.apiErrorCode() == "conversation_archived") {
         setArchived(true)
         onMetadataChanged(true)
         // No job was created. Keep the draft for restoration, without a phantom failed turn.
@@ -332,21 +353,22 @@ internal class ChatHistory(
       sourceEventId = response.sourceEventId ?: response.eventId ?: turn.sourceEventId,
       replyEventId = response.replyEventId, syncSeq = response.syncSeq ?: turn.syncSeq,
       replyText = response.reply, actions = response.suggestions(), status = status,
+      injectedMemories = response.injectedMemories,
     )
     commit { snapshot ->
       if (updated.jobId == null && turn !in snapshot.turns) snapshot
       else snapshot.merge(listOf(updated), device, receipt = true)
     }
-    if (response.syncSeq != null) refresh()
+    if (response.syncSeq != null) afterWrite()
   }
 
-  fun resolve(action: ChatAction, confirm: Boolean, onSaved: (Confirmation) -> Unit = {}) {
+  fun resolve(action: ChatAction, confirm: Boolean, directApply: Boolean = false, onSaved: (Confirmation) -> Unit = {}) {
     if (closed || ui.value.archived || !canWrite() || api == null || ui.value.snapshot.turns.none { it.mine(device) && action in it.actions }) return
     scope.launch {
       try {
-        if (confirm) cards.confirm(action, api::confirm) { result ->
+        if (confirm) cards.confirm(action, api::confirm, directApply) { result ->
           onSaved(result)
-          resolved(action.copy(status = "confirmed", result = ActionResult(result.kind, result.targetId)))
+          resolved(action.copy(status = "confirmed", result = ActionResult(result.kind, result.targetId, result.directApply)))
         } else cards.dismiss(action, api::dismiss) { result ->
           resolved(action.copy(status = "dismissed", dismissedAt = result.dismissedAt))
         }
@@ -354,7 +376,7 @@ internal class ChatHistory(
         if (!closed) ui.value = ui.value.copy(notice = e.apiMessage())
       }
       val status = cards.state.value[action.actionId]
-      if (status?.blocked == true || status?.result != null || status?.dismissed != null) refresh()
+      if (status?.blocked == true || status?.directBlocked == true || status?.result != null || status?.dismissed != null) afterWrite()
     }
   }
 

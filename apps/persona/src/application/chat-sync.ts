@@ -1,6 +1,7 @@
 import {
   jobSyncSequence, latestPersonalSequence, readPersonalTurns, validHistoryAnchor, type HistoryCursor,
 } from "../domain/conversation-job/personal.js"
+import { readableReferences } from "../domain/memory/store.js"
 import { PERSONAL_CHAT } from "../domain/event/types.js"
 import { isPersonalChat } from "../domain/event/store.js"
 import { requireChatConversation } from "./chat-conversations.js"
@@ -52,8 +53,9 @@ export function syncChat(params: URLSearchParams, deviceId: string | null = null
     const more = rows.length > limit
     if (more) rows.pop()
     const cards = syncedActionsByReply(rows.flatMap(row => row.replyEventId ? [row.replyEventId] : []), deviceId)
-    const turns = rows.map(({ deviceId: owner, mobile, status, ...row }) => ({
+    const turns = rows.map(({ deviceId: owner, mobile, status, injected, ...row }) => ({
       ...row,
+      ...(row.replyEventId && injected ? { injectedMemories: readableReferences(injected) } : {}),
       conversationId,
       status: status === "pending" ? "queued" : status,
       origin: mobile

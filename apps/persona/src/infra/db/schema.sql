@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS conversation_jobs (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'succeeded', 'failed')),
   attempt_count INTEGER NOT NULL DEFAULT 0,
   error_code TEXT NOT NULL DEFAULT '' CHECK (error_code IN ('', 'companion_error', 'reply_error', 'state_error', 'interrupted')),
+  injected_memories TEXT CHECK (injected_memories IS NULL OR (json_valid(injected_memories) AND json_type(injected_memories) = 'array')),
   reply_event_id TEXT UNIQUE REFERENCES events(id) ON DELETE SET NULL,
   retry_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -177,7 +178,12 @@ CREATE INDEX IF NOT EXISTS idx_analysis_jobs_status_updated
 
 CREATE TABLE IF NOT EXISTS topics (
   id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
+  pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  reference_count INTEGER NOT NULL DEFAULT 0,
+  last_referenced_at TEXT,
+  name TEXT NOT NULL,
+  source_event_id TEXT,
+  visibility TEXT NOT NULL DEFAULT 'user',
   first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
   last_active_at TEXT NOT NULL DEFAULT (datetime('now')),
   message_count INTEGER NOT NULL DEFAULT 0,
@@ -186,7 +192,8 @@ CREATE TABLE IF NOT EXISTS topics (
   state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'archived', 'suppressed')),
   state_event_id TEXT REFERENCES events(id),
   state_reason TEXT NOT NULL DEFAULT '',
-  state_updated_at TEXT
+  state_updated_at TEXT,
+  UNIQUE (name, visibility)
 );
 
 CREATE INDEX IF NOT EXISTS idx_topics_last_active ON topics(last_active_at DESC);
@@ -258,8 +265,14 @@ CREATE INDEX IF NOT EXISTS idx_todos_status_due
 
 CREATE TABLE IF NOT EXISTS profile (
   id TEXT PRIMARY KEY,
+  pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  reference_count INTEGER NOT NULL DEFAULT 0,
+  last_referenced_at TEXT,
   key TEXT NOT NULL UNIQUE,
   value TEXT NOT NULL,
+  confidence REAL DEFAULT 0.7 CHECK (confidence BETWEEN 0 AND 1),
+  memory_tier TEXT NOT NULL DEFAULT 'profile',
+  manual INTEGER NOT NULL DEFAULT 0,
   source_event_id TEXT REFERENCES events(id),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'archived', 'suppressed')),
@@ -276,6 +289,9 @@ CREATE TABLE IF NOT EXISTS memory_proposals (
   proposal_type TEXT NOT NULL CHECK (proposal_type IN ('profile')),
   proposal_key TEXT NOT NULL,
   proposed_value TEXT NOT NULL,
+  conflict_reason TEXT,
+  previous_value TEXT,
+  previous_source_event_id TEXT,
   confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected')),
   review_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
@@ -302,10 +318,16 @@ CREATE INDEX IF NOT EXISTS idx_memory_proposals_source
 
 CREATE TABLE IF NOT EXISTS timeline_events (
   id TEXT PRIMARY KEY,
+  pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  reference_count INTEGER NOT NULL DEFAULT 0,
+  last_referenced_at TEXT,
   date TEXT NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('insight', 'shift', 'milestone')),
   summary TEXT NOT NULL,
   source_event_id TEXT REFERENCES events(id),
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'archived', 'suppressed')),
+  state_event_id TEXT REFERENCES events(id),
+  state_reason TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -437,7 +459,8 @@ CREATE TABLE IF NOT EXISTS background_jobs (
   payload TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
   attempts INTEGER NOT NULL DEFAULT 0,
-  max_attempts INTEGER NOT NULL DEFAULT 3,
+  max_attempts INTEGER NOT NULL DEFAULT 4,
+  retry_event_id TEXT,
   available_at TEXT NOT NULL DEFAULT (datetime('now')),
   locked_at TEXT,
   lock_owner TEXT,
@@ -517,15 +540,15 @@ CREATE TRIGGER IF NOT EXISTS memory_search_topic_insert
 AFTER INSERT ON topics BEGIN
   INSERT INTO memory_search (
     entity_type, entity_id, title, body, state, source_event_id, memory_date
-  ) VALUES ('topic', NEW.id, NEW.name, NEW.summary, NEW.state, NULL, NEW.last_active_at);
+  ) VALUES ('topic', NEW.id, NEW.name, NEW.summary, NEW.state, NEW.source_event_id, NEW.last_active_at);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_search_topic_update
-AFTER UPDATE ON topics BEGIN
+AFTER UPDATE OF name, summary, state, source_event_id, last_active_at ON topics BEGIN
   DELETE FROM memory_search WHERE entity_type = 'topic' AND entity_id = OLD.id;
   INSERT INTO memory_search (
     entity_type, entity_id, title, body, state, source_event_id, memory_date
-  ) VALUES ('topic', NEW.id, NEW.name, NEW.summary, NEW.state, NULL, NEW.last_active_at);
+  ) VALUES ('topic', NEW.id, NEW.name, NEW.summary, NEW.state, NEW.source_event_id, NEW.last_active_at);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_search_topic_delete
@@ -541,7 +564,7 @@ AFTER INSERT ON profile BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_search_profile_update
-AFTER UPDATE ON profile BEGIN
+AFTER UPDATE OF key, value, state, source_event_id, updated_at ON profile BEGIN
   DELETE FROM memory_search WHERE entity_type = 'profile' AND entity_id = OLD.id;
   INSERT INTO memory_search (
     entity_type, entity_id, title, body, state, source_event_id, memory_date
@@ -557,15 +580,15 @@ CREATE TRIGGER IF NOT EXISTS memory_search_timeline_insert
 AFTER INSERT ON timeline_events BEGIN
   INSERT INTO memory_search (
     entity_type, entity_id, title, body, state, source_event_id, memory_date
-  ) VALUES ('timeline', NEW.id, NEW.type, NEW.summary, 'active', NEW.source_event_id, NEW.date);
+  ) VALUES ('timeline', NEW.id, NEW.type, NEW.summary, NEW.state, NEW.source_event_id, NEW.date);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_search_timeline_update
-AFTER UPDATE ON timeline_events BEGIN
+AFTER UPDATE OF type, summary, state, source_event_id, date ON timeline_events BEGIN
   DELETE FROM memory_search WHERE entity_type = 'timeline' AND entity_id = OLD.id;
   INSERT INTO memory_search (
     entity_type, entity_id, title, body, state, source_event_id, memory_date
-  ) VALUES ('timeline', NEW.id, NEW.type, NEW.summary, 'active', NEW.source_event_id, NEW.date);
+  ) VALUES ('timeline', NEW.id, NEW.type, NEW.summary, NEW.state, NEW.source_event_id, NEW.date);
 END;
 
 CREATE TRIGGER IF NOT EXISTS memory_search_timeline_delete

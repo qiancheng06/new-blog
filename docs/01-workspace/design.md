@@ -54,18 +54,20 @@ apps/workspace/
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
     captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
-    review/                    晚间复盘聚合适配层 dailyReviewApi.ts（GET /api/reviews/daily 解析、404 并行降级拼装、按需生成/归档与页内提案审核）
+    review/                    晚间复盘聚合适配层 dailyReviewApi.ts（GET /api/reviews/daily 解析含真实 confidence/sourceText、404 并行降级拼装、按需生成/归档与可选 reason 提案审核）
+    memory/                    多级记忆适配层 memoryApi.ts（/api/memory/profile|topics|timeline|search|proposals 分页与服务端搜索、增改/置顶/软治理、审前修订与可选 reason 审核；已删除零引用死代码 MemoryPanel.tsx）
     orca/                      Orca 层级 2 只读摘要适配层 orcaSnapshotApi.ts（经 personaApi.ts 统一请求、防御性归一化与优先级排序）与首页扩展槽分区 TodayOrcaFollowUpSection.tsx
     releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化）、Web 态 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx 与桌面态 /system#desktop-update 版本/流式进度更新区块 DesktopUpdateSection.tsx
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab，支持 ?project=<id> 项目筛选与 ?tab=projects&new=1 快捷新建）
-    system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动与多端口拓扑）与状态归一化 systemStatus.ts
+    system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动、多端口拓扑与 Web-only 失败 background-jobs / analysis-jobs 重试）与状态归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
-                               记忆与提案 AiMemoryPage、一屏三列晚间复盘 AiReviewPage、模型连接与设置页、
+                               六标签全生命周期记忆治理页 AiMemoryPage（画像/主题/时间线/待审核/已审历史/短期专注 + 服务端防抖搜索 + 状态筛选 + 置顶/编辑/软治理/分页 + 审前修订与快捷原因胶囊）、一屏三列晚间复盘 AiReviewPage（真实 confidence/sourceText + 快捷原因胶囊与可选 reason）、模型连接与设置页、
                                移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
     chat/                      多会话全局状态 WorkspaceChatProvider（按 conversationId 独立隔离 syncStateMap 水位线 + 跨标签页广播 + 409 已归档保护）、
-                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉 + 水位线隔离纯函数）、
-                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略 API chatActionsApi.ts、四态确认卡片 ChatActionCards.tsx
+                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉含 injectedMemories 归一化 + 水位线隔离纯函数）、
+                               引用记忆轻折叠标签 InjectedMemoriesBadge.tsx（TodayAgentCanvas / AiChatPage / ChatDock 共用，无引用零占位）、
+                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略 API chatActionsApi.ts（memoryProposal 专属 directApply 一步生效/入待审）、四态确认卡片 ChatActionCards.tsx
     daily-summary/             每日总结与 Obsidian 归档面板 DailySummaryPanel
     projects/                  RuntimeProjectsPanel（+ 保留冻结的 ProjectsPanel）
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
@@ -107,14 +109,15 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures 幂等重试 + CAPTURES_CHANGED_EVENT、GET /api/memory/proposals?status=pending + MEMORY_PROPOSALS_CHANGED_EVENT)
   +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、按 conversationId 独立隔离的 syncStateMap、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、409 已归档只读保护、BroadcastChannel 跨标签同步)
   +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化、POST /api/chat/actions/:actionId/confirm & /dismiss 幂等四态持久化)
-  +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 解析与 404 并行降级拼装)
+  +-- memoryApi.ts (/api/memory/profile|topics|timeline|search|proposals 分页/服务端搜索/增改/置顶/软治理/审前编辑审核)
+  +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 真实 confidence/sourceText 解析与 404 并行降级拼装)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- releasesApi.ts (GET /api/releases/latest 双端发布元数据防御性归一化、安全下载路径校验与 404/离线降级)
   +-- desktopWindowControls.ts (Tauri v2 桌面壳探测、仅 5 个授权无参方法 isMaximized/minimize/toggleMaximize/close/startDragging、mousedown detail=1/2 分发与交互目标隔离)
   +-- profileAvatarApi.ts (GET/PUT/DELETE /api/profile/avatar、160×160 裁剪压缩 <128 KiB、SVG 拒绝、localStorage["persona.workspace.avatar"] 404 降级与 BroadcastChannel 跨标签同步)
   +-- mobilePairingQr.ts & qrCodeEncoder.ts (today://pair?v=1&code=...&api=... 规范化、倒计时/过期判定与 100% 本地 SVG QR 编码)
   +-- dateUtils.ts & useLocalNow.ts (本地日期键、全天 exclusive 边界修正、跨午夜自动刷新)
-  +-- systemStatus.ts (/api/status + /ready + /health + /api/background-jobs + Orca 同步状态归一化)
+  +-- systemStatus.ts (/api/status + /ready + /health + /api/background-jobs + Web-only /api/analysis-jobs + Orca 同步状态归一化)
   |
   v
 apps/workspace/src/shared/api/personaApi.ts

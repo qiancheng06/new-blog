@@ -204,7 +204,7 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 
 - 每轮用稳定的 `jobId` 合并。无请求键或旧记录的 `clientRequestId` 为 `null`。两端键空间不同，不能仅用它去重。移动来源为 `{"channel":"mobile","deviceId":"d1","label":"Android"}`，设备身份来自已验证凭据。旧记录无法确定设备时省略 `deviceId`。网页和 WebView 共用 Web 来源，配对 Windows 设备的 label 为 Windows。
 - `createdAt` 取输入时间，`updatedAt` 取最近变更时间。状态为 `queued | running | succeeded | failed`。无可见回复时 `replyEventId`、`replyText` 为 `null`，`actions` 为 `[]`。失败时 `errorMessage` 为 `"processing failed"`，其余为 `null`。仅纳入有对话任务的可见 `web/message`，排除 Telegram、私密输入及其回复、非聊天记录。仅关联可见且指回输入的成功 Companion 回复和对应卡片。不会下发原始 metadata、模型错误或内部分析。
-- 同步始终返回完整有效卡片草稿。三种 `kind` 和 `draft` 见 [动作示例](sprint-2-api-draft.md)。`status` 为 `pending | confirmed | dismissed | expired`。仅原端的待处理卡片可操作，Web 卡限工作台，移动卡限原设备。其他端和终态的 `canConfirm`、`canDismiss` 都为 `false`。权限标志不保证目标仍满足业务校验。确认后可有 `confirmedAt` 和 `result:{"kind":"todo","targetId":"t1"}`，忽略后有 `dismissedAt`。不适用的可选字段省略。
+- 同步轮次可含 injectedMemories 数组，元素为 {tier,id,label}，每次读取重新检查可见性。同步始终返回完整有效卡片草稿。三种 `kind` 和 `draft` 见 [动作示例](sprint-2-api-draft.md)。`status` 为 `pending | confirmed | dismissed | expired`。仅原端的待处理卡片可操作，Web 卡限工作台，移动卡限原设备。其他端和终态的 `canConfirm`、`canDismiss` 都为 `false`。权限标志不保证目标仍满足业务校验。确认后可有 `confirmedAt` 和 `result:{"kind":"todo","targetId":"t1"}`，忽略后有 `dismissedAt`。不适用的可选字段省略。
 
 **增量消费**。按 `conversationId` 分别保存首屏及该响应的 `latestSyncSeq`，再以 `GET /api/chat/sync?conversationId=personal:main&afterSeq=41&limit=30` 轮询。空页示例为 `{"turns":[],"latestSyncSeq":41,"hasMoreAfter":false,"nextAfterSeq":41}`。序号全局递增，但同步水位只取当前会话可见轮次的最大序号，无轮次为 0。改名、归档、恢复和其他会话的变化都不会推进该水位。跨会话套用 `before` 返回 `400`。
 
@@ -226,7 +226,7 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 首次成功返回 `200` 和 `{"eventId":"确认事件 ID","kind":"todo","targetId":"待办 ID","duplicate":false}`。
 同一动作同键或新键重试返回原结果，`duplicate` 为 `true`。并发仅一次写入。已绑定另一动作的首次成功键、
 过期、版本或业务状态冲突返回 `409`。未知或不可访问的动作返回 `404`。缺键或传入草稿等额外字段返回 `400`。
-记忆类的 `targetId` 指向 pending 提案，仍须通过 [人工审核](#post-apimemoryproposalsidreview) 并提供原因。
+记忆类默认 targetId 指向 pending 提案，须通过[人工审核](#post-apimemoryproposalsidreview)。用户明确要求记住偏好并核对后可附加 directApply=true，targetId 指向已生效的画像，重放保留首次模式。详见[多级记忆接口](memory-v2.md)。
 
 ### `POST /api/chat/actions/:actionId/dismiss`
 
@@ -345,7 +345,7 @@ HEAD 无响应体。查询也设置 `Cache-Control: no-store`。
 }
 ```
 
-随手记复用 `POST /api/captures` 与 Telegram 命令。提案按来源输入日和当前 pending 状态筛选。
+随手记复用 `POST /api/captures` 与 Telegram 命令。提案按来源输入日和当前 pending 状态筛选，每项含真实 confidence、可安全展示的 sourceText 和已解码 proposedValue。
 两组总数均在可见性过滤后计算。仅返回可安全展示的已有摘要，读取不生成、不归档。
 `npm.cmd run contract:api` 通过隔离数据库、本地 HTTP、模拟厂商和事务故障注入验收这两个端点。
 
@@ -862,7 +862,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 
 ### `GET /api/analysis-jobs`
 
-返回隐私安全的 Analysis 执行状态，不包含源文本或 provider 输出。可选查询参数为 `status`、`limit` 和 `offset`；status 为 `pending`、`running`、`succeeded` 或 `failed` 之一。
+仅 Web 返回两张队列合并后的 Analysis 执行状态，聊天 queued 映射成 pending。保留存量任务的 max_attempts。重启后由租约回收聊天任务，Capture 中断转 failed 并标记 interrupted，可手动重试。新任务首次尝试后最多重试三次，依次退避 1、2、4 秒。列表按状态过滤后分页，不包含源文本或 provider 输出。可选查询参数为 `status`、`limit` 和 `offset`；status 为 `pending`、`running`、`succeeded` 或 `failed` 之一。
 
 ```ts
 {
@@ -885,9 +885,11 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 
 ### `POST /api/analysis-jobs/:id/retry`
 
-重试一个失败的 Analysis 任务。以 JSON 形式发送 `{}`。响应为 `202`，包含 `{ job, retryEventId }`；模型调用和 Memory 提交保持异步。请求首先追加一个 `analysis_retry_requested` 审计 Event。任务不存在返回 `404`，而 pending、running 或 succeeded 任务返回 `409`。
+通过原队列重试一个失败的 Analysis 任务。聊天重新排队时 attempts 归零，Capture 保留累计次数。以 JSON 形式发送 `{}`。响应为 `202`，包含 `{ job, retryEventId }`；模型调用和 Memory 提交保持异步。请求首先追加一个 `analysis_retry_requested` 审计 Event。任务不存在返回 `404`，而 pending、running 或 succeeded 任务返回 `409`。
 
 成功的 Memory 投影写入和任务的 `succeeded` 转换以原子方式提交。重试永远不会重新应用已成功的任务，且较旧的源 Event 不能覆盖溯源 Event 更新的 Profile 状态。
+
+双端共享的请求、响应、默认值、字段约束、错误和示例详见[多级记忆接口](memory-v2.md)。新增 POST 包括 /memory/profile、/memory/profile/pin、/memory/topics、/memory/topics/pin、/memory/timeline 和 /memory/timeline/state。下列列表均在返回 total 和分页之前应用可见性过滤。
 
 ### `GET /api/memory`
 
@@ -935,6 +937,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 ```ts
 {
   items: TopicRow[],
+  total: number,
   limit: number,
   offset: number
 }
@@ -958,6 +961,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 ```ts
 {
   items: ProfileRow[],
+  total: number,
   limit: number,
   offset: number
 }
@@ -973,6 +977,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 {
   limit?: number,
   offset?: number,
+  state?: "active" | "archived" | "suppressed" | "all",
   type?: "insight" | "shift" | "milestone",
   date?: string,
   sourceEventId?: string
@@ -984,6 +989,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 ```ts
 {
   items: TimelineEventRow[],
+  total: number,
   limit: number,
   offset: number
 }
@@ -1009,6 +1015,8 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 ```ts
 {
   q: string,       // required, 1-500 characters
+  offset?: number,
+  state?: "active" | "archived" | "suppressed" | "all",
   limit?: number   // default 10, maximum 50
 }
 ```
@@ -1023,13 +1031,16 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
     title: string,
     text: string,
     sourceEventId: string | null,
-    date: string | null
+    date: string | null,
+    state: "active" | "archived" | "suppressed"
   }>,
+  total: number,
+  offset: number,
   limit: number
 }
 ```
 
-只返回活跃的 Profile/Topic 行。待处理/已拒绝的提案不建立索引。缺失或过长的查询返回 `400`。
+默认只返回活跃且可见的结果，可按状态查看归档与抑制项。待处理/已拒绝的提案不建立索引。缺失或过长的查询返回 `400`。
 
 ### `GET /api/memory/proposals`
 
@@ -1049,6 +1060,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 ```ts
 {
   items: MemoryProposalRow[],
+  total: number,
   limit: number,
   offset: number
 }
@@ -1061,7 +1073,9 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 ```ts
 {
   decision: "accept" | "reject",
-  reason: string
+  reason?: string, // 默认「用户手动确认」
+  key?: string,
+  proposedValue?: unknown // 仅 accept 使用修订字段
 }
 ```
 
@@ -1087,6 +1101,8 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 {
   key: string,
   value: unknown,
+  confidence?: number,
+  pinned?: boolean,
   reason?: string
 }
 ```
@@ -1104,7 +1120,7 @@ Conversation 任务从不存储提示词、回复文本、provider 输出或原�
 
 ```ts
 { error: "invalid json" }      // 400
-{ error: "key is required" }   // 400
+{ error: "invalid memory fields" }   // 400
 ```
 
 结果 Event 具有 `type = "memory_profile_correction"` 和 `metadata.purpose = "memory_governance"`。返回的 Profile 行必须满足 `source_event_id === eventId`。

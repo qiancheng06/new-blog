@@ -2,6 +2,8 @@ package site.knotcloud.persona.data
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -30,6 +32,68 @@ class ChatActionsTest {
     null,3
   ]}"""
   private val action = json.decodeFromString<ChatResponse>(response).suggestions().first()
+
+  @Test fun directModeBelongsOnlyToMemoryConfirmAndRetriesKeepTheirKey() = runTest {
+    val actions = json.decodeFromString<ChatResponse>(response).suggestions()
+    for (card in actions) {
+      for (direct in listOf(true, false)) {
+        val expected = if (card.kind == "memoryProposal") direct else null
+        val attempts = mutableListOf<ConfirmRequest>()
+        repeat(2) {
+          ActionCards().confirm(card, { _, body ->
+            attempts += body
+            throw IOException()
+          }, direct) { fail() }
+        }
+        assertEquals(attempts.first(), attempts.last())
+        val body = json.encodeToJsonElement(attempts.first()).jsonObject
+        assertTrue(body.getValue("requestId").jsonPrimitive.content.isNotBlank())
+        if (expected == null) assertEquals(setOf("requestId"), body.keys)
+        else assertEquals(JsonPrimitive(expected), body["directApply"])
+      }
+      ActionCards().dismiss(card, { _, body ->
+        assertEquals(setOf("requestId"), json.encodeToJsonElement(body).jsonObject.keys)
+        throw IOException()
+      }) { fail() }
+    }
+  }
+
+  @Test fun directConflictAllowsReviewButNeverAutoSubmitsOrRaces() = runTest {
+    val memory = json.decodeFromString<ChatResponse>(response).suggestions().last()
+    val cards = ActionCards()
+    val gate = CompletableDeferred<Unit>()
+    val direct = launch(start = CoroutineStart.UNDISPATCHED) {
+      cards.confirm(memory, { _, _ -> gate.await(); throw httpError(409) }, true) { fail() }
+    }
+    cards.confirm(memory, { _, _ -> fail(); error("in flight") }, false) { fail() }
+    gate.complete(Unit)
+    direct.join()
+    assertTrue(cards.state.value.getValue("a4").directBlocked)
+    cards.confirm(memory, { _, request ->
+      assertEquals(false, request.directApply)
+      Confirmation("audit", memory.kind, "p", true)
+    }, false) { assertTrue(it.duplicate) }
+    assertNotNull(cards.state.value.getValue("a4").result)
+  }
+
+  @Test fun optionalReferencesAreTrimmedFilteredAndDeduplicatedInBothRepliesAndHistory() {
+    val fields = """"injectedMemories":[null, 7, {}, {"tier":"profile","id":"a","label":" 工作 "},
+      {"tier":"profile","id":"a","label":"重复"},{"tier":"topic","id":"a","label":"话题"},
+      {"tier":"timeline","id":"b","label":"时间线"},{"tier":"profile","id":"b","label":" "},
+      {"tier":"other","id":"b","label":"未知"},{"tier":"topic","id":0,"label":"无效"}]"""
+    val expected = listOf(MemoryReference("profile", "a", "工作"), MemoryReference("topic", "a", "话题"),
+      MemoryReference("timeline", "b", "时间线"))
+    val reply = json.decodeFromString<ChatResponse>("""{"reply":"ok",$fields}""")
+    assertEquals(expected, reply.injectedMemories)
+    val turn = json.decodeFromString<ChatTurn>("""{"createdAt":"now","status":"succeeded","userText":"x",
+      "origin":{"channel":"web","label":"Workspace"},$fields}""")
+    assertEquals(expected, turn.injectedMemories)
+    assertEquals(turn, json.decodeFromString<ChatTurn>(json.encodeToString(turn)))
+    for (value in listOf("null", "[]", "{}", "false", "[{}]")) {
+      assertTrue(json.decodeFromString<ChatResponse>("""{"reply":"ok","injectedMemories":$value}""").injectedMemories.isEmpty())
+    }
+    assertTrue(ChatResponse("ok").injectedMemories.isEmpty())
+  }
 
   @Test fun legacyOrMalformedActionsDoNotHideReplies() {
     for (optional in listOf("", ""","actions":null""", ""","actions":{}""", ""","actions":[false]""")) {
