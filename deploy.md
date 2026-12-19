@@ -24,7 +24,7 @@
 | 类别 | 本地开发路径 | NAS / PVE VM 生产路径 | 说明与硬约束 |
 | --- | --- | --- | --- |
 | **SQLite 主数据库** | `data/persona-os.db`（mock 模式：`data/mock/persona-os.db`） | 容器内 `/app/data/persona-os.db` ← 宿主机 `${PERSONA_DATA_DIR}`（示例：`/srv/persona/data` 或 `/volume1/docker/persona/data`） | **唯一运行时事实源**（WAL 模式，含 `-wal`/`-shm`）；必须位于本地 SSD，**禁止放 SMB/NFS**，UID/GID 为 `1000:1000` |
-| **客户端安装包发布目录** | 无（由 CI 发版生成） | 容器内 `/app/data/releases/{android,windows}` ← 宿主机 `${PERSONA_DATA_DIR}/releases` | 随 `v*` tag 由 `deploy/vm/sync-client-releases.sh` 校验 SHA-256 后原子落盘，Caddy 禁用压缩并流式反代（详见 [docs/05-infra/client-releases-cicd.md](docs/05-infra/client-releases-cicd.md)） |
+| **客户端安装包发布目录** | 无（由 CI 发版生成） | 容器内 `/app/data/releases/{android,windows}` ← 宿主机 `${PERSONA_DATA_DIR}/releases` | 随 `v*` tag 构建 Android APK 与 Windows 本地静态包 NSIS 安装包（`apps/workspace` `NEXT_EXPORT=1` 导出至 `apps/desktop/frontend` + `cargo test` 门禁），由 `deploy/vm/sync-client-releases.sh` 校验 SHA-256 后原子落盘，Caddy 对 `/persona-api/api/mobile/v1/releases/*` 禁用压缩并流式反代（详见 [docs/05-infra/client-releases-cicd.md](docs/05-infra/client-releases-cicd.md)） |
 | **SQLite 备份目录** | 按需指定 `PERSONA_BACKUP_TARGET_DIR` | 容器内 `/app/backups` ← 宿主机 `${PERSONA_BACKUP_DIR}`（示例：`/srv/persona/backups` 或 `/volume1/docker/persona/backups`） | 由 `deploy/nas/backup-sqlite.mjs` 通过 SQLite Backup API 一致性生成，默认保留 30 天 |
 | **Hermes 运行数据** | 本机 Hermes `persona` profile 目录 | 容器内 `/opt/data` ← 宿主机 `${HERMES_DATA_DIR}`（默认 `./runtime/hermes`，示例：`/volume1/docker/persona/hermes`） | 仅存 Hermes 对话 transcript 与配置，UID/GID 默认 `10000:10000`；Persona SQLite 仍是记忆与审计事实源 |
 | **环境变量文件** | 仓库根 `.env`（模板：`.env.example`） | VM 上 `/opt/persona/deploy/nas/.env` 或仓库内 `deploy/nas/.env`（模板：`deploy/nas/.env.example`） | 已被 `.gitignore` 与 `.dockerignore` 排除，权限设为 `600`；**禁止提交真实密钥** |
@@ -192,12 +192,12 @@ node deploy/ops-health.mjs --mode nas --env-file deploy/nas/.env
 
 > `deploy/nas/Caddyfile` 仅监听容器内 `:80`（域名无关），`Dockerfile` 使用同源相对路径 `NEXT_PUBLIC_PERSONA_API_BASE=/persona-api`（域名无关），因此**更换公网域名无需重建 Docker 镜像**。
 
-1. **配置隧道与访问控制**：在现有 Cloudflare Tunnel（iKuai 复用隧道）将 `https://<新域名>` 指向 PVE VM 固定内网 IP 的 `:8080`；并在 Cloudflare Zero Trust Access 为 `<新域名>` 配置 Self-hosted 访问策略（如使用本机 Orca 公网推送，同步放行对应 Service Auth Token）。
+1. **配置隧道与访问控制**：在现有 Cloudflare Tunnel（iKuai 复用隧道）将 `https://<新域名>` 指向 PVE VM 固定内网 IP 的 `:8080`；并在 Cloudflare Zero Trust Access 为 `<新域名>` 配置 Self-hosted 访问策略（如使用本机 Orca 公网推送，同步放行对应 Service Auth Token）。Windows 本地静态包桌面客户端**无需新增或变更 Cloudflare Access 规则**：内置前端直接调用既有的 `/persona-api/api/mobile/v1/*`（Bypass + 设备 Bearer Token），且 `/persona-api/api/mobile/v1/releases/*` 对 Android 与 Windows 共用同一无压缩流式下载通道。
 2. **更新 VM 运行时环境文件**：登录 PVE VM 编辑 `/opt/persona/deploy/nas/.env`（权限保持 `600`）：
    - 将 `PERSONA_ALLOWED_ORIGINS=https://<新域名>` 更新为精确公网来源（无通配符、无尾部斜杠）；
    - 按需确认 `LLM_PROVIDER`（`deepseek` 或先按上方方案三拉起 `hermes-agent` 后再设 `hermes`）与 `ORCA_SYNC_TOKEN`。
 3. **触发上线（或热切换）并更新本机 Orca 推送目标**：
-   - **随新版本自动发版上线**：确认 PR 已合入 `master` 后，在 `master` 最新提交打 `vX.Y.Z` 带注释 tag 并推送，触发 `.github/workflows/ci.yml` 构建不可变服务端镜像以及 Android 签名 Release APK / Windows Tauri 安装包，并在 GitHub `production` Environment 审批后部署 VM（`deploy/vm/deploy-release.sh` 会自动完成 `pre-vX.Y.Z` SQLite 备份、客户端安装包原子发布至 `${PERSONA_DATA_DIR}/releases`、全链路内部健康探针与 P0-04 包版本输出；详见 [docs/05-infra/client-releases-cicd.md](docs/05-infra/client-releases-cicd.md)）：
+   - **随新版本自动发版上线**：确认 PR 已合入 `master` 后，在 `master` 最新提交打 `vX.Y.Z` 带注释 tag 并推送，触发 `.github/workflows/ci.yml` 构建不可变服务端镜像、Android 签名 Release APK 以及 Windows Tauri NSIS 安装包（`build-windows-release` 先执行 `apps/workspace` `NEXT_EXPORT=1` 静态导出至 `apps/desktop/frontend` 并校验关键路由页面，再在 `apps/desktop/src-tauri` 执行 `cargo test` 门禁，通过后执行 `npm run desktop:build -- --bundles nsis`），并在 GitHub `production` Environment 审批后部署 VM（`deploy/vm/deploy-release.sh` 会自动完成 `pre-vX.Y.Z` SQLite 备份、客户端安装包原子发布至 `${PERSONA_DATA_DIR}/releases`、全链路内部健康探针与 P0-04 包版本输出；详见 [docs/05-infra/client-releases-cicd.md](docs/05-infra/client-releases-cicd.md)）：
      ```bash
      git checkout master && git pull origin master
      git tag -a v1.0.9 -m "release v1.0.9"
