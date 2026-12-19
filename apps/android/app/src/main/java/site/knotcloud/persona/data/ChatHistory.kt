@@ -14,7 +14,6 @@ import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.util.UUID
 
-private const val PERSONAL = "personal:main"
 private const val MAX_SEQ = 9007199254740991L
 
 @Serializable
@@ -39,11 +38,11 @@ data class ChatPage(
   val hasMoreBefore: Boolean? = null, val nextBeforeCursor: String? = null,
   val hasMoreAfter: Boolean? = null, val nextAfterSeq: Long? = null,
 ) {
-  private fun validate() {
+  private fun validate(id: String) {
     require(latestSyncSeq in 0..MAX_SEQ)
     require(turns.distinctBy { it.jobId }.size == turns.size)
     for (turn in turns) {
-      require(!turn.jobId.isNullOrBlank() && !turn.sourceEventId.isNullOrBlank() && turn.conversationId == PERSONAL)
+      require(!turn.jobId.isNullOrBlank() && !turn.sourceEventId.isNullOrBlank() && turn.conversationId == id)
       require(turn.createdAt.isNotBlank() && turn.status in setOf("queued", "running", "failed", "succeeded"))
       require(turn.syncSeq != null && turn.syncSeq in 1..latestSyncSeq)
       for (action in turn.actions) {
@@ -53,16 +52,16 @@ data class ChatPage(
     }
   }
 
-  internal fun checkHistory(before: String?) {
-    validate()
+  internal fun checkHistory(before: String?, id: String) {
+    validate(id)
     require(hasMoreBefore != null && hasMoreAfter == null && nextAfterSeq == null)
     if (hasMoreBefore) require(turns.isNotEmpty() && !nextBeforeCursor.isNullOrBlank() && nextBeforeCursor != before)
     else require(nextBeforeCursor == null)
     if (before == null && turns.isEmpty()) require(latestSyncSeq == 0L)
   }
 
-  internal fun checkDelta(after: Long, previousLatest: Long): Long {
-    validate()
+  internal fun checkDelta(after: Long, previousLatest: Long, id: String): Long {
+    validate(id)
     require(hasMoreAfter != null && hasMoreBefore == null && nextBeforeCursor == null)
     require(latestSyncSeq >= previousLatest)
     var last = after
@@ -115,10 +114,27 @@ internal data class ChatSnapshot(
 
 internal data class ChatState(
   val snapshot: ChatSnapshot, val refreshing: Boolean = false, val loadingBefore: Boolean = false,
-  val notice: String? = null, val sendingId: String? = null,
+  val notice: String? = null, val sendingId: String? = null, val draft: String = "", val archived: Boolean = false,
 )
 
-// One instance per binding. Network requests may overlap, but all commits merge
+// Stage off the UI thread. Publish on the binding's dispatcher only while it is still live.
+internal suspend fun File.publishJson(encode: () -> String, active: () -> Boolean) {
+  val temp = File(parentFile, name + ".${UUID.randomUUID()}")
+  try {
+    withContext(Dispatchers.IO) {
+      temp.outputStream().use {
+        it.write(encode().toByteArray())
+        it.fd.sync()
+      }
+    }
+    currentCoroutineContext().ensureActive()
+    if (active()) Files.move(temp.toPath(), toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+  } finally {
+    temp.delete()
+  }
+}
+
+// One instance per conversation in a binding. Network requests may overlap, but all commits merge
 // into the latest snapshot and publish only after the atomic file replacement.
 internal class ChatHistory(
   private val scope: CoroutineScope,
@@ -126,7 +142,13 @@ internal class ChatHistory(
   owner: String?,
   private val api: ChatApi?,
   private val file: File,
+  val conversationId: String = PERSONAL,
+  // A cold cache may point at a server which now ignores conversationId.
+  private val canWrite: () -> Boolean = { true },
+  private val onMetadataChanged: (archived: Boolean) -> Unit = {},
 ) {
+  // Omission is the v1 main conversation, including on pre-conversation servers.
+  private val wireId = conversationId.takeUnless { it == PERSONAL }
   private val json = createJson()
   private val ui = MutableStateFlow(ChatState(ChatSnapshot(owner)))
   val state = ui.asStateFlow()
@@ -147,7 +169,7 @@ internal class ChatHistory(
       runCatching { json.decodeFromString<ChatSnapshot>(file.readText()) }.getOrNull()
     }
     if (closed) return@launch
-    if (saved?.owner != owner) file.delete()
+    if (saved?.owner != owner || saved.turns.any { it.conversationId != conversationId }) file.delete()
     else ui.value = ui.value.copy(snapshot = saved.copy(turns = saved.turns.map {
       if (it.status == "sending") it.copy(status = "failed") else it
     }))
@@ -169,20 +191,8 @@ internal class ChatHistory(
     val next = change(current)
     if (next == current) return@withLock
     if (next.owner != null) {
-      val temp = File(file.parentFile, file.name + ".${UUID.randomUUID()}")
-      try {
-        withContext(Dispatchers.IO) {
-          temp.outputStream().use {
-            it.write(json.encodeToString(next).toByteArray())
-            it.fd.sync()
-          }
-        }
-        currentCoroutineContext().ensureActive()
-        if (closed) return@withLock
-        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-      } finally {
-        temp.delete()
-      }
+      file.publishJson({ json.encodeToString(next) }) { !closed }
+      if (closed) return@withLock
     }
     ui.value = ui.value.copy(snapshot = next)
   }
@@ -207,8 +217,8 @@ internal class ChatHistory(
       val client = checkNotNull(api)
       if (earlier || start.watermark == null) {
         val before = if (earlier) checkNotNull(start.nextBeforeCursor) else null
-        val page = client.syncChat(before = before)
-        page.checkHistory(before)
+        val page = client.syncChat(before = before, conversationId = wireId)
+        page.checkHistory(before, conversationId)
         commit { snapshot ->
           snapshot.merge(page.turns, device).copy(
             watermark = if (earlier) snapshot.watermark else page.latestSyncSeq,
@@ -223,24 +233,53 @@ internal class ChatHistory(
         val changes = mutableListOf<ChatTurn>()
         do {
           ensureActive()
-          val page = client.syncChat(afterSeq = after)
-          after = page.checkDelta(after, latest)
+          val page = client.syncChat(afterSeq = after, conversationId = wireId)
+          after = page.checkDelta(after, latest, conversationId)
           latest = page.latestSyncSeq
           changes += page.turns
         } while (page.hasMoreAfter == true)
         if (changes.isNotEmpty()) commit { it.merge(changes, device).copy(watermark = latest) }
       }
     } catch (e: Exception) {
-      if (!closed) ui.value = ui.value.copy(notice = if (e is HttpException && e.code() == 404)
-        "当前服务暂不支持历史同步，仍可发送消息。" else e.apiMessage())
+      if (!closed) ui.value = ui.value.copy(notice = when {
+        e is HttpException && e.code() == 404 && (e.conversationError() == "conversation_not_found" || wireId != null) ->
+          "对话不存在，请刷新历史列表。"
+        e is HttpException && e.code() == 404 -> "当前服务暂不支持历史同步，仍可发送消息。"
+        else -> e.apiMessage()
+      })
     } finally {
       if (!closed) ui.value = if (earlier) ui.value.copy(loadingBefore = false) else ui.value.copy(refreshing = false)
     }
   }
 
+  fun setArchived(value: Boolean) {
+    if (!closed) ui.value = ui.value.copy(archived = value)
+  }
+
+  fun draft(value: String) {
+    if (!closed && !ui.value.archived) ui.value = ui.value.copy(draft = value)
+  }
+
+  fun submit(retry: ChatTurn? = null) {
+    val text = retry?.userText ?: ui.value.draft.trim()
+    if (text.isEmpty() || closed || ui.value.archived || ui.value.sendingId != null) return
+    scope.launch {
+      try {
+        send(text, retry)
+        if (!closed && ui.value.draft.trim() == text) draft("")
+      } catch (e: Exception) {
+        if (!closed && !ui.value.archived) ui.value = ui.value.copy(notice = when {
+          !canWrite() -> "请联网刷新对话列表后重试。"
+          e is HttpException && e.code() == 404 && wireId != null -> "对话不存在，请刷新历史列表。"
+          else -> e.apiMessage()
+        })
+      }
+    }
+  }
+
   suspend fun send(text: String, retry: ChatTurn? = null) {
     ready.join()
-    if (closed) return
+    if (closed || ui.value.archived || ui.value.sendingId != null) return
     // A timed-out POST can already have succeeded by the time the retained
     // draft is submitted again. Never create a second job for that retry.
     val previous = retry ?: retryId?.let { id ->
@@ -250,27 +289,37 @@ internal class ChatHistory(
       retryId = null
       return
     }
-    val turn = previous ?: ChatTurn(clientRequestId = UUID.randomUUID().toString(), userText = text,
+    val turn = previous ?: ChatTurn(conversationId = conversationId, clientRequestId = UUID.randomUUID().toString(), userText = text,
       createdAt = Instant.now().toString(), status = "sending", origin = ChatOrigin("mobile", device, "Android"))
     val id = checkNotNull(turn.clientRequestId)
-    ui.value = ui.value.copy(sendingId = id)
+    ui.value = ui.value.copy(sendingId = id, notice = null)
     try {
       if (previous == null) commit { it.merge(listOf(turn), device) }
       if (closed) return
-      val response = api?.chat(ChatRequest(text, id)) ?: ChatResponse("本地演示，配对后即可对话。")
-      check(response.reply != null)
+      check(!ui.value.archived && canWrite())
+      val response = api?.chat(ChatRequest(text, id, wireId)) ?: ChatResponse("本地演示，配对后即可对话。")
+      check(response.reply != null && (response.conversationId ?: PERSONAL) == conversationId)
       receive(turn, response, "succeeded")
       retryId = null
+      if (!closed) onMetadataChanged(false)
     } catch (e: Exception) {
       currentCoroutineContext().ensureActive()
       val failure = if (e is HttpException && e.code() == 500) runCatching {
         json.decodeFromString<ChatResponse>(e.response()!!.errorBody()!!.string())
       }.getOrNull() else null
       if (closed) return
+      if (e is HttpException && e.code() == 409 && e.conversationError() == "conversation_archived") {
+        setArchived(true)
+        onMetadataChanged(true)
+        // No job was created. Keep the draft for restoration, without a phantom failed turn.
+        if (turn.jobId == null) commit { it.copy(turns = it.turns - turn) }
+        throw e
+      }
       val current = ui.value.snapshot.turns.find { it.mine(device) && it.clientRequestId == id }
       if (current?.status == "succeeded") return
       retryId = id
-      if (current == turn || failure?.syncSeq != null) receive(turn, failure ?: ChatResponse(), "failed")
+      val receipt = failure?.takeIf { (it.conversationId ?: PERSONAL) == conversationId }
+      if (current == turn || receipt?.syncSeq != null) receive(turn, receipt ?: ChatResponse(), "failed")
       throw e
     } finally {
       if (!closed) ui.value = ui.value.copy(sendingId = null)
@@ -292,7 +341,7 @@ internal class ChatHistory(
   }
 
   fun resolve(action: ChatAction, confirm: Boolean, onSaved: (Confirmation) -> Unit = {}) {
-    if (closed || api == null || ui.value.snapshot.turns.none { it.mine(device) && action in it.actions }) return
+    if (closed || ui.value.archived || !canWrite() || api == null || ui.value.snapshot.turns.none { it.mine(device) && action in it.actions }) return
     scope.launch {
       try {
         if (confirm) cards.confirm(action, api::confirm) { result ->
