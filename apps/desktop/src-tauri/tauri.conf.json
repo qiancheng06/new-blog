@@ -11,6 +11,7 @@
       {
         "label": "main",
         "title": "today",
+        "backgroundColor": "#F2EDE4",
         "width": 1440,
         "height": 940,
         "minWidth": 1024,

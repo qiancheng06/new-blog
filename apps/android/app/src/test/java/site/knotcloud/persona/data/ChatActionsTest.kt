@@ -89,16 +89,16 @@ class ChatActionsTest {
       Confirmation("e2", "todo", "t", false)
     }
     val pending = launch(start = CoroutineStart.UNDISPATCHED) { cards.confirm(action, send) { fail() } }
-    cards.ignore("a1")
+    cards.dismiss(action, { _, _ -> error("in flight") }) { fail() }
     cards.confirm(action, send) { fail() }
     cards.clear()
     gate.complete(Unit)
     pending.join()
     assertTrue(cards.state.value.isEmpty())
-    cards.ignore("a1")
+    cards.dismiss(action, { id, _ -> Dismissal("audit", id, "dismissed", "2028-02-29T00:00:00Z", false) }) {}
     cards.confirm(action, send) { fail() }
     assertEquals(1, writes)
-    assertTrue(cards.state.value.getValue("a1").hidden)
+    assertNotNull(cards.state.value.getValue("a1").dismissed)
   }
 
   @Test fun permanentErrorsAreLocalAndTransientErrorsRemainDistinct() = runTest {
