@@ -32,7 +32,8 @@ Next.js Workspace 主应用 (:5173)  ── 5 入口：今日 / 计划 / 日历 
 
 - **运行态唯一事实源为 SQLite（经 Persona API）**：首页 `/`、侧栏计数、`计划`、`日历`、`复盘与记忆`、`系统` 全部经 `:3001` Application API 读写，不再读取 `todos.json` / `projects.json`。
 - **Obsidian 隔离**：React 页面不直接读写 Obsidian Vault；Daily Note / Snapshot 归档由 Persona 后端受管导出；博客本机管理页保留 loopback-only Node route（冻结）。
-- **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 对 `GET /api/orca/snapshot` 执行防御性归一化，在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径；`dailyReviewApi.ts` 在 `GET /api/reviews/daily` 返回 `404` 时自动并行聚合 `/api/captures` + `/api/daily-summaries` + `/api/memory/proposals?status=pending`，保障晚间复盘页在后端未合入前仍完整可用；`chatActionsApi.ts` 对 `POST /api/chat` 可选 `actions[]` 执行白名单归一化，无动作时完全不占位；`releasesApi.ts` 对 `GET /api/releases/latest` 执行防御性归一化与站内安全相对路径校验（拒绝 `javascript:`、`//` 等非法协议与路径穿越），在 `404`、离线、非 JSON 或字段缺失/非法时安全降级为双端未上架态（`available: false`）；`desktopWindowControls.ts` 安全探测 Tauri v2 全局窗口对象（仅调用 5 个授权无参方法 `isMaximized / minimize / toggleMaximize / close / startDragging` + 原生 `resize`），普通浏览器与 SSR 零渲染、零报错；`profileAvatarApi.ts` 对接 `GET/PUT/DELETE /api/profile/avatar` 并在 `404`/离线/非 JSON 时平滑降级读写 `localStorage["persona.workspace.avatar"]`，绝不报错白屏。
+- **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 已收口至 `personaApi.ts`（Web 走 `personaUrl("/api/orca/snapshot")`、桌面端走 Tauri IPC Bearer 代理），对 `GET /api/orca/snapshot` 执行防御性归一化并在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径；`dailyReviewApi.ts` 在 `GET /api/reviews/daily` 返回 `404` 时自动并行聚合 `/api/captures` + `/api/daily-summaries` + `/api/memory/proposals?status=pending`，保障晚间复盘页在后端未合入前仍完整可用；`chatActionsApi.ts` 对 `POST /api/chat` 可选 `actions[]` 执行白名单归一化，无动作时完全不占位；`releasesApi.ts` 对 `GET /api/releases/latest` 执行防御性归一化与站内安全相对路径校验（拒绝 `javascript:`、`//` 等非法协议与路径穿越），在 `404`、离线、非 JSON 或字段缺失/非法时安全降级为双端未上架态（`available: false`）；`desktopWindowControls.ts` 安全探测 Tauri v2 全局窗口对象（仅调用 5 个授权无参方法 `isMaximized / minimize / toggleMaximize / close / startDragging` + 原生 `resize`），普通浏览器与 SSR 零渲染、零报错；`desktopBridge.ts` 统一封装与桌面端锁定的 7 个 Tauri IPC 命令及 `desktop-update-progress` 流式事件监听（JS 零接触、零存储明文 Token，普通浏览器与 SSR 安全返回 `null`/空取消函数）；`profileAvatarApi.ts` 对接 `GET/PUT/DELETE /api/profile/avatar` 并在 `404`/离线/非 JSON 时平滑降级读写 `localStorage["persona.workspace.avatar"]`，绝不报错白屏。
+- **条件静态导出（Web SSR 零变更 + 桌面端本地静态包）**：`apps/workspace/next.config.mjs` 仅在 `NEXT_EXPORT=1` 时启用 `output: "export"`、`trailingSlash: true`、`images: { unoptimized: true }` 并省略 `rewrites()` / `headers()`；未设 `NEXT_EXPORT=1` 时保持原有 Web SSR 配置 100% 不变。`apps/workspace/scripts/export-desktop-static.mjs`（暴露为 `apps/workspace/package.json` 的 `export:desktop`）在临时 staging 目录安全排除 `app/api`、通过 Windows junction 复用 monorepo `node_modules` 并注入 `NEXT_EXPORT=1`、`NEXT_PUBLIC_DESKTOP_BUNDLE=1`、`NEXT_PUBLIC_PERSONA_RUNTIME_MODE=external` 产出纯静态目录且自动校验核心路由 HTML 与零 `api/` 残留；`src/shared/navigation/pathname.ts` 提供 `normalizeWorkspacePathname` 统一归一化 `trailingSlash` 路由，`PwaRegister.tsx` 在桌面模式跳过 `sw.js` 注册以防缓存粘滞。
 
 ## 目录地图
 
@@ -44,17 +45,18 @@ apps/workspace/
     (ai)/                      /ai、/ai/memory、/ai/review、/review + 系统兼容路由 /ai/models /ai/settings
     api/                       loopback-only /api/blog 与本地运行时控制 /api/persona/runtime
   src/features/
-    workspace/                 主外壳 ApplicationFrame（同色一体化外壳 + Tauri v2 桌面壳无边框顶栏拖拽区与最右侧三键 + 顶层单一 WorkspaceChatProvider + 全局 ConversationHistoryModal + 非首页默认收起 Companion 抽屉）、
+    workspace/                 主外壳 ApplicationFrame（同色一体化外壳 + 外层 DesktopPairingGate 守卫全部 3 路由组 + Tauri v2 桌面壳无边框顶栏拖拽区与最右侧三键 + 顶层单一 WorkspaceChatProvider + 全局 ConversationHistoryModal + 非首页默认收起 Companion 抽屉）、
+                               DesktopPairingGate.tsx & desktopPairingHelpers.ts（桌面端未配对守卫、无边框 42px 顶栏三键与 mousedown 拖拽、today://pair?... 粘贴自动解析填表、DesktopSessionContext 共享版本/静默检查更新/流式安装/解除配对状态）、
                                desktopWindowControls.ts（Tauri v2 桌面壳安全探测与 5 个授权无参窗口方法封装 + mousedown(detail=1/2) 拖拽/双击最大化分发 + 交互节点隔离）、
                                profileAvatarApi.ts（GET/PUT/DELETE /api/profile/avatar 适配、PNG/JPG/WebP 校验与 SVG 拒绝、Canvas 160×160 居中正方形裁剪与 <128 KiB 压缩、404 本地降级缓存与跨标签同步）、
-                               四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / 设备下载与扫码配对 + 沉底 24px 个人头像含 7px 在线状态点/向上弹出更换菜单与系统单行）、
+                               四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / Web 态设备下载与扫码配对或桌面态当前版本号 + 静默「有更新」角标 + 沉底 24px 个人头像含 7px 在线状态点/向上弹出更换菜单与系统单行）、
                                首页居中 Agent 主画布 TodayAgentCanvas（顶栏当前会话标题/内联重命名/历史/+新对话 + 已归档只读恢复条）、今日总览与右侧可收起上下文栏 WorkspaceOverview（1440×900 零裁切）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
     captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
     review/                    晚间复盘聚合适配层 dailyReviewApi.ts（GET /api/reviews/daily 解析、404 并行降级拼装、按需生成/归档与页内提案审核）
-    orca/                      Orca 层级 2 只读摘要适配层 orcaSnapshotApi.ts（防御性归一化与优先级排序）与首页扩展槽分区 TodayOrcaFollowUpSection.tsx
-    releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化）与 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx
+    orca/                      Orca 层级 2 只读摘要适配层 orcaSnapshotApi.ts（经 personaApi.ts 统一请求、防御性归一化与优先级排序）与首页扩展槽分区 TodayOrcaFollowUpSection.tsx
+    releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化）、Web 态 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx 与桌面态 /system#desktop-update 版本/流式进度更新区块 DesktopUpdateSection.tsx
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab，支持 ?project=<id> 项目筛选与 ?tab=projects&new=1 快捷新建）
     system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动与多端口拓扑）与状态归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
@@ -69,11 +71,14 @@ apps/workspace/
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
     knowledge/ blog/ tools/    保留底层实现（冻结或被 /system 整合）
   src/shared/
-    api/personaApi.ts          Persona Application API 客户端（no-store，默认 127.0.0.1:3001）
+    api/personaApi.ts          Persona Application API 客户端（Web 态直连 no-store，默认 127.0.0.1:3001；桌面态经 desktop_api_request 走 Rust Bearer 代理与 mapWorkspacePathToDesktopMobilePath 路径映射）
+    desktop/desktopBridge.ts   桌面端统一 Tauri IPC 桥接层（isDesktopBundle、7 个锁定 IPC 命令、desktop-update-progress 事件监听与 401 失效广播，JS 零接触明文 Token）
+    navigation/pathname.ts     normalizeWorkspacePathname（trailingSlash 静态导出路径归一化）
     data/workspaceData.ts      保留给冻结期知识索引与博客读模型
     data/workspaceSources.ts   内容站 URL 与来源说明
   scripts/
-    entry-contract.ts          Workspace 入口契约与 P1-01~P1-05 / 系统状态自测
+    entry-contract.ts          Workspace 入口契约与全量单测自检
+    export-desktop-static.mjs  条件静态导出脚本（Staging 排除 app/api + Windows junction + 自动校验 HTML 产物）
     sync-projects.js           Obsidian/博客静态读模型同步脚本（冻结/独立表面使用）
   .vitepress/                  VitePress 私人内容站（:5174，冻结）
   legacy/                      历史 HTML 资产（仅参考）

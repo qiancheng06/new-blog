@@ -397,6 +397,46 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 交互实测全通过：点击最小化触发 `minimize()`（1 次）、点击最大化触发 `toggleMaximize()` 并自动切为 `aria-label="还原窗口"`、独立空白拖动区左键 `mousedown(detail=1)` 触发 `startDragging()`（1 次且不触发 `toggleMaximize`）、左键 `mousedown(detail=2)` 仅触发一次 `toggleMaximize()` 并切回 `aria-label="最大化窗口"`（不触发 `startDragging`）、点击搜索框/随手记/下载/左下角头像均不触发 `startDragging()`、关闭按钮 hover 背景 `rgb(196, 43, 28)` 白字 `rgb(255, 255, 255)` 且点击触发 `close()`；左下角头像菜单实测通过 SVG 拒绝提示、`240×180` PNG 居中裁剪为 `160×160` WebP 并 `PUT /api/profile/avatar` 即时生效、以及「恢复默认」调用 `DELETE /api/profile/avatar` 清缓存恢复 `我`。
 
+## 桌面端本地静态包、独立设备配对与自更新差异化 UI（`feat/workspace-desktop-local-bundle`）
+
+基于 `develop` 基线 `a59cdfa`，在独立话题分支 `feat/workspace-desktop-local-bundle` 上落地 Windows 桌面端本地静态包前端支持与 Web/桌面差异化体验：
+
+### 1. 条件静态导出与路径归一化（Web SSR 100% 不变）
+
+- **`apps/workspace/app/manifest.ts`**：声明 `export const dynamic = "force-static"`。
+- **`apps/workspace/next.config.mjs`**：仅当 `NEXT_EXPORT=1` 时启用 `output: "export"`、`trailingSlash: true`、`images: { unoptimized: true }` 并条件省略 `rewrites()` / `headers()`；未设 `NEXT_EXPORT=1` 时保留既有 Web SSR 配置 100% 不变。
+- **`apps/workspace/scripts/export-desktop-static.mjs`**（暴露于 `apps/workspace/package.json` 的 `export:desktop`）：在临时 staging 目录安全排除 `app/api` / `.next` / `out` / `node_modules`，通过 Windows junction 复用 monorepo `node_modules`，注入 `NEXT_EXPORT=1`、`NEXT_PUBLIC_DESKTOP_BUNDLE=1`、`NEXT_PUBLIC_PERSONA_RUNTIME_MODE=external` 执行静态构建并输出至 `--out-dir`（默认 `apps/workspace/out`），内置校验 `index.html`、`plan/index.html`、`calendar/index.html`、`ai/index.html`、`ai/review/index.html`、`system/index.html` 均存在且零 `api/` 残留，随后清理 staging。
+- **路由归一化与 SW 隔离**：新增 `src/shared/navigation/pathname.ts`（`normalizeWorkspacePathname`）覆盖全部 `usePathname()` 与 `window.location.pathname` 调用处，确保 `/plan/`、`/system/`、`/ai/review/` 与无斜杠路由高亮一致；`PwaRegister.tsx` 在 `isDesktopBundle()` 为真时跳过 `sw.js` 注册，杜绝桌面端更新后的旧缓存粘滞。
+
+### 2. Tauri IPC 桥接层与统一 API 代理（JS 零接触明文 Token）
+
+- **`apps/workspace/src/shared/desktop/desktopBridge.ts`**：
+  - 导出 `isDesktopBundleBuild()` / `isDesktopBundle()`（结合构建期 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"` 与运行时 Tauri 壳探测），避免桌面包首帧闪现 Web 下载按钮，同时保障 Web SSR 零 hydration mismatch。
+  - 严格对齐 7 个锁定 Rust IPC 命令：`desktop_get_app_info`、`desktop_session_status`、`desktop_pair`（白名单归一化返回，JS 永远不接触、不存储明文 Token）、`desktop_unpair`、`desktop_api_request`（强制 `/api/mobile/v1/...` 相对路径、剥离 JS `Authorization` 头，收到 `401` 自动触发失效事件回退配对页）、`desktop_check_update`、`desktop_download_and_install_update` 及 `listenDesktopUpdateProgress`（监听 `desktop-update-progress` 事件，SSR 与普通浏览器安全降级为空函数）。
+- **`apps/workspace/src/shared/api/personaApi.ts` & `orcaSnapshotApi.ts`**：
+  - Web 模式 100% 保持既有 `personaUrl('/api/...') + fetch()` 不变；
+  - 桌面模式统一经 `desktop_api_request` 发出，纯函数 `mapWorkspacePathToDesktopMobilePath` 完成常规 `/api/...` → `/api/mobile/v1/...`、`/health` & `/ready` → `/api/mobile/v1/health`（探测 `404` 时兼容 `/api/mobile/v1/bootstrap`）、以及 `POST /api/todos/:id/state` 与 `POST|PATCH /api/todos/:id/project` → `PATCH /api/mobile/v1/todos/:id`（规范化 `{ status, reason }` / `{ projectId, reason }`）转换与 query 拆解；
+  - `orcaSnapshotApi.ts` 收口至 `getPersonaJson("/api/orca/snapshot")`，消除散落 `fetch`；`BlogPublishingPage.tsx` 桌面态渲染简洁「仅 Web 端可用」占位且不请求 `/api/blog`。
+
+### 3. 桌面端 vs Web 端差异化 UI（温润鼠尾草 + 无冗余小字）
+
+- **未配对态（`DesktopPairingGate.tsx`）**：挂载于 `ApplicationFrame.tsx` 外层（同时将 `AiConsoleShell.tsx` 的 `<ApplicationFrame>` 提至 `<AiConsoleProvider>` 外层），守卫全部 3 个路由组，未配对前不挂载 `WorkspaceDataProvider` / `WorkspaceChatProvider` / `AiConsoleProvider`（实测配对前 `desktop_api_request = 0`）；保留 `42px` 同色一体化无边框顶栏（`mousedown(detail=1/2)` 拖拽/双击最大化 + `－ □ ×` 三键，零 `data-tauri-drag-region` / `dblclick`）；居中极简配对卡片支持输入 12 位配对码或直接粘贴 `today://pair?v=1&code=...&api=...` 自动填表、可折叠服务端地址（默认 `https://workbench.knotcloud.me/persona-api/`）与防重入「连接工作台」主按钮。
+- **已配对桌面态**：
+  - **顶栏**：隐藏下载客户端图标按钮，保留独立拖拽区与最右侧 `－ □ ×` 三键；
+  - **左栏「设备」区**：隐藏 `客户端下载` 与 `扫码配对`，改为单行展示当前版本号（如 `v1.1.0`）并在启动后静默检查更新一次，有新版时展示轻巧鼠尾草 `有更新` 角标直达 `/system#desktop-update`；
+  - **`/system#desktop-update`（`DesktopUpdateSection.tsx`）**：替代 Web 态 `ClientDownloadsSection`，展示当前版本、`检查更新`、`已是最新版本` / `发现新版本 vX.Y.Z`、体积/发布时间、可折叠更新说明、实时下载进度条（已下/总大小与百分比）、`SHA-256 校验中…`、`正在安装并重启…`、以及取消 UAC（`cancelled`）或错误（`error`）中文提示与重试按钮；
+  - **`/system?tab=settings`（`AiSettingsPage.tsx`）**：隐藏 Web 管理员发码面板 `MobileDevicesPanel` 与本地启停控件，替代展示「本机连接」（设备名 + 服务端地址）与内联二次确认「解除本机配对」（无原生 `window.confirm`，调用 `desktop_unpair()` 即时退回 `DesktopPairingGate`）。
+- **Web 模式零退化**：普通浏览器完整保留顶栏下载图标、左栏 `客户端下载` / `扫码配对`、`/system#client-downloads` 与 `MobileDevicesPanel`。
+
+### 4. Headless Chrome 桌面包实测与 Web 回归数据（`1440×900`）
+
+| 模式 / 场景 | 关键实测指标 | 溢出指标（`overflowX / docY / scrollY`） | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- |
+| 桌面包未配对 `DesktopPairingGate` | 顶栏 `42px`（`rgb(242, 237, 228)`），三键 `38×42px`（`top=0, right=1440`），`dragRegion=0`，`mousedown(1/2)` 触发 `startDragging/toggleMaximize`，配对前 `apiCalls=0`；粘贴 `today://pair?...` 自动提取 `K7M9P2Q4W8X3` 并成功配对 | `0 / 0 / -` | `0 / 0 / 0` |
+| 桌面包已配对首页 `/` | 顶栏下载图标 `0`，左栏无下载/扫码并展示 `v1.1.0` + `有更新`，三键 `38×42px` 齐平，经 `desktop_api_request` 完成数据拉取 | `0 / 0 / 0` | `0 / 0 / 0` |
+| 桌面包 `/system/#desktop-update` & `settings` | 显示 `#desktop-update`（无 `#client-downloads`）、`发现新版本 v1.2.0` 与流式进度条 `14.1 MB / 23.5 MB · 60%`；`cancelled` 提示与内联二次确认「解除本机配对」退回配对页均通过 | `overflowX = 0` | `0 / 0 / 0` |
+| Web SSR 回归（无 `__TAURI__`）`/` & `/system#client-downloads` | 无配对拦截、顶栏下载图标 `1`、窗口三键 `0`、左栏保留 `客户端下载` 与 `扫码配对`、`/system` 保留 `#client-downloads`（无 `#desktop-update`） | `0 / 0` | `0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

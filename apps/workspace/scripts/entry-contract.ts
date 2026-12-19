@@ -62,7 +62,36 @@ import {
   fetchDailyReview,
   normalizeDailyReviewResponse,
 } from "../src/features/review/dailyReviewApi.js"
-import { PersonaApiError } from "../src/shared/api/personaApi.js"
+import {
+  mapWorkspacePathToDesktopMobilePath,
+  PersonaApiError,
+} from "../src/shared/api/personaApi.js"
+import {
+  DEFAULT_DESKTOP_API_BASE_URL,
+  DESKTOP_UPDATE_ANCHOR,
+  DESKTOP_UPDATE_HREF,
+  DESKTOP_UPDATE_PROGRESS_EVENT,
+  desktopApiRequest,
+  desktopCheckUpdate,
+  desktopDownloadAndInstallUpdate,
+  desktopGetAppInfo,
+  desktopPair,
+  desktopSessionStatus,
+  desktopUnpair,
+  isDesktopBundle,
+  listenDesktopUpdateProgress,
+  normalizeDesktopApiBaseInput,
+  subscribeDesktopAuthInvalidated,
+  type DesktopUpdateProgress,
+  type TauriDesktopHostLike,
+} from "../src/shared/desktop/desktopBridge.js"
+import { normalizeWorkspacePathname } from "../src/shared/navigation/pathname.js"
+import {
+  applyPairingInputValue,
+  computeUpdateProgressPercent,
+  formatDesktopPairError,
+  formatDesktopUpdateProgressLabel,
+} from "../src/features/workspace/desktopPairingHelpers.js"
 import { normalizePendingProposals } from "../src/features/workspace/followUpApi.js"
 import {
   formatOrcaItemStatus,
@@ -2525,6 +2554,363 @@ assert(
 
 const normalizedInvalid = normalizeProfileAvatarResponse({ hasAvatar: true, dataUrl: svgDataUrl })
 assert(!normalizedInvalid.hasAvatar && normalizedInvalid.dataUrl === null, "normalizeProfileAvatarResponse must reject invalid/SVG dataUrl")
+
+// ============================================================================
+// Desktop Local Bundle: Conditional Static Export, Tauri IPC Bridge,
+// Mobile API Mapping, Pairing Gate & Desktop Self-Update UI Contracts
+// ============================================================================
+
+// 1. Conditional static export & trailingSlash pathname normalization
+const manifestSource = readFileSync(join(workspaceRoot, "app", "manifest.ts"), "utf-8")
+const workspacePkgSource = readFileSync(join(workspaceRoot, "package.json"), "utf-8")
+const exportScriptSource = readFileSync(join(workspaceRoot, "scripts", "export-desktop-static.mjs"), "utf-8")
+const pwaRegisterSource = readFileSync(join(workspaceRoot, "src", "features", "pwa", "PwaRegister.tsx"), "utf-8")
+const blogPageSource = readFileSync(join(workspaceRoot, "src", "features", "blog", "BlogPublishingPage.tsx"), "utf-8")
+const pairingGateSource = readFileSync(join(workspaceRoot, "src", "features", "workspace", "DesktopPairingGate.tsx"), "utf-8")
+const desktopUpdateSource = readFileSync(join(workspaceRoot, "src", "features", "releases", "DesktopUpdateSection.tsx"), "utf-8")
+const desktopBridgeSource = readFileSync(join(workspaceRoot, "src", "shared", "desktop", "desktopBridge.ts"), "utf-8")
+
+assert(
+  manifestSource.includes('export const dynamic = "force-static"'),
+  "app/manifest.ts must declare dynamic = 'force-static' for conditional static export",
+)
+assert(
+  nextConfig.includes('process.env.NEXT_EXPORT === "1"')
+    && nextConfig.includes('output: "export"')
+    && nextConfig.includes("trailingSlash: true")
+    && nextConfig.includes("unoptimized: true")
+    && nextConfig.includes("async rewrites()")
+    && nextConfig.includes("async headers()"),
+  "next.config.mjs must conditionally enable static export when NEXT_EXPORT=1 while keeping Web SSR rewrites/headers intact",
+)
+assert(
+  workspacePkgSource.includes('"export:desktop": "node ./scripts/export-desktop-static.mjs"')
+    && exportScriptSource.includes("NEXT_EXPORT")
+    && exportScriptSource.includes("NEXT_PUBLIC_DESKTOP_BUNDLE")
+    && exportScriptSource.includes("NEXT_PUBLIC_PERSONA_RUNTIME_MODE")
+    && exportScriptSource.includes("junction"),
+  "apps/workspace/package.json and export-desktop-static.mjs must expose Windows-safe desktop static export",
+)
+assert(
+  pwaRegisterSource.includes("isDesktopBundle()"),
+  "PwaRegister must skip service worker registration in desktop bundle / Tauri mode",
+)
+assert(
+  orcaApiSource.includes("getPersonaJson") && !orcaApiSource.includes("await fetch("),
+  "orcaSnapshotApi must route requests through personaApi.ts without direct fetch()",
+)
+assert(
+  blogPageSource.includes("isDesktopBundle") && blogPageSource.includes("仅 Web 端可用"),
+  "BlogPublishingPage must show Web-only placeholder without calling /api/blog in desktop mode",
+)
+
+assert(
+  normalizeWorkspacePathname("/") === "/"
+    && normalizeWorkspacePathname("///") === "/"
+    && normalizeWorkspacePathname("") === "/"
+    && normalizeWorkspacePathname(null) === "/"
+    && normalizeWorkspacePathname("/plan/") === "/plan"
+    && normalizeWorkspacePathname("/plan///") === "/plan"
+    && normalizeWorkspacePathname("/system/") === "/system"
+    && normalizeWorkspacePathname("/ai/review/") === "/ai/review"
+    && normalizeWorkspacePathname("calendar/") === "/calendar",
+  "normalizeWorkspacePathname must normalize trailingSlash static export routes while preserving root /",
+)
+
+// 2. personaApi.ts desktop Mobile API v1 path & payload mapping
+const mappedRegular = mapWorkspacePathToDesktopMobilePath("GET", "/api/todos?status=open&limit=50")
+assert(
+  mappedRegular.method === "GET"
+    && mappedRegular.path === "/api/mobile/v1/todos"
+    && mappedRegular.query?.status === "open"
+    && mappedRegular.query?.limit === "50",
+  "Regular /api/... routes must map to /api/mobile/v1/... with parsed query parameters",
+)
+const mappedAlreadyMobile = mapWorkspacePathToDesktopMobilePath("GET", "/api/mobile/v1/chat/sync?limit=30")
+assert(
+  mappedAlreadyMobile.path === "/api/mobile/v1/chat/sync" && mappedAlreadyMobile.query?.limit === "30",
+  "Already prefixed /api/mobile/v1/... routes must not double-prefix",
+)
+const mappedHealth = mapWorkspacePathToDesktopMobilePath("GET", "/health")
+const mappedReady = mapWorkspacePathToDesktopMobilePath("GET", "/ready")
+assert(
+  mappedHealth.path === "/api/mobile/v1/health" && mappedReady.path === "/api/mobile/v1/health",
+  "/health and /ready must map to /api/mobile/v1/health in desktop mode",
+)
+const mappedTodoState = mapWorkspacePathToDesktopMobilePath(
+  "POST",
+  "/api/todos/todo-42/state",
+  { status: "done", reason: "已完成", extraField: "ignored" },
+)
+assert(
+  mappedTodoState.method === "PATCH"
+    && mappedTodoState.path === "/api/mobile/v1/todos/todo-42"
+    && (mappedTodoState.body as Record<string, unknown>).status === "done"
+    && (mappedTodoState.body as Record<string, unknown>).reason === "已完成"
+    && !("extraField" in (mappedTodoState.body as Record<string, unknown>)),
+  "POST /api/todos/:id/state must convert to PATCH /api/mobile/v1/todos/:id with { status, reason }",
+)
+const mappedTodoProjectPatch = mapWorkspacePathToDesktopMobilePath(
+  "PATCH",
+  "/api/todos/todo-42/project",
+  { projectId: "proj-9", reason: "归属项目" },
+)
+const mappedTodoProjectPost = mapWorkspacePathToDesktopMobilePath(
+  "POST",
+  "/api/todos/todo-42/project",
+  JSON.stringify({ projectId: null, reason: "移出项目" }),
+)
+assert(
+  mappedTodoProjectPatch.method === "PATCH"
+    && mappedTodoProjectPatch.path === "/api/mobile/v1/todos/todo-42"
+    && (mappedTodoProjectPatch.body as Record<string, unknown>).projectId === "proj-9"
+    && mappedTodoProjectPost.method === "PATCH"
+    && mappedTodoProjectPost.path === "/api/mobile/v1/todos/todo-42"
+    && (mappedTodoProjectPost.body as Record<string, unknown>).projectId === null,
+  "PATCH/POST /api/todos/:id/project must convert to PATCH /api/mobile/v1/todos/:id with { projectId, reason }",
+)
+
+// 3. desktopBridge.ts: SSR/Browser safe degradation & all 7 Tauri IPC commands + update progress event
+assert(!isDesktopBundle(), "SSR / Node environment without __TAURI__ must report isDesktopBundle() === false")
+assert(!isDesktopBundle({}), "Normal browser window without __TAURI__ must report isDesktopBundle() === false")
+assert((await desktopGetAppInfo({})) === null, "desktopGetAppInfo must safely return null in normal browser")
+assert((await desktopSessionStatus({})) === null, "desktopSessionStatus must safely return null in normal browser")
+assert((await desktopUnpair({})) === null, "desktopUnpair must safely return null in normal browser")
+assert(
+  (await desktopApiRequest({ method: "GET", path: "/api/mobile/v1/health" }, {})) === null,
+  "desktopApiRequest must safely return null in normal browser",
+)
+assert((await desktopCheckUpdate({})) === null, "desktopCheckUpdate must safely return null in normal browser")
+assert((await desktopDownloadAndInstallUpdate({})) === false, "desktopDownloadAndInstallUpdate must safely return false in normal browser")
+const noopProgressUnlisten = await listenDesktopUpdateProgress(() => {
+  throw new Error("listener must not fire in normal browser")
+}, {})
+noopProgressUnlisten()
+
+const invokedCommands: Array<{ command: string; args?: Record<string, unknown> }> = []
+let mockProgressCallback: ((event: { payload: unknown }) => void) | null = null
+let mockProgressUnlistened = false
+
+const mockDesktopHost: TauriDesktopHostLike = {
+  __TAURI__: {
+    window: {
+      getCurrentWindow: () => ({
+        isMaximized: async () => false,
+      }),
+    },
+    core: {
+      invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+        invokedCommands.push({ command, args })
+        switch (command) {
+          case "desktop_get_app_info":
+            return { version: "1.1.0", versionCode: 10100, platform: "windows" } as T
+          case "desktop_session_status":
+            return {
+              paired: true,
+              apiBaseUrl: DEFAULT_DESKTOP_API_BASE_URL,
+              deviceId: "dev-win-1",
+              deviceName: "Workstation",
+            } as T
+          case "desktop_pair":
+            return {
+              paired: true,
+              apiBaseUrl: args?.apiBaseUrl ?? DEFAULT_DESKTOP_API_BASE_URL,
+              deviceId: "dev-win-1",
+              deviceName: args?.deviceName ?? "Windows Desktop",
+              accessToken: "must-never-leak-to-js",
+              refreshToken: "must-never-leak-to-js",
+            } as T
+          case "desktop_unpair":
+            return { paired: false } as T
+          case "desktop_api_request":
+            if (args?.path === "/api/mobile/v1/expired") {
+              return { status: 401, contentType: "application/json", bodyText: '{"error":"unauthorized"}', headers: {} } as T
+            }
+            return { status: 200, contentType: "application/json", bodyText: '{"ok":true}', headers: { "x-req": "1" } } as T
+          case "desktop_check_update":
+            return {
+              available: true,
+              version: "1.2.0",
+              versionCode: 10200,
+              sizeBytes: 24_680_000,
+              sha256: sampleShaWindows,
+              changelog: "支持本地打包与增量自更新",
+              fileName: "today-windows-v1.2.0-setup.exe",
+              publishedAt: "2026-12-19T12:00:00Z",
+            } as T
+          case "desktop_download_and_install_update":
+            return { started: true } as T
+          default:
+            throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    },
+    event: {
+      listen: async (eventName, handler) => {
+        assert(eventName === DESKTOP_UPDATE_PROGRESS_EVENT, `Unexpected Tauri event name: ${eventName}`)
+        mockProgressCallback = handler as (event: { payload: unknown }) => void
+        return () => {
+          mockProgressUnlistened = true
+          mockProgressCallback = null
+        }
+      },
+    },
+  },
+}
+
+assert(isDesktopBundle(mockDesktopHost) === true, "Mock Tauri desktop host must report isDesktopBundle() === true")
+const appInfoRes = await desktopGetAppInfo(mockDesktopHost)
+assert(appInfoRes?.version === "1.1.0" && appInfoRes.versionCode === 10100 && appInfoRes.platform === "windows", "desktop_get_app_info must return normalized app info")
+const sessionStatusRes = await desktopSessionStatus(mockDesktopHost)
+assert(sessionStatusRes?.paired === true && sessionStatusRes.deviceId === "dev-win-1", "desktop_session_status must return normalized status")
+const pairRes = await desktopPair(
+  { apiBaseUrl: "https://workbench.knotcloud.me/persona-api", pairingCode: "K7M9P2Q4W8X3" },
+  mockDesktopHost,
+)
+assert(
+  pairRes.paired === true
+    && pairRes.apiBaseUrl === DEFAULT_DESKTOP_API_BASE_URL
+    && !("accessToken" in (pairRes as unknown as Record<string, unknown>))
+    && !("refreshToken" in (pairRes as unknown as Record<string, unknown>)),
+  "desktop_pair must normalize apiBaseUrl and NEVER expose plaintext tokens to JS",
+)
+const okApiRes = await desktopApiRequest(
+  {
+    method: "GET",
+    path: "/api/mobile/v1/todos",
+    query: { status: "open" },
+    headers: { Accept: "application/json", Authorization: "Bearer forbidden-in-js" },
+  },
+  mockDesktopHost,
+)
+const lastApiInvoke = invokedCommands[invokedCommands.length - 1]
+assert(
+  okApiRes?.status === 200
+    && okApiRes.bodyText === '{"ok":true}'
+    && !(lastApiInvoke?.args?.headers && "Authorization" in (lastApiInvoke.args.headers as Record<string, unknown>)),
+  "desktop_api_request must strip JS Authorization headers and return response payload",
+)
+let invalidPathRejected = false
+try {
+  await desktopApiRequest({ method: "GET", path: "/api/todos" }, mockDesktopHost)
+} catch {
+  invalidPathRejected = true
+}
+assert(invalidPathRejected, "desktopApiRequest must reject non-/api/mobile/v1/ paths")
+
+let authInvalidatedCount = 0
+const unsubAuth = subscribeDesktopAuthInvalidated(() => {
+  authInvalidatedCount += 1
+})
+const expiredApiRes = await desktopApiRequest({ method: "GET", path: "/api/mobile/v1/expired" }, mockDesktopHost)
+unsubAuth()
+assert(
+  expiredApiRes?.status === 401 && authInvalidatedCount === 1,
+  "401 from desktop_api_request must notify desktop auth invalidation listeners",
+)
+
+const updateCheckRes = await desktopCheckUpdate(mockDesktopHost)
+assert(
+  updateCheckRes?.available === true
+    && updateCheckRes.version === "1.2.0"
+    && updateCheckRes.versionCode === 10200
+    && updateCheckRes.sha256 === sampleShaWindows.toLowerCase(),
+  "desktop_check_update must normalize update release metadata",
+)
+assert((await desktopDownloadAndInstallUpdate(mockDesktopHost)) === true, "desktop_download_and_install_update must invoke install IPC")
+const unpairRes = await desktopUnpair(mockDesktopHost)
+assert(unpairRes?.paired === false, "desktop_unpair must return paired=false")
+
+const receivedProgress: DesktopUpdateProgress[] = []
+const unlistenProgress = await listenDesktopUpdateProgress((p) => receivedProgress.push(p), mockDesktopHost)
+mockProgressCallback?.({ payload: { phase: "downloading", receivedBytes: 12_340_000, totalBytes: 24_680_000 } })
+mockProgressCallback?.({ payload: { phase: "verifying", receivedBytes: 24_680_000, totalBytes: 24_680_000 } })
+mockProgressCallback?.({ payload: { phase: "cancelled", receivedBytes: 24_680_000, totalBytes: 24_680_000 } })
+unlistenProgress()
+assert(
+  receivedProgress.length === 3
+    && receivedProgress[0]?.phase === "downloading"
+    && computeUpdateProgressPercent(receivedProgress[0]!.receivedBytes, receivedProgress[0]!.totalBytes) === 50
+    && formatDesktopUpdateProgressLabel(receivedProgress[1]!).includes("SHA-256")
+    && formatDesktopUpdateProgressLabel(receivedProgress[2]!).includes("取消")
+    && mockProgressUnlistened === true,
+  "listenDesktopUpdateProgress must handle streaming phases and clean up listener",
+)
+assert(
+  normalizeDesktopApiBaseInput("") === DEFAULT_DESKTOP_API_BASE_URL
+    && normalizeDesktopApiBaseInput("https://workbench.knotcloud.me/persona-api") === DEFAULT_DESKTOP_API_BASE_URL,
+  "normalizeDesktopApiBaseInput must default to https://workbench.knotcloud.me/persona-api/ and enforce trailing slash",
+)
+
+// 4. DesktopPairingGate URI paste auto-fill, frameless titlebar guard & differentiated desktop/web UI
+const pastedUriResult = applyPairingInputValue(
+  "today://pair?v=1&code=K7M9P2Q4W8X3&api=https%3A%2F%2Fcustom.example.me%2Fpersona-api%2F",
+  DEFAULT_DESKTOP_API_BASE_URL,
+)
+const manualCodeResult = applyPairingInputValue("ABCD1234EFGH", DEFAULT_DESKTOP_API_BASE_URL)
+assert(
+  pastedUriResult.parsedFromUri
+    && pastedUriResult.pairingCode === "K7M9P2Q4W8X3"
+    && pastedUriResult.apiBaseUrl === "https://custom.example.me/persona-api/"
+    && !manualCodeResult.parsedFromUri
+    && manualCodeResult.pairingCode === "ABCD1234EFGH"
+    && manualCodeResult.apiBaseUrl === DEFAULT_DESKTOP_API_BASE_URL
+    && formatDesktopPairError(new Error("pairing code is invalid or expired")).includes("无效或已过期"),
+  "DesktopPairingGate helper must parse today://pair?... URIs into code + apiBaseUrl and keep manual codes intact",
+)
+
+assert(
+  !pairingGateSource.includes("data-tauri-drag-region")
+    && !pairingGateSource.includes("onDoubleClick")
+    && !pairingGateSource.includes("dblclick")
+    && pairingGateSource.includes("resolveTopbarMouseDownAction")
+    && pairingGateSource.includes('aria-label="最小化窗口"')
+    && pairingGateSource.includes('aria-label="关闭窗口"')
+    && pairingGateSource.includes("连接工作台")
+    && pairingGateSource.includes("applyPairingInputValue"),
+  "DesktopPairingGate must preserve 42px frameless topbar with mousedown(detail=1/2) & 3 window controls without data-tauri-drag-region/dblclick",
+)
+assert(
+  applicationFrame.includes("<DesktopPairingGate>")
+    && applicationFrame.includes("{!isDesktop ? (")
+    && aiShell.indexOf("<ApplicationFrame") < aiShell.indexOf("<AiConsoleProvider>"),
+  "DesktopPairingGate must guard ApplicationFrame & block AiConsoleProvider pre-pairing health probes, and topbar must hide download button in desktop mode",
+)
+assert(
+  workspaceSidebar.includes("DESKTOP_UPDATE_HREF")
+    && workspaceSidebar.includes("有更新")
+    && workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
+    && workspaceSidebar.includes("MOBILE_PAIRING_HREF"),
+  "WorkspaceSidebar must show version + update badge in desktop mode while preserving Client Downloads & QR Pairing in Web mode",
+)
+assert(
+  DESKTOP_UPDATE_ANCHOR === "desktop-update"
+    && DESKTOP_UPDATE_HREF === "/system#desktop-update"
+    && desktopUpdateSource.includes("id={DESKTOP_UPDATE_ANCHOR}")
+    && desktopUpdateSource.includes("检查更新")
+    && desktopUpdateSource.includes("已是最新版本")
+    && desktopUpdateSource.includes("发现新版本")
+    && systemPage.includes("<DesktopUpdateSection")
+    && systemPage.includes("<ClientDownloadsSection"),
+  "SystemWorkspacePage must swap ClientDownloadsSection for DesktopUpdateSection (#desktop-update) in desktop mode while keeping Web mode intact",
+)
+assert(
+  aiSettings.includes("解除本机配对")
+    && aiSettings.includes("unpairDesktop")
+    && aiSettings.includes("<MobileDevicesPanel")
+    && !/window\.(prompt|confirm)\(/.test(aiSettings),
+  "AiSettingsPage must show desktop connection & inline two-step unpair in desktop mode while keeping MobileDevicesPanel in Web mode without native dialogs",
+)
+assert(
+  desktopBridgeSource.includes('"desktop_get_app_info"')
+    && desktopBridgeSource.includes('"desktop_session_status"')
+    && desktopBridgeSource.includes('"desktop_pair"')
+    && desktopBridgeSource.includes('"desktop_unpair"')
+    && desktopBridgeSource.includes('"desktop_api_request"')
+    && desktopBridgeSource.includes('"desktop_check_update"')
+    && desktopBridgeSource.includes('"desktop_download_and_install_update"'),
+  "desktopBridge.ts must align strictly with all 7 locked Tauri IPC commands",
+)
 
 console.log("workspace entry contract ok")
 
