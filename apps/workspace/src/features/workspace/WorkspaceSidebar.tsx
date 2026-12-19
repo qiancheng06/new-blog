@@ -13,6 +13,7 @@ import {
   ImagePlus,
   ListTodo,
   MessageSquare,
+  Monitor,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -31,9 +32,15 @@ import {
   type ChatConversationSummary,
 } from "@/features/chat/chatSyncApi"
 import { useOptionalWorkspaceChatContext } from "@/features/chat/WorkspaceChatProvider"
-import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
+import {
+  CLIENT_DOWNLOADS_FOCUS_EVENT,
+  CLIENT_DOWNLOADS_HREF,
+  formatReleaseVersion,
+} from "@/features/releases/releasesApi"
 import { getPersonaJson } from "@/shared/api/personaApi"
+import { DESKTOP_UPDATE_FOCUS_EVENT, DESKTOP_UPDATE_HREF } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
+import { useDesktopSession } from "./DesktopPairingGate"
 import {
   fetchProfileAvatar,
   processAvatarFile,
@@ -160,6 +167,7 @@ function TodayBrandIcon() {
 function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
   const pathname = normalizeWorkspacePathname(usePathname())
   const router = useRouter()
+  const { isDesktop, appInfo, updateCheck } = useDesktopSession()
   const {
     runtimeTodos,
     runtimeProjects,
@@ -607,30 +615,53 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
             <span>设备</span>
           </div>
           <nav className="nav-group" aria-label="设备入口">
-            <Link
-              href={CLIENT_DOWNLOADS_HREF}
-              className="nav-item"
-              onClick={() => {
-                if (typeof window !== "undefined") {
-                  window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
-                }
-              }}
-            >
-              <Download size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>客户端下载</span>
-            </Link>
-            <Link
-              href={MOBILE_PAIRING_HREF}
-              className="nav-item"
-              onClick={() => {
-                if (typeof window !== "undefined") {
-                  window.dispatchEvent(new Event(MOBILE_PAIRING_FOCUS_EVENT))
-                }
-              }}
-            >
-              <QrCode size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>扫码配对</span>
-            </Link>
+            {isDesktop ? (
+              <Link
+                href={DESKTOP_UPDATE_HREF}
+                className="nav-item sidebar-desktop-version-item"
+                title={updateCheck?.available ? "发现新版本，前往检查更新" : "桌面端版本与更新"}
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.dispatchEvent(new Event(DESKTOP_UPDATE_FOCUS_EVENT))
+                  }
+                }}
+              >
+                <Monitor size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span className="sidebar-desktop-version-label">
+                  {appInfo?.version ? formatReleaseVersion(appInfo.version) : "桌面端"}
+                </span>
+                {updateCheck?.available ? (
+                  <span className="sidebar-update-badge">有更新</span>
+                ) : null}
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href={CLIENT_DOWNLOADS_HREF}
+                  className="nav-item"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
+                    }
+                  }}
+                >
+                  <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>客户端下载</span>
+                </Link>
+                <Link
+                  href={MOBILE_PAIRING_HREF}
+                  className="nav-item"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.dispatchEvent(new Event(MOBILE_PAIRING_FOCUS_EVENT))
+                    }
+                  }}
+                >
+                  <QrCode size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>扫码配对</span>
+                </Link>
+              </>
+            )}
           </nav>
         </section>
       </div>

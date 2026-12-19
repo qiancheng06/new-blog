@@ -1,6 +1,6 @@
 "use client"
 
-import { BrainCircuit, LoaderCircle, Monitor, Moon, Palette, PlugZap, Power, PowerOff, RotateCcw, Sun } from "lucide-react"
+import { BrainCircuit, Laptop, LoaderCircle, Monitor, Moon, Palette, PlugZap, Power, PowerOff, RotateCcw, Sun, Unlink } from "lucide-react"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { defaultAiSettings } from "@/features/chat/aiSettings"
@@ -11,6 +11,7 @@ import {
   type WorkspaceAppearanceConfig,
   type WorkspaceTheme,
 } from "@/features/workspace/appearance"
+import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
 import { MobileDevicesPanel } from "./MobileDevicesPanel"
 import { useAiConsole } from "./AiConsoleShell"
 
@@ -22,12 +23,16 @@ const themes: Array<{ value: WorkspaceTheme; label: string; icon: typeof Sun }> 
 
 export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
   const { settings, setSettings, online, refreshHealth } = useAiConsole()
-  const runtimeExternallyManaged = process.env.NEXT_PUBLIC_PERSONA_RUNTIME_MODE === "external"
+  const { isDesktop, session, unpairDesktop } = useDesktopSession()
+  const runtimeExternallyManaged = process.env.NEXT_PUBLIC_PERSONA_RUNTIME_MODE === "external" || isDesktop
   const [appearance, setAppearance] = useState<WorkspaceAppearanceConfig>(defaultWorkspaceAppearance)
   const [appearanceReady, setAppearanceReady] = useState(false)
   const [runtimeAction, setRuntimeAction] = useState<"start" | "stop" | null>(null)
   const [runtimeMessage, setRuntimeMessage] = useState("")
   const [runtimeError, setRuntimeError] = useState(false)
+  const [confirmUnpairOpen, setConfirmUnpairOpen] = useState(false)
+  const [unpairing, setUnpairing] = useState(false)
+  const [unpairError, setUnpairError] = useState("")
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -112,6 +117,18 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
     }
   }
 
+  async function handleConfirmUnpair() {
+    if (unpairing) return
+    setUnpairing(true)
+    setUnpairError("")
+    try {
+      await unpairDesktop()
+    } catch (error) {
+      setUnpairError(error instanceof Error && error.message ? error.message : "解除配对失败，请重试")
+      setUnpairing(false)
+    }
+  }
+
   return (
     <div className="ai-page ai-settings-page">
       {!embedded ? (
@@ -126,7 +143,7 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
         <div className="ai-runtime-control-row">
           <span className={`ai-runtime-state ${online ? "online" : "offline"}`}><i />{online ? "运行中" : "未运行"}</span>
           {runtimeExternallyManaged
-            ? <span className="ai-runtime-managed">NAS 托管</span>
+            ? <span className="ai-runtime-managed">{isDesktop ? "桌面端代理连接" : "NAS 托管"}</span>
             : <button className={online ? "ai-danger-button" : "ai-primary-button"} type="button" disabled={runtimeAction !== null} onClick={() => void (online ? stopPersonaApi() : startPersonaApi())}>
                 {runtimeAction ? <LoaderCircle className="spinning" size={16} /> : online ? <PowerOff size={16} /> : <Power size={16} />}
                 {runtimeAction === "start" ? "启动中" : runtimeAction === "stop" ? "停止中" : online ? "停止 Persona API" : "启动 Persona API"}
@@ -135,7 +152,66 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
         {runtimeMessage ? <p className={`ai-runtime-message ${runtimeError ? "error" : "success"}`} role="status">{runtimeMessage}</p> : null}
       </section>
 
-      {online && <MobileDevicesPanel />}
+      {isDesktop ? (
+        <section className="ai-settings-panel desktop-connection-panel" aria-label="本机连接信息">
+          <header>
+            <Laptop size={15} aria-hidden="true" />
+            <div><strong>本机连接</strong></div>
+          </header>
+          <div className="desktop-connection-rows">
+            <div className="desktop-connection-row">
+              <span>设备名</span>
+              <strong>{session?.deviceName || "Windows Desktop"}</strong>
+            </div>
+            <div className="desktop-connection-row">
+              <span>服务端地址</span>
+              <code>{session?.apiBaseUrl || "未连接"}</code>
+            </div>
+          </div>
+          {unpairError ? <p className="ai-runtime-message error" role="alert">{unpairError}</p> : null}
+          <div className="desktop-connection-actions">
+            {confirmUnpairOpen ? (
+              <div className="desktop-unpair-confirm" role="group" aria-label="确认解除本机配对">
+                <span>确认解除本机配对？</span>
+                <button
+                  type="button"
+                  className="ai-danger-button"
+                  disabled={unpairing}
+                  onClick={() => void handleConfirmUnpair()}
+                >
+                  {unpairing ? <LoaderCircle className="spinning" size={13} aria-hidden="true" /> : <Unlink size={13} aria-hidden="true" />}
+                  <span>{unpairing ? "解除中…" : "确认解除"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ai-secondary-button"
+                  disabled={unpairing}
+                  onClick={() => {
+                    setConfirmUnpairOpen(false)
+                    setUnpairError("")
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="ai-danger-button"
+                onClick={() => {
+                  setUnpairError("")
+                  setConfirmUnpairOpen(true)
+                }}
+              >
+                <Unlink size={13} aria-hidden="true" />
+                <span>解除本机配对</span>
+              </button>
+            )}
+          </div>
+        </section>
+      ) : (
+        online && <MobileDevicesPanel />
+      )}
 
       <div className="ai-settings-page-grid">
         <section className="ai-settings-panel">
