@@ -2,6 +2,9 @@ import { personaUrl } from "../../shared/api/personaApi"
 
 export const MOBILE_PAIRING_QR_SCHEME = "today://pair"
 export const MOBILE_PAIRING_QR_VERSION = "1"
+export const MOBILE_PAIRING_ANCHOR = "mobile-pairing"
+export const MOBILE_PAIRING_HREF = `/system?tab=settings#${MOBILE_PAIRING_ANCHOR}`
+export const MOBILE_PAIRING_FOCUS_EVENT = "persona-focus-mobile-pairing"
 
 export interface BuildMobilePairingQrPayloadInput {
   pairingCode: string

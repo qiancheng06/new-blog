@@ -35,7 +35,6 @@ import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 /** Plan B Today home workspace: Center Companion Agent C-position + collapsible right Today context rail. */
 export function WorkspaceOverview() {
   const {
-    runtimeProjects,
     runtimeTodos,
     runtimeLoading,
     runtimeErrors,
@@ -73,21 +72,16 @@ export function WorkspaceOverview() {
 
   const todayKey = now ? toLocalDateKey(now) : ""
 
-  const { open, waiting, done, progress, activeProjects } = useMemo(() => {
+  const { open, waiting } = useMemo(() => {
     const openItems = runtimeTodos
       .filter((todo) => todo.status === "open")
       .sort((a, b) => (a.due_date || "9999-99-99").localeCompare(b.due_date || "9999-99-99"))
     const waitingItems = runtimeTodos.filter((todo) => todo.status === "waiting")
-    const doneItems = runtimeTodos.filter((todo) => todo.status === "done")
-    const activeTotal = openItems.length + waitingItems.length + doneItems.length
     return {
       open: openItems,
       waiting: waitingItems,
-      done: doneItems.length,
-      progress: activeTotal ? Math.round((doneItems.length / activeTotal) * 100) : 0,
-      activeProjects: runtimeProjects.filter((project) => project.status === "active"),
     }
-  }, [runtimeTodos, runtimeProjects])
+  }, [runtimeTodos])
 
   const runtimeErrorBanner = runtimeErrors.projects && runtimeErrors.todos
     ? "Persona API 未连接，暂无法读取待办。"
@@ -139,10 +133,6 @@ export function WorkspaceOverview() {
     <main id="overview" className={`today-dashboard today-planb-layout ${todayRailOpen ? "rail-open" : "rail-collapsed"}`}>
       <TodayAgentCanvas
         now={now}
-        openCount={open.length}
-        waitingCount={waiting.length}
-        activeProjectCount={activeProjects.length}
-        progress={progress}
         runtimeLoading={runtimeLoading}
         onRefreshAll={handleRefreshAll}
       />
@@ -152,8 +142,6 @@ export function WorkspaceOverview() {
           <header className="today-rail-header">
             <div className="today-rail-header-title">
               <strong>今日上下文</strong>
-              <Link href="/plan" className="today-rail-quicklink">计划</Link>
-              <Link href="/calendar" className="today-rail-quicklink">日历</Link>
             </div>
             <button
               type="button"
@@ -199,7 +187,6 @@ export function WorkspaceOverview() {
                 <div className="today-card-title">
                   <h2>今日待办</h2>
                   <span className="today-count-pill">{open.length}</span>
-                  <span className="today-card-sub">完成 {done}/{open.length + waiting.length + done}</span>
                 </div>
                 <Link href="/plan?tab=actions" className="text-button">
                   全部<ChevronRight size={12} aria-hidden="true" />

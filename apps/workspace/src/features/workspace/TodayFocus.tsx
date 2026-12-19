@@ -52,13 +52,18 @@ export function TodayFocus() {
 
   const topics = workingState?.active_topics.slice(0, 2) ?? []
   const question = workingState?.current_questions[0] ?? ""
+  const hasFocusContent = Boolean(currentProject || topics.length > 0 || question || overdueCount > 0 || dueTodayCount > 0)
+
+  if (!hasFocusContent) return null
 
   return (
     <Link href="/focus" className="today-focus-pill" id="today-focus" aria-label="调整专注上下文">
       <Layers3 size={11} className="today-focus-icon" aria-hidden="true" />
-      <span className="today-focus-project" title={currentProject?.name || "未设专注"}>
-        {currentProject ? currentProject.name : "专注"}
-      </span>
+      {currentProject ? (
+        <span className="today-focus-project" title={currentProject.name}>
+          {currentProject.name}
+        </span>
+      ) : null}
       {topics.slice(0, 1).map((topic) => (
         <span key={topic} className="today-focus-chip">#{topic}</span>
       ))}

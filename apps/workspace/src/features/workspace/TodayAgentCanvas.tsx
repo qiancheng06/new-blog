@@ -17,10 +17,6 @@ const STARTER_PROMPTS = [
 
 interface TodayAgentCanvasProps {
   now: Date | null
-  openCount: number
-  waitingCount: number
-  activeProjectCount: number
-  progress: number
   runtimeLoading: boolean
   onRefreshAll: () => void
 }
@@ -28,10 +24,6 @@ interface TodayAgentCanvasProps {
 /** Center C-Position Companion Agent canvas for the Plan B Today home workspace. */
 export function TodayAgentCanvas({
   now,
-  openCount,
-  waitingCount,
-  activeProjectCount,
-  progress,
   runtimeLoading,
   onRefreshAll,
 }: TodayAgentCanvasProps) {
@@ -70,8 +62,8 @@ export function TodayAgentCanvas({
     : "今天"
 
   const modelLabel = aiSettings.connectionMode === "custom"
-    ? aiSettings.model || "自定义模型"
-    : "服务端模型"
+    ? aiSettings.model || "自定义"
+    : ""
 
   return (
     <section className="today-agent-canvas" aria-label="Companion 对话主画布">
@@ -79,18 +71,13 @@ export function TodayAgentCanvas({
         <div className="today-agent-header-left">
           <h1>今日</h1>
           <span className="today-date">{dateLabel}</span>
-          <span className="today-stat-line">
-            {runtimeLoading && openCount === 0 && activeProjectCount === 0
-              ? "同步中…"
-              : `待办 ${openCount} · 等待 ${waitingCount} · 项目 ${activeProjectCount} · 完成 ${progress}%`}
-          </span>
           <TodayFocus />
         </div>
 
         <div className="today-agent-header-right">
           <span className={`agent-sync-badge ${online ? "online" : "offline"}`} role="status">
             <i aria-hidden="true" />
-            <span>{historyLoading ? "同步中" : online ? "对话已同步" : "离线"}</span>
+            <span>{historyLoading ? "同步中" : online ? "已同步" : "离线"}</span>
           </span>
           <button
             type="button"
@@ -209,9 +196,7 @@ export function TodayAgentCanvas({
             }}
           />
           <div className="today-agent-composer-foot">
-            <span className="today-agent-composer-meta">
-              {modelLabel} · Enter 发送 · Shift+Enter 换行
-            </span>
+            {modelLabel ? <span className="today-agent-composer-meta">{modelLabel}</span> : <span />}
             <button
               type="submit"
               className="today-agent-send-btn"

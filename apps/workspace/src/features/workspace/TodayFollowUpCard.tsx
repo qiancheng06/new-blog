@@ -149,8 +149,8 @@ export function TodayFollowUpCard({
                 {proposalsLoading
                   ? "加载中…"
                   : proposalsUnavailable
-                    ? "API 未连接，暂无法读取提案"
-                    : "暂无待审记忆提案"}
+                    ? "API 未连接"
+                    : "暂无待审提案"}
               </p>
             )}
           </section>

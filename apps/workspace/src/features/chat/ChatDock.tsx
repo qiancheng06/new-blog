@@ -208,7 +208,7 @@ export function ChatDock({
       <div className="chat-messages" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
         {messages.length === 0 ? (
           <div className="chat-empty">
-            <p className="empty-state">你好，我是你的工作区助手。可以一起梳理任务、查找笔记，或聊聊新的想法。</p>
+            <p className="empty-state">有什么需要处理的？</p>
             <div className="quick-prompt-row" role="group" aria-label="快捷提示">
               {quickPrompts.map((prompt) => (
                 <button key={prompt} type="button" onClick={() => setInput(prompt)}>

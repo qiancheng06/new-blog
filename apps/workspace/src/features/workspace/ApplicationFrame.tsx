@@ -67,8 +67,8 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
   return ctx
 }
 
-const WIDTHS_STORAGE_KEY = "persona-panel-widths-v2"
-const DEFAULT_LEFT_WIDTH = 168
+const WIDTHS_STORAGE_KEY = "persona-panel-widths-v3"
+const DEFAULT_LEFT_WIDTH = 180
 const DEFAULT_RIGHT_WIDTH = 324
 
 export function ApplicationFrame(props: ApplicationFrameProps) {
@@ -138,7 +138,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       const saved = JSON.parse(localStorage.getItem(WIDTHS_STORAGE_KEY) ?? "null")
       if (saved) {
         setWidths({
-          left: Math.max(156, Math.min(240, Number(saved.left) || DEFAULT_LEFT_WIDTH)),
+          left: Math.max(168, Math.min(240, Number(saved.left) || DEFAULT_LEFT_WIDTH)),
           right: Math.max(292, Math.min(440, Number(saved.right) || DEFAULT_RIGHT_WIDTH)),
         })
       }
@@ -206,7 +206,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       const next = {
         ...current,
         [side]: Math.max(
-          side === "left" ? 156 : 292,
+          side === "left" ? 168 : 292,
           Math.min(side === "left" ? 240 : 440, value),
         ),
       }
@@ -230,7 +230,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       role="separator"
       aria-label={side === "left" ? "调整左侧栏宽度" : "调整 AI 侧栏宽度"}
       aria-orientation="vertical"
-      aria-valuemin={side === "left" ? 156 : 292}
+      aria-valuemin={side === "left" ? 168 : 292}
       aria-valuemax={side === "left" ? 240 : 440}
       aria-valuenow={widths[side]}
       tabIndex={0}

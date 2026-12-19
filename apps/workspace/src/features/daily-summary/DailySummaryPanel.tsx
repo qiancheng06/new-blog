@@ -200,7 +200,7 @@ export function DailySummaryPanel({
 
             <div className="today-card-scroll daily-note-compact-body" aria-live="polite">
               {loading && !selected ? <p className="empty-state">加载中…</p> : null}
-              {!loading && !selected && !error ? <p className="empty-state">暂无总结，点击「生成」汇总今日。</p> : null}
+              {!loading && !selected && !error ? <p className="empty-state">暂无总结</p> : null}
               {selected ? (
                 <>
                   <p className="daily-note-summary">{selected.summary}</p>

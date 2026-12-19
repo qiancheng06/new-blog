@@ -133,7 +133,7 @@ export function AiChatPage() {
               }}
             />
             <div>
-              <span>{settings.historyLimit} 条上下文 · 最长 {settings.maxTokens} tokens</span>
+              <span />
               <button type="submit" title="发送" aria-label="发送" disabled={!input.trim() || loading}><Send size={17} /></button>
             </div>
           </form>
@@ -176,7 +176,6 @@ export function AiChatPage() {
               <RangeControl label="采样范围" value={settings.topP} output={settings.topP.toFixed(2)} min={0.1} max={1} step={0.05} onChange={(topP) => setSettings({ ...settings, topP })} />
               <RangeControl label="最长回复" value={settings.maxTokens} output={`${settings.maxTokens}`} min={128} max={4096} step={128} onChange={(maxTokens) => setSettings({ ...settings, maxTokens })} />
               <RangeControl label="最近对话" value={settings.historyLimit} output={`${settings.historyLimit} 条`} min={0} max={10} step={1} onChange={(historyLimit) => setSettings({ ...settings, historyLimit })} />
-              <p className="ai-analysis-note">输入与回复各计 1 条。</p>
               <div className="ai-inspector-divider" />
               <SwitchControl label="使用长期记忆" checked={settings.memoryEnabled} onChange={(memoryEnabled) => setSettings({ ...settings, memoryEnabled })} />
               <SwitchControl label="后台记忆分析" checked={settings.backgroundAnalysis} onChange={(backgroundAnalysis) => setSettings({ ...settings, backgroundAnalysis })} />

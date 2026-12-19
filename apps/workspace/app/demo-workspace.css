@@ -2376,7 +2376,7 @@ body {
 }
 
 .demo-shell[class] {
-  --left-width: 168px;
+  --left-width: 180px;
   --right-width: 324px;
   background-color: var(--shell-bg);
   color: var(--ink);
@@ -3436,17 +3436,17 @@ body {
 }
 .demo-shell .today-agent-composer textarea {
   width: 100%;
-  min-height: 44px;
-  max-height: 128px;
+  min-height: 36px;
+  max-height: 120px;
   resize: none;
   display: block;
-  padding: 10px 12px 4px;
+  padding: 9px 12px 2px;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--ink);
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.48;
 }
 .demo-shell .today-agent-composer textarea::placeholder {
   color: var(--faint);
@@ -3456,7 +3456,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px 7px 12px;
+  padding: 2px 8px 6px 12px;
 }
 .demo-shell .today-agent-composer-meta {
   min-width: 0;
@@ -3900,6 +3900,152 @@ body {
 .demo-shell .ai-message.assistant .ai-message-avatar {
   background: var(--accent);
   color: var(--accent-on);
+}
+
+/* ==========================================================================
+   Plan B R2: 3-section Left Sidebar + Bottom Status/System Row + Plan Filter
+   ========================================================================== */
+.demo-shell .sidebar-section {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.demo-shell .sidebar-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 9px 4px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.demo-shell .sidebar-section-action {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--faint);
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .sidebar-section-action:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-item-ellipsis {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .sidebar-project-item {
+  min-height: 28px;
+  height: 28px;
+  font-size: 11.5px;
+}
+.demo-shell .sidebar-project-empty {
+  min-height: 28px;
+  height: 28px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.demo-shell .nav-count.nav-count-accent {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .sidebar-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 6px 8px 8px;
+  padding: 6px 9px;
+  border-top: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .sidebar-bottom-row:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-bottom-row.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.demo-shell .sidebar-bottom-status,
+.demo-shell .sidebar-bottom-system {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.demo-shell .sidebar-bottom-status {
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .sidebar-bottom-row.active .sidebar-bottom-status {
+  color: var(--accent-ink);
+}
+
+/* Plan Page Active Project Filter Chip */
+.demo-shell .plan-project-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+}
+.demo-shell .plan-project-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 180px;
+  font-weight: 550;
+}
+.demo-shell .plan-project-filter-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .plan-project-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--canvas-bg);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.demo-shell .plan-project-filter-clear:hover {
+  color: var(--ink);
+}
+
+/* Compact System Node Cards (1-line core fact) */
+.demo-shell .system-node-card {
+  gap: 5px;
+  padding: 10px 12px;
+}
+.demo-shell .system-node-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 /* Responsive fallback for Home (/) on narrow / mobile viewports */
