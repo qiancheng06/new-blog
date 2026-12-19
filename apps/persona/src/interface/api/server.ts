@@ -1,5 +1,5 @@
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
-import { timingSafeEqual } from "node:crypto"
+import { createHash, timingSafeEqual } from "node:crypto"
 import { pipeline } from "node:stream/promises"
 import { config } from "../../infra/config/index.js"
 import { createWorkspaceEvent, PERSONAL_CHAT } from "../../domain/event/types.js"
@@ -70,6 +70,9 @@ import {
 } from "../../application/calendar.js"
 import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
 import { getOrcaSnapshot, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
+import {
+  deleteProfileAvatar, getProfileAvatar, saveProfileAvatar, type ProfileAvatar,
+} from "../../application/profile-avatar.js"
 import {
   AnalysisJobConflictError,
   AnalysisJobNotFoundError,
@@ -174,6 +177,7 @@ const CORS_HEADERS = {
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024
+const MAX_AVATAR_BODY_BYTES = 350 * 1024 // 349,528 Base64 bytes plus the data URL and JSON wrapper
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { "Content-Type": "application/json", ...CORS_HEADERS })
@@ -181,6 +185,12 @@ function json(res: ServerResponse, status: number, data: unknown) {
 }
 
 function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
+  const contentLength = Number(req.headers["content-length"])
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    req.resume()
+    return Promise.reject(new RequestBodyTooLargeError())
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
@@ -191,6 +201,7 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
       size += chunk.length
       if (size > maxBytes) {
         settled = true
+        chunks.length = 0
         reject(new RequestBodyTooLargeError())
         return
       }
@@ -1248,23 +1259,75 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
   return json(res, 200, result)
 }
 
-async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void) {
-  applyCorsHeaders(req, res)
-
+async function handleProfileAvatar(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (req.method === "OPTIONS") {
-    const origin = req.headers.origin
-    if (origin && !config.allowedOrigins.includes(origin)) {
-      return json(res, 403, { error: "origin not allowed" })
-    }
-    res.writeHead(204)
+    res.writeHead(204, { "Access-Control-Allow-Methods": "GET, PUT, DELETE, OPTIONS" })
     res.end()
     return
   }
 
-  const requestUrl = new URL(req.url || "/", "http://localhost")
-  const url = requestUrl.pathname
+  let avatar: ProfileAvatar | null
+  if (req.method === "PUT") {
+    const invalid = { error: "invalid_avatar_image" }
+    if (req.headersDistinct["content-type"]?.length !== 1 || readMediaType(req) !== "application/json") {
+      return json(res, 400, invalid)
+    }
+    let input: unknown
+    try {
+      input = JSON.parse(await readBody(req, MAX_AVATAR_BODY_BYTES))
+    } catch (err) {
+      if (err instanceof RequestBodyTooLargeError || err instanceof SyntaxError) return json(res, 400, invalid)
+      throw err
+    }
+    avatar = saveProfileAvatar(input)
+    if (!avatar) return json(res, 400, invalid)
+  } else if (req.method === "DELETE") {
+    deleteProfileAvatar()
+    avatar = null
+  } else if (req.method === "GET") {
+    avatar = getProfileAvatar()
+    if (url.searchParams.get("raw") === "1") {
+      if (!avatar) return json(res, 404, { error: "not found" })
+      res.writeHead(200, {
+        "Content-Type": avatar.contentType,
+        "Content-Length": avatar.bytes.length,
+        "Cache-Control": "no-cache",
+        "ETag": `"${createHash("sha256").update(avatar.bytes).digest("hex")}"`,
+        "Access-Control-Expose-Headers": "ETag",
+        "X-Content-Type-Options": "nosniff",
+      })
+      res.end(avatar.bytes)
+      return
+    }
+  } else {
+    return json(res, 404, { error: "not found" })
+  }
+
+  return json(res, 200, {
+    hasAvatar: avatar !== null,
+    contentType: avatar?.contentType ?? null,
+    updatedAt: avatar?.updatedAt ?? null,
+    dataUrl: avatar ? `data:${avatar.contentType};base64,${avatar.bytes.toString("base64")}` : null,
+  })
+}
+
+async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void) {
+  applyCorsHeaders(req, res)
 
   try {
+    const requestUrl = new URL(req.url || "/", "http://localhost")
+    const url = requestUrl.pathname
+    const avatar = url === "/api/profile/avatar"
+    if (req.method === "OPTIONS" && !avatar) {
+      const origin = req.headers.origin
+      if (origin && !config.allowedOrigins.includes(origin)) {
+        return json(res, 403, { error: "origin not allowed" })
+      }
+      res.writeHead(204)
+      res.end()
+      return
+    }
+
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl)
     // A device credential never grants Workspace access. Snapshot uploads have their own bearer.
     if (req.headers.authorization && url.startsWith("/api/") && !(url === "/api/orca/snapshot" && req.method === "POST")) {
@@ -1276,11 +1339,12 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     const conversations = url.startsWith("/api/") && conversationRoute.exec(url.slice("/api".length))
     const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
     const releases = url.startsWith("/api/releases/")
-    if (releases || dailyReview || chatSync || conversations || ((url === "/api/chat" || action) && req.method === "POST")) {
+    if (avatar || releases || dailyReview || chatSync || conversations || ((url === "/api/chat" || action) && req.method === "POST")) {
       res.setHeader("Cache-Control", "no-store")
       if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
+      if (avatar) return await handleProfileAvatar(req, res, requestUrl)
       if (releases) return await handleReleases(req, res, requestUrl, "/api/releases")
       if (dailyReview) return handleDailyReview(requestUrl, res)
       if (chatSync) return handleChatSync(requestUrl, res)
@@ -1487,13 +1551,6 @@ async function readJsonObject<T extends Record<string, unknown>>(
 ): Promise<T | null> {
   if (!allowEmpty && readMediaType(req) !== "application/json") {
     json(res, 415, { error: "content-type must be application/json" })
-    return null
-  }
-
-  const contentLength = Number(req.headers["content-length"])
-  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
-    req.resume()
-    json(res, 413, { error: "request body too large" })
     return null
   }
 

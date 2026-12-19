@@ -23,9 +23,45 @@
         margin: 0;
         display: grid;
         place-items: center;
-        padding: 32px;
+        padding: 48px 32px;
         background: inherit;
       }
+
+      .titlebar:not([hidden]) {
+        position: fixed;
+        inset: 0 0 auto;
+        display: flex;
+        height: 36px;
+        background: inherit;
+        user-select: none;
+      }
+
+      #drag {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        padding-left: 16px;
+        color: #485F50;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .titlebar button {
+        display: grid;
+        place-items: center;
+        width: 46px;
+        border: 0;
+        color: inherit;
+        background: transparent;
+      }
+
+      .titlebar button:hover { background: #E5DED2; }
+      .titlebar button:active { background: #DCD4C6; }
+      #close:hover { background: #C42B1C; color: white; }
+      .titlebar button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+      .titlebar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; }
+      #maximize[data-maximized] .maximize-icon,
+      #maximize:not([data-maximized]) .restore-icon { display: none; }
 
       main {
         width: min(100%, 420px);
@@ -59,7 +95,7 @@
       h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
       p { min-height: 44px; margin: 10px 0 24px; color: #68655D; font-size: 14px; line-height: 1.65; }
 
-      button, a {
+      main button, a {
         min-height: 42px;
         display: flex;
         align-items: center;
@@ -70,7 +106,7 @@
         text-decoration: none;
       }
 
-      button {
+      main button {
         width: 100%;
         border: 0;
         background: #485F50;
@@ -84,6 +120,21 @@
     </style>
   </head>
   <body>
+    <header class="titlebar" aria-label="窗口控制" hidden>
+      <div id="drag">today</div>
+      <button id="minimize" type="button" aria-label="最小化" title="最小化">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5h10" /></svg>
+      </button>
+      <button id="maximize" type="button" aria-label="最大化" title="最大化">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path class="maximize-icon" d="M3.5 3.5h9v9h-9z" />
+          <path class="restore-icon" d="M2.5 5.5h8v8h-8z M5.5 5.5v-3h8v8h-3" />
+        </svg>
+      </button>
+      <button id="close" type="button" aria-label="关闭" title="关闭">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13" /></svg>
+      </button>
+    </header>
     <main>
       <div class="mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -98,6 +149,43 @@
       <a id="open" href="https://workbench.knotcloud.me/">直接打开工作台</a>
     </main>
     <script>
+      function setupTitlebar() {
+        const api = window.__TAURI__?.window;
+        if (typeof api?.getCurrentWindow !== "function") return;
+        const current = api.getCurrentWindow();
+        const maximize = document.querySelector("#maximize");
+        const reportError = (error) => console.warn("窗口操作失败，可按 Alt+F4 关闭。", error);
+        let latestQuery = 0;
+
+        async function syncMaximized() {
+          const query = ++latestQuery;
+          const maximized = await current.isMaximized();
+          if (query !== latestQuery) return;
+          maximize.toggleAttribute("data-maximized", maximized);
+          maximize.title = maximized ? "还原" : "最大化";
+          maximize.setAttribute("aria-label", maximize.title);
+        }
+
+        function toggleMaximize() {
+          current.toggleMaximize().then(syncMaximized).catch(reportError);
+        }
+
+        // Handle both mouse presses here. Tauri's drag attribute uses a separate
+        // internal double-click command that this window does not grant.
+        document.querySelector("#drag").addEventListener("mousedown", (event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          if (event.detail === 1) current.startDragging().catch(reportError);
+          if (event.detail === 2) toggleMaximize();
+        });
+        document.querySelector("#minimize").addEventListener("click", () => current.minimize().catch(reportError));
+        maximize.addEventListener("click", toggleMaximize);
+        document.querySelector("#close").addEventListener("click", () => current.close().catch(reportError));
+        window.addEventListener("resize", () => syncMaximized().catch(reportError));
+        document.querySelector(".titlebar").hidden = false;
+        syncMaximized().catch(reportError);
+      }
+
       const workspaceUrl = document.querySelector("#open").href;
       const retry = document.querySelector("#retry");
       const status = document.querySelector("#status");
@@ -129,6 +217,7 @@
 
       retry.addEventListener("click", () => { void connect(); });
       window.setTimeout(() => { void connect(); }, 120);
+      setupTitlebar();
     </script>
   </body>
 </html>
