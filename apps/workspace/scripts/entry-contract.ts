@@ -291,7 +291,7 @@ assert(
   "ApplicationFrame must mount a single global WorkspaceChatProvider consumed by useWorkspaceChat",
 )
 assert(
-  aiChat.includes("useWorkspaceChat(settings)") && workspaceChatProvider.includes('postPersonaJson<PostChatResponse>(\n        "/api/chat"'),
+  aiChat.includes("useWorkspaceChat(settings)") && /postPersonaJson<PostChatResponse>\(\s*"\/api\/chat"/.test(workspaceChatProvider),
   "AI conversation must use the Persona chat API through WorkspaceChatProvider",
 )
 assert(workspaceChatProvider.includes("buildAiRequest(effectiveSettings)"), "AI conversation must forward governed model settings")
@@ -627,8 +627,12 @@ assert(
   "Today home must not reintroduce removed filler slogans or verbose banners",
 )
 assert(
-  !workspaceSidebar.includes("个人工作区") && workspaceSidebar.includes("brand-wordmark") && workspaceSidebar.includes("today"),
-  "Workspace sidebar must expose minimal 'today' wordmark without redundant '个人工作区' heading",
+  !workspaceSidebar.includes("个人工作区")
+    && !workspaceSidebar.includes("brand-dot")
+    && workspaceSidebar.includes("brand-emblem")
+    && workspaceSidebar.includes("brand-wordmark")
+    && workspaceSidebar.includes(">Today<"),
+  "Workspace sidebar must expose refined 'Today' wordmark with geometric SVG brand emblem without redundant '个人工作区' heading or legacy dot",
 )
 assert(
   compactStyles.includes("--shell-bg: #F2EDE4")

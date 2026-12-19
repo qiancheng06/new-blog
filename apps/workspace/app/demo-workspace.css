@@ -2363,9 +2363,19 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
    ========================================================================== */
 :root[data-theme=light], :root:not([data-theme]) {
   --accent-on: #FFFFFF;
+  --brand-badge-start: #587556;
+  --brand-badge-end: #3E553D;
+  --brand-badge-rim: rgba(255, 255, 255, 0.22);
+  --brand-badge-fg: #FCFAF6;
+  --brand-badge-shadow: 0 1px 2px rgba(42, 56, 41, 0.18);
 }
 :root[data-theme=dark] {
   --accent-on: #161A15;
+  --brand-badge-start: #8CB28A;
+  --brand-badge-end: #6B9069;
+  --brand-badge-rim: rgba(255, 255, 255, 0.28);
+  --brand-badge-fg: #161A15;
+  --brand-badge-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
 }
 
 body {
@@ -2435,29 +2445,34 @@ body {
   opacity: .75;
 }
 
-/* Left Sidebar: minimal today brand + 5 primary nav items + compact connection status */
+/* Left Sidebar: refined Today geometric brand mark + primary nav + compact connection status */
 .demo-shell .brand-mark {
   min-height: 42px;
   height: 42px;
   padding: 0 12px;
   gap: 8px;
   border-bottom: 0;
-  letter-spacing: -.01em;
+  letter-spacing: -.015em;
 }
-.demo-shell .brand-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+.demo-shell .brand-emblem {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  display: block;
+  filter: drop-shadow(var(--brand-badge-shadow, 0 1px 2px rgba(42, 56, 41, 0.18)));
+  transition: transform .16s ease, filter .16s ease;
+}
+.demo-shell .brand-mark:hover .brand-emblem {
+  transform: translateY(-0.5px);
 }
 .demo-shell .brand-wordmark {
   font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1;
   color: var(--ink);
-  letter-spacing: -.02em;
-  text-transform: lowercase;
+  letter-spacing: -.025em;
+  text-transform: none;
 }
 .demo-shell .sidebar-scroll {
   padding: 4px 6px 8px 8px;

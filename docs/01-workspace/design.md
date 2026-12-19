@@ -45,7 +45,7 @@ apps/workspace/
     api/                       loopback-only /api/blog 与本地运行时控制 /api/persona/runtime
   src/features/
     workspace/                 主外壳 ApplicationFrame（同色一体化外壳 + 顶层单一 WorkspaceChatProvider + 全局 ConversationHistoryModal + 非首页默认收起 Companion 抽屉）、
-                               四段式左栏 WorkspaceSidebar（180px：日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / 设备下载与扫码配对 + 沉底在线/系统单行）、
+                               四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / 设备下载与扫码配对 + 沉底在线/系统单行）、
                                首页居中 Agent 主画布 TodayAgentCanvas（顶栏当前会话标题/内联重命名/历史/+新对话 + 已归档只读恢复条）、今日总览与右侧可收起上下文栏 WorkspaceOverview（1440×900 零裁切）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
@@ -130,7 +130,7 @@ apps/workspace/scripts/sync-projects.js
 
 1. **5 入口克制信息架构**：核心高频流聚焦在「今日 / 计划 / 日历 / 复盘与记忆 / 系统」，冻结模块移出主侧栏但不删底层代码。
 2. **桌面端方案 B 三轮：温润鼠尾草 + 同色一体化外壳 + 多会话管理与历史弹窗 + 1440×900 右侧栏零裁切（`feat/desktop-ui-redesign-plan-b`，合并 `develop@ee08983`）**：
-   - **同色一体化外壳与四段左栏（`180px`）**：左栏与顶栏（`42px`）统一使用 `#F2EDE4`（浅色默认）/ `#191816`（深色），左栏收纳「日常核心 / 对话（最近 4–5 条 + 搜索/新建/重命名/归档与历史弹窗）/ 活跃项目直达（联动 `/plan?project=<id>`）/ 设备（下载 & 扫码配对）」四段与底部沉底「在线 + 系统」单行；主画布以 `border-radius: 10px` 内嵌为 `#FCFAF6` / `#21201D`，全站清净无冗余解释小字。
+   - **同色一体化外壳与四段左栏（`180px`）**：左栏与顶栏（`42px`）统一使用 `#F2EDE4`（浅色默认）/ `#191816`（深色），左上角采用鼠尾草绿几何徽章 + `Today` 字标；左栏收纳「日常核心 / 对话（最近 4–5 条 + 搜索/新建/重命名/归档与历史弹窗）/ 活跃项目直达（联动 `/plan?project=<id>`）/ 设备（下载 & 扫码配对）」四段与底部沉底「在线 + 系统」单行；主画布以 `border-radius: 10px` 内嵌为 `#FCFAF6` / `#21201D`，全站清净无冗余解释小字。
    - **多会话隔离同步与四态动作卡片**：`ApplicationFrame` 顶层挂载单一 `WorkspaceChatProvider` 与全局 `ConversationHistoryModal`，对接 `GET/POST/PATCH/DELETE /api/chat/conversations` 与 `GET /api/chat/sync?conversationId=...`，按 `conversationId` 独立维护 `syncStateMap` 水位线（严格禁止用会话列表 `latestSyncSeq`、`before` 翻页或 `POST /api/chat` 返回值推进 `/sync` 水位线，仅 `afterSeq` 循环续拉至 `hasMoreAfter=false` 才推进），保护 `personal:main` 不可归档，已归档会话自动切只读并支持底部一键恢复与 `409 conversation_archived` 兼容；接入 `POST /api/chat/actions/:actionId/dismiss` 与服务端权威四态动作卡片。
    - **紧凑小字层级、右侧栏底沿零裁切与首页零外层滚动**：全局 UI 正文 `12–12.5px`，辅助标签/时间/计数 `11px`（启用 `font-variant-numeric: tabular-nums`），页面主标题 `14.5–15px`；首页中央 `TodayAgentCanvas` 独占 C 位并在顶栏轻量展示当前会话标题、历史入口与 `+ 新对话`，右侧 `324px` 面板支持一键收起，在 `1366×768`、`1440×900`、`1920×1080` 下均满足零外层滚动（`overflowY = 0`、`overflowX = 0`）且右侧 `待跟进` 卡片内 Orca 汇总行底沿零裁切。
    - **非首页按需唤起与零重复**：`/plan`、`/calendar`、`/ai/memory`、`/ai/review`、`/system` 等页面右侧 `ChatDock` 默认收起，顶栏一键展开/收起；`/ai` 页面不挂载重复的右侧 `ChatDock`。

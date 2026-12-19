@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { Suspense, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react"
 import {
   Archive,
   BrainCircuit,
@@ -92,6 +92,47 @@ function isSystemRoute(pathname: string): boolean {
     pathname === "/tools" ||
     pathname.startsWith("/ai/settings") ||
     pathname.startsWith("/ai/models")
+  )
+}
+
+function TodayBrandIcon() {
+  const gradientId = useId()
+  return (
+    <svg
+      className="brand-emblem"
+      width="20"
+      height="20"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradientId} x1="2" y1="1" x2="18" y2="19" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="var(--brand-badge-start, var(--accent, #4A6349))" />
+          <stop offset="100%" stopColor="var(--brand-badge-end, var(--accent, #4A6349))" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="18" height="18" rx="5.25" fill={`url(#${gradientId})`} />
+      <rect
+        x="1.5"
+        y="1.5"
+        width="17"
+        height="17"
+        rx="4.75"
+        stroke="var(--brand-badge-rim, rgba(255, 255, 255, 0.22))"
+        strokeWidth="0.75"
+      />
+      <path
+        d="M5.5 6.8H14.5M10 6.8V14.1"
+        stroke="var(--brand-badge-fg, var(--accent-on, #FCFAF6))"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M14.1 11.65L14.52 12.78L15.65 13.2L14.52 13.62L14.1 14.75L13.68 13.62L12.55 13.2L13.68 12.78Z"
+        fill="var(--brand-badge-fg, var(--accent-on, #FCFAF6))"
+      />
+    </svg>
   )
 }
 
@@ -223,8 +264,8 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
   return (
     <aside className="sidebar left-sidebar workspace-sidebar" aria-label="主导航">
       <Link href="/" className="brand-mark" aria-label="返回工作台首页">
-        <span className="brand-dot" aria-hidden="true" />
-        <span className="brand-wordmark">today</span>
+        <TodayBrandIcon />
+        <span className="brand-wordmark">Today</span>
       </Link>
 
       <div className="sidebar-scroll">
