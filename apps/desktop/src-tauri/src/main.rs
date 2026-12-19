@@ -1,26 +1,215 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api;
+mod session;
+mod storage;
+#[cfg(test)]
+mod tests;
+mod update;
+
+use api::{ApiResponse, Headers, Query};
+use serde::Serialize;
+use serde_json::Value;
+use session::{Bridge, Status};
+use tauri::{webview::NewWindowResponse, AppHandle, Manager, State, Url, WebviewWindowBuilder};
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    version: String,
+    version_code: u64,
+    platform: &'static str,
+}
+
+fn version_code(version: &str) -> Result<u64> {
+    const INVALID: &str = "版本号无效";
+    let mut parts = version.split('.');
+    let mut number = || {
+        let part = parts.next().ok_or(INVALID)?;
+        if (part.starts_with('0') && part.len() > 1) || !part.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(INVALID);
+        }
+        part.parse::<u64>().map_err(|_| INVALID)
+    };
+    let (major, minor, patch) = (number()?, number()?, number()?);
+    if parts.next().is_some() || minor >= 100 || patch >= 100 {
+        return Err(INVALID);
+    }
+    major
+        .checked_mul(10_000)
+        .and_then(|n| n.checked_add(minor * 100 + patch))
+        .filter(|&n| n < (1u64 << 53))
+        .ok_or(INVALID)
+}
+
+#[tauri::command]
+fn desktop_get_app_info(app: AppHandle) -> Result<AppInfo> {
+    let version = app.package_info().version.to_string();
+    Ok(AppInfo {
+        version_code: version_code(&version)?,
+        version,
+        platform: "windows",
+    })
+}
+
+#[tauri::command]
+async fn desktop_session_status(bridge: State<'_, Bridge>) -> Result<Status> {
+    Ok(bridge.status().await)
+}
+
+#[tauri::command]
+async fn desktop_pair(
+    app: AppHandle,
+    bridge: State<'_, Bridge>,
+    api_base_url: String,
+    pairing_code: String,
+    device_name: String,
+) -> Result<Status> {
+    bridge
+        .pair(
+            &api_base_url,
+            &pairing_code,
+            &device_name,
+            &app.package_info().version.to_string(),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn desktop_unpair(bridge: State<'_, Bridge>) -> Result<Value> {
+    bridge.unpair().await?;
+    Ok(serde_json::json!({"paired": false}))
+}
+
+#[tauri::command]
+async fn desktop_api_request(
+    bridge: State<'_, Bridge>,
+    method: String,
+    path: String,
+    query: Option<Query>,
+    headers: Option<Headers>,
+    body: Option<Value>,
+) -> Result<ApiResponse> {
+    api::request(&bridge, &method, &path, query, headers, body).await
+}
+
+#[tauri::command]
+async fn desktop_check_update(app: AppHandle, bridge: State<'_, Bridge>) -> Result<update::Check> {
+    update::check(&bridge, desktop_get_app_info(app)?.version_code).await
+}
+
+#[tauri::command]
+async fn desktop_download_and_install_update(
+    app: AppHandle,
+    bridge: State<'_, Bridge>,
+) -> Result<()> {
+    let local = desktop_get_app_info(app.clone())?.version_code;
+    update::install(&app, &bridge, local).await
+}
+
+fn bundled_page(url: &Url) -> bool {
+    // Windows' default Tauri protocol. Only HTML routes can become top-level documents.
+    url.scheme() == "http"
+        && url.host_str() == Some("tauri.localhost")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url
+            .path()
+            .split('/')
+            .all(|s| !s.contains('.') || s.ends_with(".html"))
+        && !url.path().contains('%')
+}
+
+// WebView2 can issue a speculative GET before NavigationStarting is cancelled.
+// Intercept requests as well, leaving only Wry's two local protocol handlers.
+#[cfg(windows)]
+fn restrict_webview(view: tauri::webview::PlatformWebview) -> windows_core::Result<()> {
+    use webview2_com::{
+        take_pwstr, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    };
+    use windows_core::{w, PWSTR};
+
+    // SAFETY: with_webview and these WebView2 callbacks run on the owning UI thread.
+    // The controller owns the registrations and take_pwstr frees the COM allocation.
+    unsafe {
+        let webview = view.controller().CoreWebView2()?;
+        let environment = view.environment();
+        let mut token = 0;
+        webview.Settings()?.SetAreHostObjectsAllowed(false)?;
+        webview
+            .Settings()?
+            .SetAreDefaultScriptDialogsEnabled(false)?;
+        webview.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        webview.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        webview.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !uri.starts_with("http://tauri.localhost/")
+                        && !uri.starts_with("http://ipc.localhost/")
+                    {
+                        let denied = environment.CreateWebResourceResponse(
+                            None,
+                            403,
+                            w!("Forbidden"),
+                            w!(""),
+                        )?;
+                        args.SetResponse(&denied)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
 fn main() {
     tauri::Builder::default()
-        .on_page_load(|webview, _| {
-            let window = webview.window();
-            if window.label() != "main" {
-                return;
+        .setup(|app| {
+            app.manage(Bridge::new(
+                app.path().app_local_data_dir()?,
+                app.path().app_cache_dir()?,
+            )?);
+            let _main = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .on_navigation(bundled_page)
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_download(|_, _| false)
+                .build()?;
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                _main.with_webview(move |view| {
+                    if restrict_webview(view).is_err() {
+                        handle.exit(1);
+                    }
+                })?;
             }
-
-            // Use the same ACL as the page controls, including after Access redirects.
-            // If the current page cannot drag the window, give it the system title bar.
-            let native = !matches!(
-                webview.resolve_command_scope::<()>("window", "start_dragging"),
-                Ok(Some(_))
-            );
-            if window.is_decorated().is_ok_and(|current| current == native) {
-                return;
-            }
-            if let Err(error) = window.set_decorations(native) {
-                eprintln!("Could not update the system title bar: {error}");
-            }
+            Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            desktop_get_app_info,
+            desktop_session_status,
+            desktop_pair,
+            desktop_unpair,
+            desktop_api_request,
+            desktop_check_update,
+            desktop_download_and_install_update,
+        ])
         .run(tauri::generate_context!())
-        .expect("failed to run Persona Workspace desktop app");
+        .expect("failed to run today");
 }
