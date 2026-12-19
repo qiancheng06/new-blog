@@ -14,7 +14,7 @@ import {
 import { PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { buildAiRequest, defaultAiSettings, getAiSettingsError, type AiSettingsConfig } from "./aiSettings"
-import { normalizeChatActions, type ChatActionStatus } from "./chatActionsApi"
+import { normalizeChatActions, type ChatActionResult, type ChatActionStatus } from "./chatActionsApi"
 import {
   applyDeltaSyncResult,
   applyInitialSyncPage,
@@ -34,6 +34,7 @@ import {
   isConversationNotFoundError,
   isProtectedDefaultConversation,
   mergeSyncedTurns,
+  normalizeInjectedMemories,
   patchTurnActionStatus,
   removeOptimisticTurn,
   resolveActiveConversationId,
@@ -94,7 +95,7 @@ export interface WorkspaceChatContextValue {
   syncNow: () => Promise<void>
   clearMessages: () => void
   send: (event: FormEvent, settingsOverride?: AiSettingsConfig) => Promise<void>
-  markActionStatus: (actionId: string, status: ChatActionStatus) => void
+  markActionStatus: (actionId: string, status: ChatActionStatus, result?: ChatActionResult) => void
   // Multi-conversation management
   conversations: ChatConversationSummary[]
   defaultConversationId: string
@@ -133,6 +134,7 @@ interface PostChatResponse {
   conversationJobId?: unknown
   syncSeq?: unknown
   actions?: unknown
+  injectedMemories?: unknown
 }
 
 function buildFallbackConversationSummary(
@@ -715,11 +717,11 @@ export function WorkspaceChatProvider({
   }, [cacheConversationMeta, loadInitialForConversation, refreshConversations, syncDeltaForConversation])
 
   const markActionStatus = useCallback(
-    (actionId: string, status: ChatActionStatus) => {
+    (actionId: string, status: ChatActionStatus, result?: ChatActionResult) => {
       const currentId = activeConversationIdRef.current
       updateSyncState(currentId, (current) => ({
         ...current,
-        turns: patchTurnActionStatus(current.turns, actionId, status),
+        turns: patchTurnActionStatus(current.turns, actionId, status, result),
       }))
       broadcastSyncPing("action_updated", currentId)
       void syncDeltaForConversation(currentId)
@@ -866,6 +868,7 @@ export function WorkspaceChatProvider({
           ? data.syncSeq
           : 0
         const actions = normalizeChatActions(data.actions, sourceEventId)
+        const injectedMemories = normalizeInjectedMemories(data.injectedMemories)
 
         const resolvedTurn: SyncedChatTurn = {
           jobId,
@@ -882,6 +885,7 @@ export function WorkspaceChatProvider({
           replyText: reply,
           errorMessage: null,
           actions,
+          ...(injectedMemories.length > 0 ? { injectedMemories } : {}),
         }
 
         retryRequestMapRef.current.set(targetConversationId, null)

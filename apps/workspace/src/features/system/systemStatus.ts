@@ -125,6 +125,54 @@ export interface FailedBackgroundJob {
   updatedAt: string
 }
 
+export interface FailedAnalysisJob {
+  id: string
+  sourceEventId: string
+  status: string
+  attemptCount: number
+  errorCode: string | null
+  retryEventId: string | null
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  updatedAt: string
+}
+
+export function normalizeFailedAnalysisJobs(raw: unknown): FailedAnalysisJob[] {
+  if (!raw || typeof raw !== "object") return []
+  const items = (raw as { items?: unknown }).items
+  if (!Array.isArray(items)) return []
+  const out: FailedAnalysisJob[] = []
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue
+    const row = item as Record<string, unknown>
+    const id = typeof row.id === "string" ? row.id.trim() : ""
+    if (!id) continue
+    out.push({
+      id,
+      sourceEventId: typeof row.sourceEventId === "string" ? row.sourceEventId.trim() : "",
+      status: typeof row.status === "string" ? row.status.trim() : "failed",
+      attemptCount: typeof row.attemptCount === "number" && Number.isFinite(row.attemptCount)
+        ? Math.max(0, Math.floor(row.attemptCount))
+        : 0,
+      errorCode: typeof row.errorCode === "string" && row.errorCode.trim() ? row.errorCode.trim() : null,
+      retryEventId: typeof row.retryEventId === "string" && row.retryEventId.trim() ? row.retryEventId.trim() : null,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt.trim() : "",
+      startedAt: typeof row.startedAt === "string" && row.startedAt.trim() ? row.startedAt.trim() : null,
+      finishedAt: typeof row.finishedAt === "string" && row.finishedAt.trim() ? row.finishedAt.trim() : null,
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt.trim() : "",
+    })
+  }
+  return out
+}
+
+export function formatAnalysisJobErrorCode(code: string | null | undefined): string {
+  if (code === "analysis_error") return "分析模型调用失败"
+  if (code === "memory_error") return "记忆投影写入失败"
+  if (code === "interrupted") return "任务执行中断"
+  return code?.trim() || "分析失败"
+}
+
 export interface TopologyNodeSummary {
   id: string
   title: string
@@ -180,6 +228,7 @@ export interface NormalizedSystemSnapshot {
     preview: string
   }>
   failedJobs: FailedBackgroundJob[]
+  failedAnalysisJobs: FailedAnalysisJob[]
 }
 
 export interface SystemNormalizeInput {
@@ -189,6 +238,7 @@ export interface SystemNormalizeInput {
   readyPayload: PersonaReadyPayload | null
   healthPayload: PersonaHealthPayload | null
   failedJobs: FailedBackgroundJob[]
+  failedAnalysisJobs?: FailedAnalysisJob[]
   orcaSnapshot?: OrcaSnapshotResponse | null
 }
 
@@ -200,6 +250,7 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     readyPayload,
     healthPayload,
     failedJobs,
+    failedAnalysisJobs = [],
     orcaSnapshot,
   } = input
   const components = statusPayload?.components ?? readyPayload?.components
@@ -427,6 +478,7 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     orcaSync,
     recentEvents,
     failedJobs,
+    failedAnalysisJobs,
   }
 }
 

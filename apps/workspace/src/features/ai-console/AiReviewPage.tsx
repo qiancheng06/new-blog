@@ -18,6 +18,7 @@ import {
   captureTypeLabel,
   formatCaptureTimestamp,
 } from "@/features/captures/capturesApi"
+import { QUICK_PROPOSAL_REASONS } from "@/features/memory/memoryApi"
 import {
   archiveDailySummaryForDate,
   fetchDailyReview,
@@ -164,15 +165,11 @@ export function AiReviewPage() {
     if (reviewingProposalId) return
     setProposalBanner("")
     const reason = (proposalReasons[proposal.id] ?? "").trim()
-    if (!reason) {
-      setProposalErrors((current) => ({ ...current, [proposal.id]: "请填写审核原因。" }))
-      return
-    }
 
     setReviewingProposalId(proposal.id)
     setProposalErrors((current) => ({ ...current, [proposal.id]: "" }))
     try {
-      await reviewDailyMemoryProposal(proposal.id, decision, reason)
+      await reviewDailyMemoryProposal(proposal.id, decision, reason || undefined)
       setProposalBanner(decision === "accept" ? "已接受提案并写入画像。" : "已拒绝提案。")
     } catch (cause) {
       if (!(cause instanceof PersonaApiError) || (cause.status !== 409 && cause.status !== 404)) {
@@ -465,10 +462,32 @@ export function AiReviewPage() {
                         </p>
                       ) : null}
                       <div className="review-proposal-form">
+                        <div className="memory-v2-quick-pills review-quick-pills" role="group" aria-label="快捷原因">
+                          {QUICK_PROPOSAL_REASONS.map((preset) => {
+                            const active = (proposalReasons[proposal.id] ?? "") === preset
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                className={`memory-v2-quick-pill${active ? " active" : ""}`}
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setProposalReasons((current) => ({
+                                    ...current,
+                                    [proposal.id]: active ? "" : preset,
+                                  }))
+                                  if (errorMsg) setProposalErrors((current) => ({ ...current, [proposal.id]: "" }))
+                                }}
+                              >
+                                {preset}
+                              </button>
+                            )
+                          })}
+                        </div>
                         <input
                           type="text"
                           value={proposalReasons[proposal.id] ?? ""}
-                          placeholder="审核原因"
+                          placeholder="审核原因（可选）"
                           aria-label={`提案 ${proposal.proposal_key} 审核原因`}
                           aria-invalid={Boolean(errorMsg)}
                           disabled={isBusy}

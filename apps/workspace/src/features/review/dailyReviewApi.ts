@@ -63,6 +63,16 @@ function readNullableString(value: unknown): string | null {
   return s || null
 }
 
+function readConfidence(value: unknown, fallback = 0): number {
+  const num = typeof value === "number"
+    ? value
+    : typeof value === "string" && value.trim()
+      ? Number(value)
+      : Number.NaN
+  if (!Number.isFinite(num)) return fallback
+  return Math.max(0, Math.min(1, num))
+}
+
 function readNonNegativeInt(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.floor(value)
@@ -131,7 +141,7 @@ export function normalizeDailyReviewProposals(payload: unknown): PendingMemoryPr
       proposal_type: readString(row.proposal_type ?? row.proposalType) || "profile",
       proposal_key: key || "记忆更新",
       proposed_value: value,
-      confidence: typeof row.confidence === "number" && Number.isFinite(row.confidence) ? row.confidence : 0,
+      confidence: readConfidence(row.confidence, 0),
       source_event_id: readString(row.source_event_id ?? row.sourceEventId),
       source_text: readNullableString(row.source_text ?? row.sourceText),
       created_at: readString(row.created_at ?? row.createdAt),
@@ -143,7 +153,11 @@ export function normalizeDailyReviewProposals(payload: unknown): PendingMemoryPr
 export function formatProposalDisplayValue(value: string): string {
   try {
     const parsed = JSON.parse(value) as unknown
-    return typeof parsed === "string" ? parsed : JSON.stringify(parsed)
+    if (typeof parsed === "string") return parsed
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean")) {
+      return parsed.map((item) => String(item)).join(" · ")
+    }
+    return JSON.stringify(parsed)
   } catch {
     return value
   }
@@ -352,11 +366,12 @@ export async function archiveDailySummaryForDate(date: string): Promise<DailySum
 export async function reviewDailyMemoryProposal(
   proposalId: string,
   decision: "accept" | "reject",
-  reason: string,
+  reason?: string,
 ): Promise<void> {
+  const trimmedReason = reason?.trim()
   await postPersonaJson(`/api/memory/proposals/${encodeURIComponent(proposalId)}/review`, {
     decision,
-    reason,
+    ...(trimmedReason ? { reason: trimmedReason } : {}),
   })
   notifyMemoryProposalsChanged()
 }

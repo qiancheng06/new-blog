@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import ReactMarkdown from "react-markdown"
 import { Check, History, PanelRightOpen, Plus, RefreshCw, Send, Sparkles, X } from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
+import { InjectedMemoriesBadge } from "@/features/chat/InjectedMemoriesBadge"
 import { validateConversationTitle } from "@/features/chat/chatSyncApi"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
@@ -341,6 +342,7 @@ export function TodayAgentCanvas({
                   <div className="agent-assistant-prose">
                     <ReactMarkdown>{message.text}</ReactMarkdown>
                   </div>
+                  {!message.error ? <InjectedMemoriesBadge memories={message.injectedMemories} /> : null}
                   {!message.error ? <ChatActionCards actions={message.actions} /> : null}
                 </div>
               )}
