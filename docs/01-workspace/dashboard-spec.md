@@ -10,7 +10,7 @@
 
 | 序号 | 侧栏入口 | 主路由 | 核心内容 | 高亮匹配路由 |
 | --- | --- | --- | --- | --- |
-| 1 | **今日** | `/` | 方案 A 弹性整屏总览：顶部单行抬头 + 快速新建待办 & `TodayFocus` 专注条 + 上半工作 B 主区 3 列（今日待办 / 纯 SQLite 日程 / 活跃项目，`1.2fr`）+ 下半生活 A 收口区 3 列（今日随手记 / 每日总结 / 待跟进，`1fr`） | `/`、`/focus` |
+| 1 | **今日** | `/` | **方案 B（温润鼠尾草 + Agent 放中间 C 位 + 小字紧凑）**：左栏（`168px`）与顶栏（`42px`）完全同色一体化外壳（`#F2EDE4` / `#191816`）+ 中间圆角主画布（`border-radius: 10px`，`TodayAgentCanvas` 独占 C 位，复用 `useWorkspaceChat` + `ChatActionCards`）+ 右侧可一键收起/展开的「今日紧凑上下文栏」（`324px`，收纳极简快速新建待办、今日待办、迷你日历与今日日程、底部可折叠「每日总结」与「待跟进 / Orca 摘要」双卡） | `/`、`/focus` |
 | 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
 | 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉，支持可执行动作确认卡片）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`，一屏三列聚合随手记、每日总结与页内提案审核） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
@@ -221,39 +221,86 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 私人内容站 | `:5174` | 冻结 | VitePress 渲染 Obsidian Vault，仅供本机私人浏览 |
 | 视频知识提炼器 | `:43827` | 独立服务 | 通过 `NEXT_PUBLIC_VIDEO_NOTES_URL` 配置，保留于「系统」页入口 |
 
+## 桌面端 UI 方案 B 重构规范（温润鼠尾草 + 同色一体化外壳 + Agent C 位 + 小字紧凑）
+
+基于最新 `develop` 基线 `0172632`，在独立话题分支 `feat/desktop-ui-redesign-plan-b` 上落地桌面端工作台 **方案 B（Claude 温润现代风 × 手机端 `today` 同源鼠尾草绿 + 顶栏左栏同色一体化外壳 + Agent 放中间 C 位 + 小字紧凑排版）**。
+
+### 1. 视觉 Token 规范（浅色默认 / 深色一键切换）
+
+| 语义 Token | 浅色主题（默认，`data-theme="light"`） | 深色主题（`data-theme="dark"`） | 说明 |
+| --- | --- | --- | --- |
+| 统一外壳 `--shell-bg`（左栏 + 顶栏） | `#F2EDE4`（`rgb(242, 237, 228)`） | `#191816`（`rgb(25, 24, 22)`） | 左栏与顶栏计算背景色 100% 一致，消除生硬色彩割裂线 |
+| 内嵌圆角主画布 `--canvas-bg` | `#FCFAF6`（`rgb(252, 250, 246)`） | `#21201D`（`rgb(33, 32, 29)`） | `border-radius: 10px`、`1px` 极细边框内嵌于外壳中 |
+| 柔和次级表面 `--surface-2` / `--surface-3` | `#F7F3EB` / `#EFEAE0` | `#272521` / `#2E2C27` | 卡片、输入框与次级容器背景，去重阴影与深蓝底色 |
+| 极细分割线 `--line` / 强边框 `--line-strong` | `rgba(66, 58, 45, 0.09)` / `0.15` | `rgba(244, 236, 222, 0.08)` / `0.14` | 1px hairline border |
+| 文本层级 `--ink` / `--muted` / `--faint` | `#26231D` / `#6C665A` / `#9A9386` | `#EFEAE1` / `#A8A093` / `#756E63` | 温润低对比刺眼度，正文清晰耐看 |
+| 克制点缀色 `--accent`（鼠尾草绿） | `#4A6349`（柔和底 `rgba(74, 99, 73, 0.12)`，选中字色 `#2D422C`） | `#7DA17B`（柔和底 `rgba(125, 161, 123, 0.16)`，选中字色 `#C8DFC7`） | 与手机端 `today` 同源；深色主按钮字色 `#161A15` 保持高对比 |
+| 紧凑尺寸与排版 | 顶栏 `42px`、左栏 `168px`、正文 `12–12.5px`、辅助/计数/时间 `11px`（`tabular-nums`）、页面标题 `14.5–15px` | 同左 | 所有顶栏控件垂直居中不撑高，左栏极简 `today` 标识 + 5 主导航 + 底部连接状态 |
+
+### 2. 核心空间架构（「Agent 放中间 C 位」与非首页收起策略）
+
+1. **首页 `/`（`WorkspaceOverview.tsx` + `TodayAgentCanvas.tsx`）**：
+   - **左栏（`168px`，同色外壳）**：`today` 极简标识 + 5 主入口（`计划` 实时展示 Persona SQLite 待办计数）+ 底部精简 `Persona 在线/离线` 状态条。
+   - **中间主画布（`flex: 1`，圆角 `10px` 内嵌画布 — Companion Agent 独占 C 位）**：
+     - 顶部单行轻量头（`38px`）：`今日`（`14.5px`）+ 日期 + 运行待办/项目紧凑摘要 + 轻量 `TodayFocus` 胶囊 + `对话已同步/离线` 标识 + 刷新按钮；
+     - 主体对话流（最大读宽 `720px`）：直接复用 `useWorkspaceChat` + `ReactMarkdown` + `ChatActionCards`，用户消息采用圆角鼠尾草浅底气泡，AI 回复无多余外框干净排版并内嵌可执行动作确认卡片；
+     - 底部单层轻盈圆角输入框：去除杂乱快捷按钮堆砌，支持 `Enter` 发送 / `Shift+Enter` 换行，保留模型状态与发送按钮。
+   - **右侧今日紧凑上下文栏（`324px`，圆角 `10px` 内嵌面板，支持顶栏「今日栏」与面板右上按钮一键收起/展开）**：
+     1. 顶行极简快速新建待办输入框（输入即回车创建）；
+     2. **今日待办**：紧凑勾选行 + 截止日小胶囊 + 实时完成计数，条目多时内部轻滚动；
+     3. **迷你日历与今日日程**：紧凑 7 列迷你日历 + 时间块日程条（纯 Persona SQLite 日程）；
+     4. **底部折叠/紧凑双卡**：**每日总结**（`DailySummaryPanel compact`，单行抬头集成一键「生成」「归档」「复盘 ›」与左置折叠箭头）与 **待跟进 / Orca 摘要**（`TodayFollowUpCard` 含等待中任务 + 待审记忆提案 + `extraSlot` 挂载的只读 `TodayOrcaFollowUpSection`），支持单卡折叠，`1366×768` 下完整清晰、零外层滚动。
+   - 首页 `/` 不额外挂载重复的右侧 `ChatDock`。
+2. **其他页面（`/plan`、`/calendar`、`/ai`、`/ai/memory`、`/ai/review`、`/system` 等）**：
+   - 保持完全一致的「同色一体化外壳 + 中间圆角内嵌画布 + 小字紧凑排版」；
+   - **非首页右侧 `ChatDock` 默认收起**（`desktopAssistantOpen` 初始 `false`），可通过顶栏右上轻量 `Companion` 按钮随时一键展开/收起；
+   - **`/ai` 页面不挂载右侧 `ChatDock`**，彻底避免双聊天栏重复；
+   - `/system#client-downloads` 双端下载卡片、SHA256 一键复制与 `/system?tab=settings` 100% 本地 SVG 扫码配对二维码（浅/深主题均严格保持 `rgb(255, 255, 255)` 纯白静区 + `#000000` 黑码）全部完整保留并通过实测。
+
+### 3. Headless Chrome 三视口 × 深/浅主题实测数据（方案 B）
+
+| 视口 | 页面 / 主题 | 顶栏 & 左栏计算背景色 | 顶栏高 / 左栏宽 / 主标题 / 正文 | 中间 Agent 宽 / 右侧栏宽 | 横/纵溢出（`overflowX / docY / scrollY`） | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1366×768` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `14.5px` / `12.5px` | `852px` / `324px`（高 `718px`） | `0 / 0 / 0` | `0 / 0` |
+| `1440×900` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `14.5px` / `12.5px` | `926px` / `324px`（收起后 Agent 展宽至 `1258px`） | `0 / 0 / 0` | `0 / 0` |
+| `1920×1080` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `14.5px` / `12.5px` | `1406px` / `324px`（高 `1030px`） | `0 / 0 / 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system` 浅色 & 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `15px` / `12.5px` | 右侧 `ChatDock` 默认收起（`false → true → false` 切换通过） | `overflowX = 0`、`docY = 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system?tab=settings` QR 浅色 & 深色 | 外框 `188×188px` / SVG `180×180px` | 外框计算背景严格 `rgb(255, 255, 255)` | `clipped = false`（无裁剪） | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/plan`、`/calendar`、`/ai`、`/ai/review` | `rgb(242, 237, 228)`（100% 一致） | `42px` / `168px` / `15px` / `12.5px` | 非首页 dock 默认收起；`/ai` 不挂载重复 dock | `0 / 0 / 0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
-- **Sprint 1 基线分支 / SHA**：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`（三轮方案 A 改造提交 `bf1e07a` + 文档提交 `44664c9`）
-- **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，后续随 `dcfb83c` 合入 `develop`）
-- **Sprint 2 前台话题分支**：`feat/sprint2-capture-actions-review`（基于 `develop` @ `dcfb83c` 拉出，后续合入 `develop`）：
-  - `dfd4e8f`：`feat(workspace): add topbar global quick capture with idempotent retry and live refresh`
-  - `87347a9`：`feat(workspace): add confirmable AI chat action cards across /ai and ChatDock`
-  - `2756bc5`：`feat(workspace): upgrade /ai/review into single-screen evening review with 404 fallback and Sprint 2 contracts`
-- **工作台客户端下载话题分支**：`feat/workspace-client-downloads`（基于 `develop` @ `9bbc9b3` 拉出，后续随 `4a29b65` 合入 `develop`）：
-  - `86cc6c4`：`feat(workspace): add Android and Windows client downloads section and topbar shortcut`
-- **工作台移动设备配对二维码话题分支**：`feat/workspace-qr-pairing`（基于 `develop` @ `e029700` 拉出，未合并至 `develop` / `master`，未推送远端、未打 tag）：
-  - `730bd6c`：`feat(workspace): add 100% local QR code pairing display and contracts`
-- **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
+- **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（基于最新 `develop` @ **`0172632`** 拉出，**未合并至 `develop` / `master`，未推送远端，未打 tag**）：
+  - `1e42303`：`feat(workspace): apply Plan B warm sage tokens, unified shell, and compact typography`
+  - `11f5652`：`feat(workspace): center Companion Agent on home with collapsible Today rail and default-collapsed module dock`
+  - 后续契约与文档同步提交：更新 `apps/workspace/scripts/entry-contract.ts`、`docs/01-workspace/dashboard-spec.md`、`docs/01-workspace/design.md`
+- **历史阶段基线记录**：
+  - Sprint 1：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`
+  - Orca 层级 2：`feat/orca-snapshot-frontend`（`c118294` → `dcfb83c` 合入 `develop`）
+  - Sprint 2：`feat/sprint2-capture-actions-review`（`dfd4e8f` / `87347a9` / `2756bc5`）
+  - 客户端下载：`feat/workspace-client-downloads`（`86cc6c4` → `4a29b65` 合入 `develop`）
+  - 移动设备本地二维码配对：`feat/workspace-qr-pairing`（`730bd6c` → `1346cf3` 合入 `develop`）
+- **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema、根目录 `package.json` 或公开博客代码。
 
-### 一键回退命令
+### 一键回退命令（方案 B 回退至 `0172632`）
 
-1. **预览验收前放弃话题分支、回到基线（`develop` 保持在 `1ccc1b3`）**：
-
-```bash
-git checkout develop
-git branch -D feat/sprint1-workspace-simplify
-```
-
-2. **若已合入 `develop` 后需要整体回退 Sprint 1 工作台改动**：
+1. **预览验收前放弃话题分支、回到基线（`develop` 保持在 `0172632`）**：
 
 ```bash
 git checkout develop
-git reset --hard 1ccc1b3
+git branch -D feat/desktop-ui-redesign-plan-b
 ```
 
-3. **若仅需在当前分支内回滚工作台代码并保留提交历史（安全 revert）**：
+2. **若已合入 `develop` 后需要整体回退方案 B 改动**：
 
 ```bash
-git revert --no-commit 1ccc1b3..HEAD
-git commit -m "revert(workspace): rollback Sprint 1 workspace simplify changes to 1ccc1b3"
+git checkout develop
+git reset --hard 0172632
+```
+
+3. **若仅需在当前分支内回滚方案 B 改动并保留提交历史（安全 revert）**：
+
+```bash
+git revert --no-commit 0172632..HEAD
+git commit -m "revert(workspace): rollback Plan B desktop UI redesign to 0172632"
 ```

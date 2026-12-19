@@ -144,7 +144,18 @@ assert(workspaceSidebar.includes("sidebar-footer"), "Workspace sidebar must pres
 const applicationFrame = readFileSync(join(workspaceRoot, "src", "features", "workspace", "ApplicationFrame.tsx"), "utf-8")
 assert(applicationFrame.includes("<WorkspaceSidebar />"), "Dedicated modules must use the stable workspace sidebar")
 assert(applicationFrame.includes("<MobileWorkspaceNav compact"), "Dedicated modules must use the shared mobile navigation drawer")
-assert(applicationFrame.includes("<ChatDock inline"), "Every Workspace module must expose Companion chat")
+assert(
+  applicationFrame.includes("<ChatDock") && applicationFrame.includes("inline"),
+  "Dedicated Workspace modules must expose inline Companion chat",
+)
+assert(
+  applicationFrame.includes("desktopAssistantOpen")
+    && applicationFrame.includes("useState(false)")
+    && applicationFrame.includes('pathname === "/"')
+    && applicationFrame.includes('pathname === "/ai"')
+    && applicationFrame.includes("todayRailOpen"),
+  "ApplicationFrame must default-collapse non-home desktop ChatDock, avoid duplicate chat on / and /ai, and expose Today rail toggle",
+)
 assert(applicationFrame.includes('role="separator"'), "Workspace columns must expose accessible resize controls")
 const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.css"), "utf-8")
 assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
@@ -441,9 +452,10 @@ for (const file of searchableFiles) {
 }
 
 const todayFocus = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayFocus.tsx"), "utf-8")
+const todayAgentCanvas = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayAgentCanvas.tsx"), "utf-8")
 assert(!overview.includes("getWorkspaceTodos") && !overview.includes("getWorkspaceProjects"), "Home overview must not read static todos.json/projects.json")
 assert(!todayFocus.includes("getWorkspaceTodos") && !todayFocus.includes("getWorkspaceProjects"), "TodayFocus must not read static todos.json/projects.json")
-assert(overview.includes("TodayFocus") && overview.includes("useLocalNow"), "Home overview must mount TodayFocus and use local midnight rollover (P1-05)")
+assert(overview.includes("TodayAgentCanvas") && todayAgentCanvas.includes("TodayFocus") && overview.includes("useLocalNow"), "Home overview must mount TodayAgentCanvas (with TodayFocus) and use local midnight rollover (P1-05)")
 assert(todayFocus.includes("useLocalNow"), "TodayFocus must use local midnight rollover (P1-05)")
 assert(workspaceDataProvider.includes("RUNTIME_WORK_CHANGED_EVENT"), "WorkspaceDataProvider must react to runtime todo/project mutations (P1-02)")
 
@@ -536,36 +548,69 @@ assert(extendedSys.nodes.some((n) => n.id === "llm" && n.detail.includes("Hermes
 assert(extendedSys.queues.find((q) => q.id === "analysis")?.detail.includes("未上报"), "System status must gracefully fallback when a queue is null")
 assert(extendedSys.recentEvents[0]?.preview === "", "System status must accept privacy-redacted empty event preview without error")
 
-// Sprint 1 Round 2: Compact single-screen layout & concise copy checks
+// Plan B Desktop UI Redesign: Warm Sage tokens, unified topbar+sidebar shell, Agent C-position, collapsible Today rail
 assert(
-  overview.includes("today-core-grid") && overview.includes("today-bottom-grid") && overview.includes("DailySummaryPanel compact"),
-  "Today home must use the compact multi-column grid and compact daily summary layout",
+  overview.includes("TodayAgentCanvas")
+    && overview.includes('id="today-context-rail"')
+    && overview.includes("<DailySummaryPanel")
+    && overview.includes("compact")
+    && overview.includes("<TodayFollowUpCard")
+    && overview.includes("OverviewCalendar"),
+  "Today home must implement Plan B Agent C-position + collapsible right Today compact context rail",
+)
+assert(
+  todayAgentCanvas.includes("useWorkspaceChat")
+    && todayAgentCanvas.includes("<ChatActionCards")
+    && todayAgentCanvas.includes("ReactMarkdown")
+    && todayAgentCanvas.includes("today-agent-canvas")
+    && todayAgentCanvas.includes("today-agent-composer"),
+  "TodayAgentCanvas must reuse useWorkspaceChat + ChatActionCards + ReactMarkdown in center C-position",
 )
 assert(
   !overview.includes("一步一步，完成计划") && !overview.includes("先把注意力留给这件事") && !overview.includes("PERSONA SQLITE 运行态"),
   "Today home must not reintroduce removed filler slogans or verbose banners",
 )
 assert(
-  !workspaceSidebar.includes("个人工作区"),
-  "Workspace sidebar must not display redundant '个人工作区' heading",
+  !workspaceSidebar.includes("个人工作区") && workspaceSidebar.includes("brand-wordmark") && workspaceSidebar.includes("today"),
+  "Workspace sidebar must expose minimal 'today' wordmark without redundant '个人工作区' heading",
 )
 assert(
-  compactStyles.includes(".demo-shell .today-core-grid") && compactStyles.includes("font-size: 19px"),
-  "Compact workspace stylesheet must define the tightened typography scale and Today multi-column grid",
-)
-
-// Sprint 1 Round 3 (Plan A): Full-viewport elastic grid + Captures / Daily Summary / Follow-up bottom row
-assert(
-  overview.includes("today-top-zone")
-    && overview.includes("TodayCapturesCard")
-    && overview.includes("DailySummaryPanel compact")
-    && overview.includes("TodayFollowUpCard"),
-  "Today home must implement Plan A 3-row elastic layout with Captures, Daily Summary, and Follow-up cards",
+  compactStyles.includes("--shell-bg: #F2EDE4")
+    && compactStyles.includes("--canvas-bg: #FCFAF6")
+    && compactStyles.includes("--surface-2: #F7F3EB")
+    && compactStyles.includes("--surface-3: #EFEAE0")
+    && compactStyles.includes("--ink: #26231D")
+    && compactStyles.includes("--accent: #4A6349")
+    && compactStyles.includes("--accent-soft: rgba(74, 99, 73, 0.12)")
+    && compactStyles.includes("--accent-ink: #2D422C"),
+  "Plan B stylesheet must define warm sage light theme tokens",
 )
 assert(
-  compactStyles.includes("grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)")
+  compactStyles.includes("--shell-bg: #191816")
+    && compactStyles.includes("--canvas-bg: #21201D")
+    && compactStyles.includes("--surface-2: #272521")
+    && compactStyles.includes("--surface-3: #2E2C27")
+    && compactStyles.includes("--ink: #EFEAE1")
+    && compactStyles.includes("--accent: #7DA17B")
+    && compactStyles.includes("--accent-soft: rgba(125, 161, 123, 0.16)"),
+  "Plan B stylesheet must define warm sage dark theme tokens",
+)
+assert(
+  !compactStyles.includes("#155eef")
+    && !compactStyles.includes("#397bf6")
+    && !compactStyles.includes("#0d1116"),
+  "Plan B stylesheet must not retain legacy high-saturation blue or cold dark slate tokens",
+)
+assert(
+  compactStyles.includes("--left-width: 168px")
+    && compactStyles.includes("height: 42px")
+    && compactStyles.includes("background-color: var(--shell-bg)")
+    && compactStyles.includes("border-radius: 10px")
+    && compactStyles.includes("font-variant-numeric: tabular-nums")
+    && compactStyles.includes(".demo-shell .today-agent-canvas")
+    && compactStyles.includes(".demo-shell .today-context-rail")
     && compactStyles.includes(".demo-shell.today-home-frame .workspace-scroll"),
-  "Compact stylesheet must define Plan A full-viewport elastic CSS Grid for desktop viewports",
+  "Plan B stylesheet must enforce unified shell color, 168px sidebar, 42px topbar, rounded 10px canvas, tabular-nums, and Agent C-position + Today rail geometry",
 )
 
 const capturesApiSource = readFileSync(join(workspaceRoot, "src", "features", "captures", "capturesApi.ts"), "utf-8")
