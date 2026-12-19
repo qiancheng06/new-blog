@@ -3,8 +3,8 @@ import { z } from "zod"
 import { hasActionCue, suggestActions } from "../ai-runtime/operators/suggest-actions.js"
 import { getConversationJobBySourceEventId } from "../domain/conversation-job/store.js"
 import { isUserReadable, parseObject } from "../domain/event/feed.js"
-import { getEventById, getEventsByIds, insertEvent, isWebConversationId, type EventRow } from "../domain/event/store.js"
-import { createChatActionEvent, PERSONAL_CHAT } from "../domain/event/types.js"
+import { getEventById, getEventsByIds, insertEvent, isPersonalChat, isWebConversationId, type EventRow } from "../domain/event/store.js"
+import { createChatActionEvent } from "../domain/event/types.js"
 import { createCoolingProfileProposals } from "../domain/memory-proposal/store.js"
 import { isTodoDueDate, MAX_TODO_TITLE_LENGTH } from "../domain/todo/validation.js"
 import { query, queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
@@ -63,14 +63,14 @@ function actionInput(event: EventRow) {
   const payload = parseObject(event.payload)
   if (!isUserReadable(metadata) || typeof payload?.text !== "string") return null
   const conversation = metadata?.conversation_id
-  if (conversation !== undefined && conversation !== PERSONAL_CHAT &&
+  if (conversation !== undefined && !isPersonalChat(conversation) &&
       (typeof conversation !== "string" || !isWebConversationId(conversation))) return null
   // Only createWorkspaceEvent's authenticated mobileDeviceId can set this namespace.
   if (payload.page === "android") {
     if (!conversation?.startsWith("mobile:")) return null
     return { text: payload.text, origin: "android", deviceId: conversation.slice("mobile:".length) }
   }
-  if (conversation && conversation !== PERSONAL_CHAT && !conversation.startsWith("workspace:")) return null
+  if (conversation && !isPersonalChat(conversation) && !conversation.startsWith("workspace:")) return null
   return { text: payload.text, origin: "web", deviceId: null }
 }
 

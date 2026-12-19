@@ -61,6 +61,7 @@ export async function processMessage(
       ?? `persona-${createHash("sha256").update(`${conversationId}:${eventRow.id}`).digest("hex").slice(0, 32)}`
     : undefined
   const prompts = buildPrompts({
+    conversationId,
     recentEvents,
     memoryQuery: userText,
     ...(options.memoryEnabled === false ? { memoryText: "" } : {}),

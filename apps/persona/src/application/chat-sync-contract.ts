@@ -5,6 +5,7 @@ import { config } from "../infra/config/index.js"
 import { initializeDb, queryOne, run, withTransaction } from "../infra/db/pool.js"
 import type { ProviderRecord } from "./sprint-2-contract.js"
 import type { syncChat } from "./chat-sync.js"
+import type { listChatConversations } from "./chat-conversations.js"
 
 type Page = ReturnType<typeof syncChat>
 
@@ -153,6 +154,7 @@ export async function verifyChatSync(port: number, provider: number, requests: P
     assert.equal(retry.jobId, failure.jobId)
     assert.equal(retry.duplicate, true)
     assert.deepEqual((await changes(failure.syncSeq)).turns.map(t => t.replyEventId), [retry.replyEventId])
+    await verifyConversations(api, session, requests, endpoint)
   } finally {
     Object.assign(config, saved)
   }
@@ -174,4 +176,203 @@ export async function verifyChatSync(port: number, provider: number, requests: P
   assert.equal(replay.syncSeq, dismissed.latestSyncSeq)
   assert.deepEqual((await changes(replay.syncSeq)).turns, [])
   assert.equal((await read()).turns.length, 30)
+}
+
+async function verifyConversations(
+  base: string, session: { accessToken: string; deviceId: string }, records: ProviderRecord[], endpoint: string,
+) {
+  type List = ReturnType<typeof listChatConversations>
+  type Result = { conversation: List["items"][number] }
+  type Receipt = { jobId: string; syncSeq: number; reply: string; duplicate: boolean; conversationId: string }
+  const main = "personal:main"
+  const path = "chat/conversations"
+  async function http<T = unknown>(
+    route: string, method = "GET", body?: unknown, status = 200, headers: Record<string, string> = {},
+  ) {
+    const response = await fetch(base + route, {
+      method, body: JSON.stringify(body), headers: {
+        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(route.startsWith("mobile/") && { Authorization: "Bearer " + session.accessToken }), ...headers,
+      },
+    })
+    assert.equal(response.status, status, route)
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    return await response.json() as T
+  }
+  const list = async (q = "", extra = "") => (await http<List>(path + "?q=" + encodeURIComponent(q) + extra)).items
+  const create = async (body?: unknown) => (await http<Result>(path, "POST", body, 201)).conversation
+  const patch = async (id: string, body: unknown) => (await http<Result>(path + "/" + id, "PATCH", body)).conversation
+  const page = (id: string, params = "", status = 200) =>
+    http<Page>("chat/sync?conversationId=" + encodeURIComponent(id) + params, "GET", undefined, status)
+  const providerRequest = (text: string) => {
+    const record = [...records].reverse().find(r =>
+      !r.body.tools && (r.body.messages as { content: string }[]).at(-1)?.content === text)
+    assert(record)
+    return { prompt: (record.body.messages as { content: string }[])[0].content, session: record.session }
+  }
+  const ai = { endpoint, model: "multi-fixture", backgroundAnalysis: false, memoryEnabled: false }
+  const hermes = { backgroundAnalysis: false }
+  const send = (conversationId: string, text: string, requestId: string, options: object = ai, status = 200) =>
+    http<Receipt>("chat", "POST", { conversationId, text, requestId, ai: options }, status)
+  const phone = (conversationId: string, text: string) =>
+    http<Receipt>("mobile/v1/chat", "POST", { conversationId, text, requestId: "phone-shared" })
+
+  for (const [route, method] of [[path, "GET"], [path, "POST"], [path + "/" + main, "PATCH"], [path + "/" + main, "DELETE"]]) {
+    await http(route, method, undefined, 403, { Origin: "https://untrusted.example" })
+    await http(route, method, undefined, 403, { Authorization: "Bearer " + session.accessToken })
+  }
+  for (const params of ["limit=", "limit=0", "limit=101", "limit=2.5", "limit=1&limit=2", "q=a&q=b",
+    "includeArchived=", "includeArchived=2", "includeArchived=0&includeArchived=1", "unknown=1"]) {
+    await http(path + "?" + params, "GET", undefined, 400)
+  }
+  for (const body of [{ title: false }, { title: "x".repeat(61) }, { archived: false }, [], null]) {
+    await http(path, "POST", body, 400)
+  }
+  const [original] = await list("", "&includeArchived=0&limit=100")
+  assert(original.isDefault && original.title === "主对话" && original.titleSource === "default")
+  for (const q of ["legacy-workspace", "legacy-mobile", "legacy-plain"]) assert.deepEqual(await list(q), [original])
+  for (const q of ["secret-private", "secret-answer", "secret-card", "secret-telegram", "secret-note",
+    "secret-scope", "secret-separate", "private-provider-data", session.deviceId]) assert.deepEqual(await list(q), [])
+  const protectedMain = { error: "default_conversation_protected" }
+  assert.deepEqual(await http(path + "/personal%3Amain", "PATCH", { title: "rollback", archived: true }, 400), protectedMain)
+  assert.deepEqual(await http(path + "/" + main, "DELETE", undefined, 400), protectedMain)
+  assert.deepEqual(await list("   "), [original])
+  const renamed = await patch(main, { title: " 我的主对话 " })
+  assert.equal(renamed.title, "我的主对话")
+  assert.equal(renamed.titleSource, "manual")
+  const mainPage = await page(main)
+  assert(renamed.latestSyncSeq > mainPage.latestSyncSeq)
+  const missing = "personal:" + randomUUID()
+  const missingError = { error: "conversation_not_found" }
+  assert.deepEqual(await page(missing, "", 404), missingError)
+  assert.deepEqual(await send(missing, "unknown", "missing", ai, 404), missingError)
+  assert.deepEqual(await http(path + "/" + missing, "PATCH", { title: "test" }, 404), missingError)
+  assert.deepEqual(await http(path + "/" + missing, "DELETE", undefined, 404), missingError)
+
+  const empty = await create()
+  const a = empty.conversationId
+  const manual = "😀".repeat(60)
+  const b = (await create({ title: " " + manual + " " })).conversationId
+  assert.equal((await create({ title: " \r\n " })).titleSource, "default")
+  assert.deepEqual((await http<List>("mobile/v1/" + path + "?q=" + encodeURIComponent(manual))).items.map(c => c.conversationId), [b])
+  for (const body of [{}, { title: "" }, { title: null }, { archived: 1 }, { title: manual + "x", archived: true },
+    { title: "valid", archived: "false" }, { title: "valid", bad: 1 }]) {
+    await http(path + "/" + a, "PATCH", body, 400)
+  }
+  // Even a valid chat_scope cannot make hidden inputs or derived replies visible.
+  for (const [source, type, visibility] of [
+    ["web", "message", "private"], ["telegram", "message", "user"], ["web", "note", "user"],
+  ]) {
+    const id = randomUUID()
+    const metadata = JSON.stringify({ chat_scope: a, conversation_id: a, visibility })
+    run("INSERT INTO events(id,source,type,payload,timestamp,metadata) VALUES(?,?,?,?,datetime('now'),?)",
+      [id, source, type, JSON.stringify({ text: "forbidden-multi-" + source + type }), metadata])
+    run("INSERT INTO events(id,source,type,payload,timestamp) VALUES(?,'system','companion_reply',?,datetime('now'))",
+      ["r" + id, JSON.stringify({ text: "forbidden-multi-derived", in_reply_to: id })])
+    run("INSERT INTO conversation_jobs(id,source_event_id,status,reply_event_id) VALUES(?,?,'succeeded',?)",
+      ["j" + id, id, "r" + id])
+    if (type === "message") {
+      run("INSERT INTO profile(id,key,value,source_event_id,updated_at) VALUES(?,?,?,?,'2099-01-01')",
+        [randomUUID(), "fixture-" + source, JSON.stringify("forbidden-multi-profile"), id])
+      run("INSERT INTO timeline_events(id,date,type,summary,source_event_id) VALUES(?,'2099-01-01','insight',?,?)",
+        [randomUUID(), "forbidden-multi-timeline", id])
+    }
+  }
+  run("INSERT INTO profile(id,key,value,source_event_id,updated_at) VALUES(?,?,?,?,'2099-01-01')",
+    [randomUUID(), "fixture-common", JSON.stringify("allowed-global-memory"), "legacy-plain"])
+  assert.deepEqual((await list()).find(c => c.conversationId === a), empty)
+  assert.deepEqual(await list("forbidden-multi"), [])
+  assert.equal((await page(a)).latestSyncSeq, 0)
+  const aText = "路线  \r\n \n " + "😀".repeat(22) + " alpha-first"
+  const first = await send(a, "  " + aText + "  ", "shared")
+  assert.equal(first.conversationId, a)
+  const [auto] = await list("ALPHA-FIRST")
+  assert.equal(auto.title, "路线 " + "😀".repeat(21))
+  assert.equal(auto.titleSource, "auto")
+  assert.equal(auto.turnCount, 1)
+  assert.equal(auto.latestSyncSeq, first.syncSeq)
+  assert.deepEqual(auto.lastOrigin, { channel: "web", label: "Workspace" })
+  assert.deepEqual(await send(a, aText, "shared"), { ...first, duplicate: true })
+  await send(a, "changed", "shared", ai, 409)
+  assert.deepEqual(await list("alpha-first"), [auto])
+
+  const aPhone = "提醒我明天交周报 alpha-phone"
+  const cross = await phone(a, aPhone)
+  const bText = "bravo-first"
+  const second = await send(b, bText, "shared", hermes)
+  assert.notEqual(second.jobId, first.jobId)
+  const bPhone = "提醒我明天交周报 bravo-phone"
+  await phone(b, bPhone)
+  await send(a, "alpha-resume", "resume", hermes)
+  await send(a, "alpha-rebuild", "custom")
+  const aProvider = providerRequest(aPhone)
+  const bProvider = providerRequest(bText)
+  assert(aProvider.prompt.includes(first.reply))
+  assert(aProvider.prompt.includes("allowed-global-memory") && bProvider.prompt.includes("allowed-global-memory"))
+  assert.doesNotMatch(aProvider.prompt, /forbidden-multi|secret-private|secret-telegram/)
+  assert(!aProvider.prompt.includes(session.deviceId))
+  assert.doesNotMatch(bProvider.prompt, /alpha-first|alpha-phone|forbidden-multi/)
+  assert(aProvider.session && bProvider.session && aProvider.session !== bProvider.session)
+  assert.equal(providerRequest(bPhone).session, bProvider.session)
+  assert.equal(providerRequest("alpha-resume").session, aProvider.session)
+  const rebuilt = providerRequest("alpha-rebuild").prompt
+  assert(rebuilt.includes(cross.reply))
+  assert.doesNotMatch(rebuilt, /bravo-|forbidden-multi/)
+  const [hit] = await list("CUSTOM provider reply: 路线")
+  assert.equal(hit.turnCount, 4)
+  assert.equal(hit.title, auto.title)
+  assert(!hit.lastMessagePreview?.includes("路线"))
+  assert.deepEqual(await list("alpha-first"), [hit])
+  const [fixed] = await list("bravo-first")
+  assert.equal(fixed.title, manual)
+  assert.equal(fixed.titleSource, "manual")
+  assert.deepEqual(fixed.lastOrigin, { channel: "mobile", label: "Android" })
+  assert(!JSON.stringify(fixed).includes(session.deviceId))
+  assert.deepEqual(await page(main), mainPage)
+  const snapshot = await page(a, "&limit=1")
+  assert(snapshot.hasMoreBefore && snapshot.nextBeforeCursor)
+  const before = "&before=" + snapshot.nextBeforeCursor
+  const history = await page(a, before)
+  assert.equal(history.turns.length, 3)
+  assert(history.turns.every(t => t.conversationId === a))
+  const delta = await page(a, "&afterSeq=0&limit=1")
+  assert(delta.hasMoreAfter && delta.nextAfterSeq === first.syncSeq)
+  const next = await page(a, "&afterSeq=" + delta.nextAfterSeq)
+  assert.equal(next.turns.length, 3)
+  assert(next.turns.every(t => t.conversationId === a))
+  assert.equal(next.nextAfterSeq, snapshot.latestSyncSeq)
+  const fail = await send(b, "bravo-retry", "resume", { ...ai, endpoint: new URL("/failure", endpoint).href }, 500)
+  await page(b, before, 400)
+  assert.equal((await page(b, "&afterSeq=" + fixed.latestSyncSeq)).turns[0].status, "failed")
+  await patch(b, { archived: true })
+  assert.deepEqual(await http("conversation-jobs/" + fail.jobId + "/retry", "POST", {}, 409),
+    { error: "conversation_archived" })
+  await patch(b, { archived: false })
+  const retry = await send(b, "bravo-retry", "resume")
+  assert(retry.duplicate && retry.jobId === fail.jobId && retry.syncSeq > fail.syncSeq)
+  assert.doesNotMatch(providerRequest("bravo-retry").prompt, /alpha-|forbidden-multi/)
+  assert.deepEqual(await page(a, "&limit=1"), snapshot)
+  const edited = await patch(encodeURIComponent(a), { title: " 已重命名 " })
+  assert.equal(edited.title, "已重命名")
+  assert.equal(edited.titleSource, "manual")
+  assert.deepEqual(await list("", "&limit=1"), [edited])
+  const deletion = await http(path + "/" + a, "DELETE")
+  const [archived] = await list("alpha-first", "&includeArchived=1")
+  assert(archived.archivedAt && archived.latestSyncSeq > edited.latestSyncSeq)
+  assert.deepEqual(deletion, { ok: true, conversationId: a, archivedAt: archived.archivedAt })
+  assert.deepEqual(await list("alpha-first"), [])
+  assert.deepEqual(await http(path + "/" + encodeURIComponent(a), "DELETE"), deletion)
+  assert.deepEqual(await send(a, "archived", "archive", ai, 409), { error: "conversation_archived" })
+  initializeDb()
+  assert.deepEqual(await list("alpha-first", "&includeArchived=1"), [archived])
+  assert.deepEqual(await page(a, before), history)
+  assert.deepEqual(await page(a, "&afterSeq=" + snapshot.latestSyncSeq), {
+    turns: [], latestSyncSeq: snapshot.latestSyncSeq, hasMoreAfter: false, nextAfterSeq: snapshot.latestSyncSeq,
+  })
+  const restored = await patch(a, { archived: false })
+  assert.equal(restored.archivedAt, null)
+  assert(restored.latestSyncSeq > archived.latestSyncSeq)
+  await send(a, "alpha-after-restore", "archive")
+  assert.equal((await list("alpha-after-restore"))[0].title, edited.title)
+  assert.deepEqual(await page(main), mainPage)
 }

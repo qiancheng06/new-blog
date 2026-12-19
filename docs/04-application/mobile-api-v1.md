@@ -29,7 +29,8 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 - `GET /bootstrap?from=YYYY-MM-DD&to=YYYY-MM-DD` 返回 `deviceId`、`calendar` 和最近的 `captures`。
 - `GET /calendar?from=...&to=...` 返回 `events`、`tags` 和 `timeZone`。
 - `POST /calendar/events`、`PATCH /calendar/events/:id`、`DELETE /calendar/events/:id` 复用 Calendar 应用服务。更新和删除须携带 `version`，冲突返回 409。
-- `POST /chat` 获取 Companion 回复与待确认草稿。`GET /chat/sync` 读取共享历史和变更。使用 `POST /chat/actions/:actionId/confirm` 或 `POST /chat/actions/:actionId/dismiss` 逐条处理。
+- `GET/POST /chat/conversations` 列出、搜索或创建个人会话，`PATCH/DELETE /chat/conversations/:conversationId` 改名、归档或恢复。
+- `POST /chat` 获取 Companion 回复与待确认草稿。`GET /chat/sync` 按会话读取共享历史和变更。使用 `POST /chat/actions/:actionId/confirm` 或 `POST /chat/actions/:actionId/dismiss` 逐条处理。
 - `GET /todos`、`POST /todos`、`PATCH /todos/:id` 和工作台使用同一份待办。待办列表单独请求，`bootstrap` 保持原结构。
 - `GET /captures` 支持 `limit` 和 `offset`。`POST /captures` 接收 `{type, text, requestId?}`，类型可为 `note`、`idea` 或 `journal`。聊天和速记均沿用 Event 流程，幂等键按设备和操作隔离。
 
@@ -54,9 +55,42 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 丢弃不匹配或中断的文件。详见[清单配置、安全边界与下载响应头](api-smoke-test.md#客户端发布与下载)。
 `npm.cmd run contract:mobile` 用临时设备、合成文件和本机 HTTP 覆盖以上契约。
 
+## 个人会话列表与管理
+
+以下路径相对于 `/api/mobile/v1`，与 [Web 会话管理](api-smoke-test.md#个人会话列表与管理) 同构。四个操作先校验配对设备 Bearer，缺失、无效、过期或吊销返回 `401`。响应设 `Cache-Control: no-store`。使用服务端原样返回的会话 ID，路径中的冒号也可编码为 `%3A`。
+
+`GET /chat/conversations?includeArchived=0&limit=50` 响应示例（`200`）如下。
+
+```json
+{
+  "defaultConversationId": "personal:main",
+  "items": [{
+    "conversationId": "personal:fcf21813-1d40-4e11-8a36-cc86b5136181",
+    "title": "周报", "titleSource": "manual", "isDefault": false,
+    "turnCount": 1, "lastMessagePreview": "好的，请核对待办。",
+    "lastOrigin": {"channel":"mobile","label":"Android"},
+    "createdAt": "2027-03-01T08:00:00.000Z", "updatedAt": "2027-03-01T08:00:02.000Z",
+    "archivedAt": null, "latestSyncSeq": 46
+  }, {
+    "conversationId": "personal:main", "title": "主对话", "titleSource": "default",
+    "isDefault": true, "turnCount": 0, "lastMessagePreview": null, "lastOrigin": null,
+    "createdAt": "2027-03-01T07:00:00.000Z", "updatedAt": "2027-03-01T07:00:00.000Z",
+    "archivedAt": null, "latestSyncSeq": 1
+  }]
+}
+```
+
+- `includeArchived` 默认 0，设 1 包含归档。`limit` 默认 50，范围 1–100。可选 `q` 忽略首尾空白，非空时按标题或完整可见用户、助手正文查找子串。结果按 `updatedAt`、`createdAt` 降序，同值按 ID 升序。无命中返回空数组。计数和预览覆盖会话全部可见轮次。私密输入及其回复、非聊天、Telegram、设备 ID 和内部错误不进入搜索或摘要。
+- 每项为 `ConversationSummary`。`isDefault` 仅主对话为真。`turnCount` 包含待处理和失败轮次。预览取最新轮次的可见回复，否则取用户消息，最多 160 个 Unicode 码点。`lastOrigin` 只含输入来源，工作台为 `{"channel":"web","label":"Workspace"}`。空会话预览、来源均为 `null`。时间为 UTC ISO 8601，未归档时 `archivedAt:null`。
+- `POST /chat/conversations` 可无正文或发送 `{}`、`{"title":"周报"}`，成功 `201 {conversation:ConversationSummary}`。服务端生成 `personal:<UUID>`，跨端立即可见。省略或空白标题为“新对话”且来源为 `default`。仅非主会话的首次可见输入会将默认标题改为 `auto`，去首尾空白、折叠换行与周围空白后取前 24 个 Unicode 码点。手动标题去首尾空白后为 1–60 个码点，置 `manual`，不会被聊天覆盖。
+- `PATCH /chat/conversations/:conversationId` 可传 `{"title":"周报修订","archived":true}` 或只改一个字段。`{"archived":false}` 恢复。成功 `200 {conversation:ConversationSummary}`。非法字段、空更新、空白改名或非法列表参数返回 `400 {"error":"invalid_conversation_parameters"}`。
+- `DELETE /chat/conversations/:conversationId` 仅软归档，成功 `200 {"ok":true,"conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","archivedAt":"2027-03-01T09:00:00.000Z"}`。重复归档保留原时间和序号，历史、任务和动作保留。主对话可改名，归档返回 `400 {"error":"default_conversation_protected"}`，整次请求不生效。未知个人会话返回 `404 {"error":"conversation_not_found"}`。
+
 ## 对话与确认
 
-以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，写入使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`deviceId`、`conversationId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
+以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，发送 JSON 使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`deviceId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
+
+指定会话发送示例为 `{"conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","text":"继续写周报","requestId":"weekly-1"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，已归档返回 `409 {"error":"conversation_archived"}`，均不创建轮次。发送键按设备和个人会话隔离，重试沿用原会话、原键和原输入。旧移动请求中非个人命名空间的标识仍被忽略，不能选择 Telegram、工作台独立会话或冒充其他设备。
 
 `POST /chat` 发送 `{"text":"帮我记录下周一晚上有社团大会","requestId":"club"}`。下例为上海时间 2027-03-01 星期一的 mock 响应，HTTP `200`。定时日程的时间戳可为 UTC 或带偏移的 RFC3339，界面按 `timeZone` 显示为 3 月 8 日 19:00–21:00。
 
@@ -98,9 +132,9 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 
 ## 个人聊天同步
 
-`GET /api/mobile/v1/chat/sync` 与工作台、Windows 桌面壳的 `GET /api/chat/sync` 结构相同。每个已配对设备都可读取 `personal:main`。每次请求使用本机 Bearer，响应设 `Cache-Control: no-store`。刷新令牌后沿用原设备，重新配对后应重新取首屏并刷新卡片权限。
+`GET /api/mobile/v1/chat/sync` 与工作台、Windows 桌面壳的 `GET /api/chat/sync` 结构相同。每个已配对设备都可按 ID 读取个人会话，包括已归档会话。每次请求使用本机 Bearer，响应设 `Cache-Control: no-store`。刷新令牌后沿用原设备，重新配对后应重新取首屏并刷新卡片权限。
 
-移动端所有聊天都使用主会话。Web 省略会话或指定 `personal:main` 时共享同一时间线与近期 AI 上下文。旧库的可见 Web 对话任务（旧工作台、移动设备、无会话 ID）自动回读。升级后工作台主动传入其他 UUID 的新轮次保持独立。Telegram、私密和非聊天记录不进入此接口。新发与重放均返回 `sourceEventId = eventId`、`jobId = conversationJobId`、`conversationId`、`replyEventId` 和当前 `syncSeq`。已落库的模型失败同样返回这些标识，`replyEventId:null`，原请求重试可恢复。
+双端发送和同步均默认 `personal:main`。同一会话跨端共享近期对话和 Hermes 会话，不同个人会话各自独立，全局 Persona 记忆、待办、日历和项目仍共享。主对话兼容旧库可见 Web 对话任务（旧工作台、移动设备、无会话 ID）。升级后工作台显式选择裸 UUID 或 `workspace:<UUID>` 的新轮次保持独立。Telegram、私密和非聊天记录不进入此接口。新发与重放均返回 `sourceEventId = eventId`、`jobId = conversationJobId`、`conversationId`、`replyEventId` 和当前 `syncSeq`。已落库的模型失败同样返回这些标识，`replyEventId:null`，原请求重试可恢复。
 
 首屏示例 `GET /chat/sync?conversationId=personal:main&limit=30`。以下为另一设备的视角。
 
@@ -126,12 +160,14 @@ Workspace 的设备管理和 Android 数据同步使用两组独立路由。开�
 }
 ```
 
-- `conversationId` 可省略，只支持 `personal:main`。`limit` 默认 30，范围 1–100。非法、未知、重复参数，无效游标或 `before` 与 `afterSeq` 同传均为 `400`。
+- `conversationId` 可省略，支持 `personal:main` 和 `personal:<UUID>`，不存在返回 `404 {"error":"conversation_not_found"}`。`limit` 默认 30，范围 1–100。非法、未知、重复参数，无效或跨会话游标，或 `before` 与 `afterSeq` 同传均为 `400`。
 - `jobId` 是本地合并主键。旧记录及无请求键的 `clientRequestId` 为 `null`。不同端可用相同请求键，乐观消息应按来源和请求键匹配。工作台来源为 `{"channel":"web","label":"Workspace"}`。旧记录缺设备信息时可无 `deviceId`。
 - 轮次状态为 `queued | running | succeeded | failed`。无可见回复时 `replyEventId`、`replyText` 为 `null`，无卡片为 `[]`。仅失败时 `errorMessage` 为 `"processing failed"`，其他状态为 `null`。
 - 卡片状态为 `pending | confirmed | dismissed | expired`，始终带完整 `draft`。只有原设备可处理自己的待处理卡，Web 卡只允许工作台操作。按服务端 `canConfirm`、`canDismiss` 分别控制按钮，终态都为 `false`。确认后可带 `confirmedAt` 与 `result:{"kind":"calendar","targetId":"calendar1"}`，忽略后带 `dismissedAt`。不适用的字段省略。过期由服务器结算，无新消息也能通过增量收到。
 
 **客户端接入步骤**
+
+按 `conversationId` 分开保存轮次、游标和进度，每次续拉或上翻都传回同一 ID。序号全局单调、允许跳号。**列表摘要的 `latestSyncSeq` 包含创建和改名等元数据修订，不能当作已消费进度。** `/sync` 的 `latestSyncSeq` 只取本会话可见轮次的最大序号，空会话为 0。其他会话更新、改名、归档或恢复都不推进本会话的轮次水位。
 
 1. 保存首屏及同一快照的 `latestSyncSeq`。上翻时若 `hasMoreBefore` 为真，传 `before=<nextBeforeCursor>`，原样使用游标。每页按输入时间 `createdAt`、`jobId` 正序，首屏后新插入的轮次通过增量到达。上翻不修改同步进度。
 2. 轮询 `GET /chat/sync?afterSeq=41`。参数为非负安全整数，0 可从头追赶。返回严格大于该值的当前轮次，按 `syncSeq` 升序。增量页示例为 `{"turns":[],"latestSyncSeq":41,"hasMoreAfter":false,"nextAfterSeq":41}`。有变化时 `turns` 与首屏同构。晚到回复、失败恢复和卡片变更可更新很早的轮次，不能以时间戳代替序号。
