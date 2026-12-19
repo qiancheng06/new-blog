@@ -2,13 +2,30 @@ import { existsSync, readFileSync } from "fs"
 import { join } from "path"
 import { createChatRequest, getWorkspaceConversationId, PERSONAL_CONVERSATION_ID } from "../src/features/chat/conversationId.js"
 import {
+  applyDeltaSyncResult,
+  applyInitialSyncPage,
+  applyLocalSendReceipt,
+  applyOlderSyncPage,
+  archiveChatConversation,
+  buildChatConversationsPath,
   buildChatSyncPath,
+  createChatConversation,
+  createEmptyConversationSyncState,
   fetchAllChatSyncDeltas,
+  fetchChatConversations,
   fetchChatSyncInitial,
   formatOriginBadge,
+  isConversationArchivedError,
+  isConversationNotFoundError,
+  isProtectedDefaultConversation,
   mergeSyncedTurns,
   patchTurnActionStatus,
+  removeOptimisticTurn,
+  resolveActiveConversationId,
   turnsToChatMessages,
+  updateChatConversation,
+  validateConversationTitle,
+  type ChatConversationSummary,
   type SyncedChatTurn,
 } from "../src/features/chat/chatSyncApi.js"
 import {
@@ -1781,6 +1798,341 @@ for (const payload of qrPayloadsToVerify) {
     `Decoded QR SVG payload mismatch (V${matrix.version}): expected ${payload}, got ${decoded}`,
   )
 }
+
+// ============================================================================
+// Plan B R3: Multi-conversation management, per-conversation watermark isolation,
+// history search/archive/restore modal, protected personal:main & 409 archived
+// ============================================================================
+const historyModalSource = readFileSync(
+  join(workspaceRoot, "src", "features", "chat", "ConversationHistoryModal.tsx"),
+  "utf-8",
+)
+assert(
+  applicationFrame.includes("<ConversationHistoryModal />")
+    && workspaceSidebar.includes("sidebar-conversations-section")
+    && workspaceSidebar.includes("搜索历史对话")
+    && workspaceSidebar.includes("新建对话")
+    && workspaceSidebar.includes("isProtectedDefaultConversation")
+    && !/window\.(prompt|confirm)\(/.test(workspaceSidebar),
+  "Plan B R3: left rail must render compact Conversations section with search, create, inline rename/archive menu (protecting personal:main) and zero native dialogs",
+)
+assert(
+  historyModalSource.includes("SEARCH_DEBOUNCE_MS")
+    && historyModalSource.includes("显示已归档")
+    && historyModalSource.includes("isProtectedDefaultConversation")
+    && historyModalSource.includes("restoreConversation")
+    && historyModalSource.includes("archiveConversation")
+    && historyModalSource.includes("renameConversation")
+    && !/window\.(prompt|confirm)\(/.test(historyModalSource),
+  "Plan B R3: ConversationHistoryModal must support debounced search, show-archived toggle, inline rename, archive (protecting personal:main), and restore",
+)
+assert(
+  todayAgentCanvas.includes("agent-conv-title-btn")
+    && todayAgentCanvas.includes("agent-new-conv-btn")
+    && todayAgentCanvas.includes("chat-archived-bar")
+    && todayAgentCanvas.includes("恢复对话")
+    && todayAgentCanvas.includes("disabled={isActiveArchived}")
+    && aiChat.includes("agent-conv-title-btn")
+    && aiChat.includes("agent-new-conv-btn")
+    && aiChat.includes("chat-archived-bar")
+    && aiChat.includes("恢复对话")
+    && chatDock.includes("chat-archived-bar")
+    && chatDock.includes("恢复对话"),
+  "Plan B R3: TodayAgentCanvas, AiChatPage, and ChatDock must expose conversation title / +新对话 and archived read-only restore bar",
+)
+assert(
+  workspaceChatProvider.includes("syncStateMapRef")
+    && workspaceChatProvider.includes("ACTIVE_CONVERSATION_STORAGE_KEY")
+    && workspaceChatProvider.includes("isConversationArchivedError")
+    && workspaceChatProvider.includes("conversation_created")
+    && workspaceChatProvider.includes("conversation_archived")
+    && workspaceChatProvider.includes("conversation_restored"),
+  "Plan B R3: WorkspaceChatProvider must isolate syncStateMap per conversationId, handle 409 conversation_archived, and broadcast multi-conversation cross-tab events",
+)
+
+// 1. Path building & search/filter query parameters
+assert(
+  buildChatConversationsPath() === "/api/chat/conversations?includeArchived=0&limit=50",
+  "buildChatConversationsPath must default to includeArchived=0&limit=50",
+)
+assert(
+  buildChatConversationsPath({ includeArchived: true, limit: 25, q: "  发布节奏  " })
+    === "/api/chat/conversations?includeArchived=1&limit=25&q=%E5%8F%91%E5%B8%83%E8%8A%82%E5%A5%8F",
+  "buildChatConversationsPath must trim and URL-encode search query with includeArchived=1",
+)
+
+// 2. Fetch, create, rename, archive, restore & personal:main archive protection
+const mockConvUuid = "personal:11111111-2222-4333-8444-555555555555"
+const fetchedConvs = await fetchChatConversations({
+  includeArchived: true,
+  q: "测试",
+  fetcher: async <T>(path: string): Promise<T> => {
+    assert(
+      path === "/api/chat/conversations?includeArchived=1&limit=50&q=%E6%B5%8B%E8%AF%95",
+      `Unexpected fetchChatConversations path: ${path}`,
+    )
+    return {
+      defaultConversationId: "personal:main",
+      items: [
+        {
+          conversationId: "personal:main",
+          title: "默认对话",
+          titleSource: "default",
+          isDefault: true,
+          turnCount: 2,
+          lastMessagePreview: "主会话预览",
+          lastOrigin: { channel: "web", label: "Workspace" },
+          createdAt: "2026-12-19T01:00:00Z",
+          updatedAt: "2026-12-19T02:00:00Z",
+          archivedAt: null,
+          latestSyncSeq: 999,
+        },
+        {
+          conversationId: mockConvUuid,
+          title: "测试会话",
+          titleSource: "auto",
+          isDefault: false,
+          turnCount: 1,
+          lastMessagePreview: "匹配内容",
+          lastOrigin: { channel: "mobile", label: "Android" },
+          createdAt: "2026-12-19T01:30:00Z",
+          updatedAt: "2026-12-19T03:00:00Z",
+          archivedAt: "2026-12-19T04:00:00Z",
+          latestSyncSeq: 777,
+        },
+      ],
+    } as T
+  },
+})
+assert(
+  fetchedConvs.defaultConversationId === "personal:main"
+    && fetchedConvs.items.length === 2
+    && fetchedConvs.items[0]?.isDefault === true
+    && fetchedConvs.items[1]?.titleSource === "auto"
+    && fetchedConvs.items[1]?.archivedAt === "2026-12-19T04:00:00Z",
+  "fetchChatConversations must normalize defaultConversationId and ConversationSummary fields",
+)
+
+const createdConv = await createChatConversation({
+  mutator: async <T>(path: string, body: unknown): Promise<T> => {
+    assert(path === "/api/chat/conversations", `Unexpected create path: ${path}`)
+    assert(JSON.stringify(body) === "{}", "Default createChatConversation must send empty object")
+    return {
+      conversation: {
+        conversationId: mockConvUuid,
+        title: "新对话",
+        titleSource: "default",
+        isDefault: false,
+        turnCount: 0,
+        lastMessagePreview: null,
+        lastOrigin: null,
+        createdAt: "2026-12-19T05:00:00Z",
+        updatedAt: "2026-12-19T05:00:00Z",
+        archivedAt: null,
+        latestSyncSeq: 420, // Server reserves sqlite_sequence gap! Must NEVER pollute /sync watermark.
+      },
+    } as T
+  },
+})
+assert(createdConv.conversationId === mockConvUuid && createdConv.title === "新对话", "createChatConversation must return normalized summary")
+
+const renamedConv = await updateChatConversation(
+  mockConvUuid,
+  { title: "  产品路线图  " },
+  {
+    mutator: async <T>(path: string, body: unknown): Promise<T> => {
+      assert(path === `/api/chat/conversations/${encodeURIComponent(mockConvUuid)}`, `Unexpected PATCH path: ${path}`)
+      assert((body as { title?: string }).title === "产品路线图", "updateChatConversation must trim title")
+      return {
+        conversation: { ...createdConv, title: "产品路线图", titleSource: "manual" },
+      } as T
+    },
+  },
+)
+assert(renamedConv.title === "产品路线图" && renamedConv.titleSource === "manual", "updateChatConversation must apply manual title")
+
+const restoredConv = await updateChatConversation(
+  mockConvUuid,
+  { archived: false },
+  {
+    mutator: async <T>(_path: string, body: unknown): Promise<T> => {
+      assert((body as { archived?: boolean }).archived === false, "Restore must send { archived: false }")
+      return {
+        conversation: { ...renamedConv, archivedAt: null },
+      } as T
+    },
+  },
+)
+assert(restoredConv.archivedAt === null, "Restore must clear archivedAt")
+
+const archivedRes = await archiveChatConversation(mockConvUuid, {
+  deleter: async <T>(path: string): Promise<T> => {
+    assert(path === `/api/chat/conversations/${encodeURIComponent(mockConvUuid)}`, `Unexpected DELETE path: ${path}`)
+    return { ok: true, conversationId: mockConvUuid, archivedAt: "2026-12-19T06:00:00Z" } as T
+  },
+})
+assert(archivedRes.ok && archivedRes.archivedAt === "2026-12-19T06:00:00Z", "archiveChatConversation must soft-archive non-default conversation")
+
+// Protect personal:main against archive via both DELETE and PATCH
+let mainDeleteBlocked = false
+try {
+  await archiveChatConversation("personal:main")
+} catch (err) {
+  mainDeleteBlocked = err instanceof PersonaApiError && err.status === 400 && err.message === "default_conversation_protected"
+}
+assert(mainDeleteBlocked, "archiveChatConversation must refuse archiving personal:main with 400 default_conversation_protected")
+
+let mainPatchArchiveBlocked = false
+try {
+  await updateChatConversation("personal:main", { archived: true })
+} catch (err) {
+  mainPatchArchiveBlocked = err instanceof PersonaApiError && err.status === 400 && err.message === "default_conversation_protected"
+}
+assert(mainPatchArchiveBlocked, "updateChatConversation must refuse archiving personal:main with 400 default_conversation_protected")
+assert(
+  isProtectedDefaultConversation("personal:main")
+    && !isProtectedDefaultConversation(mockConvUuid, { isDefault: false }),
+  "isProtectedDefaultConversation must guard personal:main",
+)
+assert(
+  !validateConversationTitle("   ").valid
+    && !validateConversationTitle("字".repeat(61)).valid
+    && validateConversationTitle("合法标题").valid,
+  "validateConversationTitle must enforce non-empty <= 60 codepoints",
+)
+
+// 3. Strict per-conversation watermark isolation (list latestSyncSeq / before / POST /api/chat NEVER advance watermark)
+const convA = "personal:main"
+const convB = mockConvUuid
+let stateA = createEmptyConversationSyncState(convA)
+let stateB = createEmptyConversationSyncState(convB)
+
+// Even though conversation list reports latestSyncSeq=999 for A and 420 for B, sync state starts at 0.
+const listSummaries: ChatConversationSummary[] = fetchedConvs.items
+assert(listSummaries[0]!.latestSyncSeq === 999 && stateA.latestSyncSeq === 0, "Conversation list latestSyncSeq must NEVER initialize or overwrite /sync watermark")
+assert(createdConv.latestSyncSeq === 420 && stateB.latestSyncSeq === 0, "Newly created conversation metadata latestSyncSeq must NEVER seed /sync watermark")
+
+// Initial sync sets each conversation's watermark independently.
+const turnA1: SyncedChatTurn = {
+  jobId: "job-a1",
+  sourceEventId: "evt-a1",
+  replyEventId: "rep-a1",
+  clientRequestId: "req-a1",
+  syncSeq: 12,
+  createdAt: "2026-12-19T02:00:00Z",
+  updatedAt: "2026-12-19T02:00:01Z",
+  conversationId: convA,
+  status: "succeeded",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "A1",
+  replyText: "R-A1",
+  errorMessage: null,
+  actions: [],
+}
+const turnB1: SyncedChatTurn = {
+  jobId: "job-b1",
+  sourceEventId: "evt-b1",
+  replyEventId: "rep-b1",
+  clientRequestId: "req-b1",
+  syncSeq: 30,
+  createdAt: "2026-12-19T03:00:00Z",
+  updatedAt: "2026-12-19T03:00:01Z",
+  conversationId: convB,
+  status: "succeeded",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "B1",
+  replyText: "R-B1",
+  errorMessage: null,
+  actions: [],
+}
+stateA = applyInitialSyncPage(stateA, { turns: [turnA1], latestSyncSeq: 12, hasMoreBefore: true, nextBeforeCursor: "cur-a" })
+stateB = applyInitialSyncPage(stateB, { turns: [turnB1], latestSyncSeq: 30, hasMoreBefore: false, nextBeforeCursor: null })
+assert(stateA.latestSyncSeq === 12 && stateB.latestSyncSeq === 30, "Per-conversation initial sync must isolate watermarks")
+
+// Older (`before`) pagination on A with higher server latestSyncSeq=88 MUST NOT advance A's watermark.
+stateA = applyOlderSyncPage(stateA, {
+  turns: [{ ...turnA1, jobId: "job-a0", sourceEventId: "evt-a0", syncSeq: 5, createdAt: "2026-12-19T01:00:00Z" }],
+  latestSyncSeq: 88,
+  hasMoreBefore: false,
+  nextBeforeCursor: null,
+})
+assert(stateA.latestSyncSeq === 12 && stateA.turns.length === 2, "applyOlderSyncPage must NEVER advance latestSyncSeq")
+
+// Local POST /api/chat receipt on B with syncSeq=55 MUST NOT advance B's watermark.
+stateB = applyLocalSendReceipt(stateB, {
+  ...turnB1,
+  jobId: "job-b2",
+  sourceEventId: "evt-b2",
+  clientRequestId: "req-b2",
+  syncSeq: 55,
+  createdAt: "2026-12-19T03:10:00Z",
+  userText: "B2",
+  replyText: "R-B2",
+})
+assert(stateB.latestSyncSeq === 30 && stateB.turns.length === 2, "applyLocalSendReceipt must NEVER advance latestSyncSeq")
+
+// Delta sync on B drains multi-page `hasMoreAfter=true` -> `false` and ONLY advances B, leaving A at 12.
+const deltaPaths: string[] = []
+const drainedB = await fetchAllChatSyncDeltas({
+  conversationId: convB,
+  afterSeq: stateB.latestSyncSeq,
+  fetcher: async <T>(path: string): Promise<T> => {
+    deltaPaths.push(path)
+    if (path.includes("afterSeq=30")) {
+      return {
+        turns: [{ ...turnB1, jobId: "job-b2", sourceEventId: "evt-b2", syncSeq: 55 }],
+        latestSyncSeq: 60,
+        hasMoreAfter: true,
+        nextAfterSeq: 55,
+      } as T
+    }
+    return {
+      turns: [{ ...turnB1, jobId: "job-b3", sourceEventId: "evt-b3", syncSeq: 60, createdAt: "2026-12-19T03:11:00Z", userText: "B3", replyText: "R-B3" }],
+      latestSyncSeq: 60,
+      hasMoreAfter: false,
+      nextAfterSeq: 60,
+    } as T
+  },
+})
+stateB = applyDeltaSyncResult(stateB, drainedB)
+assert(
+  deltaPaths.length === 2
+    && deltaPaths[0]?.includes(`conversationId=${encodeURIComponent(convB)}`)
+    && deltaPaths[1]?.includes("afterSeq=55")
+    && stateB.latestSyncSeq === 60
+    && stateA.latestSyncSeq === 12,
+  "Delta sync must drain all pages for the target conversationId without affecting other conversations' watermarks",
+)
+
+// 4. 409 conversation_archived, 404 fallback & optimistic rollback
+assert(
+  isConversationArchivedError(new PersonaApiError("conversation_archived", 409))
+    && !isConversationArchivedError(new PersonaApiError("idempotency key conflict", 409))
+    && isConversationNotFoundError(new PersonaApiError("conversation_not_found", 404)),
+  "Error classifiers must accurately distinguish 409 conversation_archived and 404 conversation_not_found",
+)
+const withOptimistic = applyLocalSendReceipt(stateB, {
+  ...turnB1,
+  jobId: "optimistic:req-opt",
+  sourceEventId: "optimistic:req-opt",
+  clientRequestId: "req-opt",
+  syncSeq: 0,
+  optimistic: true,
+})
+const afterRollback = removeOptimisticTurn(withOptimistic, "req-opt")
+assert(
+  !afterRollback.turns.some((t) => t.clientRequestId === "req-opt"),
+  "removeOptimisticTurn must clean up optimistic placeholder on 409 conversation_archived",
+)
+assert(
+  resolveActiveConversationId("personal:00000000-0000-4000-8000-000000000000", fetchedConvs.items, "personal:main")
+    === "personal:main",
+  "resolveActiveConversationId must fall back to personal:main when stored preference does not exist",
+)
+assert(
+  resolveActiveConversationId(mockConvUuid, fetchedConvs.items, "personal:main") === mockConvUuid,
+  "resolveActiveConversationId must retain valid existing conversationId",
+)
 
 console.log("workspace entry contract ok")
 
