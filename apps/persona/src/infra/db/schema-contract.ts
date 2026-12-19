@@ -14,6 +14,7 @@ try {
   db.exec(schema)
   verifyChatConversations(db)
   verifyOrcaSnapshotSchema(db)
+  verifyAvatarSchema(db)
   verifyChatActions(db)
 
   db.prepare(
@@ -443,6 +444,21 @@ async function verifyLegacyChatMigration() {
   } finally {
     reopened.close()
   }
+}
+
+function verifyAvatarSchema(database: Database.Database): void {
+  assert(!database.prepare("SELECT 1 FROM user_avatar").get(), "avatar must start empty")
+  const insert = database.prepare(
+    "INSERT INTO user_avatar (id, content_type, bytes, updated_at) VALUES (?, ?, ?, '2026-12-19T00:00:00.000Z')",
+  )
+  const jpeg = Buffer.from("ffd8ff", "hex")
+  assertConstraintRejects(() => insert.run(2, "image/jpeg", jpeg), "avatar must remain a singleton")
+  assertConstraintRejects(() => insert.run(1, "image/svg+xml", jpeg), "unsupported avatar type")
+  assertConstraintRejects(() => insert.run(1, "image/jpeg", Buffer.alloc(0)), "empty avatar")
+  assertConstraintRejects(() => insert.run(1, "image/jpeg", Buffer.alloc(262145)), "oversized avatar")
+  insert.run(1, "image/jpeg", jpeg)
+  database.exec(schema)
+  deepStrictEqual(database.prepare("SELECT bytes FROM user_avatar WHERE id = 1").get(), { bytes: jpeg })
 }
 
 function verifyOrcaSnapshotSchema(database: Database.Database): void {

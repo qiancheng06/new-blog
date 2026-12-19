@@ -494,6 +494,14 @@ CREATE TABLE IF NOT EXISTS orca_snapshot (
   source_host TEXT NOT NULL
 );
 
+-- Workspace display setting, independent of the learned profile.
+CREATE TABLE IF NOT EXISTS user_avatar (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  content_type TEXT NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp')),
+  bytes BLOB NOT NULL CHECK (typeof(bytes) = 'blob' AND length(bytes) BETWEEN 1 AND 262144),
+  updated_at TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(
   entity_type UNINDEXED,
   entity_id UNINDEXED,
