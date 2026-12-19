@@ -19,6 +19,8 @@ import {
   isConversationNotFoundError,
   isProtectedDefaultConversation,
   mergeSyncedTurns,
+  normalizeInjectedMemories,
+  normalizeSyncedTurn,
   patchTurnActionStatus,
   removeOptimisticTurn,
   resolveActiveConversationId,
@@ -42,7 +44,12 @@ import {
   fetchAllRuntimePages,
   MAX_RUNTIME_REASON_LENGTH,
 } from "../src/features/workspace/runtimeWorkApi.js"
-import { normalizeOrcaSyncStatus, normalizeSystemStatus } from "../src/features/system/systemStatus.js"
+import {
+  normalizeOrcaSyncStatus,
+  normalizeFailedAnalysisJobs,
+  formatAnalysisJobErrorCode,
+  normalizeSystemStatus,
+} from "../src/features/system/systemStatus.js"
 import {
   CAPTURES_CHANGED_EVENT,
   createCaptureRequest,
@@ -51,13 +58,35 @@ import {
   shouldTriggerQuickCaptureShortcut,
 } from "../src/features/captures/capturesApi.js"
 import {
+  buildConfirmChatActionPayload,
   classifyChatActionConfirmError,
   classifyChatActionError,
+  confirmChatAction,
   getOrCreateActionConfirmRequestId,
   getOrCreateActionRequestId,
   normalizeChatActions,
   summarizeChatAction,
 } from "../src/features/chat/chatActionsApi.js"
+import {
+  changeMemoryState,
+  correctMemoryProfile,
+  createMemoryProfile,
+  createMemoryTimeline,
+  formatMemoryJsonValue,
+  formatMemoryValueForEdit,
+  isMemoryPinned,
+  listMemoryProfile,
+  listMemoryProposals,
+  listMemoryTimeline,
+  listMemoryTopics,
+  parseMemoryValueInput,
+  pinMemoryProfile,
+  pinMemoryTopic,
+  QUICK_PROPOSAL_REASONS,
+  reviewMemoryProposal,
+  saveMemoryTopic,
+  searchMemory,
+} from "../src/features/memory/memoryApi.js"
 import {
   fetchDailyReview,
   normalizeDailyReviewResponse,
@@ -394,11 +423,13 @@ assert(personaApiServer.includes('url === "/api/runtime/shutdown"'), "Persona AP
 assert(personaApiServer.includes("isLoopbackAddress"), "Persona API shutdown must reject non-local callers")
 
 const aiMemory = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiMemoryPage.tsx"), "utf-8")
-assert(aiMemory.includes('getPersonaJson<MemoryOverview>("/api/memory'), "AI memory must use the governed memory API")
-assert(aiMemory.includes('"/api/memory/sources"') && aiMemory.includes("/api/events/${encodeURIComponent(id)}"), "AI memory must let users review provenance through privacy-safe APIs")
-
-assert(aiMemory.includes("/api/memory/proposals?status=pending") && aiMemory.includes("/api/memory/proposals/${encodeURIComponent(proposal.id)}/review"), "Memory review must list pending proposals and post to the governed review endpoint")
-assert(aiMemory.includes('reviewProposal(item, "accept")') && aiMemory.includes('reviewProposal(item, "reject")') && aiMemory.includes("if (!reason)") && aiMemory.includes("{ decision, reason }"), "Both review decisions require an explicit reason")
+const memoryApiSource = readFileSync(join(workspaceRoot, "src", "features", "memory", "memoryApi.ts"), "utf-8")
+assert(!existsSync(join(workspaceRoot, "src", "features", "memory", "MemoryPanel.tsx")), "Dead code MemoryPanel.tsx must be deleted")
+assert(!aiMemory.includes("MemoryPanel") && !/window\.(confirm|alert|prompt)\(/.test(aiMemory), "AiMemoryPage must not use MemoryPanel or native dialogs")
+assert(memoryApiSource.includes('"/api/memory/profile"') && memoryApiSource.includes('"/api/memory/topics"') && memoryApiSource.includes('"/api/memory/timeline"') && memoryApiSource.includes('"/api/memory/search"'), "memoryApi must call Memory v2 paged and server-side search endpoints")
+assert(memoryApiSource.includes("/api/events/${encodeURIComponent(id)}"), "memoryApi must let users inspect provenance through privacy-safe event APIs")
+assert(memoryApiSource.includes('"/api/memory/proposals"') && memoryApiSource.includes("/api/memory/proposals/${encodeURIComponent(proposalId)}/review"), "memoryApi must list proposals and post to the governed review endpoint")
+assert(aiMemory.includes("reviewMemoryProposal") && aiMemory.includes("QUICK_PROPOSAL_REASONS") && aiMemory.includes("WorkingStatePage"), "AiMemoryPage must support governed proposal review with quick reasons and embedded WorkingStatePage")
 assert(!aiMemory.includes("reviewError.message"), "Review failures must not expose raw service errors")
 
 const aiStyles = readFileSync(join(workspaceRoot, "app", "ai-console.css"), "utf-8")
@@ -1325,9 +1356,10 @@ assert(
     && aiReviewSource.includes("useLocalNow")
     && aiReviewSource.includes("CAPTURES_CHANGED_EVENT")
     && aiReviewSource.includes("reviewDailyMemoryProposal")
-    && aiReviewSource.includes("if (!reason)")
+    && aiReviewSource.includes("QUICK_PROPOSAL_REASONS")
+    && !aiReviewSource.includes("if (!reason)")
     && !aiReviewSource.includes("cause.message"),
-  "AiReviewPage must wire daily review API, midnight rollover, capture refresh, and governed in-page proposal review",
+  "AiReviewPage must wire daily review API, midnight rollover, capture refresh, quick reason pills, and optional-reason proposal review",
 )
 
 const directReview = normalizeDailyReviewResponse({
@@ -3255,6 +3287,356 @@ function decodeAndVerifyIsoQrMatrix(modules: boolean[][], expectedVersion: numbe
   }
   return new TextDecoder().decode(outBytes)
 }
+
+// ===== Memory v2 Governance, Review Fix, directApply, injectedMemories & analysis_jobs =====
+
+// 1. Dead code MemoryPanel.tsx deleted and unreferenced
+assert(!existsSync(join(workspaceRoot, "src", "features", "memory", "MemoryPanel.tsx")), "MemoryPanel.tsx must be deleted")
+assert(
+  !aiMemory.includes("MemoryPanel")
+    && !overview.includes("MemoryPanel")
+    && !workspaceShell.includes("MemoryPanel"),
+  "MemoryPanel must have zero remaining references in Workspace",
+)
+
+// 2. AiMemoryPage 6-tab structure, server-side search, state filter, +新增, pagination, zero native dialogs
+assert(
+  aiMemory.includes('["profile", "画像"]')
+    && aiMemory.includes('["topics", "主题"]')
+    && aiMemory.includes('["timeline", "时间线"]')
+    && aiMemory.includes('["proposals", "待审核"]')
+    && aiMemory.includes('["history", "已审历史"]')
+    && aiMemory.includes('["focus", "短期专注"]')
+    && aiMemory.includes("<WorkingStatePage embedded />")
+    && aiMemory.includes("searchMemory(")
+    && !/window\.(confirm|alert|prompt)\(/.test(aiMemory),
+  "AiMemoryPage must expose 6 governance tabs (including embedded focus), server-side search, and zero native dialogs",
+)
+assert(
+  QUICK_PROPOSAL_REASONS.join(",") === "符合事实,临时情绪,不准确",
+  "Quick proposal reason pills must match 符合事实 / 临时情绪 / 不准确",
+)
+
+// 3. memoryApi JSON value formatting, parsing, pinned 0|1, paging total, server search, create/edit/pin/state
+assert(isMemoryPinned(1) && isMemoryPinned(true) && !isMemoryPinned(0) && !isMemoryPinned(false), "isMemoryPinned must handle 0|1 and boolean")
+assert(formatMemoryJsonValue(JSON.stringify("结论先行")) === "结论先行", "formatMemoryJsonValue must decode JSON string")
+assert(formatMemoryJsonValue(JSON.stringify(["结论先行", "少废话"])) === "结论先行 · 少废话", "formatMemoryJsonValue must format JSON string arrays cleanly")
+assert(formatMemoryValueForEdit(JSON.stringify("结论先行")) === "结论先行", "formatMemoryValueForEdit must unwrap plain JSON string for inline editing")
+assert(parseMemoryValueInput("结论先行") === "结论先行", "parseMemoryValueInput must keep plain text as string")
+assert(
+  Array.isArray(parseMemoryValueInput('["结论先行","短句"]'))
+    && (parseMemoryValueInput('["结论先行","短句"]') as string[]).length === 2,
+  "parseMemoryValueInput must parse valid JSON arrays",
+)
+
+const memProfilePage = await listMemoryProfile({
+  state: "all",
+  limit: 20,
+  offset: 20,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path === "/api/memory/profile?state=all&limit=20&offset=20", `Unexpected profile path: ${path}`)
+    return {
+      items: [
+        {
+          id: "f1",
+          key: "work_style",
+          value: JSON.stringify(["结论先行"]),
+          confidence: 0.92,
+          pinned: 1,
+          manual: 1,
+          memory_tier: "profile",
+          source_event_id: "e1",
+          updated_at: "2026-12-19 08:00:00",
+          state: "active",
+          state_event_id: null,
+          state_reason: null,
+          reference_count: 4,
+          last_referenced_at: "2026-12-19 09:00:00",
+        },
+      ],
+      total: 42,
+      limit: 20,
+      offset: 20,
+    } as T
+  },
+})
+assert(
+  memProfilePage.total === 42
+    && memProfilePage.offset === 20
+    && memProfilePage.items[0]?.pinned === 1
+    && memProfilePage.items[0]?.value === '["结论先行"]'
+    && memProfilePage.items[0]?.reference_count === 4,
+  "listMemoryProfile must preserve real total, pagination, pinned 0|1, and JSON string value",
+)
+
+const memTopicsPage = await listMemoryTopics({
+  state: "active",
+  limit: 10,
+  offset: 0,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path === "/api/memory/topics?state=active&limit=10&offset=0", `Unexpected topics path: ${path}`)
+    return {
+      items: [
+        { id: "t1", name: "论文", summary: "先列提纲", message_count: 5, visibility: "user", pinned: 1, source_event_id: "e2", last_active_at: "2026-12-19 08:00:00", state: "active", state_event_id: null, state_reason: null, reference_count: 2, last_referenced_at: null },
+      ],
+      total: 15,
+      limit: 10,
+      offset: 0,
+    } as T
+  },
+})
+assert(memTopicsPage.total === 15 && memTopicsPage.items[0]?.pinned === 1, "listMemoryTopics must preserve real total and pinned 0|1")
+
+const memTimelinePage = await listMemoryTimeline({
+  state: "archived",
+  limit: 10,
+  offset: 0,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path === "/api/memory/timeline?state=archived&limit=10&offset=0", `Unexpected timeline path: ${path}`)
+    return {
+      items: [
+        { id: "tl1", date: "2026-12-19", type: "milestone", summary: "完成初稿", source_event_id: "e3", pinned: 0, created_at: "2026-12-19 08:00:00", state: "archived", state_event_id: "e4", state_reason: "阶段结束", reference_count: 0, last_referenced_at: null },
+      ],
+      total: 3,
+      limit: 10,
+      offset: 0,
+    } as T
+  },
+})
+assert(memTimelinePage.total === 3 && memTimelinePage.items[0]?.state === "archived", "listMemoryTimeline must preserve state and real total")
+
+const memSearchPage = await searchMemory({
+  q: "论文",
+  state: "all",
+  limit: 20,
+  offset: 0,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path === "/api/memory/search?q=%E8%AE%BA%E6%96%87&state=all&limit=20&offset=0", `Unexpected search path: ${path}`)
+    return {
+      items: [
+        { entityType: "topic", entityId: "t1", title: "论文", text: "先列提纲", sourceEventId: "e1", date: "2026-12-19 08:00:00", state: "active" },
+      ],
+      total: 7,
+      limit: 20,
+      offset: 0,
+    } as T
+  },
+})
+assert(memSearchPage.total === 7 && memSearchPage.items[0]?.entityType === "topic", "searchMemory must return server-side cross-tier hits and real total")
+
+const memProposalsPage = await listMemoryProposals({
+  status: "accepted",
+  limit: 20,
+  offset: 0,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path === "/api/memory/proposals?status=accepted&limit=20&offset=0", `Unexpected proposals path: ${path}`)
+    return {
+      items: [
+        { id: "p1", proposal_type: "profile", proposal_key: "work_style", proposed_value: '"结论先行"', confidence: 0.88, status: "accepted", source_event_id: "e1", source_text: "记住偏好：结论先行", conflict_reason: null, previous_value: null, previous_source_event_id: null, review_event_id: "r1", review_reason: "符合事实", created_at: "2026-12-19 08:00:00", reviewed_at: "2026-12-19 08:10:00" },
+      ],
+      total: 9,
+      limit: 20,
+      offset: 0,
+    } as T
+  },
+})
+assert(memProposalsPage.total === 9 && memProposalsPage.items[0]?.status === "accepted" && memProposalsPage.items[0]?.review_reason === "符合事实", "listMemoryProposals must support reviewed history pagination with real total")
+
+const mutationLog: Array<{ path: string; body: Record<string, unknown> }> = []
+const recordMutator = async <T,>(path: string, body: unknown): Promise<T> => {
+  mutationLog.push({ path, body: body as Record<string, unknown> })
+  return { eventId: "ev-ok", profile: null, topic: null, timeline: null, proposal: null } as T
+}
+await createMemoryProfile({ key: "work_style", value: ["结论先行"], pinned: true, reason: "   " }, { mutator: recordMutator })
+await correctMemoryProfile({ key: "work_style", value: "简明", pinned: false, reason: "纠错" }, { mutator: recordMutator })
+await pinMemoryProfile({ key: "work_style", pinned: true }, { mutator: recordMutator })
+await saveMemoryTopic({ name: "论文", summary: "先列提纲", pinned: true }, { mutator: recordMutator })
+await pinMemoryTopic({ id: "t1", pinned: false }, { mutator: recordMutator })
+await createMemoryTimeline({ date: "2026-12-19", type: "milestone", summary: "完成初稿" }, { mutator: recordMutator })
+await changeMemoryState("profile", { id: "f1", state: "archived", reason: "已过时" }, { mutator: recordMutator })
+await changeMemoryState("topics", { id: "t1", state: "suppressed", reason: "不准确" }, { mutator: recordMutator })
+await changeMemoryState("timeline", { id: "tl1", state: "active", reason: "重新启用" }, { mutator: recordMutator })
+await reviewMemoryProposal("p1", { decision: "accept", key: "work_style_v2", proposedValue: ["先写结论"] }, { mutator: recordMutator })
+await reviewMemoryProposal("p2", { decision: "reject", key: "ignored", proposedValue: "ignored" }, { mutator: recordMutator })
+
+assert(
+  mutationLog[0]?.path === "/api/memory/profile"
+    && mutationLog[0]?.body.pinned === true
+    && !("reason" in mutationLog[0]!.body),
+  "createMemoryProfile must send boolean pinned and omit blank reason",
+)
+assert(
+  mutationLog[1]?.path === "/api/memory/profile/corrections"
+    && mutationLog[1]?.body.reason === "纠错",
+  "correctMemoryProfile must post to /api/memory/profile/corrections",
+)
+assert(mutationLog[2]?.path === "/api/memory/profile/pin" && mutationLog[2]?.body.pinned === true, "pinMemoryProfile must send { key, pinned }")
+assert(mutationLog[3]?.path === "/api/memory/topics" && mutationLog[4]?.path === "/api/memory/topics/pin" && !("name" in mutationLog[4]!.body), "Topic save/pin must obey strictObject id-xor-name contract")
+assert(mutationLog[5]?.path === "/api/memory/timeline" && mutationLog[5]?.body.type === "milestone", "createMemoryTimeline must post to /api/memory/timeline")
+assert(
+  mutationLog[6]?.path === "/api/memory/profile/state"
+    && mutationLog[7]?.path === "/api/memory/topics/state"
+    && mutationLog[8]?.path === "/api/memory/timeline/state",
+  "changeMemoryState must support profile, topics, and timeline state governance endpoints",
+)
+assert(
+  mutationLog[9]?.path === "/api/memory/proposals/p1/review"
+    && mutationLog[9]?.body.decision === "accept"
+    && mutationLog[9]?.body.key === "work_style_v2"
+    && Array.isArray(mutationLog[9]?.body.proposedValue)
+    && !("reason" in mutationLog[9]!.body),
+  "reviewMemoryProposal accept must forward inline revised key/proposedValue and allow omitted reason",
+)
+assert(
+  mutationLog[10]?.path === "/api/memory/proposals/p2/review"
+    && mutationLog[10]?.body.decision === "reject"
+    && !("key" in mutationLog[10]!.body)
+    && !("proposedValue" in mutationLog[10]!.body)
+    && !("reason" in mutationLog[10]!.body),
+  "reviewMemoryProposal reject must omit revised fields and blank reason",
+)
+
+// 4. ChatActionCards directApply (memoryProposal only)
+const memActionItem = normalizedActions[3]!
+const todoActionItem = normalizedActions[0]!
+assert(
+  JSON.stringify(buildConfirmChatActionPayload(memActionItem, "req-1", true)) === JSON.stringify({ requestId: "req-1", directApply: true })
+    && JSON.stringify(buildConfirmChatActionPayload(memActionItem, "req-2", false)) === JSON.stringify({ requestId: "req-2", directApply: false })
+    && JSON.stringify(buildConfirmChatActionPayload(todoActionItem, "req-3", true)) === JSON.stringify({ requestId: "req-3" }),
+  "buildConfirmChatActionPayload must attach directApply only for memoryProposal and never for todo/calendar",
+)
+let capturedConfirmBody: Record<string, unknown> | null = null
+const directConfirmRes = await confirmChatAction(memActionItem, "req-direct", {
+  directApply: true,
+  mutator: async <T,>(_path: string, body: unknown): Promise<T> => {
+    capturedConfirmBody = body as Record<string, unknown>
+    return { eventId: "c2", kind: "memoryProposal", targetId: "f1", duplicate: false, directApply: true } as T
+  },
+})
+assert(
+  capturedConfirmBody?.requestId === "req-direct"
+    && capturedConfirmBody?.directApply === true
+    && directConfirmRes.directApply === true,
+  "confirmChatAction must support directApply: true for memoryProposal",
+)
+assert(
+  chatActionCardsSource.includes("直接记住")
+    && chatActionCardsSource.includes("加入待审")
+    && chatActionCardsSource.includes("已记住")
+    && chatActionCardsSource.includes("已加入待审"),
+  "ChatActionCards must render 直接记住 / 加入待审 buttons and 已记住 / 已加入待审 receipts for memoryProposal",
+)
+
+// 5. chatSyncApi injectedMemories normalization & InjectedMemoriesBadge integration
+const normalizedRefs = normalizeInjectedMemories([
+  { tier: "profile", id: "f1", label: "work_style" },
+  { tier: "profile", id: "f1", label: "duplicate" },
+  { tier: "topic", id: "t1", label: "论文" },
+  { tier: "timeline", id: "tl1", label: "完成初稿" },
+  { tier: "unknown", id: "x1", label: "drop" },
+  { tier: "topic", id: "", label: "drop" },
+])
+assert(
+  normalizedRefs.length === 3
+    && normalizedRefs[0]?.tier === "profile"
+    && normalizedRefs[1]?.tier === "topic"
+    && normalizedRefs[2]?.tier === "timeline",
+  "normalizeInjectedMemories must keep valid deduplicated profile/topic/timeline references",
+)
+const turnWithRefs = normalizeSyncedTurn({
+  jobId: "j-mem-1",
+  sourceEventId: "u-mem-1",
+  replyEventId: "r-mem-1",
+  syncSeq: 99,
+  createdAt: "2026-12-19T08:00:00.000Z",
+  updatedAt: "2026-12-19T08:00:01.000Z",
+  conversationId: "personal:main",
+  status: "succeeded",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "帮我整理周报",
+  replyText: "好的，按结论先行整理。",
+  actions: [
+    { actionId: "a-mem-done", kind: "memoryProposal", status: "confirmed", draft: { key: "work_style", proposedValue: "结论先行" }, canConfirm: false, canDismiss: false, result: { kind: "memoryProposal", targetId: "f1", directApply: true } },
+  ],
+  injectedMemories: [
+    { tier: "profile", id: "f1", label: "work_style" },
+    { tier: "topic", id: "t1", label: "论文" },
+  ],
+})
+assert(
+  turnWithRefs !== null
+    && turnWithRefs.injectedMemories?.length === 2
+    && turnWithRefs.actions[0]?.result?.directApply === true,
+  "normalizeSyncedTurn must preserve injectedMemories and action.result.directApply",
+)
+const msgsWithRefs = turnsToChatMessages([turnWithRefs!])
+assert(
+  msgsWithRefs[1]?.injectedMemories?.length === 2,
+  "turnsToChatMessages must pass injectedMemories to assistant messages",
+)
+const injectedBadgeSource = readFileSync(join(workspaceRoot, "src", "features", "chat", "InjectedMemoriesBadge.tsx"), "utf-8")
+assert(
+  injectedBadgeSource.includes("if (!memories || memories.length === 0) return null")
+    && injectedBadgeSource.includes("引用记忆 {memories.length}")
+    && todayAgentCanvas.includes("<InjectedMemoriesBadge")
+    && aiChat.includes("<InjectedMemoriesBadge")
+    && chatDock.includes("<InjectedMemoriesBadge"),
+  "InjectedMemoriesBadge must take zero space when empty and be mounted in TodayAgentCanvas, AiChatPage, and ChatDock",
+)
+
+// 6. /ai/review real confidence & sourceText + optional reason
+const reviewWithRealConf = normalizeDailyReviewResponse({
+  date: "2026-12-19",
+  timeZone: "Asia/Shanghai",
+  captures: { items: [], total: 0, limit: 20, offset: 0 },
+  dailySummary: null,
+  pendingProposals: {
+    items: [
+      { id: "p1", sourceEventId: "e1", key: "work_style", proposedValue: "先写结论", confidence: 0.72, sourceText: "记住偏好：先写结论", createdAt: "2026-12-19 08:00:00" },
+    ],
+    total: 1,
+    limit: 20,
+    offset: 0,
+  },
+}, "2026-12-19")
+assert(
+  reviewWithRealConf.pendingProposals.items[0]?.confidence === 0.72
+    && reviewWithRealConf.pendingProposals.items[0]?.source_text === "记住偏好：先写结论"
+    && reviewWithRealConf.pendingProposals.items[0]?.proposed_value === "先写结论",
+  "normalizeDailyReviewResponse must preserve real confidence, sourceText, and decoded proposedValue",
+)
+
+// 7. /system Web-only analysis_jobs failed list & retry + desktop skip
+const normalizedAnalysisJobs = normalizeFailedAnalysisJobs({
+  items: [
+    { id: "aj-1", sourceEventId: "ev-cap-1", status: "failed", attemptCount: 3, errorCode: "analysis_error", retryEventId: null, createdAt: "2026-12-19T08:00:00.000Z", startedAt: null, finishedAt: null, updatedAt: "2026-12-19T08:01:00.000Z" },
+    { id: "aj-2", sourceEventId: "ev-cap-2", status: "failed", attemptCount: 1, errorCode: "interrupted", retryEventId: null, createdAt: "2026-12-19T08:02:00.000Z", startedAt: null, finishedAt: null, updatedAt: "2026-12-19T08:03:00.000Z" },
+  ],
+})
+assert(
+  normalizedAnalysisJobs.length === 2
+    && formatAnalysisJobErrorCode("analysis_error") === "分析模型调用失败"
+    && formatAnalysisJobErrorCode("memory_error") === "记忆投影写入失败"
+    && formatAnalysisJobErrorCode("interrupted") === "任务执行中断",
+  "normalizeFailedAnalysisJobs and formatAnalysisJobErrorCode must normalize failed analysis jobs cleanly",
+)
+const sysWithAnalysis = normalizeSystemStatus({
+  apiBaseUrl: "http://127.0.0.1:3001",
+  workspaceUrl: "http://127.0.0.1:5173",
+  statusPayload: null,
+  readyPayload: null,
+  healthPayload: { status: "ok" },
+  failedJobs: [],
+  failedAnalysisJobs: normalizedAnalysisJobs,
+})
+assert(sysWithAnalysis.failedAnalysisJobs.length === 2, "normalizeSystemStatus must preserve failedAnalysisJobs")
+assert(
+  systemPage.includes("/api/analysis-jobs?status=failed&limit=20&offset=0")
+    && systemPage.includes("/api/analysis-jobs/${encodeURIComponent(id)}/retry")
+    && /desktop\s+\?\s+Promise\.resolve<\{ items\?: FailedAnalysisJob\[\] \}>\(\{ items: \[\] \}\)/.test(systemPage)
+    && systemPage.includes("!isDesktop && (snapshot.failedAnalysisJobs.length > 0 || analysisRetryError)"),
+  "SystemWorkspacePage must fetch & retry /api/analysis-jobs in Web mode and skip/hide in desktop mode",
+)
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
