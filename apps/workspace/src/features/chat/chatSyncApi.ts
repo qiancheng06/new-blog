@@ -5,7 +5,12 @@ import {
   PersonaApiError,
   postPersonaJson,
 } from "../../shared/api/personaApi"
-import { normalizeChatActions, type ChatActionItem, type ChatActionStatus } from "./chatActionsApi"
+import {
+  normalizeChatActions,
+  type ChatActionItem,
+  type ChatActionResult,
+  type ChatActionStatus,
+} from "./chatActionsApi"
 import { PERSONAL_CONVERSATION_ID } from "./conversationId"
 
 export const DEFAULT_CHAT_SYNC_LIMIT = 30
@@ -53,6 +58,14 @@ export interface ArchiveConversationResponse {
   archivedAt: string | null
 }
 
+export type InjectedMemoryTier = "profile" | "topic" | "timeline"
+
+export interface InjectedMemoryRef {
+  tier: InjectedMemoryTier
+  id: string
+  label: string
+}
+
 export interface SyncedChatTurn {
   jobId: string
   sourceEventId: string
@@ -68,6 +81,7 @@ export interface SyncedChatTurn {
   replyText: string | null
   errorMessage: string | null
   actions: ChatActionItem[]
+  injectedMemories?: InjectedMemoryRef[]
   /** True only for an in-flight local send that has not yet been acknowledged by the server. */
   optimistic?: boolean
 }
@@ -99,6 +113,7 @@ export interface ChatMessage {
   pending?: boolean
   originBadge?: string | null
   actions?: ChatActionItem[]
+  injectedMemories?: InjectedMemoryRef[]
 }
 
 export interface ConversationSyncState {
@@ -378,6 +393,32 @@ export async function archiveChatConversation(
   }
 }
 
+export function injectedMemoryTierLabel(tier: InjectedMemoryTier): string {
+  if (tier === "profile") return "画像"
+  if (tier === "topic") return "主题"
+  return "时间线"
+}
+
+export function normalizeInjectedMemories(raw: unknown): InjectedMemoryRef[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: InjectedMemoryRef[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const record = item as Record<string, unknown>
+    const tier = record.tier
+    if (tier !== "profile" && tier !== "topic" && tier !== "timeline") continue
+    const id = readString(record.id).trim()
+    const label = readString(record.label).trim()
+    if (!id || !label) continue
+    const dedupeKey = `${tier}:${id}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    out.push({ tier, id, label })
+  }
+  return out
+}
+
 export function normalizeSyncedTurn(raw: unknown): SyncedChatTurn | null {
   if (!raw || typeof raw !== "object") return null
   const record = raw as Record<string, unknown>
@@ -396,6 +437,7 @@ export function normalizeSyncedTurn(raw: unknown): SyncedChatTurn | null {
   const errorMessage = typeof record.errorMessage === "string" && record.errorMessage.trim()
     ? record.errorMessage.trim()
     : null
+  const injectedMemories = normalizeInjectedMemories(record.injectedMemories)
 
   return {
     jobId,
@@ -412,6 +454,7 @@ export function normalizeSyncedTurn(raw: unknown): SyncedChatTurn | null {
     replyText,
     errorMessage,
     actions: normalizeChatActions(record.actions, sourceEventId),
+    ...(injectedMemories.length > 0 ? { injectedMemories } : {}),
   }
 }
 
@@ -670,6 +713,7 @@ function shouldReplaceTurn(current: SyncedChatTurn, incoming: SyncedChatTurn): b
   if (incoming.syncSeq < current.syncSeq) return false
   // Equal syncSeq: prefer the richer / more resolved snapshot.
   if (!current.replyText && incoming.replyText) return true
+  if ((!current.injectedMemories || current.injectedMemories.length === 0) && incoming.injectedMemories && incoming.injectedMemories.length > 0) return true
   if (current.status !== incoming.status && incoming.status === "succeeded") return true
   if (incoming.updatedAt > current.updatedAt) return true
   return false
@@ -720,6 +764,7 @@ export function patchTurnActionStatus(
   turns: SyncedChatTurn[],
   actionId: string,
   status: ChatActionStatus,
+  result?: ChatActionResult,
 ): SyncedChatTurn[] {
   let changed = false
   const nextTurns = turns.map((turn) => {
@@ -734,6 +779,7 @@ export function patchTurnActionStatus(
               status,
               canConfirm: status === "pending" ? action.canConfirm : false,
               canDismiss: status === "pending" ? action.canDismiss : false,
+              ...(result ? { result } : {}),
             }
           : action,
       ),
@@ -796,6 +842,9 @@ export function turnsToChatMessages(
         time: formatChatTime(turn.updatedAt || turn.createdAt),
         originBadge,
         ...(turn.actions.length > 0 ? { actions: turn.actions } : {}),
+        ...(turn.injectedMemories && turn.injectedMemories.length > 0
+          ? { injectedMemories: turn.injectedMemories }
+          : {}),
       })
     } else if (turn.status === "failed") {
       result.push({

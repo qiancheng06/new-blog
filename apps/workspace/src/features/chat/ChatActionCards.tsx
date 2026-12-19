@@ -85,7 +85,7 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
 
   if (!actions || actions.length === 0) return null
 
-  async function handleConfirm(action: ChatActionItem) {
+  async function handleConfirm(action: ChatActionItem, directApply?: boolean) {
     if (action.status !== "pending" || !action.canConfirm) return
     const current = transientStates[action.actionId]
     if (
@@ -96,33 +96,61 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       return
     }
 
-    const key = `confirm:${action.actionId}`
-    if (current?.operation === "confirm" && current.requestId && !requestIdsRef.current.has(key)) {
+    const modeSuffix = action.kind === "memoryProposal" && typeof directApply === "boolean"
+      ? (directApply ? ":direct" : ":pending")
+      : ""
+    const key = `confirm:${action.actionId}${modeSuffix}`
+    if (
+      current?.operation === "confirm"
+      && current.directApply === directApply
+      && current.requestId
+      && !requestIdsRef.current.has(key)
+    ) {
       requestIdsRef.current.set(key, current.requestId)
     }
-    const requestId = getOrCreateActionRequestId(action.actionId, "confirm", requestIdsRef.current)
+    const requestId = getOrCreateActionRequestId(`${action.actionId}${modeSuffix}`, "confirm", requestIdsRef.current)
     inFlightRef.current.add(action.actionId)
 
     const confirmingState: ChatActionTransientState = {
       status: "confirming",
       operation: "confirm",
+      ...(action.kind === "memoryProposal" && typeof directApply === "boolean" ? { directApply } : {}),
       requestId,
     }
     setTransientStates((prev) => ({ ...prev, [action.actionId]: confirmingState }))
     setSharedChatActionState(action.actionId, confirmingState)
 
     try {
-      await confirmChatAction(action, requestId)
+      const res = await confirmChatAction(
+        action,
+        requestId,
+        action.kind === "memoryProposal" && typeof directApply === "boolean"
+          ? { directApply }
+          : undefined,
+      )
       requestIdsRef.current.delete(key)
       setSharedChatActionState(action.actionId, null)
-      chatContext?.markActionStatus(action.actionId, "confirmed")
+      const confirmedDirect = typeof res?.directApply === "boolean"
+        ? res.directApply
+        : action.kind === "memoryProposal"
+          ? directApply
+          : undefined
+      chatContext?.markActionStatus(action.actionId, "confirmed", {
+        kind: res?.kind ?? action.kind,
+        targetId: res?.targetId ?? "",
+        ...(typeof confirmedDirect === "boolean" ? { directApply: confirmedDirect } : {}),
+      })
     } catch (error) {
       const classified = classifyChatActionError(error, "confirm")
+      const errorMessage = action.kind === "memoryProposal" && directApply === true && classified.status === "conflict"
+        ? "暂不支持直接记住，可改为「加入待审」（409）。"
+        : classified.message
       const nextState: ChatActionTransientState = {
         status: classified.status,
         operation: "confirm",
+        ...(action.kind === "memoryProposal" && typeof directApply === "boolean" ? { directApply } : {}),
         requestId,
-        errorMessage: classified.message,
+        errorMessage,
       }
       setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
       setSharedChatActionState(action.actionId, nextState)
@@ -234,7 +262,9 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
               {action.status === "confirmed" ? (
                 <span className="chat-action-done" role="status">
                   <Check size={12} aria-hidden="true" />
-                  已添加
+                  {action.kind === "memoryProposal"
+                    ? (action.result?.directApply ? "已记住" : "已加入待审")
+                    : "已添加"}
                 </span>
               ) : action.status === "dismissed" ? (
                 <span className="chat-action-muted-state" role="status">
@@ -253,7 +283,26 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
                 </span>
               ) : (
                 <>
-                  {action.canConfirm ? (
+                  {action.canConfirm && action.kind === "memoryProposal" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="chat-action-btn confirm"
+                        disabled={isBusy}
+                        onClick={() => void handleConfirm(action, true)}
+                      >
+                        {isConfirming && transient?.directApply === true ? "处理中…" : "直接记住"}
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-action-btn secondary"
+                        disabled={isBusy}
+                        onClick={() => void handleConfirm(action, false)}
+                      >
+                        {isConfirming && transient?.directApply === false ? "处理中…" : "加入待审"}
+                      </button>
+                    </>
+                  ) : action.canConfirm ? (
                     <button
                       type="button"
                       className="chat-action-btn confirm"

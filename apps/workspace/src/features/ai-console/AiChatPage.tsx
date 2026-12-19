@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
+import { InjectedMemoriesBadge } from "@/features/chat/InjectedMemoriesBadge"
 import { validateConversationTitle } from "@/features/chat/chatSyncApi"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { useAiConsole } from "./AiConsoleShell"
@@ -278,6 +279,9 @@ export function AiChatPage() {
                   <div className="ai-message-content">
                     {message.role === "assistant" ? <ReactMarkdown>{message.text}</ReactMarkdown> : message.text}
                   </div>
+                  {message.role === "assistant" && !message.error ? (
+                    <InjectedMemoriesBadge memories={message.injectedMemories} />
+                  ) : null}
                   {message.role === "assistant" && !message.error ? (
                     <ChatActionCards actions={message.actions} />
                   ) : null}

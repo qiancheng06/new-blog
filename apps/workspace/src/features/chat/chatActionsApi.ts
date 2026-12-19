@@ -28,6 +28,12 @@ export interface MemoryProposalActionDraft {
   proposedValue: string
 }
 
+export interface ChatActionResult {
+  kind: ChatActionKind
+  targetId: string
+  directApply?: boolean
+}
+
 interface ChatActionBase {
   actionId: string
   sourceEventId: string
@@ -37,7 +43,7 @@ interface ChatActionBase {
   canDismiss: boolean
   confirmedAt?: string
   dismissedAt?: string
-  result?: { kind: ChatActionKind; targetId: string }
+  result?: ChatActionResult
 }
 
 export type ChatActionItem =
@@ -50,6 +56,7 @@ export interface ConfirmChatActionResponse {
   kind: ChatActionKind
   targetId: string
   duplicate: boolean
+  directApply?: boolean
 }
 
 export interface DismissChatActionResponse {
@@ -78,6 +85,7 @@ export type ChatActionTransientStatus = "confirming" | "dismissing" | "conflict"
 export interface ChatActionTransientState {
   status: ChatActionTransientStatus
   operation?: "confirm" | "dismiss"
+  directApply?: boolean
   requestId?: string
   errorMessage?: string
 }
@@ -148,12 +156,16 @@ function stringifyProposedValue(value: unknown): string {
   }
 }
 
-function normalizeActionResult(raw: unknown): { kind: ChatActionKind; targetId: string } | undefined {
+function normalizeActionResult(raw: unknown): ChatActionResult | undefined {
   if (!raw || typeof raw !== "object") return undefined
   const record = raw as Record<string, unknown>
   const targetId = readTrimmedString(record.targetId)
   if (!isChatActionKind(record.kind) || !targetId) return undefined
-  return { kind: record.kind, targetId }
+  return {
+    kind: record.kind,
+    targetId,
+    ...(typeof record.directApply === "boolean" ? { directApply: record.directApply } : {}),
+  }
 }
 
 /**
@@ -396,13 +408,30 @@ export function classifyChatActionConfirmError(error: unknown): {
   return classifyChatActionError(error, "confirm")
 }
 
+export function buildConfirmChatActionPayload(
+  action: Pick<ChatActionItem, "kind">,
+  requestId: string,
+  directApply?: boolean,
+): { requestId: string; directApply?: boolean } {
+  if (action.kind === "memoryProposal" && typeof directApply === "boolean") {
+    return { requestId, directApply }
+  }
+  return { requestId }
+}
+
 export async function confirmChatAction(
   action: ChatActionItem,
   requestId: string,
+  options: {
+    directApply?: boolean
+    mutator?: <T>(path: string, body: unknown) => Promise<T>
+  } = {},
 ): Promise<ConfirmChatActionResponse> {
-  const response = await postPersonaJson<ConfirmChatActionResponse>(
+  const mutator = options.mutator ?? postPersonaJson
+  const payload = buildConfirmChatActionPayload(action, requestId, options.directApply)
+  const response = await mutator<ConfirmChatActionResponse>(
     `/api/chat/actions/${encodeURIComponent(action.actionId)}/confirm`,
-    { requestId },
+    payload,
   )
   notifyRuntimeWorkChanged()
   if (action.kind === "memoryProposal" || response?.kind === "memoryProposal") {

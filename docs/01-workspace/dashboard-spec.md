@@ -438,6 +438,41 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 桌面包 `/system/#desktop-update` & `settings` | 显示 `#desktop-update`（无 `#client-downloads`）、`发现新版本 v1.2.0` 与流式进度条 `14.1 MB / 23.5 MB · 60%`；`cancelled` 提示与内联二次确认「解除本机配对」退回配对页均通过 | `overflowX = 0` | `0 / 0 / 0` |
 | Web SSR 回归（无 `__TAURI__`）`/` & `/system#client-downloads` | 无配对拦截、顶栏下载图标 `1`、窗口三键 `0`、左栏保留 `客户端下载` 与 `扫码配对`、`/system` 保留 `#client-downloads`（无 `#desktop-update`） | `0 / 0` | `0 / 0 / 0` |
 
+## 多级记忆全生命周期治理与对话可解释性（Memory v2，`feat/memory-v2-workspace`）
+
+基于后端 P0+P1 多级记忆契约（[memory-v2.md](../04-application/memory-v2.md)，基线 `feat/memory-v2-backend` @ `2f102c55`），在温润鼠尾草（方案 B）视觉体系下完成工作台全链路升级：
+
+### 1. `/ai/memory` 全生命周期治理页重构与死代码清理
+- **删除死代码**：移除零引用的 `apps/workspace/src/features/memory/MemoryPanel.tsx`，并在 `entry-contract.ts` 中显式断言其不再存在或被引用。
+- **独立适配层 `memoryApi.ts`**：统一走 `personaApi.ts`（桌面态自动 1:1 映射 `/api/mobile/v1/memory/*`），精准对齐后端 JSON 字符串 `value` 解析/编辑往返、`pinned`（响应 `0|1` / 写入 `boolean`）、`state` 枚举与真实 `total` 分页。
+- **紧凑 6 Tab 治理布局**：`画像` | `主题` | `时间线` | `待审核`（实时角标计数） | `已审历史`（已通过 / 已拒绝分页回溯） | `短期专注`（复用 `<WorkingStatePage embedded />`，原 `/focus` 路由保持 100% 兼容）。
+- **顶部工具栏与完整治理**：
+  - **服务端防抖跨层搜索**（`GET /api/memory/search?q=...&state=...&limit=...&offset=...`），展示跨层级命中与真实 `total`，清空恢复当前 Tab；
+  - **状态筛选胶囊**（`活跃` / `已归档` / `已抑制` / `全部`）与 **`+ 新增`** 内联创建表单（支持新增画像 / 主题 / 时间线）；
+  - **全生命周期操作（零原生弹窗）**：画像与主题支持置顶/取消置顶与行内编辑纠错；画像、主题与时间线均支持通过页内轻原因确认条执行归档 / 抑制 / 恢复（严禁 `window.confirm` / `alert` / `prompt`），以及点击「来源」按需展开 `GET /api/events/:id` 隐私安全溯源摘要与真实 `total` 分页控件。
+- **提案审核减负**：`待审核` Tab 支持审前直接内联修订 `key` / `proposedValue`（修订后显示 `已修订` 轻标签）、一键快捷原因胶囊（`符合事实` / `临时情绪` / `不准确`）与可选 `reason`（留空不传，不再拦截），审核后派发 `notifyMemoryProposalsChanged()` 实时同步左栏与首页角标。
+
+### 2. `/ai/review` 置信度与来源原文修复
+- `dailyReviewApi.ts` 与 `AiReviewPage.tsx` 正确解析并展示 `GET /api/reviews/daily` 返回的真实 `confidence` 百分比、`sourceText` 来源原文及已解码 `proposedValue`（同步兼容 404 降级聚合分支）；
+- 同步接入快捷原因胶囊（`符合事实` / `临时情绪` / `不准确`）与可选 `reason` 一键接受/拒绝。
+
+### 3. 对话动作卡 `directApply` 与 `injectedMemories` 引用记忆可解释性
+- **`ChatActionCards.tsx` + `chatActionsApi.ts`**：仅对 `kind === "memoryProposal"` 在 `pending` 可操作态展示 **`直接记住`**（`{ requestId, directApply: true }`）与 **`加入待审`**（`{ requestId, directApply: false }`）+ **`忽略`**；成功后分别展示 **`已记住`** / **`已加入待审`** 回执并触发 `notifyMemoryProposalsChanged()`；`todo` / `calendar` 严格只传 `{ requestId }` 并保持原有「确认 / 忽略」与「已添加」态不变。
+- **`InjectedMemoriesBadge.tsx` + `chatSyncApi.ts` + `WorkspaceChatProvider.tsx`**：归一化透传 `GET /api/chat/sync`（及 `POST /api/chat`）轮次中的 `injectedMemories: [{ tier, id, label }]`，在首页 `TodayAgentCanvas`、`/ai`（`AiChatPage`）与 `ChatDock` 的助手回复下方渲染轻巧折叠标签 **`引用记忆 N`**（点击原地展开层级标签 `画像` / `主题` / `时间线` 与 `label`；无引用时零占位）。
+
+### 4. `/system` Web-only 随手记分析失败任务重试
+- Web 模式下（`!isDesktop && !isDesktopBundle()`）自动读取 `GET /api/analysis-jobs?status=failed&limit=20&offset=0`，在「运行总览」展示紧凑单行「随手记分析失败」列表（含本地化错误摘要、尝试次数与时间），点击「重试」提交 `POST /api/analysis-jobs/:id/retry`（正文 `{}`，兼容 `202` 响应后刷新）；
+- 桌面模式（`isDesktopBundle()`）安全跳过请求并隐藏该区块，绝不发出 `404`。
+
+### 5. Headless Chrome 实测结果（`1440×900`，Memory v2）
+| 页面 / 场景 | 主题 | 关键实测验证 | `overflowX` | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- |
+| `/ai/memory` 画像 Tab | 浅色 & 深色 | 6 Tab、服务端搜索命中 `1` 条、状态筛选、置顶/编辑/软治理/来源按钮、真实 `total=25` 分页（浅 `rgb(242, 237, 228)` / 深 `rgb(25, 24, 22)`） | `0` | `0 / 0` |
+| `/ai/memory` 待审核 / 已审历史 / 短期专注 | 浅色 | 审前内联编辑 `proposedValue` + `已修订` 标签 + 3 个快捷原因胶囊 + 空 `reason` 一键接受通过；历史与短期专注 Tab 正常渲染 | `0` | `0 / 0` |
+| 首页 `/` `TodayAgentCanvas` | 浅色 | `引用记忆 3` 折叠/展开列出画像/主题/时间线；`直接记住`（`directApply: true` → `已记住`）与 `加入待审`（`directApply: false` → `已加入待审`）全通过 | `0` | `0 / 0` |
+| `/ai/review` 晚间复盘 | 浅色 | 真实置信度 `64%`、来源原文与快捷原因胶囊展示正常，空 `reason` 接受通过 | `0` | `0 / 0` |
+| `/system` Web 态 & 桌面态 | 浅色 | Web 态加载 2 条失败 `analysis_jobs` 并 `202` 重试成功（余 `1` 条）；桌面态 `analysis-jobs` 请求数 `0` 且区块隐藏 | `0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
