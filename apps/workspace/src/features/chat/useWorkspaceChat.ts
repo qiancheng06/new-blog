@@ -6,9 +6,28 @@ import {
   useOptionalWorkspaceChatContext,
   type ChatSyncStatus,
 } from "./WorkspaceChatProvider"
-import type { ChatMessage } from "./chatSyncApi"
+import type {
+  ChatConversationSummary,
+  ChatConversationsResponse,
+  ChatMessage,
+} from "./chatSyncApi"
+import { PERSONAL_CONVERSATION_ID } from "./conversationId"
 
-export type { ChatMessage, ChatSyncStatus }
+export type { ChatConversationSummary, ChatConversationsResponse, ChatMessage, ChatSyncStatus }
+
+const FALLBACK_CONVERSATION: ChatConversationSummary = {
+  conversationId: PERSONAL_CONVERSATION_ID,
+  title: "默认对话",
+  titleSource: "default",
+  isDefault: true,
+  turnCount: 0,
+  lastMessagePreview: null,
+  lastOrigin: null,
+  createdAt: "",
+  updatedAt: "",
+  archivedAt: null,
+  latestSyncSeq: 0,
+}
 
 export function useWorkspaceChat(
   settings: AiSettingsConfig,
@@ -49,6 +68,26 @@ export function useWorkspaceChat(
       syncNow: async () => {},
       clearMessages: () => {},
       send,
+      conversations: [] as ChatConversationSummary[],
+      defaultConversationId: PERSONAL_CONVERSATION_ID,
+      activeConversationId: PERSONAL_CONVERSATION_ID,
+      activeConversation: FALLBACK_CONVERSATION,
+      isActiveArchived: false,
+      conversationsLoading: false,
+      conversationMutating: false,
+      historyModalOpen: false,
+      openHistoryModal: () => {},
+      closeHistoryModal: () => {},
+      selectConversation: () => {},
+      createConversation: async () => null,
+      renameConversation: async () => null,
+      archiveConversation: async () => false,
+      restoreConversation: async () => null,
+      refreshConversations: async () => [],
+      searchConversations: async () => ({
+        defaultConversationId: PERSONAL_CONVERSATION_ID,
+        items: [],
+      }),
     }
   }
 
@@ -67,5 +106,22 @@ export function useWorkspaceChat(
     syncNow: ctx.syncNow,
     clearMessages: ctx.clearMessages,
     send,
+    conversations: ctx.conversations,
+    defaultConversationId: ctx.defaultConversationId,
+    activeConversationId: ctx.activeConversationId,
+    activeConversation: ctx.activeConversation,
+    isActiveArchived: ctx.isActiveArchived,
+    conversationsLoading: ctx.conversationsLoading,
+    conversationMutating: ctx.conversationMutating,
+    historyModalOpen: ctx.historyModalOpen,
+    openHistoryModal: ctx.openHistoryModal,
+    closeHistoryModal: ctx.closeHistoryModal,
+    selectConversation: ctx.selectConversation,
+    createConversation: ctx.createConversation,
+    renameConversation: ctx.renameConversation,
+    archiveConversation: ctx.archiveConversation,
+    restoreConversation: ctx.restoreConversation,
+    refreshConversations: ctx.refreshConversations,
+    searchConversations: ctx.searchConversations,
   }
 }

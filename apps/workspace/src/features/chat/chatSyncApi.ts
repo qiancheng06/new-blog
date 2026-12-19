@@ -1,16 +1,56 @@
-import { getPersonaJson } from "../../shared/api/personaApi"
+import {
+  deletePersonaJson,
+  getPersonaJson,
+  patchPersonaJson,
+  PersonaApiError,
+  postPersonaJson,
+} from "../../shared/api/personaApi"
 import { normalizeChatActions, type ChatActionItem, type ChatActionStatus } from "./chatActionsApi"
 import { PERSONAL_CONVERSATION_ID } from "./conversationId"
 
 export const DEFAULT_CHAT_SYNC_LIMIT = 30
 export const MAX_CHAT_DELTA_PAGES = 20
+export const DEFAULT_CONVERSATIONS_LIMIT = 50
+export const MAX_CONVERSATION_TITLE_LENGTH = 60
 
 export type ChatTurnStatus = "queued" | "running" | "succeeded" | "failed"
+export type ChatSyncStatus = "syncing" | "synced" | "offline"
+export type ConversationTitleSource = "default" | "auto" | "manual"
 
 export interface ChatTurnOrigin {
   channel: string
   label: string
   deviceId?: string
+}
+
+export interface ChatConversationSummary {
+  conversationId: string
+  title: string
+  titleSource: ConversationTitleSource
+  isDefault: boolean
+  turnCount: number
+  lastMessagePreview: string | null
+  lastOrigin: ChatTurnOrigin | null
+  createdAt: string
+  updatedAt: string
+  archivedAt: string | null
+  /**
+   * Server-side conversation list revision sequence.
+   * STRICT RULE: NEVER use this value to initialize, overwrite, or advance
+   * `ConversationSyncState.latestSyncSeq` used by `GET /api/chat/sync`.
+   */
+  latestSyncSeq: number
+}
+
+export interface ChatConversationsResponse {
+  defaultConversationId: string
+  items: ChatConversationSummary[]
+}
+
+export interface ArchiveConversationResponse {
+  ok: boolean
+  conversationId: string
+  archivedAt: string | null
 }
 
 export interface SyncedChatTurn {
@@ -61,7 +101,24 @@ export interface ChatMessage {
   actions?: ChatActionItem[]
 }
 
+export interface ConversationSyncState {
+  conversationId: string
+  turns: SyncedChatTurn[]
+  localAlerts: ChatMessage[]
+  latestSyncSeq: number
+  hasMoreBefore: boolean
+  nextBeforeCursor: string | null
+  hydrated: boolean
+  historyLoading: boolean
+  loadingOlder: boolean
+  syncStatus: ChatSyncStatus
+  syncError: string
+}
+
 export type ChatSyncFetcher = <T>(path: string, init?: RequestInit) => Promise<T>
+export type ChatPostMutator = <T>(path: string, body: unknown, init?: RequestInit) => Promise<T>
+export type ChatPatchMutator = <T>(path: string, body: unknown, init?: RequestInit) => Promise<T>
+export type ChatDeleteMutator = <T>(path: string, body?: unknown, init?: RequestInit) => Promise<T>
 
 function readString(value: unknown): string {
   return typeof value === "string" ? value : ""
@@ -77,6 +134,11 @@ function normalizeStatus(value: unknown): ChatTurnStatus {
   return "succeeded"
 }
 
+function normalizeTitleSource(value: unknown): ConversationTitleSource {
+  if (value === "default" || value === "auto" || value === "manual") return value
+  return "default"
+}
+
 function normalizeOrigin(raw: unknown): ChatTurnOrigin {
   if (!raw || typeof raw !== "object") {
     return { channel: "web", label: "Workspace" }
@@ -86,6 +148,234 @@ function normalizeOrigin(raw: unknown): ChatTurnOrigin {
   const label = readString(obj.label).trim() || (channel === "mobile" ? "Android" : "Workspace")
   const deviceId = readString(obj.deviceId).trim()
   return deviceId ? { channel, label, deviceId } : { channel, label }
+}
+
+export function normalizeConversationSummary(raw: unknown): ChatConversationSummary | null {
+  if (!raw || typeof raw !== "object") return null
+  const record = raw as Record<string, unknown>
+  const conversationId = readString(record.conversationId).trim()
+  if (!conversationId) return null
+
+  const isDefault = Boolean(record.isDefault) || conversationId === PERSONAL_CONVERSATION_ID
+  const rawTitle = readString(record.title).trim()
+  const title = rawTitle || (isDefault ? "默认对话" : "新对话")
+  const lastMessagePreview = typeof record.lastMessagePreview === "string" && record.lastMessagePreview.trim()
+    ? record.lastMessagePreview
+    : null
+  const archivedAt = typeof record.archivedAt === "string" && record.archivedAt.trim()
+    ? record.archivedAt.trim()
+    : null
+  const createdAt = readString(record.createdAt).trim() || new Date().toISOString()
+  const updatedAt = readString(record.updatedAt).trim() || createdAt
+  const lastOrigin = record.lastOrigin && typeof record.lastOrigin === "object"
+    ? normalizeOrigin(record.lastOrigin)
+    : null
+
+  return {
+    conversationId,
+    title,
+    titleSource: normalizeTitleSource(record.titleSource),
+    isDefault,
+    turnCount: readSafeNonNegativeInt(record.turnCount, 0),
+    lastMessagePreview,
+    lastOrigin,
+    createdAt,
+    updatedAt,
+    archivedAt,
+    latestSyncSeq: readSafeNonNegativeInt(record.latestSyncSeq, 0),
+  }
+}
+
+export function normalizeConversationsResponse(raw: unknown): ChatConversationsResponse {
+  if (!raw || typeof raw !== "object") {
+    return { defaultConversationId: PERSONAL_CONVERSATION_ID, items: [] }
+  }
+  const obj = raw as Record<string, unknown>
+  const defaultConversationId = readString(obj.defaultConversationId).trim() || PERSONAL_CONVERSATION_ID
+  const items = Array.isArray(obj.items)
+    ? obj.items
+        .map(normalizeConversationSummary)
+        .filter((item): item is ChatConversationSummary => item !== null)
+    : []
+  return { defaultConversationId, items }
+}
+
+export function sortConversations(items: ChatConversationSummary[]): ChatConversationSummary[] {
+  return [...items].sort((left, right) => {
+    const updatedCmp = right.updatedAt.localeCompare(left.updatedAt)
+    if (updatedCmp !== 0) return updatedCmp
+    const createdCmp = right.createdAt.localeCompare(left.createdAt)
+    if (createdCmp !== 0) return createdCmp
+    return left.conversationId.localeCompare(right.conversationId)
+  })
+}
+
+export function upsertConversationSummary(
+  items: ChatConversationSummary[],
+  next: ChatConversationSummary,
+): ChatConversationSummary[] {
+  const filtered = items.filter((item) => item.conversationId !== next.conversationId)
+  return sortConversations([next, ...filtered])
+}
+
+export function isProtectedDefaultConversation(
+  conversationId: string,
+  summary?: Pick<ChatConversationSummary, "isDefault"> | null,
+): boolean {
+  return conversationId === PERSONAL_CONVERSATION_ID || Boolean(summary?.isDefault)
+}
+
+export function isConversationArchivedError(error: unknown): boolean {
+  return (
+    error instanceof PersonaApiError
+    && error.status === 409
+    && error.message.trim().toLowerCase() === "conversation_archived"
+  )
+}
+
+export function isConversationNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof PersonaApiError
+    && error.status === 404
+    && error.message.trim().toLowerCase() === "conversation_not_found"
+  )
+}
+
+export function validateConversationTitle(rawTitle: string): { valid: true; title: string } | { valid: false; error: string } {
+  const title = rawTitle.trim()
+  if (!title) return { valid: false, error: "标题不能为空" }
+  if ([...title].length > MAX_CONVERSATION_TITLE_LENGTH) {
+    return { valid: false, error: `标题最多 ${MAX_CONVERSATION_TITLE_LENGTH} 字` }
+  }
+  if (/[\0\p{Cs}]/u.test(title)) {
+    return { valid: false, error: "标题包含不支持的字符" }
+  }
+  return { valid: true, title }
+}
+
+export function resolveActiveConversationId(
+  preferredId: string | null | undefined,
+  conversations: ChatConversationSummary[],
+  defaultConversationId: string = PERSONAL_CONVERSATION_ID,
+  knownById?: Record<string, ChatConversationSummary>,
+): string {
+  const candidate = typeof preferredId === "string" ? preferredId.trim() : ""
+  if (!candidate) return defaultConversationId
+  if (candidate === defaultConversationId || candidate === PERSONAL_CONVERSATION_ID) {
+    return candidate
+  }
+  if (conversations.some((item) => item.conversationId === candidate)) {
+    return candidate
+  }
+  if (knownById?.[candidate]) {
+    return candidate
+  }
+  return defaultConversationId
+}
+
+export function buildChatConversationsPath(params: {
+  includeArchived?: boolean
+  limit?: number
+  q?: string
+} = {}): string {
+  const query = new URLSearchParams()
+  query.set("includeArchived", params.includeArchived ? "1" : "0")
+  const limit = typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit > 0
+    ? Math.min(100, params.limit)
+    : DEFAULT_CONVERSATIONS_LIMIT
+  query.set("limit", String(limit))
+  const trimmedQ = params.q?.trim()
+  if (trimmedQ) {
+    query.set("q", trimmedQ)
+  }
+  return `/api/chat/conversations?${query.toString()}`
+}
+
+export async function fetchChatConversations(options: {
+  includeArchived?: boolean
+  limit?: number
+  q?: string
+  signal?: AbortSignal
+  fetcher?: ChatSyncFetcher
+} = {}): Promise<ChatConversationsResponse> {
+  const fetcher = options.fetcher ?? getPersonaJson
+  const path = buildChatConversationsPath({
+    includeArchived: options.includeArchived,
+    limit: options.limit,
+    q: options.q,
+  })
+  const raw = await fetcher<unknown>(path, { signal: options.signal })
+  return normalizeConversationsResponse(raw)
+}
+
+export async function createChatConversation(options: {
+  title?: string
+  signal?: AbortSignal
+  mutator?: ChatPostMutator
+} = {}): Promise<ChatConversationSummary> {
+  const mutator = options.mutator ?? postPersonaJson
+  const trimmed = options.title?.trim()
+  const body = trimmed ? { title: trimmed } : {}
+  const raw = await mutator<{ conversation?: unknown }>("/api/chat/conversations", body, {
+    signal: options.signal,
+  })
+  const normalized = normalizeConversationSummary(raw?.conversation)
+  if (!normalized) {
+    throw new PersonaApiError("invalid_conversation_response", 500)
+  }
+  return normalized
+}
+
+export async function updateChatConversation(
+  conversationId: string,
+  patch: { title?: string; archived?: boolean },
+  options: { signal?: AbortSignal; mutator?: ChatPatchMutator } = {},
+): Promise<ChatConversationSummary> {
+  if (conversationId === PERSONAL_CONVERSATION_ID && patch.archived === true) {
+    throw new PersonaApiError("default_conversation_protected", 400)
+  }
+  const mutator = options.mutator ?? patchPersonaJson
+  const body: { title?: string; archived?: boolean } = {}
+  if (patch.title !== undefined) {
+    const validated = validateConversationTitle(patch.title)
+    if (!validated.valid) {
+      throw new PersonaApiError(validated.error, 400)
+    }
+    body.title = validated.title
+  }
+  if (patch.archived !== undefined) {
+    body.archived = patch.archived
+  }
+  const path = `/api/chat/conversations/${encodeURIComponent(conversationId)}`
+  const raw = await mutator<{ conversation?: unknown }>(path, body, { signal: options.signal })
+  const normalized = normalizeConversationSummary(raw?.conversation)
+  if (!normalized) {
+    throw new PersonaApiError("invalid_conversation_response", 500)
+  }
+  return normalized
+}
+
+export async function archiveChatConversation(
+  conversationId: string,
+  options: { signal?: AbortSignal; deleter?: ChatDeleteMutator } = {},
+): Promise<ArchiveConversationResponse> {
+  if (conversationId === PERSONAL_CONVERSATION_ID) {
+    throw new PersonaApiError("default_conversation_protected", 400)
+  }
+  const deleter = options.deleter ?? deletePersonaJson
+  const path = `/api/chat/conversations/${encodeURIComponent(conversationId)}`
+  const raw = await deleter<{ ok?: unknown; conversationId?: unknown; archivedAt?: unknown }>(
+    path,
+    undefined,
+    { signal: options.signal },
+  )
+  return {
+    ok: Boolean(raw?.ok ?? true),
+    conversationId: readString(raw?.conversationId).trim() || conversationId,
+    archivedAt: typeof raw?.archivedAt === "string" && raw.archivedAt.trim()
+      ? raw.archivedAt.trim()
+      : new Date().toISOString(),
+  }
 }
 
 export function normalizeSyncedTurn(raw: unknown): SyncedChatTurn | null {
@@ -182,6 +472,7 @@ export function buildChatSyncPath(params: {
 }
 
 export async function fetchChatSyncInitial(options: {
+  conversationId?: string
   limit?: number
   before?: string
   signal?: AbortSignal
@@ -189,7 +480,7 @@ export async function fetchChatSyncInitial(options: {
 } = {}): Promise<ChatSyncInitialPage> {
   const fetcher = options.fetcher ?? getPersonaJson
   const path = buildChatSyncPath({
-    conversationId: PERSONAL_CONVERSATION_ID,
+    conversationId: options.conversationId ?? PERSONAL_CONVERSATION_ID,
     limit: options.limit ?? DEFAULT_CHAT_SYNC_LIMIT,
     ...(options.before ? { before: options.before } : {}),
   })
@@ -198,6 +489,7 @@ export async function fetchChatSyncInitial(options: {
 }
 
 export async function fetchChatSyncDelta(options: {
+  conversationId?: string
   afterSeq: number
   limit?: number
   signal?: AbortSignal
@@ -205,7 +497,7 @@ export async function fetchChatSyncDelta(options: {
 }): Promise<ChatSyncDeltaPage> {
   const fetcher = options.fetcher ?? getPersonaJson
   const path = buildChatSyncPath({
-    conversationId: PERSONAL_CONVERSATION_ID,
+    conversationId: options.conversationId ?? PERSONAL_CONVERSATION_ID,
     limit: options.limit ?? 50,
     afterSeq: options.afterSeq,
   })
@@ -214,11 +506,13 @@ export async function fetchChatSyncDelta(options: {
 }
 
 /**
- * Loops `GET /api/chat/sync?afterSeq=...` across all pages while `hasMoreAfter === true`
- * using `nextAfterSeq`, and ONLY returns the advanced `latestSyncSeq` after every delta
- * page has been drained so no intermediate events can ever be skipped.
+ * Loops `GET /api/chat/sync?conversationId=...&afterSeq=...` across all pages while
+ * `hasMoreAfter === true` using `nextAfterSeq`, and ONLY returns the advanced
+ * `latestSyncSeq` after every delta page has been drained so no intermediate events
+ * can ever be skipped.
  */
 export async function fetchAllChatSyncDeltas(options: {
+  conversationId?: string
   afterSeq: number
   limit?: number
   signal?: AbortSignal
@@ -230,6 +524,7 @@ export async function fetchAllChatSyncDeltas(options: {
 
   while (pagesFetched < MAX_CHAT_DELTA_PAGES) {
     const page = await fetchChatSyncDelta({
+      conversationId: options.conversationId ?? PERSONAL_CONVERSATION_ID,
       afterSeq: cursor,
       limit: options.limit ?? 50,
       signal: options.signal,
@@ -254,6 +549,112 @@ export async function fetchAllChatSyncDeltas(options: {
   }
 
   return { turns: collected, latestSyncSeq: cursor, pagesFetched }
+}
+
+export function createEmptyConversationSyncState(conversationId: string): ConversationSyncState {
+  return {
+    conversationId,
+    turns: [],
+    localAlerts: [],
+    latestSyncSeq: 0,
+    hasMoreBefore: false,
+    nextBeforeCursor: null,
+    hydrated: false,
+    historyLoading: false,
+    loadingOlder: false,
+    syncStatus: "syncing",
+    syncError: "",
+  }
+}
+
+export function getOrCreateConversationSyncState(
+  stateMap: Record<string, ConversationSyncState>,
+  conversationId: string,
+): ConversationSyncState {
+  return stateMap[conversationId] ?? createEmptyConversationSyncState(conversationId)
+}
+
+/**
+ * Applies a first-screen `GET /api/chat/sync` response to a single conversation's isolated state.
+ */
+export function applyInitialSyncPage(
+  state: ConversationSyncState,
+  page: ChatSyncInitialPage,
+): ConversationSyncState {
+  return {
+    ...state,
+    turns: mergeSyncedTurns(state.turns, page.turns),
+    latestSyncSeq: state.hydrated ? Math.max(state.latestSyncSeq, page.latestSyncSeq) : page.latestSyncSeq,
+    hasMoreBefore: page.hasMoreBefore,
+    nextBeforeCursor: page.nextBeforeCursor,
+    hydrated: true,
+    historyLoading: false,
+    syncStatus: "synced",
+    syncError: "",
+  }
+}
+
+/**
+ * Applies an older-history `GET /api/chat/sync?before=...` response.
+ * STRICT WATERMARK RULE: Never advances or overwrites `state.latestSyncSeq`.
+ */
+export function applyOlderSyncPage(
+  state: ConversationSyncState,
+  page: ChatSyncInitialPage,
+): ConversationSyncState {
+  return {
+    ...state,
+    turns: page.turns.length > 0 ? mergeSyncedTurns(state.turns, page.turns) : state.turns,
+    // Strictly preserve latestSyncSeq from initial/afterSeq sync only.
+    latestSyncSeq: state.latestSyncSeq,
+    hasMoreBefore: page.hasMoreBefore,
+    nextBeforeCursor: page.nextBeforeCursor,
+    loadingOlder: false,
+  }
+}
+
+/**
+ * Applies a completed `fetchAllChatSyncDeltas` result (all pages drained with `hasMoreAfter=false`).
+ */
+export function applyDeltaSyncResult(
+  state: ConversationSyncState,
+  result: { turns: SyncedChatTurn[]; latestSyncSeq: number },
+): ConversationSyncState {
+  return {
+    ...state,
+    turns: result.turns.length > 0 ? mergeSyncedTurns(state.turns, result.turns) : state.turns,
+    latestSyncSeq: Math.max(state.latestSyncSeq, result.latestSyncSeq),
+    hydrated: true,
+    syncStatus: "synced",
+    syncError: "",
+  }
+}
+
+/**
+ * Reconciles a local `POST /api/chat` response turn into the conversation's turn list.
+ * STRICT WATERMARK RULE: Never advances `state.latestSyncSeq` from a single send receipt.
+ */
+export function applyLocalSendReceipt(
+  state: ConversationSyncState,
+  turn: SyncedChatTurn,
+): ConversationSyncState {
+  return {
+    ...state,
+    turns: mergeSyncedTurns(state.turns, [turn]),
+    latestSyncSeq: state.latestSyncSeq,
+  }
+}
+
+export function removeOptimisticTurn(
+  state: ConversationSyncState,
+  clientRequestId: string,
+): ConversationSyncState {
+  return {
+    ...state,
+    turns: state.turns.filter(
+      (turn) => !(turn.optimistic && turn.clientRequestId === clientRequestId),
+    ),
+  }
 }
 
 function compareTurnsChronologically(left: SyncedChatTurn, right: SyncedChatTurn): number {
