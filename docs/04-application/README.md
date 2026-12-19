@@ -11,6 +11,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 - Daily Summary 与 Obsidian Snapshot 调度
 - 后台任务（Background Job）与事件查询出口
 - Workspace 可观测面板所需的只读查询出口
+- 工作台网页与 Windows WebView2 共享的[个人头像设置](api-smoke-test.md#个人头像)
 
 ## 本域不负责
 
@@ -37,6 +38,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 - `apps/persona/src/application/chat-conversations.ts`、`chat-sync.ts`（个人会话管理和按会话同步）
 - `apps/persona/src/domain/conversation-job/personal.ts`（可见轮次、列表搜索和近期上下文）
 - `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与幂等确认）
+- `apps/persona/src/application/profile-avatar.ts`（工作台头像校验与存取）
 - `apps/persona/src/application/daily-review.ts`（本地自然日只读聚合）
 - `apps/persona/src/interface/api/server.ts`（HTTP API）
 - `apps/persona/src/interface/telegram/bot.ts`（Telegram 适配）
@@ -78,6 +80,10 @@ Telegram 文本到 Event 的纯转换逻辑位于
 工作台的 [个人会话列表与管理](api-smoke-test.md#个人会话列表与管理) 使用 `/api/chat/conversations`，沿用网关与来源限制。[Mobile v1](mobile-api-v1.md#个人会话列表与管理) 使用 `/api/mobile/v1/chat/conversations`，先验证设备 Bearer。双端均支持创建、按标题及可见正文搜索、改名、软归档与恢复。归档保留历史，发送返回 `409`，主对话禁止归档。列表、搜索与 [个人聊天同步](api-smoke-test.md#个人聊天同步) 共用可见轮次边界。列表摘要包含元数据修订，客户端按 ID 独立保存 `/sync` 首屏水位和增量 `nextAfterSeq`，不能用摘要序号推进轮次进度。
 
 SQLite 初始化幂等补建 `chat_conversations` 与主对话，保留原 Event。无服务端范围标记的旧工作台、移动设备及无会话 ID 的可见聊天沿用主对话兼容读取。Web 显式传裸 UUID 或 `workspace:<UUID>` 的新消息仍选择独立范围，通过 `GET /api/conversations?source=web&conversationId=workspace:<UUID>` 查询。
+
+工作台与 Windows 桌面壳通过 `GET/PUT/DELETE /api/profile/avatar` 共用一份显示设置，沿用 Cloudflare Access 和工作台来源限制，不接受 Mobile Bearer。
+头像存入 `persona-os.db` 的单行表 `user_avatar`，随库备份恢复。写入只校验 PNG、JPEG、WebP 的声明类型、Base64、大小（解码后至多 256 KiB）和文件头，不做完整图像解码。
+设置与清除头像不产生业务 Event，不进入 Memory、AI Profile 或 Companion。
 
 Workspace 可观测面板如果需要展示后端在线状态、事件概览或运行摘要，应通过
 Application 的只读接口读取。`GET /health` 用于进程存活与计数检查，`GET /ready` 检查 SQLite 与 LLM 配置，

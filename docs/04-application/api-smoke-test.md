@@ -38,6 +38,47 @@
 }
 ```
 
+### 个人头像
+
+工作台网页和 Windows WebView2 使用同一份 `/api/profile/avatar` 设置。远程访问沿用工作台的 Cloudflare Access 网关保护。
+允许无 `Origin` 的请求，提供时必须精确匹配 `PERSONA_ALLOWED_ORIGINS`。不受信任的来源、携带 Mobile Bearer 的读写请求均返回 `403`。
+受信任来源的 `OPTIONS` 预检支持 `PUT` 和 `DELETE`，其他路由的预检权限保持不变。头像没有 Mobile v1 入口。
+
+| 请求 | 响应 |
+| --- | --- |
+| `GET /api/profile/avatar` | `200` 和当前四字段 JSON，未设置时也可查询 |
+| `GET /api/profile/avatar?raw=1` | 未设置时返回 `404`，已设置时返回 `200`、原始字节和对应的 `Content-Type` |
+| `PUT /api/profile/avatar` | 保存或替换成功返回 `200`，正文与随后的默认 GET 一致 |
+| `DELETE /api/profile/avatar` | 每次均返回 `200` 和未设置状态，再读原图返回 `404` |
+
+未设置时返回 `{"hasAvatar":false,"contentType":null,"updatedAt":null,"dataUrl":null}`。
+已设置时 `updatedAt` 为服务端写入的 ISO 8601 UTC 时间。以下示例使用一张 1×1 PNG。
+
+```json
+{
+  "hasAvatar": true,
+  "contentType": "image/png",
+  "updatedAt": "2026-12-19T08:00:00.000Z",
+  "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+}
+```
+
+JSON 响应使用 `Cache-Control: no-store`。原图成功响应使用 `Cache-Control: no-cache` 和 `X-Content-Type-Options: nosniff`。
+`ETag` 取原图字节的 SHA-256 摘要，重复上传相同字节值不变，替换内容后会变化。
+
+PUT 要求 `Content-Type: application/json`，对象只含 `dataUrl` 字符串，如 `{"dataUrl":"data:image/png;base64,..."}`。
+仅该 PUT 允许最多 350 KiB（358400 字节）的完整请求体，含 JSON、空白和编码后的内容，分块传输按累计字节数限制。普通 JSON 路由仍为 64 KiB。
+数据 URL 必须使用下表中的前缀和规范 Base64（标准字符集、正确填充、不含空白），解码后为 1 至 262144 字节，含两端，且须满足对应的文件头要求。
+
+| 前缀 | 从偏移 0 开始的文件头 |
+| --- | --- |
+| `data:image/png;base64,` | `89 50 4E 47 0D 0A 1A 0A` |
+| `data:image/jpeg;base64,` | `FF D8 FF` |
+| `data:image/webp;base64,` | ASCII `RIFF`，随后 4 个任意字节，再接 ASCII `WEBP` |
+
+不做完整图像解码，不检查尺寸或保证图片可渲染。SVG、声明与文件头不符、非法编码、空内容、超限及其他无效 PUT 输入统一返回 `400 {"error":"invalid_avatar_image"}`，保留原头像及时间戳。
+SQLite 初始化幂等创建 `user_avatar`，只保留当前设置，随 `persona-os.db` 备份恢复。头像不会进入 Event、Memory、AI Profile 或 Companion。
+
 ### 个人会话列表与管理
 
 工作台与 Windows 桌面壳使用 `/api/chat/conversations`，Android 使用 `/api/mobile/v1/chat/conversations`。两端的请求和响应一致，响应设 `Cache-Control: no-store`。Web 受工作台网关和来源白名单保护，非法来源或携带设备 Bearer 返回 `403`。Mobile 在解析参数、路径 ID 与正文前验证配对设备 Bearer，缺失、无效、过期或已撤销返回 `401`。路径中的冒号可保留或写成 `%3A`。
@@ -1158,6 +1199,7 @@ npm.cmd run contract:runtime-health
 
 契约测试在 `127.0.0.1:3103` 启动 API，验证 `/health`、`/ready`、`/api/chat` 的成功/错误路径、隐私安全的 Event Feed 列表/详情、过滤、搜索和分页、持久化 Conversation History 列表/详情、失败状态和隐私边界、不可用与成功的受管 Obsidian Snapshot 行为、`/api/status`、只读的 `/api/memory*` 路由、Capture 读写、Working State 和 Project/Todo 生命周期路由、`OPTIONS` 和 `404`，然后删除其冒烟测试行并关闭服务器。
 `contract:api` 由 `application/api-contract.ts` 调用 `sprint-2-contract.ts` 的 `verifyChatActions` 和 `verifyDailyReview`，在本机模拟 Chat Completions，覆盖工具超时取消与独立主回复失败。无需单独启动脚本或接入真实模型。
+同一命令通过 `application/profile-avatar-contract.ts` 在临时 SQLite 和本机 HTTP 服务上验证头像读写、原图字节与 ETag、预检与来源限制、分块及大小边界、拒写保护、重复初始化和备份读回。
 
 运行聚焦的 Todo 生命周期、Telegram 投影、prompt 边界和事务回滚契约:
 
