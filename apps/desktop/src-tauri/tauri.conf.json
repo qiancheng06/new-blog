@@ -7,6 +7,7 @@
     "frontendDist": "../frontend"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
@@ -17,12 +18,35 @@
         "minWidth": 1024,
         "minHeight": 700,
         "center": true,
+        "decorations": false,
+        "shadow": true,
         "resizable": true,
+        "maximizable": true,
+        "minimizable": true,
+        "closable": true,
         "fullscreen": false
       }
     ],
     "security": {
-      "capabilities": []
+      "capabilities": [
+        {
+          "identifier": "main-titlebar",
+          "description": "Control the today title bar from the bundled page and Workspace.",
+          "platforms": ["windows"],
+          "windows": ["main"],
+          "local": true,
+          "remote": {
+            "urls": ["https://workbench.knotcloud.me/*"]
+          },
+          "permissions": [
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-is-maximized",
+            "core:window:allow-close",
+            "core:window:allow-start-dragging"
+          ]
+        }
+      ]
     }
   },
   "bundle": {

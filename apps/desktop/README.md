@@ -17,20 +17,53 @@ today
 
 | 能力 | 当前行为 |
 | --- | --- |
-| 桌面窗口 | Tauri 2；已配置 Windows NSIS 打包目标 |
+| 桌面窗口 | Windows 主窗口 `main` 使用无边框、阴影和可调大小的配置，打包目标为 NSIS |
 | 工作台页面 | 加载远程 HTTPS Workspace，不在安装包内构建 Next.js |
-| 登录 | 用户在 WebView 中完成 Cloudflare Access 登录；没有独立账号系统 |
+| 登录 | 在同一 WebView 中完成 Cloudflare Access 登录，外部登录域使用系统标题栏 |
 | 服务与数据 | Persona API、SQLite 和 Obsidian Vault 均留在服务端/原有数据主机 |
-| 原生权限 | 没有注册 Tauri 命令或插件，`capabilities` 为空 |
+| 原生权限 | 只开放下列五项内置窗口操作，未注册自定义命令或额外插件 |
 | 断网处理 | 连接页提示失败并允许重试；没有离线业务数据或离线写入 |
 
 连接页向目标站点发送带 8 秒超时的 HTTPS `HEAD` 探测（不携带凭据），然后在 WebView 内导航到 Workspace。该探测只用于判断网络请求是否能发出，用户按需在 WebView 内完成 Access 登录。探测、自动跳转和手动打开共用 `frontend/index.html` 的 `#open` 链接 `https://workbench.knotcloud.me/`。
 
 登录后可从工作台「系统」`/system` →「外观与服务」→「移动设备」生成 Android 配对码或撤销设备。跨端验收步骤见 [Android README](../android/README.md#跨端验收p0-02)。
 
+## 工作台标题栏接入
+
+`app.withGlobalTauri` 开启后，`window.__TAURI__.window.getCurrentWindow()` 无参数，同步返回当前 Tauri `Window` 对象。前台在客户端挂载后检测，普通浏览器和旧版壳没有该接口时隐藏窗口控件，保持网页原有布局。
+
+```js
+const api = typeof window === "undefined" ? undefined : window.__TAURI__?.window
+const current = typeof api?.getCurrentWindow === "function" ? api.getCurrentWindow() : null
+```
+
+下表中的方法均在 `current` 上调用，均无参数。全局对象存在不代表命令已获授权，调用方应处理 Promise 拒绝，避免影响连接、重试或页面导航。
+
+| 方法 | 返回类型 | 用途 | 权限 |
+| --- | --- | --- | --- |
+| `minimize()` | `Promise<void>` | 最小化 | `core:window:allow-minimize` |
+| `toggleMaximize()` | `Promise<void>` | 在最大化和还原之间切换 | `core:window:allow-toggle-maximize` |
+| `isMaximized()` | `Promise<boolean>` | 查询是否最大化 | `core:window:allow-is-maximized` |
+| `close()` | `Promise<void>` | 请求关闭窗口 | `core:window:allow-close` |
+| `startDragging()` | `Promise<void>` | 开始系统拖动 | `core:window:allow-start-dragging` |
+
+按 [本地连接页](frontend/index.html) 的做法将空白拖动区与按钮、链接、输入框分开。按钮用原生 `button` 的 `click`，提供键盘焦点和可访问名称。初次显示、切换完成和浏览器 `resize` 时查询 `isMaximized()`，用最新结果同步图标、提示和“最大化 / 还原”名称。无需 Tauri 事件订阅权限。
+
+拖动区只处理左键 `mousedown`，阻止默认选字行为。`event.detail === 1` 时立即调用 `startDragging()`，`event.detail === 2` 时只调用一次 `toggleMaximize()`。不要再绑定 `dblclick` 或叠加 `data-tauri-drag-region`。本方案针对 Windows 鼠标操作。
+
+普通的 `data-tauri-drag-region` 仅在直接命中标记元素时生效，不要把标记加在交互元素上。[Tauri 的默认脚本](https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri/src/window/scripts/drag.js) 在 Windows 第二次按下时会调用 `internal_toggle_maximize`，它与公开的 `toggleMaximize()` 使用不同权限。壳未授予 `core:window:allow-internal-toggle-maximize`，只用该属性会导致默认双击被拒绝。
+
+### 权限与登录边界
+
+- [tauri.conf.json](src-tauri/tauri.conf.json) 内联唯一的 [capability](https://v2.tauri.app/security/capabilities/) `main-titlebar`，只对 Windows 的 `main` 窗口生效。打包页走 `local: true`，远程仅匹配 `https://workbench.knotcloud.me/*`。HTTP、其他端口、子域、Cloudflare Access 域和身份提供商域均无授权。工作台同源的所有路径共享这五项能力，同源错误页或挑战页也在此范围内。
+- [Rust 入口](src-tauri/src/main.rs) 在顶层页面加载时用 [`resolve_command_scope`](https://docs.rs/tauri/2.13.1/tauri/webview/struct.Webview.html#method.resolve_command_scope) 查询当前页的 `window / start_dragging` 授权。未授权或查询失败时显示系统标题栏，返回本地页或工作台时恢复无边框。切换只由 Rust 调用 `set_decorations`，不拦截重定向，不向第三方页添加自定义脚本，也不开放修改边框、主题、文件或进程的权限。
+- 登录时可用系统标题栏关闭。若工作台尚未接入控件、同源页面未渲染标题栏或切换失败，按 **Alt+F4** 关闭。主窗口允许关闭，应用没有拦截系统关闭请求。
+
 ## Windows 开发与打包
 
-在 Windows 10/11 上准备 Node.js（版本遵循仓库 CI 的 Node 22）、Rust 1.90+ 的 MSVC 工具链、Visual Studio C++ Build Tools（“使用 C++ 的桌面开发”工作负载）和 WebView2 Runtime。WebView2 通常已随 Windows 安装；精简系统可能需要单独准备。
+在 Windows 10/11 上准备 Node.js（版本遵循仓库 CI 的 Node 22）、Rust 1.92+ 的 MSVC 工具链、Visual Studio C++ Build Tools（“使用 C++ 的桌面开发”工作负载）和 WebView2 Runtime。WebView2 通常已随 Windows 安装；精简系统可能需要单独准备。
+
+根锁文件固定 `@tauri-apps/cli` 2.12.1。全局 JS API 随 Rust `tauri` crate 提供，见 [Window API](https://v2.tauri.app/reference/javascript/api/namespacewindow/)。仓库未提交 `Cargo.lock`，`Cargo.toml` 要求 Tauri 2.13.1 起的兼容 2.x 版本，确保 Windows 本地页按配置的协议识别，详见 [本地 URL 判断](https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri/src/webview/mod.rs#L2106)。升级时核对实际解析版本的权限和拖动脚本。
 
 从仓库根目录运行：
 
@@ -40,13 +73,13 @@ npm.cmd run desktop:dev
 npm.cmd run desktop:build
 ```
 
-- `desktop:dev` 直接以 `apps/desktop/frontend/` 静态连接页启动 Tauri，不会启动 Next.js、Persona API 或本地 mock 服务。
+- `desktop:dev` 默认由 CLI 内置开发服务器提供 `apps/desktop/frontend/` 静态页。Tauri 在开发模式下将其视为本地页，无需添加远程测试地址。可用 `npm.cmd run desktop:dev -- --no-dev-server` 检查内置页面。
 - `desktop:build` 生成 Windows NSIS 安装程序；产物位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。
 - Windows 安装包应在 Windows + MSVC 环境构建。`apps/desktop/src-tauri/tauri.conf.json` 是产品名、版本、窗口、权限和打包目标的配置来源；Rust crate 的版本也应与之保持一致。
 
 ### Windows 云端构建
 
-在 `windows-latest` 全新检出中使用 Node 22、稳定版 Rust x86_64 MSVC（至少 1.90）和 Visual Studio C++ Build Tools。仓库根 `package.json` 已提供 Tauri 2 CLI 与 `desktop:build`，无需全局安装。允许构建机获取 npm、Cargo 和 NSIS 打包依赖。保持默认 Cargo 目标目录。
+在 `windows-latest` 全新检出中使用 Node 22、稳定版 Rust x86_64 MSVC（至少 1.92）和 Visual Studio C++ Build Tools。仓库根 `package.json` 已提供 Tauri 2 CLI 与 `desktop:build`，无需全局安装。允许构建机获取 npm、Cargo 和 NSIS 打包依赖。保持默认 Cargo 目标目录。
 
 在根目录用 PowerShell 运行以下步骤。将示例版本替换为本次客户端版本，只在构建工作目录同步 Tauri 与 Rust 版本，不回写仓库或根锁文件。
 
