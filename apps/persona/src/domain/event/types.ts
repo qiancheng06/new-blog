@@ -195,7 +195,7 @@ export function createCompanionReplyEvent(
   }
 }
 
-export function createChatActionConfirmedEvent(payload: {
+export function createChatActionEvent(type: "chat_action_confirmed" | "chat_action_dismissed", payload: {
   action_id: string
   source_event_id: string
   reply_event_id: string
@@ -204,7 +204,7 @@ export function createChatActionConfirmedEvent(payload: {
 }): Event {
   return {
     source: "web",
-    type: "chat_action_confirmed",
+    type,
     payload,
     timestamp: new Date().toISOString(),
     metadata: { purpose: "chat_action", visibility: "user" },
@@ -217,18 +217,24 @@ export interface WorkspacePayload {
   evaluationRunId?: string
 }
 
+export const PERSONAL_CHAT = "personal:main"
+
 export function createWorkspaceEvent(
   payload: WorkspacePayload,
-  options: { requestId?: string; conversationId?: string; mobileDeviceId?: string } = {},
+  options: { requestId?: string; conversationId?: string; mobileDeviceId?: string; chatScope?: string; clientRequestId?: string } = {},
 ): Event {
+  // Keep the authenticated device namespace for action ownership and legacy
+  // history. The server selects the timeline independently of this identity.
   const conversationId = options.mobileDeviceId
     ? `mobile:${options.mobileDeviceId}`
-    : options.conversationId ? `workspace:${options.conversationId}` : undefined
+    : options.conversationId ? `workspace:${options.conversationId}` : options.chatScope
   const metadata = {
     ...(payload.evaluationRunId?.trim()
       ? { purpose: "real_mode_evaluation", run_id: payload.evaluationRunId.trim() }
       : {}),
     ...(conversationId ? { conversation_id: conversationId } : {}),
+    ...(options.chatScope ? { chat_scope: options.chatScope } : {}),
+    ...(options.clientRequestId ? { client_request_id: options.clientRequestId } : {}),
   }
 
   return {

@@ -6,6 +6,7 @@ import { mock } from "node:test"
 import { verifyClientReleases } from "./client-releases-contract.js"
 import type { TodoRow } from "../../domain/todo/store.js"
 import type { ChatAction } from "../../application/chat-actions.js"
+import type { syncChat } from "../../application/chat-sync.js"
 
 const dataDir = process.env.PERSONA_DATA_DIR
 assert(dataDir && !existsSync(join(dataDir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock",
@@ -120,6 +121,9 @@ try {
   })
   assert.deepEqual(allDay.event.reminder, allDayReminder)
 
+  assert.deepEqual(await request("/v1/chat/sync", { token }), {
+    turns: [], latestSyncSeq: 0, hasMoreBefore: false, nextBeforeCursor: null,
+  })
   const chat = { text: "mobile chat", requestId: "mobile-chat-1", conversationId: "telegram:1" }
   const chatScope = (eventId: string) => queryOne<{ scope: string }>(
     "SELECT json_extract(metadata, '$.conversation_id') AS scope FROM events WHERE id = ?", [eventId],
@@ -127,11 +131,17 @@ try {
   const first = await request<{ eventId: string; reply: string }>("/v1/chat", { token, body: chat })
   assert(first.reply)
   assert.equal(chatScope(first.eventId), `mobile:${session.deviceId}`)
+  const initial = await request<ReturnType<typeof syncChat>>("/v1/chat/sync?limit=100", { token })
+  assert.deepEqual(initial.turns.map(t => t.sourceEventId), [first.eventId])
+  assert.equal(initial.turns[0].conversationId, "personal:main")
+  assert.equal(initial.nextBeforeCursor, null)
+  assert.equal(initial.latestSyncSeq, initial.turns[0].syncSeq)
   const replay = await request<{ eventId: string }>("/v1/chat", { token, body: chat })
   assert.equal(first.eventId, replay.eventId)
   const peer = await pair((await pairingCode()).code)
   await verifyMobileActions(session, peer)
   await verifyMobileTodos(token)
+  await verifyMobileSync(session, peer)
   await request("/v1/captures", { token, body: { type: "note", text: "mobile note" }, expected: 201 })
   const bootstrap = await request<{ deviceId: string; captures: { items: { text: string }[] } }>("/v1/bootstrap", { token })
   assert.equal(bootstrap.deviceId, session.deviceId)
@@ -144,6 +154,8 @@ try {
   const rotated = await refresh(refreshed.refreshToken)
   await request("/v1/calendar", { token: refreshed.accessToken, expected: 401 })
   await request("/v1/session/revoke", { method: "POST", token: rotated.accessToken })
+  await request("/v1/chat/sync", { token: rotated.accessToken, expected: 401 })
+  await request("/v1/chat/actions/unknown/dismiss", { token: rotated.accessToken, body: {}, expected: 401 })
   await request("/v1/releases/latest", { token: rotated.accessToken, expected: 401 })
   await request("/v1/calendar", { token: rotated.accessToken, expected: 401 })
   await refresh(rotated.refreshToken, 401)
@@ -163,6 +175,132 @@ try {
 
 type Chat = { reply: string; eventId: string; replyEventId: string; conversationJobId: string; duplicate: boolean; actions: ChatAction[] }
 type Confirmation = { eventId: string; kind: string; targetId: string; duplicate: boolean }
+
+async function verifyMobileSync(session: Tokens, peer: Tokens) {
+  const token = session.accessToken
+  const path = "/v1/chat/sync"
+  const web = "/api/chat/sync"
+  const key = { requestId: "sync-dismiss" }
+  const sync = (afterSeq: number, credential?: string) =>
+    request<ReturnType<typeof syncChat>>((credential ? path : web) + "?afterSeq=" + afterSeq, { token: credential })
+  for (const bad of [undefined, "bad"]) {
+    await request(path + "?limit=invalid", { token: bad, expected: 401 })
+    await request("/v1/chat/actions/unknown/dismiss", { token: bad, body: {}, expected: 401 })
+  }
+  await request(path + "?before=bad&afterSeq=0", { token, expected: 400 })
+  await request(path + "?conversationId=mobile:" + session.deviceId, { token, expected: 400 })
+  await request(web, { token, expected: 403 })
+  await request(web, { origin: "https://untrusted.example", expected: 403 })
+
+  const baseline = (await sync(0, token)).latestSyncSeq
+  const body = { text: "提醒我明天交周报", requestId: "shared-chat-key" }
+  type Receipt = Chat & { jobId: string; conversationId: string; sourceEventId: string; syncSeq: number }
+  const desktop = await request<Receipt>("/api/chat", { body: { ...body, conversationId: "personal:main" } })
+  assert.deepEqual(await request("/api/chat", { body }), { ...desktop, duplicate: true })
+  const phone = await request<Receipt>("/v1/chat", { token, body: { ...body, deviceId: peer.deviceId } })
+  assert.deepEqual(await request("/v1/chat", { token, body }), { ...phone, duplicate: true })
+  assert.notEqual(phone.jobId, desktop.jobId)
+  const a = await sync(baseline, token)
+  const b = await sync(baseline, peer.accessToken)
+  const c = await sync(baseline)
+  assert.deepEqual(a.turns.map(t => t.jobId), [desktop.jobId, phone.jobId])
+  assert.deepEqual(a.turns.map(t => t.origin), [
+    { channel: "web", label: "Workspace" }, { channel: "mobile", deviceId: session.deviceId, label: "Android" },
+  ])
+  for (const [i, receipt] of [desktop, phone].entries()) {
+    assert.equal(receipt.conversationId, "personal:main")
+    assert.equal(receipt.sourceEventId, receipt.eventId)
+    assert.equal(receipt.jobId, receipt.conversationJobId)
+    for (const page of [a, b, c]) {
+      const turn = page.turns[i]
+      assert.equal(turn.sourceEventId, receipt.eventId)
+      assert.equal(turn.replyEventId, receipt.replyEventId)
+      assert.equal(turn.syncSeq, receipt.syncSeq)
+      assert.equal(turn.clientRequestId, body.requestId)
+      assert.equal(turn.replyText, receipt.reply)
+      assert.equal(turn.userText, body.text)
+      assert.equal(turn.conversationId, "personal:main")
+      assert.equal(turn.status, "succeeded")
+      assert.equal(turn.errorMessage, null)
+      assert(turn.updatedAt && turn.createdAt)
+      const [card] = turn.actions
+      assert.deepEqual(card.draft, receipt.actions[0].draft)
+      assert.equal(card.actionId, receipt.actions[0].actionId)
+      assert.equal(card.status, "pending")
+      assert(card.expiresAt)
+      assert.equal(card.canConfirm, page === (i ? a : c))
+      assert.equal(card.canDismiss, card.canConfirm)
+    }
+  }
+  const desktopAction = "/api/chat/actions/" + desktop.actions[0].actionId
+  const phoneAction = "/v1/chat/actions/" + phone.actions[0].actionId
+  const dismiss = phoneAction + "/dismiss"
+  const denied = async () => {
+    for (const op of ["/confirm", "/dismiss"]) {
+      await request(phoneAction + op, { token: peer.accessToken, body: key, expected: 404 })
+      await request(phoneAction.replace("/v1", "/api") + op, { body: key, expected: 404 })
+      await request(desktopAction.replace("/api", "/v1") + op, { token, body: key, expected: 404 })
+    }
+  }
+  await denied()
+  await request(dismiss, { token, body: { ...key, deviceId: session.deviceId }, expected: 400 })
+  await request(desktopAction + "/dismiss", { origin: "https://untrusted.example", body: key, expected: 403 })
+  const count = () => queryOne("SELECT count(*) n FROM todos").n
+  const n = count()
+  const events = queryOne("SELECT count(*) n FROM events").n
+  run("CREATE TEMP TRIGGER fail_sync BEFORE UPDATE ON chat_turn_sync BEGIN SELECT RAISE(ABORT, 'rollback'); END")
+  try {
+    await request(dismiss, { token, body: key, expected: 500 })
+    await request(desktopAction + "/confirm", { body: key, expected: 500 })
+    assert.equal(queryOne("SELECT count(*) n FROM events").n, events)
+    assert.deepEqual((await sync(baseline, token)), a)
+    assert.equal(count(), n)
+  } finally {
+    run("DROP TRIGGER fail_sync")
+  }
+  type Dismiss = { actionId: string; eventId: string; dismissedAt: string; status: string; duplicate: boolean }
+  const resolved = await request<Dismiss>(dismiss, { token, body: key })
+  assert.deepEqual(resolved, { actionId: phone.actions[0].actionId, eventId: resolved.eventId,
+    status: "dismissed", dismissedAt: resolved.dismissedAt, duplicate: false })
+  assert.equal(queryOne("SELECT type FROM events WHERE id = ?", [resolved.eventId]).type, "chat_action_dismissed")
+  const delta = await sync(a.latestSyncSeq)
+  assert.equal(delta.turns.length, 1)
+  assert(delta.latestSyncSeq > a.latestSyncSeq)
+  assert.equal(delta.turns[0].jobId, phone.jobId)
+  assert.deepEqual(delta.turns[0].actions[0], {
+    ...b.turns[1].actions[0], status: "dismissed", dismissedAt: resolved.dismissedAt,
+  })
+  for (const data of [key, { requestId: "unused" }]) {
+    assert.deepEqual(await request(dismiss, { token, body: data }), { ...resolved, duplicate: true })
+  }
+  await request(phoneAction + "/confirm", { token, body: key, expected: 409 })
+  await denied()
+  assert.equal(count(), n)
+  assert.deepEqual((await sync(delta.latestSyncSeq, token)).turns, [])
+  const confirmed = await request<Confirmation>(desktopAction + "/confirm", { body: key })
+  const change = await sync(delta.latestSyncSeq, peer.accessToken)
+  const card = change.turns[0].actions[0]
+  assert.equal(card.status, "confirmed")
+  assert(card.confirmedAt && !card.canConfirm && !card.canDismiss)
+  assert.deepEqual(card.result, { kind: "todo", targetId: confirmed.targetId })
+  await request(desktopAction + "/dismiss", { body: key, expected: 409 })
+  await request(desktopAction + "/confirm", { body: key })
+  assert.deepEqual((await sync(change.latestSyncSeq)).turns, [])
+  assert.equal(count(), n + 1)
+  const pending = await request<Receipt>("/v1/chat", { token, body: { text: body.text } })
+  const expiry = pending.actions[0].actionId
+  run("UPDATE chat_actions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?", [expiry])
+  const expired = await sync(pending.syncSeq, token)
+  assert.equal(expired.turns.length, 1)
+  assert.equal(expired.turns[0].actions[0].status, "expired")
+  assert.equal(expired.turns[0].actions[0].canDismiss, false)
+  assert(expired.latestSyncSeq > pending.syncSeq)
+  for (const op of ["/confirm", "/dismiss"]) await request("/v1/chat/actions/" + expiry + op,
+    { token, body: { requestId: "expired-sync" }, expected: 409 })
+  initializeDb()
+  assert.deepEqual((await sync(expired.latestSyncSeq, token)).turns, [])
+  assert.deepEqual((await sync(baseline)).turns.map(t => t.actions[0].status), ["dismissed", "confirmed", "expired"])
+}
 
 async function verifyMobileTodos(token: string) {
   type Write = { eventId: string; todo: TodoRow }

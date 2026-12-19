@@ -16,6 +16,7 @@ import {
   type ConversationJobStatus,
 } from "../domain/conversation-job/store.js"
 import { getEventById, getEventConversationId, insertEvent, type EventRow } from "../domain/event/store.js"
+import { isUserReadable, parseObject } from "../domain/event/feed.js"
 import {
   createCompanionReplyEvent,
   createConversationRetryRequestedEvent,
@@ -182,7 +183,8 @@ export function retryConversationJob(
   const job = getConversationJobById(id)
   if (!job) throw new ConversationJobNotFoundError("conversation job not found")
   const sourceEvent = getEventById(job.source_event_id)
-  if (!sourceEvent || (reason === "manual" && getEventConversationId(sourceEvent)?.startsWith("mobile:"))) {
+  const scope = sourceEvent && parseObject(sourceEvent.metadata)?.conversation_id
+  if (!sourceEvent || (reason === "manual" && typeof scope === "string" && scope.startsWith("mobile:"))) {
     throw new ConversationJobNotFoundError("conversation source event not found")
   }
   if (job.status !== "failed") throw new ConversationJobConflictError("conversation job is not retryable")
@@ -224,7 +226,10 @@ export function recoverConversationJobsAtStartup(): number {
 
 function readSucceededResult(job: ConversationJobRow, sourceEvent: EventRow): ConversationExecutionResult {
   const replyEvent = job.reply_event_id ? getEventById(job.reply_event_id) : null
-  if (!replyEvent) throw new ConversationJobConflictError("conversation reply event is unavailable")
+  if (!replyEvent || replyEvent.source !== "system" || replyEvent.type !== "companion_reply" ||
+      !isUserReadable(parseObject(replyEvent.metadata)) || parseObject(replyEvent.payload)?.in_reply_to !== sourceEvent.id) {
+    throw new ConversationJobConflictError("conversation reply event is unavailable")
+  }
   const payload = parseMetadata(replyEvent.payload)
   const companionReply = typeof payload.text === "string" ? payload.text : ""
   if (!companionReply) throw new ConversationJobConflictError("conversation reply event is invalid")

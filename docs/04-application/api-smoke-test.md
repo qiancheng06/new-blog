@@ -51,7 +51,11 @@
 }
 ```
 
-`requestId` 是一个不透明的 1-128 字符幂等键（idempotency key），使用字母、数字、`.`、`_`、`:` 或 `-`。浏览器也可以改走 `Idempotency-Key` 请求头发送相同的值。两者同时出现时必须一致。
+`requestId` 是 1–128 字符的幂等键，首位 ASCII 字母或数字，后续也可用 `._:-`。浏览器也可以改走 `Idempotency-Key` 请求头发送相同的值。两者同时出现时必须一致。Web 与每台配对设备各有独立键空间。建议每次发送生成 UUID，同一发送重试沿用原键。
+
+新工作台和 Windows 桌面壳发送 `{"text":"今天的安排","requestId":"web-01"}`，省略 `conversationId` 或明确传 `"personal:main"`。Android 通过 Mobile v1 发送，始终进入同一个主会话。服务端按此范围构造 Companion 近期上下文和 Hermes 会话，鉴权与动作归属仍按原来源处理。
+
+旧版工作台传裸 UUID 仍表示显式选择独立会话，响应为 `workspace:<UUID>`。升级后这类新轮次只在旧范围回放，继续用 `GET /api/conversations?source=web&conversationId=workspace:<UUID>`。要加入共享时间线，客户端需停止发送该 UUID。升级前没有服务端范围标记的可见 Web 聊天任务（`workspace:<UUID>`、`mobile:<设备 UUID>` 或无会话 ID）自动纳入主会话，原 Event 保持不变。旧历史接口继续按原规则筛选。
 
 成功响应 `200`:
 
@@ -60,6 +64,10 @@
   reply: string,
   eventId: string,
   replyEventId: string,
+  conversationId: string,
+  jobId: string,
+  sourceEventId: string,
+  syncSeq: number,
   duplicate: boolean,
   conversationJobId: string,
   conversationJobStatus: "succeeded",
@@ -67,7 +75,7 @@
 }
 ```
 
-`eventId` 标识不可变的用户输入 Event。`replyEventId` 标识关联的 `system/companion_reply` 输出 Event，其 `in_reply_to` 指回输入 Event。
+`sourceEventId` 等于 `eventId`，标识不可变的用户输入 Event。`jobId` 等于 `conversationJobId`。`replyEventId` 标识关联的 `system/companion_reply` 输出 Event，其 `in_reply_to` 指回输入 Event。新发和重放都返回当前轮次的 `syncSeq`。卡片处理后再重放，轮次 ID 不变，序号和待处理列表可变化。
 
 首个被接受的请求在一个事务中持久化输入 Event 和 Conversation 任务。使用相同键的并发请求共享一次 Companion 调用。已完成的回放（replay）直接返回存储的回复，不再进行模型调用或创建回复 Event。使用不同输入重用键返回 `409`。失败的响应返回有限的 `eventId` 和 `conversationJobId` 恢复标识，不暴露 provider 错误；使用相同键回放会创建一次有审计记录（audited）的重试尝试。
 
@@ -77,9 +85,57 @@
   reply: string,
   error: "processing failed",
   eventId: string,
-  conversationJobId: string
+  conversationJobId: string,
+  conversationId: string,
+  jobId: string,
+  sourceEventId: string,
+  replyEventId: null,
+  syncSeq: number,
+  actions: []
 } // 500, retryable with the same request key or job retry API
 ```
+
+### 个人聊天同步
+
+工作台与桌面壳调用 `GET /api/chat/sync`，已配对 Android 调用 `GET /api/mobile/v1/chat/sync`。两者返回相同结构并设 `Cache-Control: no-store`。工作台沿用网关保护和浏览器来源白名单，带移动 Bearer 或来源不允许返回 `403`。移动端先校验设备 Bearer，无效、缺失、过期或撤销返回 `401`。
+
+| 参数 | 约定 |
+| --- | --- |
+| `conversationId` | 可省略，只接受 `personal:main` |
+| `limit` | 默认 30，十进制整数 1–100 |
+| `before` | 首页省略，向上翻页原样传前页的 `nextBeforeCursor` |
+| `afterSeq` | 增量模式，非负十进制安全整数，0 表示从头读取当前轮次 |
+
+多余、重复、空值或非法参数，无效历史游标，或同时传 `before` 和 `afterSeq` 均返回 `400`。不要将旧历史接口的时间戳当成此处的游标。
+
+首屏 `GET /api/chat/sync?limit=1` 示例（ID 缩写）。历史页从最近一批开始，页内按 `(createdAt, jobId)` 从旧到新排列。游标固定首次读取时已创建的轮次范围，期间插入的同时间戳消息通过增量获取。最后一页返回 `hasMoreBefore:false` 和 `nextBeforeCursor:null`。
+
+```json
+{
+  "turns": [{
+    "jobId":"j1","sourceEventId":"u1","replyEventId":"r1","clientRequestId":"web-02",
+    "conversationId":"personal:main","syncSeq":41,
+    "createdAt":"2027-03-01T08:00:00.000Z","updatedAt":"2027-03-01T08:00:01.000Z",
+    "status":"succeeded","origin":{"channel":"web","label":"Workspace"},
+    "userText":"加待办：交周报","replyText":"好的，请核对待办。","errorMessage":null,
+    "actions":[{
+      "actionId":"a1","kind":"todo","status":"pending","draft":{"title":"交周报"},
+      "expiresAt":"2027-03-02T08:00:01.000Z","canConfirm":true,"canDismiss":true
+    }]
+  }],
+  "hasMoreBefore":true,"nextBeforeCursor":"WyIyMDI3LTAzLTAxVDA4OjAwOjAwLjAwMFoiLCJqMSIsNDFd","latestSyncSeq":41
+}
+```
+
+- 每轮用稳定的 `jobId` 合并。无请求键或旧记录的 `clientRequestId` 为 `null`。两端键空间不同，不能仅用它去重。移动来源为 `{"channel":"mobile","deviceId":"d1","label":"Android"}`，设备身份来自已验证凭据。旧记录无法确定设备时省略 `deviceId`。桌面和浏览器共用 Web 来源。
+- `createdAt` 取输入时间，`updatedAt` 取最近变更时间。状态为 `queued | running | succeeded | failed`。无可见回复时 `replyEventId`、`replyText` 为 `null`，`actions` 为 `[]`。失败时 `errorMessage` 为 `"processing failed"`，其余为 `null`。仅纳入有对话任务的可见 `web/message`，排除 Telegram、私密输入及其回复、非聊天记录。仅关联可见且指回输入的成功 Companion 回复和对应卡片。不会下发原始 metadata、模型错误或内部分析。
+- 同步始终返回完整有效卡片草稿。三种 `kind` 和 `draft` 见 [动作示例](sprint-2-api-draft.md)。`status` 为 `pending | confirmed | dismissed | expired`。仅原端的待处理卡片可操作，Web 卡限工作台，移动卡限原设备。其他端和终态的 `canConfirm`、`canDismiss` 都为 `false`。权限标志不保证目标仍满足业务校验。确认后可有 `confirmedAt` 和 `result:{"kind":"todo","targetId":"t1"}`，忽略后有 `dismissedAt`。不适用的可选字段省略。
+
+**增量消费**。首次保存首屏及该响应的 `latestSyncSeq`，再以 `GET /api/chat/sync?afterSeq=41&limit=30` 轮询。空页示例为 `{"turns":[],"latestSyncSeq":41,"hasMoreAfter":false,"nextAfterSeq":41}`。
+
+1. 序号在 SQLite 事务内分配，可跳号。入队、运行、成功、失败、恢复、重试以及卡片生成、确认、忽略和过期都会推进。同步先结算到期卡片，再于同一快照读取轮次与可见水位。即使没有新消息，首次跨过到期时间的轮询也能收到变化。
+2. 增量页只返回 `syncSeq > afterSeq` 的当前完整轮次，按序号升序，同轮多次变更可合并。按 `jobId` 保留较新版本，替换整组 `actions`。保存本页和 `nextAfterSeq` 后继续。若 `hasMoreAfter:true`，续拉值是本页最后一个序号，直接跳到全局 `latestSyncSeq` 会漏项。取尽后 `nextAfterSeq` 等于本次快照水位。
+3. 用户上翻走 `before`，仍按版本合并。历史页的 `latestSyncSeq` 与单次 POST 的 `syncSeq` 均不能推进已有增量检查点。首次需要全量离线缓存也可从 `afterSeq=0` 逐页取尽。展示时按输入时间和唯一 ID 排序。
 
 ### `POST /api/chat/actions/:actionId/confirm`
 
@@ -97,7 +153,11 @@
 过期、版本或业务状态冲突返回 `409`。未知或不可访问的动作返回 `404`。缺键或传入草稿等额外字段返回 `400`。
 记忆类的 `targetId` 指向 pending 提案，仍须通过 [人工审核](#post-apimemoryproposalsidreview) 并提供原因。
 
-对话与确认要求 `application/json`，上限 64 KiB。对话、确认和复盘均沿用工作台网关，若有 `Origin`
+### `POST /api/chat/actions/:actionId/dismiss`
+
+移动端对应 `POST /api/mobile/v1/chat/actions/:actionId/dismiss`。仅传 `{"requestId":"dismiss-weekly-01"}`，成功 `200` 返回 `{"eventId":"audit1","actionId":"a1","status":"dismissed","dismissedAt":"2027-03-01T08:10:00.000Z","duplicate":false}`。记录审计事件，不创建目标。同动作同操作重放（原键或未占用的新键）返回原事件和时间，`duplicate:true`，不再次推进序号。确认与忽略共用各端的动作键空间。已被其他卡片占用的键、相反终态或过期返回 `409`。未知、跨端和跨设备操作均为 `404`，重放同样检查。缺键、追加字段或带不匹配的幂等请求头返回 `400`。
+
+对话、确认与忽略要求 `application/json`，上限 64 KiB。对话、确认、忽略和复盘均沿用工作台网关，若有 `Origin`
 必须在允许列表中。详见 [Sprint 2 字段、错误与隐私约束](sprint-2-api-draft.md)。
 
 ### Mobile v1 冒烟
@@ -105,7 +165,7 @@
 运行 `npm.cmd run contract:mobile`。使用本机临时配对设备向 `POST /api/mobile/v1/chat` 提交
 `{"text":"帮我记录下周一晚上有社团大会","requestId":"club"}`。核对回复与 `calendar` 草稿，确认前日历无目标。
 用同一设备向 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 发送 `{"requestId":"confirm-club"}`，重复提交只写入一次。
-其他设备与 Web 均不可确认该动作或读到确认结果。用 `GET/POST /api/mobile/v1/todos`、`PATCH /api/mobile/v1/todos/:id`
+其他设备与 Web 在同步中可见结果摘要，不能操作该卡片。用 `GET/POST /api/mobile/v1/todos`、`PATCH /api/mobile/v1/todos/:id`
 与工作台交叉检查状态、项目、日期边界、空页总数和 500 字标题，详见 [Mobile JSON 示例](mobile-api-v1.md)。
 
 ### 客户端发布与下载
