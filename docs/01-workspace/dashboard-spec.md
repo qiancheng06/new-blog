@@ -412,11 +412,12 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 - **`apps/workspace/src/shared/desktop/desktopBridge.ts`**：
   - 导出 `isDesktopBundleBuild()` / `isDesktopBundle()`（结合构建期 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"` 与运行时 Tauri 壳探测），避免桌面包首帧闪现 Web 下载按钮，同时保障 Web SSR 零 hydration mismatch。
-  - 严格对齐 7 个锁定 Rust IPC 命令：`desktop_get_app_info`、`desktop_session_status`、`desktop_pair`（白名单归一化返回，JS 永远不接触、不存储明文 Token）、`desktop_unpair`、`desktop_api_request`（强制 `/api/mobile/v1/...` 相对路径、剥离 JS `Authorization` 头，收到 `401` 自动触发失效事件回退配对页）、`desktop_check_update`、`desktop_download_and_install_update` 及 `listenDesktopUpdateProgress`（监听 `desktop-update-progress` 事件，SSR 与普通浏览器安全降级为空函数）。
+  - 严格对齐 7 个锁定 Rust IPC 命令与 `feat/desktop-local-bundle-shell`（`4a78c1f7`）接缝：所有 IPC 均传顶层 camelCase 参数（绝不套 `payload` / `input` 外层对象）——`desktop_get_app_info`、`desktop_session_status`、`desktop_pair({ apiBaseUrl, pairingCode, deviceName })`（白名单归一化返回，JS 永远不接触、不存储明文 Token）、`desktop_unpair`、`desktop_api_request({ method, path, query?, headers?, body? })`（强制 `/api/mobile/v1/...` 相对路径、剥离 JS `Authorization` 头，收到 `401` 自动触发失效事件回退配对页）、`desktop_check_update`、`desktop_download_and_install_update` 及 `listenDesktopUpdateProgress`（严格监听 `desktop-update-progress` 全部 5 态 `downloading` / `verifying` / `installing` / `error` / `cancelled`，SSR 与普通浏览器安全降级为空函数）；全桌面可达交互组件（含解除配对与日历标签删除）均禁用原生 `window.confirm` / `window.alert` / `window.prompt`。
 - **`apps/workspace/src/shared/api/personaApi.ts` & `orcaSnapshotApi.ts`**：
   - Web 模式 100% 保持既有 `personaUrl('/api/...') + fetch()` 不变；
-  - 桌面模式统一经 `desktop_api_request` 发出，纯函数 `mapWorkspacePathToDesktopMobilePath` 完成常规 `/api/...` → `/api/mobile/v1/...`、`/health` & `/ready` → `/api/mobile/v1/health`（探测 `404` 时兼容 `/api/mobile/v1/bootstrap`）、以及 `POST /api/todos/:id/state` 与 `POST|PATCH /api/todos/:id/project` → `PATCH /api/mobile/v1/todos/:id`（规范化 `{ status, reason }` / `{ projectId, reason }`）转换与 query 拆解；
-  - `orcaSnapshotApi.ts` 收口至 `getPersonaJson("/api/orca/snapshot")`，消除散落 `fetch`；`BlogPublishingPage.tsx` 桌面态渲染简洁「仅 Web 端可用」占位且不请求 `/api/blog`。
+  - 桌面模式统一经 `desktop_api_request` 发出，纯函数 `mapWorkspacePathToDesktopMobilePath` 严格对齐核心后端 `feat/windows-device-workspace`（`d0268cab`）：所有 `/api/...` 路由（含 `/api/todos/:id/state`、`/api/todos/:id/project`、`/api/projects/:id/details|state`、`/api/memory/proposals/:id/review`、`/api/daily-summaries*`、`/api/reviews/daily`、`/api/working-state`、`/api/calendar/tags*`、`/api/calendar/events/bulk`、`/api/profile/avatar`、`/api/orca/snapshot`、`/api/status`、`/api/ai/test`、`/api/events/:id`）全部 **1:1 同路径、原方法与原请求体透传**至 `/api/mobile/v1/...` 并拆解 query；`/health` 与 `/ready` 映射至 `/api/mobile/v1/health`（兼容 `{ ok: true, timeZone, serverVersion }`，`SystemWorkspacePage` 在桌面态跳过单独 `/ready` 调用以零 404）；
+  - Web-only 管理与本机接口（`/api/background-jobs*`、`/api/analysis-jobs*`、`/api/conversation-jobs*`、`/api/mobile/devices*`、`/api/mobile/pairing-code`、`/api/blog*`、`/api/persona/runtime`）经 `isWebOnlyDesktopApiPath` 标识，在 `SystemWorkspacePage`、`ToolsPage`、`AiSettingsPage`、`BlogPublishingPage` 桌面态中跳过请求/隐藏管理按钮或优雅降级为空列表，绝不弹红错；
+  - `orcaSnapshotApi.ts` 收口至 `getPersonaJson("/api/orca/snapshot")`，消除散落 `fetch`。
 
 ### 3. 桌面端 vs Web 端差异化 UI（温润鼠尾草 + 无冗余小字）
 

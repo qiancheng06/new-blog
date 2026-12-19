@@ -71,7 +71,7 @@ apps/workspace/
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
     knowledge/ blog/ tools/    保留底层实现（冻结或被 /system 整合）
   src/shared/
-    api/personaApi.ts          Persona Application API 客户端（Web 态直连 no-store，默认 127.0.0.1:3001；桌面态经 desktop_api_request 走 Rust Bearer 代理与 mapWorkspacePathToDesktopMobilePath 路径映射）
+    api/personaApi.ts          Persona Application API 客户端（Web 态直连 no-store，默认 127.0.0.1:3001；桌面态经 desktop_api_request 走 Rust Bearer 代理，全部 `/api/...` 1:1 透传至 `/api/mobile/v1/...`，`/health` 与 `/ready` 映射至 `/api/mobile/v1/health`）
     desktop/desktopBridge.ts   桌面端统一 Tauri IPC 桥接层（isDesktopBundle、7 个锁定 IPC 命令、desktop-update-progress 事件监听与 401 失效广播，JS 零接触明文 Token）
     navigation/pathname.ts     normalizeWorkspacePathname（trailingSlash 静态导出路径归一化）
     data/workspaceData.ts      保留给冻结期知识索引与博客读模型

@@ -63,6 +63,7 @@ import {
   normalizeDailyReviewResponse,
 } from "../src/features/review/dailyReviewApi.js"
 import {
+  isWebOnlyDesktopApiPath,
   mapWorkspacePathToDesktopMobilePath,
   PersonaApiError,
 } from "../src/shared/api/personaApi.js"
@@ -2617,14 +2618,14 @@ assert(
   "normalizeWorkspacePathname must normalize trailingSlash static export routes while preserving root /",
 )
 
-// 2. personaApi.ts desktop Mobile API v1 path & payload mapping
+// 2. personaApi.ts desktop Mobile API v1 1:1 path mapping & Web-only route guards
 const mappedRegular = mapWorkspacePathToDesktopMobilePath("GET", "/api/todos?status=open&limit=50")
 assert(
   mappedRegular.method === "GET"
     && mappedRegular.path === "/api/mobile/v1/todos"
     && mappedRegular.query?.status === "open"
     && mappedRegular.query?.limit === "50",
-  "Regular /api/... routes must map to /api/mobile/v1/... with parsed query parameters",
+  "Regular /api/... routes must map 1:1 to /api/mobile/v1/... with parsed query parameters",
 )
 const mappedAlreadyMobile = mapWorkspacePathToDesktopMobilePath("GET", "/api/mobile/v1/chat/sync?limit=30")
 assert(
@@ -2634,40 +2635,84 @@ assert(
 const mappedHealth = mapWorkspacePathToDesktopMobilePath("GET", "/health")
 const mappedReady = mapWorkspacePathToDesktopMobilePath("GET", "/ready")
 assert(
-  mappedHealth.path === "/api/mobile/v1/health" && mappedReady.path === "/api/mobile/v1/health",
+  mappedHealth.method === "GET"
+    && mappedHealth.path === "/api/mobile/v1/health"
+    && mappedReady.method === "GET"
+    && mappedReady.path === "/api/mobile/v1/health",
   "/health and /ready must map to /api/mobile/v1/health in desktop mode",
 )
-const mappedTodoState = mapWorkspacePathToDesktopMobilePath(
-  "POST",
-  "/api/todos/todo-42/state",
-  { status: "done", reason: "已完成", extraField: "ignored" },
+
+// All core backend feat/windows-device-workspace (d0268cab) routes map 1:1 with method & body preserved verbatim
+const oneToOneCases: Array<{ method: string; path: string; expectedPath: string; body?: unknown }> = [
+  { method: "POST", path: "/api/todos/todo-42/state", expectedPath: "/api/mobile/v1/todos/todo-42/state", body: { status: "done", reason: "已完成" } },
+  { method: "POST", path: "/api/todos/todo-42/project", expectedPath: "/api/mobile/v1/todos/todo-42/project", body: { projectId: "proj-9", reason: "归属项目" } },
+  { method: "PATCH", path: "/api/todos/todo-42/project", expectedPath: "/api/mobile/v1/todos/todo-42/project", body: { projectId: null, reason: "移出项目" } },
+  { method: "POST", path: "/api/projects/proj-9/details", expectedPath: "/api/mobile/v1/projects/proj-9/details", body: { name: "桌面端", summary: "", topics: [], reason: "更新" } },
+  { method: "POST", path: "/api/projects/proj-9/state", expectedPath: "/api/mobile/v1/projects/proj-9/state", body: { status: "paused", reason: "暂停" } },
+  { method: "POST", path: "/api/memory/proposals/prop-1/review", expectedPath: "/api/mobile/v1/memory/proposals/prop-1/review", body: { decision: "accept", reason: "确认" } },
+  { method: "GET", path: "/api/daily-summaries", expectedPath: "/api/mobile/v1/daily-summaries" },
+  { method: "POST", path: "/api/daily-summaries/2026-12-19/archive", expectedPath: "/api/mobile/v1/daily-summaries/2026-12-19/archive", body: {} },
+  { method: "GET", path: "/api/reviews/daily?date=2026-12-19", expectedPath: "/api/mobile/v1/reviews/daily" },
+  { method: "POST", path: "/api/working-state", expectedPath: "/api/mobile/v1/working-state", body: { currentProjectId: "proj-9", activeTopics: [], currentQuestions: [], reason: "切换", mode: "S1" } },
+  { method: "POST", path: "/api/calendar/tags", expectedPath: "/api/mobile/v1/calendar/tags", body: { label: "专注", tone: "green" } },
+  { method: "POST", path: "/api/calendar/events/bulk", expectedPath: "/api/mobile/v1/calendar/events/bulk", body: { events: [] } },
+  { method: "PUT", path: "/api/profile/avatar", expectedPath: "/api/mobile/v1/profile/avatar", body: { dataUrl: "data:image/png;base64,AA==" } },
+  { method: "GET", path: "/api/orca/snapshot", expectedPath: "/api/mobile/v1/orca/snapshot" },
+  { method: "GET", path: "/api/status", expectedPath: "/api/mobile/v1/status" },
+  { method: "POST", path: "/api/ai/test", expectedPath: "/api/mobile/v1/ai/test", body: {} },
+  { method: "GET", path: "/api/events/ev-1", expectedPath: "/api/mobile/v1/events/ev-1" },
+]
+for (const tc of oneToOneCases) {
+  const mapped = mapWorkspacePathToDesktopMobilePath(tc.method, tc.path, tc.body)
+  assert(
+    mapped.method === tc.method
+      && mapped.path === tc.expectedPath
+      && JSON.stringify(mapped.body) === JSON.stringify(tc.body),
+    `Desktop Mobile API 1:1 mapping mismatch for ${tc.method} ${tc.path}: got ${mapped.method} ${mapped.path}`,
+  )
+}
+
+// Mobile v1 /health payload ({ ok: true, timeZone, serverVersion }) compatibility in System status
+const mobileHealthOnlySys = normalizeSystemStatus({
+  apiBaseUrl: DEFAULT_DESKTOP_API_BASE_URL,
+  workspaceUrl: "tauri://localhost",
+  statusPayload: null,
+  readyPayload: null,
+  healthPayload: { ok: true, timeZone: "Asia/Shanghai", serverVersion: "1.1.0" },
+  failedJobs: [],
+})
+assert(
+  mobileHealthOnlySys.apiOnline
+    && mobileHealthOnlySys.overallTone === "ok"
+    && mobileHealthOnlySys.timeZone === "Asia/Shanghai",
+  "normalizeSystemStatus must recognize /api/mobile/v1/health { ok: true, timeZone, serverVersion }",
+)
+
+// Web-only admin/local endpoints recognition & desktop graceful degradation in SystemWorkspacePage & ToolsPage
+assert(
+  isWebOnlyDesktopApiPath("/api/background-jobs?status=failed&limit=10")
+    && isWebOnlyDesktopApiPath("/api/background-jobs/job-1/retry")
+    && isWebOnlyDesktopApiPath("/api/analysis-jobs")
+    && isWebOnlyDesktopApiPath("/api/conversation-jobs")
+    && isWebOnlyDesktopApiPath("/api/mobile/devices")
+    && isWebOnlyDesktopApiPath("/api/mobile/pairing-code")
+    && isWebOnlyDesktopApiPath("/api/blog")
+    && isWebOnlyDesktopApiPath("/api/persona/runtime")
+    && !isWebOnlyDesktopApiPath("/api/status")
+    && !isWebOnlyDesktopApiPath("/api/todos/1/state"),
+  "isWebOnlyDesktopApiPath must identify all Web-only jobs/admin/blog/runtime routes without false positives",
 )
 assert(
-  mappedTodoState.method === "PATCH"
-    && mappedTodoState.path === "/api/mobile/v1/todos/todo-42"
-    && (mappedTodoState.body as Record<string, unknown>).status === "done"
-    && (mappedTodoState.body as Record<string, unknown>).reason === "已完成"
-    && !("extraField" in (mappedTodoState.body as Record<string, unknown>)),
-  "POST /api/todos/:id/state must convert to PATCH /api/mobile/v1/todos/:id with { status, reason }",
-)
-const mappedTodoProjectPatch = mapWorkspacePathToDesktopMobilePath(
-  "PATCH",
-  "/api/todos/todo-42/project",
-  { projectId: "proj-9", reason: "归属项目" },
-)
-const mappedTodoProjectPost = mapWorkspacePathToDesktopMobilePath(
-  "POST",
-  "/api/todos/todo-42/project",
-  JSON.stringify({ projectId: null, reason: "移出项目" }),
+  /desktop\s+\?\s+Promise\.resolve<PersonaReadyPayload \| null>\(null\)/.test(systemPage)
+    && /desktop\s+\?\s+Promise\.resolve<\{ items\?: FailedBackgroundJob\[\] \}>\(\{ items: \[\] \}\)/.test(systemPage)
+    && systemPage.includes("!isDesktop && (snapshot.failedJobs.length > 0 || retryError)"),
+  "SystemWorkspacePage must skip /ready and /api/background-jobs in desktop mode and hide failed-jobs retry controls",
 )
 assert(
-  mappedTodoProjectPatch.method === "PATCH"
-    && mappedTodoProjectPatch.path === "/api/mobile/v1/todos/todo-42"
-    && (mappedTodoProjectPatch.body as Record<string, unknown>).projectId === "proj-9"
-    && mappedTodoProjectPost.method === "PATCH"
-    && mappedTodoProjectPost.path === "/api/mobile/v1/todos/todo-42"
-    && (mappedTodoProjectPost.body as Record<string, unknown>).projectId === null,
-  "PATCH/POST /api/todos/:id/project must convert to PATCH /api/mobile/v1/todos/:id with { projectId, reason }",
+  toolsPage.includes("isDesktopBundle")
+    && /if \(desktop\) \{\s+setFailedJobs\(\[\]\)/.test(toolsPage)
+    && toolsPage.includes("!isDesktop && failedJobs.length > 0"),
+  "ToolsPage must skip /api/background-jobs in desktop mode and gracefully degrade on 404 without red error",
 )
 
 // 3. desktopBridge.ts: SSR/Browser safe degradation & all 7 Tauri IPC commands + update progress event
@@ -2767,6 +2812,17 @@ const pairRes = await desktopPair(
   { apiBaseUrl: "https://workbench.knotcloud.me/persona-api", pairingCode: "K7M9P2Q4W8X3" },
   mockDesktopHost,
 )
+const lastPairInvoke = invokedCommands[invokedCommands.length - 1]
+assert(
+  lastPairInvoke?.command === "desktop_pair"
+    && lastPairInvoke.args?.apiBaseUrl === DEFAULT_DESKTOP_API_BASE_URL
+    && lastPairInvoke.args?.pairingCode === "K7M9P2Q4W8X3"
+    && typeof lastPairInvoke.args?.deviceName === "string"
+    && !("payload" in (lastPairInvoke.args ?? {}))
+    && !("input" in (lastPairInvoke.args ?? {}))
+    && !("request" in (lastPairInvoke.args ?? {})),
+  "desktop_pair IPC must pass top-level camelCase args { apiBaseUrl, pairingCode, deviceName } without payload/input wrapper",
+)
 assert(
   pairRes.paired === true
     && pairRes.apiBaseUrl === DEFAULT_DESKTOP_API_BASE_URL
@@ -2776,10 +2832,11 @@ assert(
 )
 const okApiRes = await desktopApiRequest(
   {
-    method: "GET",
+    method: "POST",
     path: "/api/mobile/v1/todos",
     query: { status: "open" },
     headers: { Accept: "application/json", Authorization: "Bearer forbidden-in-js" },
+    body: { title: "top-level camelCase seam check" },
   },
   mockDesktopHost,
 )
@@ -2787,8 +2844,16 @@ const lastApiInvoke = invokedCommands[invokedCommands.length - 1]
 assert(
   okApiRes?.status === 200
     && okApiRes.bodyText === '{"ok":true}'
+    && lastApiInvoke?.command === "desktop_api_request"
+    && lastApiInvoke.args?.method === "POST"
+    && lastApiInvoke.args?.path === "/api/mobile/v1/todos"
+    && (lastApiInvoke.args?.query as Record<string, string>)?.status === "open"
+    && (lastApiInvoke.args?.body as Record<string, unknown>)?.title === "top-level camelCase seam check"
+    && !("payload" in (lastApiInvoke.args ?? {}))
+    && !("input" in (lastApiInvoke.args ?? {}))
+    && !("request" in (lastApiInvoke.args ?? {}))
     && !(lastApiInvoke?.args?.headers && "Authorization" in (lastApiInvoke.args.headers as Record<string, unknown>)),
-  "desktop_api_request must strip JS Authorization headers and return response payload",
+  "desktop_api_request must pass top-level camelCase args without payload/input wrapper, strip JS Authorization headers, and return response payload",
 )
 let invalidPathRejected = false
 try {
@@ -2825,16 +2890,21 @@ const receivedProgress: DesktopUpdateProgress[] = []
 const unlistenProgress = await listenDesktopUpdateProgress((p) => receivedProgress.push(p), mockDesktopHost)
 mockProgressCallback?.({ payload: { phase: "downloading", receivedBytes: 12_340_000, totalBytes: 24_680_000 } })
 mockProgressCallback?.({ payload: { phase: "verifying", receivedBytes: 24_680_000, totalBytes: 24_680_000 } })
+mockProgressCallback?.({ payload: { phase: "installing", receivedBytes: 24_680_000, totalBytes: 24_680_000 } })
 mockProgressCallback?.({ payload: { phase: "cancelled", receivedBytes: 24_680_000, totalBytes: 24_680_000 } })
+mockProgressCallback?.({ payload: { phase: "error", receivedBytes: 0, totalBytes: 24_680_000, message: "校验失败" } })
 unlistenProgress()
 assert(
-  receivedProgress.length === 3
-    && receivedProgress[0]?.phase === "downloading"
+  DESKTOP_UPDATE_PROGRESS_EVENT === "desktop-update-progress"
+    && receivedProgress.length === 5
+    && receivedProgress.map((p) => p.phase).join(",") === "downloading,verifying,installing,cancelled,error"
     && computeUpdateProgressPercent(receivedProgress[0]!.receivedBytes, receivedProgress[0]!.totalBytes) === 50
     && formatDesktopUpdateProgressLabel(receivedProgress[1]!).includes("SHA-256")
-    && formatDesktopUpdateProgressLabel(receivedProgress[2]!).includes("取消")
+    && formatDesktopUpdateProgressLabel(receivedProgress[2]!).includes("正在安装并重启")
+    && formatDesktopUpdateProgressLabel(receivedProgress[3]!).includes("取消")
+    && formatDesktopUpdateProgressLabel(receivedProgress[4]!).includes("校验失败")
     && mockProgressUnlistened === true,
-  "listenDesktopUpdateProgress must handle streaming phases and clean up listener",
+  "listenDesktopUpdateProgress must strictly listen on desktop-update-progress, cover all 5 phases (downloading/verifying/installing/cancelled/error), and clean up listener",
 )
 assert(
   normalizeDesktopApiBaseInput("") === DEFAULT_DESKTOP_API_BASE_URL
@@ -2898,9 +2968,24 @@ assert(
   aiSettings.includes("解除本机配对")
     && aiSettings.includes("unpairDesktop")
     && aiSettings.includes("<MobileDevicesPanel")
-    && !/window\.(prompt|confirm)\(/.test(aiSettings),
+    && !/window\.(prompt|confirm|alert)\(/.test(aiSettings),
   "AiSettingsPage must show desktop connection & inline two-step unpair in desktop mode while keeping MobileDevicesPanel in Web mode without native dialogs",
 )
+for (const [label, src] of [
+  ["DesktopPairingGate.tsx", pairingGateSource],
+  ["DesktopUpdateSection.tsx", desktopUpdateSource],
+  ["AiSettingsPage.tsx", aiSettings],
+  ["SystemWorkspacePage.tsx", systemPage],
+  ["WorkspaceSidebar.tsx", workspaceSidebar],
+  ["ApplicationFrame.tsx", applicationFrame],
+  ["CalendarWorkspace.tsx", calendarWorkspace],
+  ["ToolsPage.tsx", toolsPage],
+]) {
+  assert(
+    !/window\.(confirm|alert|prompt)\(/.test(src),
+    `${label} must NEVER call window.confirm/alert/prompt (blocked by WebView2 in desktop shell)`,
+  )
+}
 assert(
   desktopBridgeSource.includes('"desktop_get_app_info"')
     && desktopBridgeSource.includes('"desktop_session_status"')

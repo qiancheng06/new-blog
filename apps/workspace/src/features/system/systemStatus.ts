@@ -105,7 +105,10 @@ export interface PersonaReadyPayload {
 }
 
 export interface PersonaHealthPayload {
+  ok?: boolean
   status?: string
+  timeZone?: string
+  serverVersion?: string
   uptime?: number
   events_today?: number
   background_tasks?: RawJobCounts
@@ -205,13 +208,17 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
   const apiListening = statusPayload?.runtime?.apiListening ?? apiReachable
   const uptimeSeconds = pickNumber(statusPayload?.uptime, healthPayload?.uptime)
   const eventsToday = pickNumber(statusPayload?.events_today, healthPayload?.events_today)
-  const timeZone = statusPayload?.runtime?.timeZone ?? null
+  const timeZone = statusPayload?.runtime?.timeZone ?? healthPayload?.timeZone ?? null
 
   // Overall status
   let overallTone: SystemTone = "error"
   let overallLabel = "API 离线"
   if (apiReachable) {
-    if (statusPayload?.status === "ok" || (!statusPayload && readyPayload?.status === "ready") || (!statusPayload && !readyPayload && healthPayload?.status === "ok")) {
+    if (
+      statusPayload?.status === "ok"
+      || (!statusPayload && readyPayload?.status === "ready")
+      || (!statusPayload && !readyPayload && (healthPayload?.status === "ok" || healthPayload?.ok === true))
+    ) {
       overallTone = "ok"
       overallLabel = "运行正常"
     } else if (statusPayload?.status === "degraded") {

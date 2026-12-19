@@ -27,9 +27,32 @@ export function personaUrl(path: string): string {
   return `${PERSONA_API_BASE}${path.startsWith("/") ? path : `/${path}`}`
 }
 
+const WEB_ONLY_DESKTOP_API_PREFIXES = [
+  "/api/background-jobs",
+  "/api/analysis-jobs",
+  "/api/conversation-jobs",
+  "/api/mobile/devices",
+  "/api/mobile/pairing-code",
+  "/api/blog",
+  "/api/persona/runtime",
+] as const
+
 /**
- * Pure mapping from Workspace Web API routes (`/api/...`, `/health`, `/ready`)
+ * Returns true for workspace admin/local routes that remain Web-only and are intentionally
+ * omitted from Mobile API v1 (returning 404 for device tokens).
+ */
+export function isWebOnlyDesktopApiPath(path: string): boolean {
+  const raw = path.startsWith("/") ? path : `/${path}`
+  const cleanPath = raw.split(/[?#]/, 1)[0] ?? ""
+  return WEB_ONLY_DESKTOP_API_PREFIXES.some(
+    (prefix) => cleanPath === prefix || cleanPath.startsWith(`${prefix}/`),
+  )
+}
+
+/**
+ * Pure 1:1 mapping from Workspace Web API routes (`/api/...`, `/health`, `/ready`)
  * to authenticated Mobile API v1 routes (`/api/mobile/v1/...`) invoked via Rust Tauri IPC.
+ * Preserves HTTP method and request payload verbatim for all `/api/...` routes.
  */
 export function mapWorkspacePathToDesktopMobilePath(
   method: string,
@@ -47,43 +70,13 @@ export function mapWorkspacePathToDesktopMobilePath(
   const query = parseQueryRecord(rawQuery)
   const parsedBody = normalizeBodyValue(body)
 
-  // /health & /ready -> /api/mobile/v1/health
+  // /health & /ready -> /api/mobile/v1/health ({ ok: true, timeZone, serverVersion })
   if (rawPathname === "/health" || rawPathname === "/ready") {
     return {
       method: upperMethod,
       path: "/api/mobile/v1/health",
       ...(query ? { query } : {}),
       ...(parsedBody !== undefined ? { body: parsedBody } : {}),
-    }
-  }
-
-  // POST /api/todos/:id/state -> PATCH /api/mobile/v1/todos/:id { status, reason }
-  const todoStateMatch = /^\/api\/todos\/([^/]+)\/state$/.exec(rawPathname)
-  if (todoStateMatch && (upperMethod === "POST" || upperMethod === "PATCH")) {
-    const obj = isPlainObject(parsedBody) ? parsedBody : {}
-    const nextBody: Record<string, unknown> = {}
-    if ("status" in obj) nextBody.status = obj.status
-    if ("reason" in obj) nextBody.reason = obj.reason
-    return {
-      method: "PATCH",
-      path: `/api/mobile/v1/todos/${todoStateMatch[1]}`,
-      ...(query ? { query } : {}),
-      body: nextBody,
-    }
-  }
-
-  // POST|PATCH /api/todos/:id/project -> PATCH /api/mobile/v1/todos/:id { projectId, reason }
-  const todoProjectMatch = /^\/api\/todos\/([^/]+)\/project$/.exec(rawPathname)
-  if (todoProjectMatch && (upperMethod === "POST" || upperMethod === "PATCH")) {
-    const obj = isPlainObject(parsedBody) ? parsedBody : {}
-    const nextBody: Record<string, unknown> = {}
-    if ("projectId" in obj) nextBody.projectId = obj.projectId
-    if ("reason" in obj) nextBody.reason = obj.reason
-    return {
-      method: "PATCH",
-      path: `/api/mobile/v1/todos/${todoProjectMatch[1]}`,
-      ...(query ? { query } : {}),
-      body: nextBody,
     }
   }
 
@@ -301,8 +294,4 @@ function extractHeadersRecord(headers: HeadersInit | undefined): Record<string, 
     }
   }
   return Object.keys(out).length > 0 ? out : undefined
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
 }

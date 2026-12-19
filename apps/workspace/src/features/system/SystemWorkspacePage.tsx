@@ -34,9 +34,9 @@ import {
   type LatestReleasesSnapshot,
 } from "@/features/releases/releasesApi"
 import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
-import { getPersonaJson, PERSONA_API_BASE, postPersonaJson } from "@/shared/api/personaApi"
+import { getPersonaJson, PERSONA_API_BASE, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { contentUrl } from "@/shared/data/workspaceSources"
-import { DESKTOP_UPDATE_ANCHOR, DESKTOP_UPDATE_FOCUS_EVENT } from "@/shared/desktop/desktopBridge"
+import { DESKTOP_UPDATE_ANCHOR, DESKTOP_UPDATE_FOCUS_EVENT, isDesktopBundle } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   normalizeSystemStatus,
@@ -227,11 +227,16 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const loadSystemStatus = useCallback(async () => {
     setLoading(true)
     setRetryError("")
+    const desktop = isDesktop || isDesktopBundle()
     const [statusResult, readyResult, healthResult, jobsResult, orcaResult] = await Promise.allSettled([
       getPersonaJson<PersonaStatusPayload>("/api/status"),
-      getPersonaJson<PersonaReadyPayload>("/ready"),
+      desktop
+        ? Promise.resolve<PersonaReadyPayload | null>(null)
+        : getPersonaJson<PersonaReadyPayload>("/ready"),
       getPersonaJson<PersonaHealthPayload>("/health"),
-      getPersonaJson<{ items?: FailedBackgroundJob[] }>("/api/background-jobs?status=failed&limit=10"),
+      desktop
+        ? Promise.resolve<{ items?: FailedBackgroundJob[] }>({ items: [] })
+        : getPersonaJson<{ items?: FailedBackgroundJob[] }>("/api/background-jobs?status=failed&limit=10"),
       fetchOrcaSnapshot(),
     ])
 
@@ -239,13 +244,13 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
     setReadyPayload(readyResult.status === "fulfilled" ? readyResult.value : null)
     setHealthPayload(healthResult.status === "fulfilled" ? healthResult.value : null)
     setFailedJobs(
-      jobsResult.status === "fulfilled" && Array.isArray(jobsResult.value.items)
+      !desktop && jobsResult.status === "fulfilled" && Array.isArray(jobsResult.value.items)
         ? jobsResult.value.items
         : [],
     )
     setOrcaSnapshot(orcaResult.status === "fulfilled" ? orcaResult.value : null)
     setLoading(false)
-  }, [])
+  }, [isDesktop])
 
   const loadReleases = useCallback(async () => {
     if (isDesktop) {
@@ -284,13 +289,18 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   )
 
   async function retryJob(id: string) {
+    if (isDesktop || isDesktopBundle()) return
     setRetryingJobId(id)
     setRetryError("")
     try {
       await postPersonaJson(`/api/background-jobs/${encodeURIComponent(id)}/retry`, {})
       await loadSystemStatus()
-    } catch {
-      setRetryError("后台任务重试失败，请稍后重试。")
+    } catch (error) {
+      if (error instanceof PersonaApiError && error.status === 404) {
+        setFailedJobs([])
+      } else {
+        setRetryError("后台任务重试失败，请稍后重试。")
+      }
     } finally {
       setRetryingJobId("")
     }
@@ -451,7 +461,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
               </div>
             </section>
 
-            {snapshot.failedJobs.length > 0 || retryError ? (
+            {!isDesktop && (snapshot.failedJobs.length > 0 || retryError) ? (
               <section className="system-section" aria-label="失败的后台任务">
                 <header className="system-section-head">
                   <div>
