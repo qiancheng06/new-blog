@@ -55,7 +55,8 @@ const current = typeof api?.getCurrentWindow === "function" ? api.getCurrentWind
 
 ### 权限与登录边界
 
-- [tauri.conf.json](src-tauri/tauri.conf.json) 内联唯一的 [capability](https://v2.tauri.app/security/capabilities/) `main-titlebar`，只对 Windows 的 `main` 窗口生效。打包页走 `local: true`，远程仅匹配 `https://workbench.knotcloud.me/*`。HTTP、其他端口、子域、Cloudflare Access 域和身份提供商域均无授权。工作台同源的所有路径共享这五项能力，同源错误页或挑战页也在此范围内。
+- [tauri.conf.json](src-tauri/tauri.conf.json) 的 `app.security.capabilities` 只按标识引用 [main-titlebar.json](src-tauri/capabilities/main-titlebar.json)。保留显式列表，避免构建时[默认启用目录中的所有能力](https://v2.tauri.app/security/capabilities/)。
+- 这五项权限只对 Windows 的 `main` 窗口生效。打包页走 `local: true`，远程仅匹配 `https://workbench.knotcloud.me/*`。HTTP、其他端口、子域、Cloudflare Access 域和身份提供商域均无授权。工作台同源的所有路径共享这五项能力，同源错误页或挑战页也在此范围内。
 - [Rust 入口](src-tauri/src/main.rs) 在顶层页面加载时用 [`resolve_command_scope`](https://docs.rs/tauri/2.13.1/tauri/webview/struct.Webview.html#method.resolve_command_scope) 查询当前页的 `window / start_dragging` 授权。未授权或查询失败时显示系统标题栏，返回本地页或工作台时恢复无边框。切换只由 Rust 调用 `set_decorations`，不拦截重定向，不向第三方页添加自定义脚本，也不开放修改边框、主题、文件或进程的权限。
 - 登录时可用系统标题栏关闭。若工作台尚未接入控件、同源页面未渲染标题栏或切换失败，按 **Alt+F4** 关闭。主窗口允许关闭，应用没有拦截系统关闭请求。
 
@@ -74,12 +75,14 @@ npm.cmd run desktop:build
 ```
 
 - `desktop:dev` 默认由 CLI 内置开发服务器提供 `apps/desktop/frontend/` 静态页。Tauri 在开发模式下将其视为本地页，无需添加远程测试地址。可用 `npm.cmd run desktop:dev -- --no-dev-server` 检查内置页面。
-- `desktop:build` 生成 Windows NSIS 安装程序；产物位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。
-- Windows 安装包应在 Windows + MSVC 环境构建。`apps/desktop/src-tauri/tauri.conf.json` 是产品名、版本、窗口、权限和打包目标的配置来源；Rust crate 的版本也应与之保持一致。
+- `desktop:build` 生成 Windows NSIS 安装程序，产物位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。产品名、窗口、能力引用与打包目标来自 `src-tauri/tauri.conf.json`，应用版本与 `Cargo.toml` 中的包版本保持一致。
+- 构建时 `tauri-build` 扫描 `src-tauri/capabilities/`，按配置引用解析并校验权限，`generate_context!()` 将选中的权限编入应用。提交能力 JSON，忽略 `src-tauri/gen/` 和 `target/`。单独校验能力文件可用 [Tauri 2.13.1 的 Capability Schema](https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri-schema-generator/schemas/capability.schema.json)。通用 Schema 仅检查权限标识的类型，文件的 `$schema` 指向构建时生成的 `../gen/schemas/desktop-schema.json`，后者还列出本应用可用的权限。
 
 ### Windows 云端构建
 
-在 `windows-latest` 全新检出中使用 Node 22、稳定版 Rust x86_64 MSVC（至少 1.92）和 Visual Studio C++ Build Tools。仓库根 `package.json` 已提供 Tauri 2 CLI 与 `desktop:build`，无需全局安装。允许构建机获取 npm、Cargo 和 NSIS 打包依赖。保持默认 Cargo 目标目录。
+[仓库发布任务 `build-windows-release`](../../.github/workflows/ci.yml#L367-L478) 在 `windows-latest` 上使用 Node 22 和 [Rust stable](https://github.com/dtolnay/rust-toolchain/blob/stable/action.yml)，没有固定到 1.90。任务执行 `npm ci`，同步应用版本后运行 `npm run desktop:build -- --bundles nsis`。CLI 2.12.1 的[版本检查](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-cli/src/info/plugins.rs#L34-L103) 将 Rust `tauri` 与已安装的 `@tauri-apps/api` 配对，也检查插件的配对版本。本项目使用全局 API，没有单独安装 JS API 包或插件，因此 CLI 与 Rust crate 的次版本差异不会触发这项检查。
+
+在干净的 Windows x86_64 MSVC 环境中复现构建时，使用稳定版 Rust（至少 1.92）和 Visual Studio C++ Build Tools，允许获取 npm、Cargo 和 NSIS 打包依赖。保持默认 Cargo 目标目录。
 
 在根目录用 PowerShell 运行以下步骤。将示例版本替换为本次客户端版本，只在构建工作目录同步 Tauri 与 Rust 版本，不回写仓库或根锁文件。
 
