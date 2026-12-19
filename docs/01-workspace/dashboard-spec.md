@@ -10,11 +10,11 @@
 
 | 序号 | 侧栏入口 | 主路由 | 核心内容 | 高亮匹配路由 |
 | --- | --- | --- | --- | --- |
-| 1 | **今日** | `/` | 方案 A 弹性整屏总览：顶部单行抬头 + 快速新建待办 & `TodayFocus` 专注条 + 上半工作 B 主区 3 列（今日待办 / 纯 SQLite 日程 / 活跃项目，`1.2fr`）+ 下半生活 A 收口区 3 列（今日随手记 / 每日总结 / 待跟进，`1fr`） | `/`、`/focus` |
-| 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
+| 1 | **今日** | `/` | **方案 B 三轮（温润鼠尾草 + 180px 左栏「对话」分区 + 多会话历史搜索/归档弹窗 + 1440×900 右侧栏零裁切）**：左栏（`180px`，四段「日常核心 / 对话（最近 4–5 条 + 搜索/新建/重命名/归档与历史弹窗）/ 活跃项目 / 设备」+ 底部沉底「在线 + 系统」单行）与顶栏（`42px`）完全同色一体化外壳（`#F2EDE4` / `#191816`）+ 中间圆角主画布（`border-radius: 10px`，`TodayAgentCanvas` 独占 C 位，顶栏轻量展示当前会话标题、历史入口与 `+ 新对话`，消费顶层单一 `WorkspaceChatProvider` 按 `conversationId` 隔离的 `syncStateMap` 与四态 `ChatActionCards`，已归档会话自动切只读并提供一键「恢复对话」）+ 右侧可一键收起/展开的「今日紧凑上下文栏」（`324px`，收纳快速新建待办、今日待办、迷你日历与今日日程、底部可折叠「每日总结」与「待跟进 / Orca 摘要」双卡，`1440×900` 与 `1366×768` 下 Orca 汇总行与提示底沿零裁切） | `/`、`/focus` |
+| 2 | **计划** | `/plan` | 页内 Tab 切换：项目（`projects`）/ 行动（`actions`）/ 等待中（`waiting`）/ 已完成（`done`）；支持 `/plan?project=<id>` 按活跃项目筛选待办与「全部项目」一键清除，以及 `/plan?tab=projects&new=1` 快捷新建项目；侧栏徽标实时显示 SQLite 待处理待办数 | `/plan`、`/projects`、`/actions`、`/waiting`、`/archive` |
 | 3 | **日历** | `/calendar` | 纯 Persona SQLite 日程（月/周/日视图、事件 CRUD、周重复、标签管理、搜索过滤）；不再混入只读 Obsidian 待办 | `/calendar` |
-| 4 | **复盘与记忆** | `/ai` | 页内顶栏切换：对话（`/ai`，调参面板默认折叠至二级抽屉，支持可执行动作确认卡片）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`，一屏三列聚合随手记、每日总结与页内提案审核） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
-| 5 | **系统** | `/system` | 页内 Tab 切换：运行总览与多端口拓扑（`overview`，含首屏 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
+| 4 | **复盘与记忆** | `/ai/review` | 侧栏直达 `/ai/review`（有待审记忆提案时显示角标计数）；页内顶栏切换：对话（`/ai`，消费全局 `WorkspaceChatProvider`）/ 记忆与提案（`/ai/memory`）/ 晚间复盘（`/ai/review`、`/review`） | `/ai`、`/ai/memory`、`/ai/review`、`/review` |
+| 5 | **系统** | `/system` | 沉底单行整合「在线/离线」状态与系统入口；页内 Tab 切换：运行总览与精简单行事实拓扑（`overview`，含 `#client-downloads` 客户端下载区）/ 模型连接（`models`）/ 外观与服务（`settings`，含 `#mobile-pairing` 本地二维码配对区） | `/system`、`/tools`、`/ai/models`、`/ai/settings` |
 
 ## 变更前 vs 变更后对照表（Sprint 1）
 
@@ -221,39 +221,176 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 私人内容站 | `:5174` | 冻结 | VitePress 渲染 Obsidian Vault，仅供本机私人浏览 |
 | 视频知识提炼器 | `:43827` | 独立服务 | 通过 `NEXT_PUBLIC_VIDEO_NOTES_URL` 配置，保留于「系统」页入口 |
 
+## 桌面端 UI 方案 B 重构规范（温润鼠尾草 + 同色一体化外壳 + Agent C 位 + 小字紧凑）
+
+基于最新 `develop` 基线 `0172632`，在独立话题分支 `feat/desktop-ui-redesign-plan-b` 上落地桌面端工作台 **方案 B（Claude 温润现代风 × 手机端 `today` 同源鼠尾草绿 + 顶栏左栏同色一体化外壳 + Agent 放中间 C 位 + 小字紧凑排版）**。
+
+### 1. 视觉 Token 规范（浅色默认 / 深色一键切换）
+
+| 语义 Token | 浅色主题（默认，`data-theme="light"`） | 深色主题（`data-theme="dark"`） | 说明 |
+| --- | --- | --- | --- |
+| 统一外壳 `--shell-bg`（左栏 + 顶栏） | `#F2EDE4`（`rgb(242, 237, 228)`） | `#191816`（`rgb(25, 24, 22)`） | 左栏与顶栏计算背景色 100% 一致，消除生硬色彩割裂线 |
+| 内嵌圆角主画布 `--canvas-bg` | `#FCFAF6`（`rgb(252, 250, 246)`） | `#21201D`（`rgb(33, 32, 29)`） | `border-radius: 10px`、`1px` 极细边框内嵌于外壳中 |
+| 柔和次级表面 `--surface-2` / `--surface-3` | `#F7F3EB` / `#EFEAE0` | `#272521` / `#2E2C27` | 卡片、输入框与次级容器背景，去重阴影与深蓝底色 |
+| 极细分割线 `--line` / 强边框 `--line-strong` | `rgba(66, 58, 45, 0.09)` / `0.15` | `rgba(244, 236, 222, 0.08)` / `0.14` | 1px hairline border |
+| 文本层级 `--ink` / `--muted` / `--faint` | `#26231D` / `#6C665A` / `#9A9386` | `#EFEAE1` / `#A8A093` / `#756E63` | 温润低对比刺眼度，正文清晰耐看 |
+| 克制点缀色 `--accent`（鼠尾草绿） | `#4A6349`（柔和底 `rgba(74, 99, 73, 0.12)`，选中字色 `#2D422C`） | `#7DA17B`（柔和底 `rgba(125, 161, 123, 0.16)`，选中字色 `#C8DFC7`） | 与手机端 `today` 同源；深色主按钮字色 `#161A15` 保持高对比 |
+| 紧凑尺寸与排版 | 顶栏 `42px`、左栏 `168px`、正文 `12–12.5px`、辅助/计数/时间 `11px`（`tabular-nums`）、页面标题 `14.5–15px` | 同左 | 所有顶栏控件垂直居中不撑高，左栏 `Today` 几何品牌图标 + 5 主导航 + 底部连接状态 |
+
+### 2. 核心空间架构（「Agent 放中间 C 位」与非首页收起策略）
+
+1. **首页 `/`（`WorkspaceOverview.tsx` + `TodayAgentCanvas.tsx`）**：
+   - **左栏（`168px`，同色外壳）**：`Today` 几何品牌图标 + 5 主入口（`计划` 实时展示 Persona SQLite 待办计数）+ 底部精简 `Persona 在线/离线` 状态条。
+   - **中间主画布（`flex: 1`，圆角 `10px` 内嵌画布 — Companion Agent 独占 C 位）**：
+     - 顶部单行轻量头（`38px`）：`今日`（`14.5px`）+ 日期 + 运行待办/项目紧凑摘要 + 轻量 `TodayFocus` 胶囊 + `对话已同步/离线` 标识 + 刷新按钮；
+     - 主体对话流（最大读宽 `720px`）：直接复用 `useWorkspaceChat` + `ReactMarkdown` + `ChatActionCards`，用户消息采用圆角鼠尾草浅底气泡，AI 回复无多余外框干净排版并内嵌可执行动作确认卡片；
+     - 底部单层轻盈圆角输入框：去除杂乱快捷按钮堆砌，支持 `Enter` 发送 / `Shift+Enter` 换行，保留模型状态与发送按钮。
+   - **右侧今日紧凑上下文栏（`324px`，圆角 `10px` 内嵌面板，支持顶栏「今日栏」与面板右上按钮一键收起/展开）**：
+     1. 顶行极简快速新建待办输入框（输入即回车创建）；
+     2. **今日待办**：紧凑勾选行 + 截止日小胶囊 + 实时完成计数，条目多时内部轻滚动；
+     3. **迷你日历与今日日程**：紧凑 7 列迷你日历 + 时间块日程条（纯 Persona SQLite 日程）；
+     4. **底部折叠/紧凑双卡**：**每日总结**（`DailySummaryPanel compact`，单行抬头集成一键「生成」「归档」「复盘 ›」与左置折叠箭头）与 **待跟进 / Orca 摘要**（`TodayFollowUpCard` 含等待中任务 + 待审记忆提案 + `extraSlot` 挂载的只读 `TodayOrcaFollowUpSection`），支持单卡折叠，`1366×768` 下完整清晰、零外层滚动。
+   - 首页 `/` 不额外挂载重复的右侧 `ChatDock`。
+2. **其他页面（`/plan`、`/calendar`、`/ai`、`/ai/memory`、`/ai/review`、`/system` 等）**：
+   - 保持完全一致的「同色一体化外壳 + 中间圆角内嵌画布 + 小字紧凑排版」；
+   - **非首页右侧 `ChatDock` 默认收起**（`desktopAssistantOpen` 初始 `false`），可通过顶栏右上轻量 `Companion` 按钮随时一键展开/收起；
+   - **`/ai` 页面不挂载右侧 `ChatDock`**，彻底避免双聊天栏重复；
+   - `/system#client-downloads` 双端下载卡片、SHA256 一键复制与 `/system?tab=settings` 100% 本地 SVG 扫码配对二维码（浅/深主题均严格保持 `rgb(255, 255, 255)` 纯白静区 + `#000000` 黑码）全部完整保留并通过实测。
+
+### 3. Headless Chrome 三视口 × 深/浅主题实测数据（方案 B）
+
+| 视口 | 页面 / 主题 | 顶栏 & 左栏计算背景色 | 顶栏高 / 左栏宽 / 主标题 / 正文 | 中间 Agent 宽 / 右侧栏宽 | 横/纵溢出（`overflowX / docY / scrollY`） | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1366×768` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `14.5px` / `12.5px` | `852px` / `324px`（高 `718px`） | `0 / 0 / 0` | `0 / 0` |
+| `1440×900` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `14.5px` / `12.5px` | `926px` / `324px`（收起后 Agent 展宽至 `1258px`） | `0 / 0 / 0` | `0 / 0` |
+| `1920×1080` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `14.5px` / `12.5px` | `1406px` / `324px`（高 `1030px`） | `0 / 0 / 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system` 浅色 & 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)`（100% 一致） | `42px` / `168px` / `15px` / `12.5px` | 右侧 `ChatDock` 默认收起（`false → true → false` 切换通过） | `overflowX = 0`、`docY = 0` | `0 / 0` |
+| `1366×768` / `1440×900` / `1920×1080` | `/system?tab=settings` QR 浅色 & 深色 | 外框 `188×188px` / SVG `180×180px` | 外框计算背景严格 `rgb(255, 255, 255)` | `clipped = false`（无裁剪） | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/plan`、`/calendar`、`/ai`、`/ai/review` | `rgb(242, 237, 228)`（100% 一致） | `42px` / `168px` / `15px` / `12.5px` | 非首页 dock 默认收起；`/ai` 不挂载重复 dock | `0 / 0 / 0` | `0 / 0` |
+
+## 方案 B 二轮精修（左栏三段重规划 + 全站清净去冗余小字 + 统一多端对话同步）
+
+基于合并本地 `develop@16e2e89` 后端多端对话同步能力后的 `feat/desktop-ui-redesign-plan-b` 分支，完成三项核心改造：
+
+### 1. 左栏三段 + 沉底单行重规划（`180px` 紧凑宽，盘活网页端真实内容）
+
+- **段 1 · 日常核心**（无冗长组标题）：`今日`（`/`）、`计划`（`/plan`，带 SQLite 实时未完成待办数）、`日历`（`/calendar`）、`复盘与记忆`（`/ai/review`，存在待审提案时展示角标数）。
+- **段 2 · 活跃项目（`项目` + 右侧 `+` 按钮）**：动态展示真实 SQLite 中最多 5 条 `active` 项目（单行截断、当前选中高亮），点击直达 `/plan?project=<id>` 筛选该项目待办，页内同步提供轻量项目筛选胶囊与「全部项目」一键清除；点击 `+` 直达 `/plan?tab=projects&new=1` 自动展开新建表单；无活跃项目时仅显示单行 `+ 新建项目`。
+- **段 3 · 设备（`设备`）**：`客户端下载`（直达 `/system#client-downloads`）与 `扫码配对`（直达 `/system?tab=settings#mobile-pairing`，自动切换 Tab 并滚动定位至二维码配对区）。
+- **底部沉底单行**：紧凑单行整合 `● 在线 / 离线` 状态与 `系统` 设置入口（`/system`），与 `#F2EDE4` / `#191816` 外壳自然融合。
+
+### 2. 全站彻底清理冗余/解释性小字规范
+
+- **首页 `/`**（`TodayAgentCanvas` / `WorkspaceOverview` / `TodayFocus`）：移除输入框底部 `服务端模型 · Enter 发送 · Shift+Enter 换行` 教学长句；移除中间顶栏重复的统计堆砌，仅保留简洁日期 + 有内容时才占位的专注胶囊 + 极简同步状态；移除右侧「今日上下文」顶栏重复的 `计划 日历` 文字链接。
+- **系统页 `/system`**（`ClientDownloadsSection` / `systemStatus.ts` / `SystemWorkspacePage` / `MobileDevicesPanel` / `AiModelsPage`）：
+  - 客户端下载卡移除 `安装后可在 App 设置页内直接检查并覆盖更新` 与正文内重复的版本号；
+  - 服务拓扑 6 张卡删除所有架构科普与重复副文案，每卡仅保留「服务名 + 状态徽标 + 1 行实时事实」；
+  - 后台队列移除重复的 `队列空闲，无积压`；
+  - 移动设备配对区保留纯白静区二维码（`#ffffff` + `#000000`）+ 配对码 + 倒计时 + 复制/重新生成，删除教学长段。
+- **其余页面（`/plan`、`/calendar`、`/ai`、`/ai/review`、`/ai/memory`）**：同步清净空态长段指南、解释性副标题与重复标签。
+
+### 3. 统一多端对话同步契约（对齐 `develop@16e2e89`）
+
+- **单一全局 `WorkspaceChatProvider`**（`apps/workspace/src/features/chat/WorkspaceChatProvider.tsx` + `chatSyncApi.ts`）：挂载于 `ApplicationFrame.tsx` 顶层，首页 `TodayAgentCanvas`、`/ai` 页面与非首页 `ChatDock` 全部消费同一全局状态与发送锁；`useWorkspaceChat.ts` 重构为薄 Hook。
+- **统一个人对话 `personal:main`**：废弃 `localStorage` 随机 UUID 真相源，Web / 桌面端与 Android 共享同一份个人历史与上下文（保留 `createChatRequestId` 幂等键生成能力）。
+- **严格水位线与翻页规则**：
+  - 首屏调用 `GET /api/chat/sync?conversationId=personal:main&limit=30`，记录 `latestSyncSeq`、`hasMoreBefore`、`nextBeforeCursor`；
+  - 对话顶部按需展示「加载更早记录」（并支持滚顶触发），携带 `before=<nextBeforeCursor>` 拉取更早轮次并保持滚动锚点，**绝不用 `before` 分页或 `POST /api/chat` 返回值推进 `latestSyncSeq`**；
+  - 在 `focus`、`visibilitychange`、`online`、可见态 `15s` 低频轮询及跨标签页 `BroadcastChannel`（降级 `storage`）触发时，循环拉取 `GET /api/chat/sync?conversationId=personal:main&afterSeq=...` 直至 `hasMoreAfter === false` 才推进 `latestSyncSeq`；按 `jobId`（及 `clientRequestId` / `sourceEventId` 对齐乐观发送）合并，同 `jobId` 始终保留更高 `syncSeq` 版本，移除旧 `.slice(-50)` 与按文本合并；非 Web 来源（如 Android / Telegram）展示极轻的 `手机` / `Telegram` 来源徽标。
+- **动作卡片服务端权威四态与 `dismiss`**：点击「忽略」调用 `POST /api/chat/actions/:actionId/dismiss`（带幂等 `{ requestId }`，失败重试复用同一 `requestId`）；完整渲染 `pending`（结合 `canConfirm`/`canDismiss` 展示可操作按钮或只读「待原设备确认」）、`confirmed`（「已添加」）、`dismissed`（「已忽略」）、`expired`（「已过期」）；客户端 `sharedActionStateMap` 降级仅存瞬态 UI 状态。
+
+### 4. Headless Chrome 二轮实测数据（`feat/desktop-ui-redesign-plan-b`）
+
+| 视口 | 页面 / 主题 | 顶栏 & 左栏背景色 | 左栏宽 / 顶栏高 | 关键功能与布局验证 | 横/纵溢出（`overflowX / docY / scrollY`） | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1440×900` | `/` 浅色 / 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)` | `180px` / `42px` | 三段左栏（3 活跃项目 + 设备双入口 + 沉底在线/系统）、`/api/chat/sync` 首屏 + `加载更早记录`（不推进水位）+ `afterSeq` 增量同步 + `手机` 徽标 + `POST /dismiss` + 四态卡片全通过 | `0 / 0 / 0` | `0 / 0` |
+| `1366×768` | `/` 浅色 | `rgb(242, 237, 228)` | `180px` / `42px` | 首页零外层滚动，输入框无教学小字 | `0 / 0 / 0` | `0 / 0` |
+| `1440×900` / `1366×768` | `/system` 浅色 & 深色 | `rgb(242, 237, 228)` / `rgb(25, 24, 22)` | `180px` / `42px` | 下载卡无重复版本/提示，拓扑 1 行事实，后台队列无「队列空闲，无积压」 | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/plan?project=proj-alpha` | `rgb(242, 237, 228)` | `180px` / `42px` | 点击左栏活跃项目即时筛选待办（2 条）并支持「全部项目」清除恢复（3 条） | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/system?tab=settings#mobile-pairing` | `rgb(242, 237, 228)` / `rgb(25, 24, 22)` | `180px` / `42px` | 左栏「扫码配对」直达配对区，浅/深主题 QR 外框严格 `rgb(255, 255, 255)`（`188px`） | `overflowX = 0` | `0 / 0` |
+| `1440×900` | `/calendar`、`/ai/review` | `rgb(242, 237, 228)` | `180px` / `42px` | 回归无溢出、无报错 | `overflowX = 0` | `0 / 0` |
+
+## 方案 B 三轮精修（多会话 / 新建对话与历史弹窗 + 1440×900 右侧栏零裁切）
+
+基于合并本地 `develop@ee08983` 后端多会话管理与搜索接口（`chat_conversations`、`GET/POST/PATCH/DELETE /api/chat/conversations`、多会话上下文隔离与自动标题）后的 `feat/desktop-ui-redesign-plan-b` 分支，完成两项核心改造：
+
+### 1. 多会话数据层与按 `conversationId` 隔离的水位线管理（`chatSyncApi.ts` + `WorkspaceChatProvider.tsx`）
+
+- **真实接口全对齐（`develop@ee08983`）**：
+  - `GET /api/chat/conversations?includeArchived=0|1&limit=50&q=<关键词>`（归一化 `defaultConversationId` 与 `ChatConversationSummary`）；
+  - `POST /api/chat/conversations`（新建 `personal:<uuid>` 会话）；
+  - `PATCH /api/chat/conversations/:conversationId`（重命名 `{ title }` 或恢复 `{ archived: false }`）；
+  - `DELETE /api/chat/conversations/:conversationId`（软归档，`personal:main` 客户端与服务端双重保护返回 `400 default_conversation_protected`）；
+  - `GET /api/chat/sync?conversationId=<id>&...` 与 `POST /api/chat`（支持 `personal:main` 与任意 `personal:<uuid>`）。
+- **按 `conversationId` 独立隔离的 `syncStateMap` 与严格水位线红线**：
+  - `WorkspaceChatProvider` 统一管理活跃会话列表 `conversations`、`activeConversationId`（`localStorage` 仅存偏好，不存在或 `404 conversation_not_found` 时自动回退 `personal:main`），并为每个会话独立维护 `turns`、`latestSyncSeq`、`hasMoreBefore`、`nextBeforeCursor`、`hydrated`、翻页态、草稿与发送锁；
+  - **绝不**用会话列表元数据返回的 `latestSyncSeq` 覆盖或初始化 `/api/chat/sync` 水位线；
+  - **绝不**用向上翻页（`before`）或单次 `POST /api/chat` 响应推进该会话的 `latestSyncSeq`；
+  - 仅在 `GET /api/chat/sync` 首屏拉取或 `afterSeq` 增量循环续拉至 `hasMoreAfter === false` 时推进对应 `conversationId` 的 `latestSyncSeq`。
+- **自动标题刷新、跨标签同步与已归档只读保护**：
+  - 发送消息成功后顺手刷新会话列表，立即显示后端自动生成的标题（`titleSource: "auto"`）与最新预览；
+  - 跨标签页 `BroadcastChannel` / `storage` 同步覆盖 `chat_updated`、`conversation_created`、`conversation_updated`、`conversation_archived`、`conversation_restored`、`action_updated`；
+  - 打开已归档会话（`archivedAt != null`）时自动禁用输入框并在底部展示轻量「已归档 · 恢复对话」条（点击一键 `PATCH { archived: false }` 恢复并解除禁用）；发送时如遇 `409 conversation_archived`，自动回滚乐观占位、保留输入文本、标记已归档并提示恢复。
+
+### 2. 极简紧凑多会话 UI 与 `1440×900` 右侧栏零裁切修整
+
+- **左栏「对话」分区**（位于「日常核心」与「项目」之间，保持 `180px` 同色一体化外壳）：
+  - 分组头 `对话` + 右侧无边框微图标按钮 `🔍`（打开历史对话弹窗）与 `+`（一键新建并切换）；
+  - 紧凑单行展示最近 5 条活跃对话（激活项鼠尾草高亮，悬停/聚焦显示 `⋯` 菜单提供内联「重命名」与「归档」，其中 `personal:main` / `isDefault` 仅显示重命名、隐藏归档），底部提供轻入口 `历史`。
+- **「历史对话」弹窗（`ConversationHistoryModal.tsx`）**：
+  - 支持 `220ms` 实时防抖全文与标题搜索（带 `AbortController` 防乱序）、**「显示已归档」** 开关、一键 `+ 新对话`、内联重命名、归档（保护 `personal:main`）与一键恢复，点击条目立即切入并关闭弹窗。
+- **首页 C 位 `TodayAgentCanvas`（及 `/ai`）单行顶栏**：
+  - 在简洁日期旁轻量展示当前会话标题（点击内联重命名）、历史入口微按钮与 **`+ 新对话`** 微按钮，不堆砌解释性小字。
+- **`1440×900` 右侧上下文栏底沿裁切修整**：
+  - 适度收紧右侧栏顶栏/快建输入/分区内边距与行距，收紧 `每日总结` 紧凑摘要至 2 行预览，调整 `.today-rail-stack` 与 `.today-rail-bottom` 弹性比例并将 `.today-orca-section` 改为自然高度（`flex: 0 0 auto`），彻底消除 `待跟进` 卡片内 Orca 汇总行与底角提示的底沿裁切及多余 1px 滚动条。
+
+### 3. Headless Chrome 三轮实测数据（`feat/desktop-ui-redesign-plan-b`）
+
+| 视口 | 页面 / 主题 | 顶栏 & 左栏计算背景色 | 右侧 `待跟进` Orca 行定量检测（`getBoundingClientRect`） | 横/纵溢出（`overflowX / docY / scrollY`） | 控制台 / 页面错误 |
+| --- | --- | --- | --- | --- | --- |
+| `1440×900` | `/` 浅色 | `rgb(242, 237, 228)`（100% 一致） | `body: 641.5→879`，`orcaRow: 786.4→806.4`（底距 `+72.6px`），`orcaHint: 808.4→820.4`（底距 `+58.6px`），`followUpBodyOverflowY = 0`，**零裁切** | `0 / 0 / 0` | `0 / 0` |
+| `1440×900` | `/` 深色 | `rgb(25, 24, 22)`（100% 一致） | `orcaRow` 底距 `+72.6px`，`orcaHint` 底距 `+58.6px`，`followUpBodyOverflowY = 0`，**零裁切** | `0 / 0 / 0` | `0 / 0` |
+| `1366×768` | `/` 浅色 | `rgb(242, 237, 228)`（100% 一致） | `body: 558.9→747`，`orcaRow: 703.8→723.8`（底距 `+23.2px`），`orcaHint: 725.8→737.8`（底距 `+9.2px`），`followUpBodyOverflowY = 0`，**零裁切** | `0 / 0 / 0` | `0 / 0` |
+| `1920×1080` | `/` 浅色 | `rgb(242, 237, 228)` | `orcaRowClippedByBody = false`，`orcaHintClippedByBody = false` | `0 / 0 / 0` | `0 / 0` |
+| `1440×900` | `/system` 浅色 | `rgb(242, 237, 228)`（100% 一致） | 左栏新「对话」区与系统总览卡片完整展示 | `overflowX = 0`、`docY = 0` | `0 / 0` |
+
+多会话交互实测全通过：点击 `+ 新对话` 创建 `personal:<uuid>` → 发送首条消息后后端自动标题（`titleSource: "auto"`）即时刷新至顶栏与左栏 → 打开「历史对话」弹窗确认 `personal:main` 无归档按钮、防抖关键词搜索精准命中 → 勾选「显示已归档」并归档新会话 → 点击已归档条目确认输入框禁用与底部「已归档 · 恢复对话」条 → 点击恢复后解除禁用 → 切回 `personal:main` 验证原历史与独立水位线（`afterSeq=12`）完全隔离不串台。
+
 ## 回退基线与一键回退记录
 
-- **Sprint 1 基线分支 / SHA**：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`（三轮方案 A 改造提交 `bf1e07a` + 文档提交 `44664c9`）
-- **Orca 层级 2 前端话题分支**：`feat/orca-snapshot-frontend`（基于 `feat/sprint1-workspace-simplify` `44664c9` 拉出，功能实现提交 `c118294`，后续随 `dcfb83c` 合入 `develop`）
-- **Sprint 2 前台话题分支**：`feat/sprint2-capture-actions-review`（基于 `develop` @ `dcfb83c` 拉出，后续合入 `develop`）：
-  - `dfd4e8f`：`feat(workspace): add topbar global quick capture with idempotent retry and live refresh`
-  - `87347a9`：`feat(workspace): add confirmable AI chat action cards across /ai and ChatDock`
-  - `2756bc5`：`feat(workspace): upgrade /ai/review into single-screen evening review with 404 fallback and Sprint 2 contracts`
-- **工作台客户端下载话题分支**：`feat/workspace-client-downloads`（基于 `develop` @ `9bbc9b3` 拉出，后续随 `4a29b65` 合入 `develop`）：
-  - `86cc6c4`：`feat(workspace): add Android and Windows client downloads section and topbar shortcut`
-- **工作台移动设备配对二维码话题分支**：`feat/workspace-qr-pairing`（基于 `develop` @ `e029700` 拉出，未合并至 `develop` / `master`，未推送远端、未打 tag）：
-  - `730bd6c`：`feat(workspace): add 100% local QR code pairing display and contracts`
-- **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema 或公开博客代码。
+- **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
+  - 一轮提交：`1e42303`、`11f5652`、`61517cb`
+  - 合并后端多端同步基线：`develop@16e2e89`
+  - 二轮提交：`6343813`、`51c8c9e`、`071e94d`
+  - 合并后端多会话管理与搜索基线：`develop@ee08983`
+  - 三轮提交：`d7f1bc1`（多会话数据层与 `WorkspaceChatProvider` 按会话隔离水位线）、`da5339d`（左栏对话区 + 历史搜索/归档/恢复弹窗 + C 位顶栏控制 + `1440×900` 右侧栏裁切修整）及随后的契约/文档同步提交
+- **历史阶段基线记录**：
+  - Sprint 1：`develop` @ `1ccc1b3` → `feat/sprint1-workspace-simplify` @ `44664c9`
+  - Orca 层级 2：`feat/orca-snapshot-frontend`（`c118294` → `dcfb83c` 合入 `develop`）
+  - Sprint 2：`feat/sprint2-capture-actions-review`（`dfd4e8f` / `87347a9` / `2756bc5`）
+  - 客户端下载：`feat/workspace-client-downloads`（`86cc6c4` → `4a29b65` 合入 `develop`）
+  - 移动设备本地二维码配对：`feat/workspace-qr-pairing`（`730bd6c` → `1346cf3` 合入 `develop`）
+- **文件改动边界**：严格限定在 `apps/workspace/**` 与 `docs/01-workspace/**`，未改动任何后端源码、数据库 schema、根目录 `package.json` 或公开博客代码。
 
-### 一键回退命令
+### 一键回退命令（方案 B 回退至 `0172632`）
 
-1. **预览验收前放弃话题分支、回到基线（`develop` 保持在 `1ccc1b3`）**：
-
-```bash
-git checkout develop
-git branch -D feat/sprint1-workspace-simplify
-```
-
-2. **若已合入 `develop` 后需要整体回退 Sprint 1 工作台改动**：
+1. **预览验收前放弃话题分支、回到基线（`develop` 保持在 `0172632`）**：
 
 ```bash
 git checkout develop
-git reset --hard 1ccc1b3
+git branch -D feat/desktop-ui-redesign-plan-b
 ```
 
-3. **若仅需在当前分支内回滚工作台代码并保留提交历史（安全 revert）**：
+2. **若已合入 `develop` 后需要整体回退方案 B 改动**：
 
 ```bash
-git revert --no-commit 1ccc1b3..HEAD
-git commit -m "revert(workspace): rollback Sprint 1 workspace simplify changes to 1ccc1b3"
+git checkout develop
+git reset --hard 0172632
+```
+
+3. **若仅需在当前分支内回滚方案 B 改动并保留提交历史（安全 revert）**：
+
+```bash
+git revert --no-commit 0172632..HEAD
+git commit -m "revert(workspace): rollback Plan B desktop UI redesign to 0172632"
 ```

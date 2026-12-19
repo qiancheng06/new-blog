@@ -84,13 +84,13 @@ export function AiModelsPage({ embedded = false }: { embedded?: boolean }) {
           ) : (
             <div className="ai-server-mode-note">
               <ShieldCheck size={18} />
-              <div><strong>由 Persona 后端管理凭据</strong><span>使用服务端环境中的供应商、模型和 Key。</span></div>
+              <div><strong>服务端默认配置</strong></div>
             </div>
           )}
         </section>
 
         <section className="ai-settings-panel ai-test-panel">
-          <header><TestTube2 size={15} /><div><strong>连接测试</strong><span>不写入对话与记忆</span></div></header>
+          <header><TestTube2 size={15} /><div><strong>连接测试</strong></div></header>
           <dl className="ai-connection-summary">
             <div><dt>连接</dt><dd>{settings.connectionMode === "custom" ? "兼容接口" : "Persona 服务端"}</dd></div>
             <div><dt>模型</dt><dd>{settings.connectionMode === "custom" ? settings.model || "未填写" : "服务端默认"}</dd></div>

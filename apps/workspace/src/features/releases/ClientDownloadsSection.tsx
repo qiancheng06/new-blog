@@ -38,13 +38,11 @@ const PLATFORM_META: Record<
   {
     labelPrefix: string
     icon: typeof Smartphone
-    hint?: string
   }
 > = {
   android: {
     labelPrefix: "Android",
     icon: Smartphone,
-    hint: "安装后可在 App 设置页内直接检查并覆盖更新",
   },
   windows: {
     labelPrefix: "Windows 桌面端",
@@ -143,9 +141,7 @@ export function ClientDownloadsSection({
                 </div>
 
                 <p className="client-download-placeholder">
-                  {!initialized && loading
-                    ? "正在获取最新安装包信息…"
-                    : "尚未上架安装包，将在下次发版构建后自动可用"}
+                  {!initialized && loading ? "检查中…" : "暂未上架"}
                 </p>
 
                 <div className="client-download-footer">
@@ -187,11 +183,12 @@ export function ClientDownloadsSection({
                 <span className="system-badge tone-ok">{versionLabel}</span>
               </div>
 
-              <div className="client-download-meta">
-                <span>{versionLabel}</span>
-                {sizeLabel ? <span>{sizeLabel}</span> : null}
-                {publishedLabel ? <time dateTime={release.publishedAt}>{publishedLabel}</time> : null}
-              </div>
+              {(sizeLabel || publishedLabel) ? (
+                <div className="client-download-meta">
+                  {sizeLabel ? <span>{sizeLabel}</span> : null}
+                  {publishedLabel ? <time dateTime={release.publishedAt}>{publishedLabel}</time> : null}
+                </div>
+              ) : null}
 
               {release.changelog ? (
                 <div className="client-download-changelog-wrap">
@@ -258,7 +255,6 @@ export function ClientDownloadsSection({
                   <Download size={13} aria-hidden="true" />
                   <span>下载安装包</span>
                 </a>
-                {meta.hint ? <small className="client-download-hint">{meta.hint}</small> : null}
               </div>
             </article>
           )

@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto"
 import { query, queryOne, run } from "../../infra/db/pool.js"
-import type { Event } from "./types.js"
+import { PERSONAL_CHAT, type Event } from "./types.js"
+import { isUserReadable, parseObject } from "./feed.js"
 
 export interface EventRow {
   id: string
@@ -57,13 +58,24 @@ export function getRecentEvents(limit = 50, offset = 0): EventRow[] {
   )
 }
 
+const conversationUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 export function isWebConversationId(id: string): boolean {
-  return /^(workspace|mobile):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+  return /^(workspace|mobile):/i.test(id) && conversationUuid.test(id.slice(id.indexOf(":") + 1))
+}
+
+export function isPersonalChat(id: unknown): id is `personal:${string}` {
+  return id === PERSONAL_CHAT || (typeof id === "string" && id.startsWith("personal:") &&
+    conversationUuid.test(id.slice("personal:".length)))
 }
 
 export function getEventConversationId(event: EventRow): string | undefined {
   if (event.source === "web") {
+    const metadata = parseObject(event.metadata)
+    if (event.type !== "message" || !isUserReadable(metadata)) return undefined
+    if (isPersonalChat(metadata?.chat_scope)) return metadata.chat_scope
     const id = readMetadataConversationId(event.metadata)
+    if (id === PERSONAL_CHAT) return id
     return id && isWebConversationId(id) ? id.toLowerCase() : undefined
   }
   if (event.source !== "telegram") return undefined
@@ -116,13 +128,19 @@ export function getEventsForConversation(
   // The next input can be persisted while the previous turn is still running.
   // Order by the input even if its reply arrives later.
   const beforeClause = beforeEventId ? "AND input.rowid < (SELECT rowid FROM events WHERE id = ?)" : ""
+  // Rebuilding a pre-sync mobile session must not import the same device's
+  // later turns from independent personal conversations.
+  const mobileHistory = conversationId.startsWith("mobile:")
+    ? `AND CASE WHEN json_valid(input.metadata) THEN
+        coalesce(json_extract(input.metadata, '$.chat_scope'), '${PERSONAL_CHAT}') = '${PERSONAL_CHAT}' END`
+    : ""
   const eventLimit = normalizeEventLimit(limit)
   return query<EventRow>(
     `WITH inputs AS (
        SELECT input.id, input.rowid AS position
        FROM events AS input
        WHERE input.type = 'message' AND ${scope.sql}
-         AND ${visibleEvent("input")} ${beforeClause}
+         AND ${visibleEvent("input")} ${beforeClause} ${mobileHistory}
        ORDER BY input.rowid DESC LIMIT ?
      )
      SELECT event.*
@@ -208,9 +226,12 @@ function assertIdentityContent(row: EventRow, event: Event): void {
   const contentChanged = row.source !== event.source
     || row.type !== event.type
     || row.payload !== JSON.stringify(event.payload)
-  const workspaceConversationChanged = event.source === "web"
-    && event.type === "message"
-    && readMetadataConversationId(row.metadata) !== readMetadataConversationId(JSON.stringify(event.metadata))
+  const stored = parseObject(row.metadata)
+  const workspaceConversationChanged = event.source === "web" && event.type === "message" && (
+    !isUserReadable(stored) ||
+    (stored?.chat_scope !== undefined && stored.chat_scope !== event.metadata.chat_scope) ||
+    (readMetadataConversationId(row.metadata) ?? PERSONAL_CHAT) !== (event.metadata.conversation_id ?? PERSONAL_CHAT)
+  )
   if (contentChanged || workspaceConversationChanged) {
     throw new EventIdentityConflictError(`event identity conflict: ${row.id}`)
   }

@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight } from "lucide-react"
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { toLocalDateKey } from "@/features/workspace/dateUtils"
@@ -38,7 +38,19 @@ interface DailySummaryArchiveResponse {
   status: "created" | "updated" | "unchanged"
 }
 
-export function DailySummaryPanel({ compact = false, refreshTick = 0 }: { compact?: boolean; refreshTick?: number }) {
+export function DailySummaryPanel({
+  compact = false,
+  refreshTick = 0,
+  collapsible = false,
+  collapsed = false,
+  onToggleCollapse,
+}: {
+  compact?: boolean
+  refreshTick?: number
+  collapsible?: boolean
+  collapsed?: boolean
+  onToggleCollapse?: () => void
+}) {
   const [date, setDate] = useState(() => toLocalDateKey(new Date()))
   const userEditedDateRef = useRef(false)
   useLocalNow((nextDateKey) => {
@@ -136,82 +148,79 @@ export function DailySummaryPanel({ compact = false, refreshTick = 0 }: { compac
 
   if (compact) {
     return (
-      <article className="today-card daily-note-panel daily-note-compact" aria-label="每日总结">
+      <article className={`today-card daily-note-panel daily-note-compact${collapsed ? " is-collapsed" : ""}`} aria-label="每日总结">
         <header className="today-card-head">
           <div className="today-card-title">
-            <h2>每日总结</h2>
+            {collapsible ? (
+              <button
+                type="button"
+                className="today-collapse-trigger"
+                aria-expanded={!collapsed}
+                onClick={onToggleCollapse}
+              >
+                {collapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+                <h2>每日总结</h2>
+              </button>
+            ) : (
+              <h2>每日总结</h2>
+            )}
             {selected ? <span className="today-count-pill">{selected.date.slice(5)}</span> : null}
             {eventCount !== null ? <span className="today-card-sub">{eventCount} 事件</span> : null}
           </div>
-          <Link href="/ai/review" className="text-button">复盘<ChevronRight size={13} /></Link>
+          <div className="daily-note-head-actions">
+            <form className="daily-note-inline-gen" onSubmit={generate}>
+              <button className="today-mini-action-btn" type="submit" disabled={!date || generating}>
+                {generating ? "生成中" : "生成"}
+              </button>
+            </form>
+            {selected && !collapsed ? (
+              <button
+                className="today-mini-action-btn subtle"
+                type="button"
+                disabled={archiving}
+                onClick={() => void archiveSelected()}
+              >
+                {archiving ? "归档中" : selected.archivedAt ? "更新" : "归档"}
+              </button>
+            ) : null}
+            <Link href="/ai/review" className="text-button">
+              复盘<ChevronRight size={12} aria-hidden="true" />
+            </Link>
+          </div>
         </header>
 
-        <div className="daily-note-compact-bar">
-          <form className="daily-note-generate" onSubmit={generate}>
-            <input
-              className="input daily-note-date"
-              type="date"
-              value={date}
-              aria-label="每日总结日期"
-              onChange={(event) => {
-                userEditedDateRef.current = true
-                setDate(event.target.value)
-              }}
-            />
-            <button className="compact-button active" type="submit" disabled={!date || generating}>
-              {generating ? "生成中" : "生成"}
-            </button>
-          </form>
-          {selected ? (
-            <button className="compact-button" type="button" disabled={archiving} onClick={() => void archiveSelected()}>
-              {archiving ? "归档中" : selected.archivedAt ? "更新" : "归档"}
-            </button>
-          ) : null}
-        </div>
+        {!collapsed ? (
+          <>
+            {archiveMessage ? (
+              <p className={`daily-note-alert ${archiveError ? "error-state" : ""}`} role={archiveError ? "alert" : "status"}>
+                {archiveMessage}
+              </p>
+            ) : null}
+            {error ? <p className="daily-note-alert error-state" role="alert">{error}</p> : null}
 
-        {notes.length > 1 ? (
-          <div className="daily-note-compact-dates" role="tablist" aria-label="最近总结日期">
-            {notes.slice(0, 7).map((note) => (
-              <button
-                key={note.id}
-                type="button"
-                className={selected?.id === note.id ? "active" : ""}
-                onClick={() => selectNote(note)}
-              >
-                {note.date.slice(5)}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {archiveMessage ? (
-          <p className={`daily-note-alert ${archiveError ? "error-state" : ""}`} role={archiveError ? "alert" : "status"}>
-            {archiveMessage}
-          </p>
-        ) : null}
-        {error ? <p className="daily-note-alert error-state" role="alert">{error}</p> : null}
-
-        <div className="today-card-scroll daily-note-compact-body" aria-live="polite">
-          {loading && !selected ? <p className="empty-state">加载中…</p> : null}
-          {!loading && !selected && !error ? <p className="empty-state">暂无总结，点击「生成」生成今日摘要。</p> : null}
-          {selected ? (
-            <>
-              <p className="daily-note-summary">{selected.summary}</p>
-              {selected.highlights.length > 0 ? (
-                <ul className="daily-note-compact-highlights">
-                  {selected.highlights.slice(0, 4).map((highlight, index) => (
-                    <li key={`${selected.id}-${index}`}>{highlight}</li>
-                  ))}
-                </ul>
+            <div className="today-card-scroll daily-note-compact-body" aria-live="polite">
+              {loading && !selected ? <p className="empty-state">加载中…</p> : null}
+              {!loading && !selected && !error ? <p className="empty-state">暂无总结</p> : null}
+              {selected ? (
+                <>
+                  <p className="daily-note-summary">{selected.summary}</p>
+                  {selected.highlights.length > 0 ? (
+                    <ul className="daily-note-compact-highlights">
+                      {selected.highlights.slice(0, 3).map((highlight, index) => (
+                        <li key={`${selected.id}-${index}`}>{highlight}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {topics.length > 0 ? (
+                    <div className="daily-note-topics">
+                      {topics.slice(0, 4).map(([topic, count]) => <span key={topic}>{topic} {count}</span>)}
+                    </div>
+                  ) : null}
+                </>
               ) : null}
-              {topics.length > 0 ? (
-                <div className="daily-note-topics">
-                  {topics.slice(0, 5).map(([topic, count]) => <span key={topic}>{topic} {count}</span>)}
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </div>
+            </div>
+          </>
+        ) : null}
       </article>
     )
   }

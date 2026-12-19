@@ -2,14 +2,18 @@ import { createServer, IncomingMessage, ServerResponse, type Server } from "http
 import { timingSafeEqual } from "node:crypto"
 import { pipeline } from "node:stream/promises"
 import { config } from "../../infra/config/index.js"
-import { createWorkspaceEvent } from "../../domain/event/types.js"
+import { createWorkspaceEvent, PERSONAL_CHAT } from "../../domain/event/types.js"
+import { chatReceipt, ChatSyncValidationError, syncChat } from "../../application/chat-sync.js"
+import {
+  changeChatConversation, ChatConversationError, createChatConversation, listChatConversations,
+} from "../../application/chat-conversations.js"
 import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../application/client-releases.js"
 import { getDailyReview } from "../../application/daily-review.js"
-import { EventIdentityConflictError } from "../../domain/event/store.js"
+import { EventIdentityConflictError, isPersonalChat, isWebConversationId } from "../../domain/event/store.js"
 import {
   ChatActionConflictError,
   ChatActionNotFoundError,
-  confirmChatAction,
+  resolveChatAction,
   listChatActions,
 } from "../../application/chat-actions.js"
 import {
@@ -221,8 +225,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
   if (!mobileDeviceId && (parsed.page === "android" || "deviceId" in parsed)) {
     return json(res, 400, { error: "mobile identity requires the mobile chat endpoint" })
   }
-  const conversationId = parseWorkspaceConversationId(mobileDeviceId ? undefined : parsed.conversationId)
-  if (typeof conversationId === "string") return json(res, 400, { error: conversationId })
+  const chatScope = parseChatScope(parsed.conversationId, Boolean(mobileDeviceId))
+  if (!chatScope) return json(res, 400, { error: "invalid conversationId" })
   const ai = parseChatAiParameters(mobileDeviceId ? undefined : parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
@@ -234,9 +238,12 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
     throw err
   }
 
+  const key = scopedRequestId(requestId, mobileDeviceId)
+  // Preserve pre-upgrade event identities for main, devices and legacy workspaces.
+  const eventKey = key && chatScope !== PERSONAL_CHAT && isPersonalChat(chatScope) ? `${chatScope}/${key}` : key
   const event = createWorkspaceEvent(
     mobileDeviceId ? { text, page: "android" } : { text, page: parsed.page, evaluationRunId: parsed.evaluationRunId },
-    { requestId: scopedRequestId(requestId, mobileDeviceId), conversationId: conversationId.value, mobileDeviceId },
+    { requestId: eventKey, mobileDeviceId, chatScope, clientRequestId: requestId },
   )
 
   try {
@@ -247,13 +254,14 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
     json(res, 200, {
       reply: result.companionReply,
       eventId: result.event.id,
-      replyEventId: result.replyEvent?.id,
+      conversationId: chatScope,
       duplicate: result.duplicate,
       conversationJobId: result.job?.id,
       conversationJobStatus: result.job?.status,
-      actions: result.replyEvent ? listChatActions(result.replyEvent.id, mobileDeviceId) : [],
+      ...chatReceipt(result.job!.id, result.event.id, result.replyEvent!.id, mobileDeviceId),
     })
   } catch (err) {
+    if (err instanceof ChatConversationError) throw err
     if (err instanceof EventIdentityConflictError) {
       return json(res, 409, { error: "idempotency key conflict" })
     }
@@ -264,6 +272,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
         error: "processing failed",
         eventId: err.sourceEventId,
         conversationJobId: err.jobId,
+        conversationId: chatScope,
+        ...chatReceipt(err.jobId, err.sourceEventId, null, mobileDeviceId),
       })
     }
     console.error("[web error] chat failed")
@@ -271,7 +281,43 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, mobileDevic
   }
 }
 
-async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse, actionId: string, deviceId?: string) {
+const conversationRoute = /^\/chat\/conversations(?:\/([^/]+))?$/
+
+async function handleChatConversations(req: IncomingMessage, res: ServerResponse, url: URL, rawId?: string) {
+  if (!rawId && req.method === "GET") return json(res, 200, listChatConversations(url.searchParams))
+  if (!rawId && req.method === "POST") {
+    const body = await readJsonObject(req, res, true)
+    if (body) json(res, 201, { conversation: createChatConversation(body) })
+    return
+  }
+  if (rawId && (req.method === "PATCH" || req.method === "DELETE")) {
+    let conversationId: string
+    try {
+      conversationId = decodeURIComponent(rawId)
+    } catch {
+      throw new ChatConversationError(400)
+    }
+    if (req.method === "DELETE") {
+      const { archivedAt } = changeChatConversation(conversationId, { archived: true })
+      return json(res, 200, { ok: true, conversationId, archivedAt })
+    }
+    const body = await readJsonObject(req, res)
+    if (body) json(res, 200, { conversation: changeChatConversation(conversationId, body) })
+    return
+  }
+  json(res, 404, { error: "not found" })
+}
+
+function handleChatSync(url: URL, res: ServerResponse, deviceId?: string) {
+  try {
+    json(res, 200, syncChat(url.searchParams, deviceId))
+  } catch (err) {
+    if (err instanceof ChatSyncValidationError) return json(res, 400, { error: "invalid chat sync parameters" })
+    throw err
+  }
+}
+
+async function handleChatAction(req: IncomingMessage, res: ServerResponse, match: RegExpExecArray, deviceId?: string) {
   const body = await readJsonObject(req, res)
   if (!body) return
   try {
@@ -279,7 +325,8 @@ async function handleChatActionConfirm(req: IncomingMessage, res: ServerResponse
         resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
       return json(res, 400, { error: "only requestId is required" })
     }
-    json(res, 200, confirmChatAction(actionId, scopedRequestId(body.requestId, deviceId)!, deviceId))
+    json(res, 200, resolveChatAction(match[2] === "dismiss" ? "dismiss" : "confirm",
+      match[1], scopedRequestId(body.requestId, deviceId)!, deviceId))
   } catch (err) {
     if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
     if (err instanceof ChatActionNotFoundError) return json(res, 404, { error: "chat action not found" })
@@ -1090,7 +1137,9 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
   res.setHeader("Cache-Control", "no-store")
   const path = url.pathname
   const method = req.method
-  if (req.headers.origin && !config.allowedOrigins.includes(req.headers.origin)) {
+  const conversations = path.startsWith("/api/mobile/v1/") && conversationRoute.exec(path.slice("/api/mobile/v1".length))
+  const forbiddenOrigin = req.headers.origin && !config.allowedOrigins.includes(req.headers.origin)
+  if (forbiddenOrigin && !conversations) {
     return json(res, 403, { error: "origin not allowed" })
   }
   try {
@@ -1134,11 +1183,14 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
     const deviceId = token && authenticateMobileDevice(token)
     if (!deviceId) return json(res, 401, { error: "valid mobile bearer token is required" })
+    if (forbiddenOrigin) return json(res, 403, { error: "origin not allowed" })
+    if (conversations) return await handleChatConversations(req, res, url, conversations[1])
     if (route.startsWith("/releases/")) return await handleReleases(req, res, url, "/api/mobile/v1/releases")
     if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
     if (route === "/chat" && method === "POST") return await handleChat(req, res, deviceId)
-    const confirm = /^\/chat\/actions\/([^/]+)\/confirm$/.exec(route)
-    if (confirm && method === "POST") return await handleChatActionConfirm(req, res, confirm[1], deviceId)
+    if (route === "/chat/sync" && method === "GET") return handleChatSync(url, res, deviceId)
+    const action = /^\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(route)
+    if (action && method === "POST") return await handleChatAction(req, res, action, deviceId)
     if (route === "/todos" && method === "GET") return handleTodos(url, res)
     if (route === "/todos" && method === "POST") return await handleTodoCreate(req, res)
     const todo = /^\/todos\/([^/]+)$/.exec(route)
@@ -1219,17 +1271,21 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "workspace access required" })
     }
-    const confirm = /^\/api\/chat\/actions\/([^/]+)\/confirm$/.exec(url)
+    const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(url)
+    const chatSync = url === "/api/chat/sync" && req.method === "GET"
+    const conversations = url.startsWith("/api/") && conversationRoute.exec(url.slice("/api".length))
     const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
     const releases = url.startsWith("/api/releases/")
-    if (releases || dailyReview || ((url === "/api/chat" || confirm) && req.method === "POST")) {
+    if (releases || dailyReview || chatSync || conversations || ((url === "/api/chat" || action) && req.method === "POST")) {
       res.setHeader("Cache-Control", "no-store")
       if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
       if (releases) return await handleReleases(req, res, requestUrl, "/api/releases")
       if (dailyReview) return handleDailyReview(requestUrl, res)
-      return confirm ? await handleChatActionConfirm(req, res, confirm[1]) : await handleChat(req, res)
+      if (chatSync) return handleChatSync(requestUrl, res)
+      if (conversations) return await handleChatConversations(req, res, requestUrl, conversations[1])
+      return action ? await handleChatAction(req, res, action) : await handleChat(req, res)
     }
     if (url === "/api/ai/test" && req.method === "POST") {
       return await handleAiConnectionTest(req, res)
@@ -1414,7 +1470,11 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       return handleDailySummaryByDate(dailySummaryMatch[1], res)
     }
     json(res, 404, { error: "not found" })
-  } catch {
+  } catch (err) {
+    if (err instanceof ChatConversationError) {
+      res.setHeader("Cache-Control", "no-store")
+      return json(res, err.status, { error: err.message })
+    }
     console.error("[api error] request failed")
     json(res, 500, { error: "internal error" })
   }
@@ -1423,8 +1483,9 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 async function readJsonObject<T extends Record<string, unknown>>(
   req: IncomingMessage,
   res: ServerResponse,
+  allowEmpty = false,
 ): Promise<T | null> {
-  if (readMediaType(req) !== "application/json") {
+  if (!allowEmpty && readMediaType(req) !== "application/json") {
     json(res, 415, { error: "content-type must be application/json" })
     return null
   }
@@ -1447,6 +1508,11 @@ async function readJsonObject<T extends Record<string, unknown>>(
     throw err
   }
 
+  if (allowEmpty && !body.length) return {} as T
+  if (allowEmpty && readMediaType(req) !== "application/json") {
+    json(res, 415, { error: "content-type must be application/json" })
+    return null
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(body) as unknown
@@ -1472,14 +1538,16 @@ function readMediaType(req: IncomingMessage): string {
 class RequestBodyTooLargeError extends Error {}
 class ChatRequestValidationError extends Error {}
 
-function parseWorkspaceConversationId(input: unknown): { value?: string } | string {
-  if (input === undefined) return {}
-  if (typeof input !== "string") return "conversationId must be a UUID"
-  const value = input.trim()
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
-    return "conversationId must be a UUID"
-  }
-  return { value: value.toLowerCase() }
+function parseChatScope(input: unknown, mobile: boolean): string | undefined {
+  if (input === undefined) return PERSONAL_CHAT
+  if (typeof input !== "string") return undefined
+  const id = input.trim()
+  if (isPersonalChat(id)) return id
+  // Old mobile callers could supply unrelated namespaces. Ignore those as
+  // before, but never redirect an invalid personal selection to main.
+  if (mobile) return id && !id.startsWith("personal:") ? PERSONAL_CHAT : undefined
+  const workspace = id.startsWith("workspace:") ? id : "workspace:" + id
+  return isWebConversationId(workspace) ? workspace.toLowerCase() : undefined
 }
 
 function handleMemoryWriteError(err: unknown, res: ServerResponse): void {

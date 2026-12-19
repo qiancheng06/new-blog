@@ -22,6 +22,7 @@ import {
 import { AiConsoleProvider, useOptionalAiConsole } from "@/features/ai-console/AiConsoleShell"
 import { AiModelsPage } from "@/features/ai-console/AiModelsPage"
 import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
+import { MOBILE_PAIRING_ANCHOR, MOBILE_PAIRING_FOCUS_EVENT } from "@/features/ai-console/mobilePairingQr"
 import { fetchOrcaSnapshot, type OrcaSnapshotResponse } from "@/features/orca/orcaSnapshotApi"
 import { ClientDownloadsSection } from "@/features/releases/ClientDownloadsSection"
 import {
@@ -74,14 +75,22 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [releasesLoading, setReleasesLoading] = useState(true)
   const [releasesInitialized, setReleasesInitialized] = useState(false)
   const [pendingDownloadsScroll, setPendingDownloadsScroll] = useState(false)
+  const [pendingPairingScroll, setPendingPairingScroll] = useState(false)
   const [retryingJobId, setRetryingJobId] = useState("")
   const [retryError, setRetryError] = useState("")
 
   useEffect(() => {
-    if (typeof window !== "undefined" && window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
-      setTab("overview")
-      setPendingDownloadsScroll(true)
-      return
+    if (typeof window !== "undefined") {
+      if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
+        setTab("overview")
+        setPendingDownloadsScroll(true)
+        return
+      }
+      if (window.location.hash === `#${MOBILE_PAIRING_ANCHOR}`) {
+        setTab("settings")
+        setPendingPairingScroll(true)
+        return
+      }
     }
     setTab(parseSystemTab(queryTab, initialTab))
   }, [queryTab, initialTab])
@@ -95,19 +104,32 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
         router.replace(`/system#${CLIENT_DOWNLOADS_ANCHOR}`, { scroll: false })
       }
     }
+    const focusMobilePairing = () => {
+      setTab("settings")
+      setPendingPairingScroll(true)
+      if (pathname === "/system" && queryTab !== "settings") {
+        router.replace(`/system?tab=settings#${MOBILE_PAIRING_ANCHOR}`, { scroll: false })
+      }
+    }
     const handleHashChange = () => {
       if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
         focusClientDownloads()
+      } else if (window.location.hash === `#${MOBILE_PAIRING_ANCHOR}`) {
+        focusMobilePairing()
       }
     }
     if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
       focusClientDownloads()
+    } else if (window.location.hash === `#${MOBILE_PAIRING_ANCHOR}`) {
+      focusMobilePairing()
     }
     window.addEventListener("hashchange", handleHashChange)
     window.addEventListener(CLIENT_DOWNLOADS_FOCUS_EVENT, focusClientDownloads)
+    window.addEventListener(MOBILE_PAIRING_FOCUS_EVENT, focusMobilePairing)
     return () => {
       window.removeEventListener("hashchange", handleHashChange)
       window.removeEventListener(CLIENT_DOWNLOADS_FOCUS_EVENT, focusClientDownloads)
+      window.removeEventListener(MOBILE_PAIRING_FOCUS_EVENT, focusMobilePairing)
     }
   }, [pathname, queryTab, router])
 
@@ -126,6 +148,35 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
     })
     return () => cancelAnimationFrame(frame)
   }, [pendingDownloadsScroll, tab])
+
+  useEffect(() => {
+    if (!pendingPairingScroll || tab !== "settings") return
+    if (typeof window === "undefined") return
+    let attempts = 0
+    let timerId = 0
+    const tryScroll = () => {
+      const target = document.getElementById(MOBILE_PAIRING_ANCHOR)
+      if (target) {
+        const reduced =
+          document.documentElement.dataset.motion === "off"
+          || window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" })
+        setPendingPairingScroll(false)
+        return
+      }
+      attempts += 1
+      if (attempts < 12) {
+        timerId = window.setTimeout(tryScroll, 80)
+      } else {
+        setPendingPairingScroll(false)
+      }
+    }
+    const frame = requestAnimationFrame(tryScroll)
+    return () => {
+      cancelAnimationFrame(frame)
+      if (timerId) window.clearTimeout(timerId)
+    }
+  }, [pendingPairingScroll, tab])
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location?.origin) {
@@ -277,9 +328,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                       <strong>{node.title}</strong>
                       <span className={`system-badge tone-${node.tone}`}>{node.badge}</span>
                     </div>
-                    <code className="system-node-endpoint">{node.endpoint}</code>
-                    <p className="system-node-detail">{node.detail}</p>
-                    <small className="system-node-meta">{node.meta}</small>
+                    {node.detail ? <p className="system-node-detail">{node.detail}</p> : null}
                   </article>
                 ))}
               </div>
@@ -298,7 +347,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                     <div key={scheduler.id} className="system-list-row">
                       <div>
                         <strong>{scheduler.label}</strong>
-                        <small>{scheduler.detail}</small>
+                        {scheduler.detail ? <small>{scheduler.detail}</small> : null}
                       </div>
                       <span className={`system-badge tone-${scheduler.tone}`}>{scheduler.statusLabel}</span>
                     </div>
@@ -318,7 +367,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                     <div key={queue.id} className="system-list-row">
                       <div>
                         <strong>{queue.label}</strong>
-                        <small>{queue.detail}</small>
+                        {queue.detail ? <small>{queue.detail}</small> : null}
                       </div>
                       <span className={`system-badge tone-${queue.tone}`}>
                         {queue.pending === null && queue.failed === null
@@ -339,7 +388,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                       <Radio size={13} aria-hidden="true" />
                       <span>Orca 同步</span>
                     </strong>
-                    <small>{snapshot.orcaSync.detail}</small>
+                    {snapshot.orcaSync.detail ? <small>{snapshot.orcaSync.detail}</small> : null}
                   </div>
                   <span className={`system-badge tone-${snapshot.orcaSync.tone}`}>
                     {snapshot.orcaSync.badge}

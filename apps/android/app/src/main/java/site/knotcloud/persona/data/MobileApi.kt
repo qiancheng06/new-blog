@@ -14,7 +14,7 @@ import retrofit2.http.*
 // Kotlin sealed-class polymorphism (which defaults to a `type` discriminator).
 @Serializable data class Schedule(val kind: String, val startDate: String? = null, val endDate: String? = null, val startsAt: String? = null, val endsAt: String? = null, val timeZone: String? = null)
 @Serializable data class Reminder(val kind: String = "none", val minutes: Int? = null, val time: String? = null)
-@Serializable data class ChatRequest(val text: String, val requestId: String? = null)
+@Serializable data class ChatRequest(val text: String, val requestId: String? = null, val conversationId: String? = null)
 @Serializable data class CaptureRequest(val type: String, val text: String, val requestId: String? = null)
 @Serializable data class CaptureRecord(val id: String, val type: String, val text: String, val timestamp: String, val createdAt: String)
 @Serializable data class CapturePage(val items: List<CaptureRecord> = emptyList(), val limit: Int = 0, val offset: Int = 0)
@@ -24,7 +24,33 @@ import retrofit2.http.*
 @Serializable data class CalendarEventEnvelope(val event: CalendarEvent)
 @Serializable data class CalendarDeleteResponse(val deleted: Boolean = true, val id: String = "", val version: Int? = null)
 
-interface MobileApi : TodoApi {
+interface ChatApi {
+  @GET("api/mobile/v1/chat/sync")
+  suspend fun syncChat(
+    @Query("afterSeq") afterSeq: Long? = null, @Query("before") before: String? = null,
+    @Query("conversationId") conversationId: String? = null,
+  ): ChatPage
+  @POST("api/mobile/v1/chat") suspend fun chat(@Body value: ChatRequest): ChatResponse
+  @POST("api/mobile/v1/chat/actions/{actionId}/confirm")
+  suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
+  @POST("api/mobile/v1/chat/actions/{actionId}/dismiss")
+  suspend fun dismiss(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Dismissal
+}
+
+interface ConversationApi {
+  @GET("api/mobile/v1/chat/conversations")
+  suspend fun conversations(
+    @Query("includeArchived") includeArchived: Int, @Query("limit") limit: Int = 50, @Query("q") q: String? = null,
+  ): ConversationList
+  @POST("api/mobile/v1/chat/conversations")
+  suspend fun createConversation(@Body value: ConversationChange = ConversationChange()): ConversationEnvelope
+  @PATCH("api/mobile/v1/chat/conversations/{id}")
+  suspend fun updateConversation(@Path("id") id: String, @Body value: ConversationChange): ConversationEnvelope
+  @DELETE("api/mobile/v1/chat/conversations/{id}")
+  suspend fun archiveConversation(@Path("id") id: String): ArchiveReceipt
+}
+
+interface MobileApi : TodoApi, ChatApi, ConversationApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit
@@ -33,9 +59,6 @@ interface MobileApi : TodoApi {
   @POST("api/mobile/v1/calendar/events") suspend fun createEvent(@Body value: CalendarWrite): CalendarEventEnvelope
   @PATCH("api/mobile/v1/calendar/events/{id}") suspend fun updateEvent(@Path("id") id: String, @Body value: CalendarCompletion): CalendarEventEnvelope
   @HTTP(method = "DELETE", path = "api/mobile/v1/calendar/events/{id}", hasBody = true) suspend fun deleteEvent(@Path("id") id: String, @Body value: Map<String, @JvmSuppressWildcards Any?>): CalendarDeleteResponse
-  @POST("api/mobile/v1/chat") suspend fun chat(@Body value: ChatRequest): ChatResponse
-  @POST("api/mobile/v1/chat/actions/{actionId}/confirm")
-  suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
   @GET("api/mobile/v1/captures") suspend fun captures(@Query("limit") limit: Int = 20, @Query("offset") offset: Int = 0): CapturePage
   @POST("api/mobile/v1/captures") suspend fun capture(@Body value: CaptureRequest): CaptureResponse
 }

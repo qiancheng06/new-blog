@@ -1,7 +1,8 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
-import { MessageCircle, Send, X, BookOpen, Check, ChevronDown, FolderKanban, Layers3, PanelRight, Sparkles, UserRound } from "lucide-react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import ReactMarkdown from "react-markdown"
+import { BookOpen, Check, ChevronDown, FolderKanban, Layers3, MessageCircle, PanelRightClose, Send, X } from "lucide-react"
 import Link from "next/link"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { defaultAiSettings, type AiSettingsConfig } from "./aiSettings"
@@ -27,12 +28,27 @@ export function ChatDock({
 }) {
   const [open, setOpen] = useState(false)
   const [online, setOnline] = useState(false)
-  const { input, setInput, loading, messages, send } = useWorkspaceChat(aiSettings, setOnline)
+  const {
+    input,
+    setInput,
+    loading,
+    loadingOlder,
+    hasMoreBefore,
+    loadOlder,
+    messages,
+    send,
+    activeConversationId,
+    activeConversation,
+    isActiveArchived,
+    conversationMutating,
+    restoreConversation,
+  } = useWorkspaceChat(aiSettings, setOnline)
   const [contextOpen, setContextOpen] = useState(false)
-  const [selectedRecall, setSelectedRecall] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const lastTailIdRef = useRef<string>("")
 
   useEffect(() => {
     let cancelled = false
@@ -60,9 +76,35 @@ export function ChatDock({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [open])
 
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+  useLayoutEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    if (prependAnchorRef.current) {
+      const { scrollHeight, scrollTop } = prependAnchorRef.current
+      container.scrollTop = scrollTop + (container.scrollHeight - scrollHeight)
+      prependAnchorRef.current = null
+      return
+    }
+    const tailId = messages.at(-1)?.id ?? ""
+    if (tailId !== lastTailIdRef.current || loading) {
+      lastTailIdRef.current = tailId
+      container.scrollTo({ top: container.scrollHeight })
+    }
   }, [messages, loading])
+
+  async function handleLoadOlder() {
+    const container = scrollRef.current
+    if (container) {
+      prependAnchorRef.current = {
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+      }
+    }
+    const loaded = await loadOlder()
+    if (!loaded) {
+      prependAnchorRef.current = null
+    }
+  }
 
   function openChat() {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -79,7 +121,7 @@ export function ChatDock({
       <div className="chat-dock">
         <button className="chat-fab" type="button" aria-label="打开 Companion 对话" title="打开 Companion" onClick={openChat}>
           <span className={`chat-fab-dot ${online ? "online" : "offline"}`} aria-hidden="true" />
-          <MessageCircle size={22} aria-hidden="true" />
+          <MessageCircle size={20} aria-hidden="true" />
         </button>
       </div>
     )
@@ -90,30 +132,133 @@ export function ChatDock({
       <div className="assistant-header">
         <div className="assistant-title-row">
           <span className={`context-pulse ${online ? "" : "offline"}`} aria-hidden="true" />
-          <h2>Companion</h2>
-          <span className="assistant-state-badge">{online ? "在线" : "离线"}</span>
+          <h2 title={activeConversation.title}>{activeConversation.isDefault ? "Companion" : activeConversation.title}</h2>
+          <span className="assistant-state-badge">{isActiveArchived ? "已归档" : online ? "在线" : "离线"}</span>
         </div>
         <div className="assistant-header-actions">
-          <Link href="/system" className="icon-button" aria-label="系统与连接设置"><ChevronDown size={14} aria-hidden="true" /></Link>
-          {onClose && <button className="icon-button assistant-header-close" type="button" aria-label="收起助手" onClick={onClose}><PanelRight size={15} aria-hidden="true" /></button>}
+          <Link href="/system?tab=models" className="icon-button" title="模型与连接设置" aria-label="系统与连接设置">
+            <ChevronDown size={13} aria-hidden="true" />
+          </Link>
+          {onClose ? (
+            <button
+              className="icon-button assistant-header-close"
+              type="button"
+              title="收起助手"
+              aria-label="收起助手"
+              onClick={onClose}
+            >
+              <PanelRightClose size={14} aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       </div>
+
       <div className="conversation" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
-        {messages.length === 0 && <div className="message assistant"><div className="message-label"><Sparkles size={12} aria-hidden="true" /> Companion</div><p>有什么需要整理的待办、日程或想法？</p></div>}
+        {hasMoreBefore ? (
+          <div className="chat-load-older-row">
+            <button
+              type="button"
+              className="chat-load-older-btn"
+              disabled={loadingOlder}
+              onClick={() => void handleLoadOlder()}
+            >
+              {loadingOlder ? "加载中…" : "加载更早记录"}
+            </button>
+          </div>
+        ) : null}
+        {messages.length === 0 ? (
+          <div className="dock-empty-note">
+            <p>有什么需要整理的待办、日程或想法？</p>
+          </div>
+        ) : null}
         {messages.map((message) => (
-          <div key={message.id} className={`message ${message.role}`} role={message.error ? "alert" : undefined}>
-            <div className="message-label">{message.role === "assistant" ? <><Sparkles size={12} aria-hidden="true" /> Companion</> : <><UserRound size={12} aria-hidden="true" /> 你</>}<time>{message.time}</time></div>
-            <p>{message.text}</p>
-            {message.role === "assistant" && !message.error ? <ChatActionCards actions={message.actions} compact /> : null}
+          <div key={message.id} className={`message ${message.role}${message.error ? " is-error" : ""}`} role={message.error ? "alert" : undefined}>
+            {message.role === "user" ? (
+              <div className="dock-user-bubble">
+                <p>{message.text}</p>
+                <div className="dock-user-meta">
+                  {message.originBadge ? <span className="chat-origin-badge">{message.originBadge}</span> : null}
+                  <time>{message.time}</time>
+                </div>
+              </div>
+            ) : (
+              <div className="dock-assistant-turn">
+                <div className="message-label">
+                  <span className="agent-assistant-dot" aria-hidden="true" />
+                  <span>Companion</span>
+                  {message.originBadge ? <span className="chat-origin-badge">{message.originBadge}</span> : null}
+                  <time>{message.time}</time>
+                </div>
+                <div className="agent-assistant-prose">
+                  <ReactMarkdown>{message.text}</ReactMarkdown>
+                </div>
+                {!message.error ? <ChatActionCards actions={message.actions} compact /> : null}
+              </div>
+            )}
           </div>
         ))}
-        {loading && <div className="message assistant" role="status"><p>思考中…</p></div>}
+        {loading ? (
+          <div className="message assistant" role="status">
+            <div className="ai-thinking"><i /><i /><i /></div>
+          </div>
+        ) : null}
       </div>
+
       <div className="assistant-footer">
-        <div className="recall-grid" role="group" aria-label="快捷提示">{[["相关笔记", BookOpen], ["待办事项", Check], ["项目上下文", FolderKanban], ["近期记忆", Layers3]].map(([label, Icon]) => { const text = label as string; const RecallIcon = Icon as typeof BookOpen; return <button key={text} className={`recall-button ${selectedRecall === text ? "selected" : ""}`} type="button" aria-pressed={selectedRecall === text} onClick={() => { setSelectedRecall(text); setInput(`请结合当前工作区，帮我梳理${text}`); inputRef.current?.focus() }}><RecallIcon size={13} aria-hidden="true" /><span>{text}</span></button> })}</div>
-        <form className="composer" onSubmit={send}><textarea ref={inputRef} value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event) } }} placeholder="输入消息…" aria-label="给 Companion 发送消息" rows={2} /><button className="send-button" type="submit" disabled={!input.trim() || loading} aria-label="发送消息"><Send size={14} aria-hidden="true" /></button></form>
-        <div className="context-status"><span className="status-dot blue" aria-hidden="true" /><span>{aiSettings.connectionMode === "custom" ? aiSettings.model || "自定义模型" : "服务端模型"}</span><button className="context-toggle" type="button" aria-expanded={contextOpen} aria-label={contextOpen ? "收起快捷链接" : "展开快捷链接"} onClick={() => setContextOpen(current => !current)}>{contextOpen ? <X size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}</button></div>
-        {contextOpen && <div className="context-drawer"><Link href="/plan?tab=actions"><Check size={13} aria-hidden="true" />待办行动</Link><Link href="/plan?tab=projects"><FolderKanban size={13} aria-hidden="true" />运行项目</Link><Link href="/ai/memory"><Layers3 size={13} aria-hidden="true" />记忆与提案</Link><Link href="/ai/review"><BookOpen size={13} aria-hidden="true" />每日复盘</Link></div>}
+        {isActiveArchived ? (
+          <div className="chat-archived-bar compact" role="status">
+            <span>已归档</span>
+            <button
+              type="button"
+              className="chat-archived-restore-btn"
+              disabled={conversationMutating}
+              onClick={() => void restoreConversation(activeConversationId)}
+            >
+              恢复对话
+            </button>
+          </div>
+        ) : null}
+        <form className="composer" onSubmit={send}>
+          <textarea
+            ref={inputRef}
+            value={input}
+            disabled={isActiveArchived}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                if (!isActiveArchived) void send(event)
+              }
+            }}
+            placeholder={isActiveArchived ? "已归档 · 恢复后可发送" : "输入消息…"}
+            aria-label="给 Companion 发送消息"
+            rows={2}
+          />
+          <button className="send-button" type="submit" disabled={isActiveArchived || !input.trim() || loading} aria-label="发送消息">
+            <Send size={13} aria-hidden="true" />
+          </button>
+        </form>
+        <div className="context-status">
+          <span className="status-dot blue" aria-hidden="true" />
+          <span>{aiSettings.connectionMode === "custom" ? aiSettings.model || "自定义模型" : "服务端模型"}</span>
+          <button
+            className="context-toggle"
+            type="button"
+            aria-expanded={contextOpen}
+            aria-label={contextOpen ? "收起快捷链接" : "展开快捷链接"}
+            onClick={() => setContextOpen((current) => !current)}
+          >
+            {contextOpen ? <X size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+          </button>
+        </div>
+        {contextOpen ? (
+          <div className="context-drawer">
+            <Link href="/plan?tab=actions"><Check size={12} aria-hidden="true" />待办行动</Link>
+            <Link href="/plan?tab=projects"><FolderKanban size={12} aria-hidden="true" />运行项目</Link>
+            <Link href="/ai/memory"><Layers3 size={12} aria-hidden="true" />记忆与提案</Link>
+            <Link href="/ai/review"><BookOpen size={12} aria-hidden="true" />每日复盘</Link>
+          </div>
+        ) : null}
       </div>
     </aside>
   )
@@ -128,14 +273,14 @@ export function ChatDock({
           </span>
         </div>
         {!inline && <button className="icon-button" type="button" aria-label="关闭对话" title="关闭对话" onClick={closeChat}>
-          <X size={18} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>}
       </header>
 
       <div className="chat-messages" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
         {messages.length === 0 ? (
           <div className="chat-empty">
-            <p className="empty-state">你好，我是你的工作区助手。可以一起梳理任务、查找笔记，或聊聊新的想法。</p>
+            <p className="empty-state">有什么需要处理的？</p>
             <div className="quick-prompt-row" role="group" aria-label="快捷提示">
               {quickPrompts.map((prompt) => (
                 <button key={prompt} type="button" onClick={() => setInput(prompt)}>
@@ -155,7 +300,6 @@ export function ChatDock({
         {loading ? <div className="chat-message assistant" role="status">思考中…</div> : null}
       </div>
 
-      {inline && <div className="companion-recall" role="group" aria-label="召回相关内容">{["相关笔记", "待办任务", "项目上下文", "近期记忆"].map(label => <button key={label} type="button" onClick={() => { setInput(`请结合当前页面，帮我查找${label}`); inputRef.current?.focus() }}>{label}</button>)}</div>}
       <form className="chat-input-row" onSubmit={send}>
         <textarea
           ref={inputRef}
@@ -173,7 +317,7 @@ export function ChatDock({
           }}
         />
         <button className="chat-send" type="submit" disabled={!input.trim() || loading} aria-label="发送消息" title="发送">
-          <Send size={17} aria-hidden="true" />
+          <Send size={15} aria-hidden="true" />
         </button>
       </form>
     </section>

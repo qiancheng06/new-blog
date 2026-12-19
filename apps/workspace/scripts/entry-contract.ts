@@ -1,6 +1,33 @@
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
-import { createChatRequest, getWorkspaceConversationId } from "../src/features/chat/conversationId.js"
+import { createChatRequest, getWorkspaceConversationId, PERSONAL_CONVERSATION_ID } from "../src/features/chat/conversationId.js"
+import {
+  applyDeltaSyncResult,
+  applyInitialSyncPage,
+  applyLocalSendReceipt,
+  applyOlderSyncPage,
+  archiveChatConversation,
+  buildChatConversationsPath,
+  buildChatSyncPath,
+  createChatConversation,
+  createEmptyConversationSyncState,
+  fetchAllChatSyncDeltas,
+  fetchChatConversations,
+  fetchChatSyncInitial,
+  formatOriginBadge,
+  isConversationArchivedError,
+  isConversationNotFoundError,
+  isProtectedDefaultConversation,
+  mergeSyncedTurns,
+  patchTurnActionStatus,
+  removeOptimisticTurn,
+  resolveActiveConversationId,
+  turnsToChatMessages,
+  updateChatConversation,
+  validateConversationTitle,
+  type ChatConversationSummary,
+  type SyncedChatTurn,
+} from "../src/features/chat/chatSyncApi.js"
 import {
   getInclusiveAllDayEndDate,
   isCalendarEventOnLocalDate,
@@ -25,7 +52,9 @@ import {
 } from "../src/features/captures/capturesApi.js"
 import {
   classifyChatActionConfirmError,
+  classifyChatActionError,
   getOrCreateActionConfirmRequestId,
+  getOrCreateActionRequestId,
   normalizeChatActions,
   summarizeChatAction,
 } from "../src/features/chat/chatActionsApi.js"
@@ -134,8 +163,20 @@ const workspaceSidebar = readFileSync(join(workspaceRoot, "src", "features", "wo
 assert(workspaceSidebar.includes('href: "/"') && workspaceSidebar.includes('label: "今日"'), "Workspace sidebar must expose Today as entry 1")
 assert(workspaceSidebar.includes('href: "/plan"') && workspaceSidebar.includes('label: "计划"'), "Workspace sidebar must expose Plan as entry 2")
 assert(workspaceSidebar.includes('href: "/calendar"') && workspaceSidebar.includes('label: "日历"'), "Workspace sidebar must expose Calendar as entry 3")
-assert(workspaceSidebar.includes('href: "/ai"') && workspaceSidebar.includes('label: "复盘与记忆"'), "Workspace sidebar must expose Review & Memory as entry 4")
-assert(workspaceSidebar.includes('href: "/system"') && workspaceSidebar.includes('label: "系统"'), "Workspace sidebar must expose System as entry 5")
+assert(workspaceSidebar.includes('href: "/ai/review"') && workspaceSidebar.includes('label: "复盘与记忆"'), "Workspace sidebar must expose Review & Memory (/ai/review) as entry 4")
+assert(workspaceSidebar.includes('href="/system"') && workspaceSidebar.includes("系统"), "Workspace sidebar must expose System in compact bottom row")
+assert(
+  workspaceSidebar.includes("sidebar-projects-section")
+    && workspaceSidebar.includes("runtimeProjects")
+    && workspaceSidebar.includes("/plan?project=")
+    && workspaceSidebar.includes("/plan?tab=projects&new=1")
+    && workspaceSidebar.includes("sidebar-devices-section")
+    && workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
+    && workspaceSidebar.includes("MOBILE_PAIRING_HREF")
+    && workspaceSidebar.includes("pendingProposalsCount")
+    && workspaceSidebar.includes("sidebar-bottom-row"),
+  "Workspace sidebar R2 must expose 3 sections (core / active SQLite projects / devices) + compact online/system bottom row",
+)
 assert(!workspaceSidebar.includes('href: "/knowledge"') && !workspaceSidebar.includes('href="/knowledge"'), "Frozen knowledge browsing must stay out of primary sidebar")
 assert(!workspaceSidebar.includes('href: "/blog"') && !workspaceSidebar.includes('href="/blog"'), "Frozen blog publishing must stay out of primary sidebar")
 assert(workspaceSidebar.includes("runtimeTodos") && !workspaceSidebar.includes("todos.filter"), "Sidebar todo count must come from Persona SQLite runtimeTodos (P1-02)")
@@ -144,7 +185,18 @@ assert(workspaceSidebar.includes("sidebar-footer"), "Workspace sidebar must pres
 const applicationFrame = readFileSync(join(workspaceRoot, "src", "features", "workspace", "ApplicationFrame.tsx"), "utf-8")
 assert(applicationFrame.includes("<WorkspaceSidebar />"), "Dedicated modules must use the stable workspace sidebar")
 assert(applicationFrame.includes("<MobileWorkspaceNav compact"), "Dedicated modules must use the shared mobile navigation drawer")
-assert(applicationFrame.includes("<ChatDock inline"), "Every Workspace module must expose Companion chat")
+assert(
+  applicationFrame.includes("<ChatDock") && applicationFrame.includes("inline"),
+  "Dedicated Workspace modules must expose inline Companion chat",
+)
+assert(
+  applicationFrame.includes("desktopAssistantOpen")
+    && applicationFrame.includes("useState(false)")
+    && applicationFrame.includes('pathname === "/"')
+    && applicationFrame.includes('pathname === "/ai"')
+    && applicationFrame.includes("todayRailOpen"),
+  "ApplicationFrame must default-collapse non-home desktop ChatDock, avoid duplicate chat on / and /ai, and expose Today rail toggle",
+)
 assert(applicationFrame.includes('role="separator"'), "Workspace columns must expose accessible resize controls")
 const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.css"), "utf-8")
 assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
@@ -232,25 +284,37 @@ assert(aiShell.includes("ApplicationFrame"), "AI shell must use the persistent w
 const aiChat = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiChatPage.tsx"), "utf-8")
 assert(aiChat.includes("ai-chat-params-drawer") && aiChat.includes("useState(false)"), "AI chat parameter panel must be collapsed into a secondary drawer by default")
 const workspaceChat = readFileSync(join(workspaceRoot, "src", "features", "chat", "useWorkspaceChat.ts"), "utf-8")
-assert(aiChat.includes("useWorkspaceChat(settings)") && workspaceChat.includes('postPersonaJson<{ reply?: unknown }>("/api/chat"'), "AI conversation must use the Persona chat API")
-assert(workspaceChat.includes("buildAiRequest(settings)"), "AI conversation must forward governed model settings")
-assert(workspaceChat.includes('workspace:${id}') && workspaceChat.includes("/api/conversations?source=web&conversationId=") && workspaceChat.includes("currentConversation()"), "History must be scoped to this browser's web conversation")
-assert(workspaceChat.includes('"Idempotency-Key": request.requestId') && workspaceChat.includes("...request,"), "Chat must send the same request ID in the header and body")
-const browserStorage = new Map<string, string>()
-const storage = {
-  getItem: (key: string) => browserStorage.get(key) ?? null,
-  setItem: (key: string, value: string) => { browserStorage.set(key, value) },
-}
-const initialId = getWorkspaceConversationId(storage)
-assert(getWorkspaceConversationId(storage) === initialId, "Workspace chat must reuse the browser conversation across views")
-browserStorage.clear()
-assert(getWorkspaceConversationId(storage) !== initialId, "Clearing browser storage must start a new conversation")
-const first = createChatRequest("hello", "/ai", "session-a", null)
-const retry = createChatRequest("hello", "/calendar", "session-a", first)
+const workspaceChatProvider = readFileSync(join(workspaceRoot, "src", "features", "chat", "WorkspaceChatProvider.tsx"), "utf-8")
+const chatSyncApiSource = readFileSync(join(workspaceRoot, "src", "features", "chat", "chatSyncApi.ts"), "utf-8")
+assert(
+  applicationFrame.includes("<WorkspaceChatProvider") && workspaceChat.includes("useOptionalWorkspaceChatContext"),
+  "ApplicationFrame must mount a single global WorkspaceChatProvider consumed by useWorkspaceChat",
+)
+assert(
+  aiChat.includes("useWorkspaceChat(settings)") && /postPersonaJson<PostChatResponse>\(\s*"\/api\/chat"/.test(workspaceChatProvider),
+  "AI conversation must use the Persona chat API through WorkspaceChatProvider",
+)
+assert(workspaceChatProvider.includes("buildAiRequest(effectiveSettings)"), "AI conversation must forward governed model settings")
+assert(
+  chatSyncApiSource.includes("/api/chat/sync?")
+    && workspaceChatProvider.includes("PERSONAL_CONVERSATION_ID")
+    && !workspaceChatProvider.includes("/api/conversations?source=web"),
+  "Unified multi-device chat must use GET /api/chat/sync and personal:main instead of legacy localStorage workspace UUIDs",
+)
+assert(
+  workspaceChatProvider.includes('"Idempotency-Key": request.requestId') && workspaceChatProvider.includes("...request,"),
+  "Chat must send the same request ID in the header and body",
+)
+assert(
+  getWorkspaceConversationId() === "personal:main" && PERSONAL_CONVERSATION_ID === "personal:main",
+  "Workspace chat must use personal:main as canonical cross-device conversationId",
+)
+const first = createChatRequest("hello", "/ai", PERSONAL_CONVERSATION_ID, null)
+const retry = createChatRequest("hello", "/calendar", PERSONAL_CONVERSATION_ID, first)
 assert(retry.requestId === first.requestId && retry.page === first.page, "A failed request must retain its idempotency key and original page on retry")
-assert(createChatRequest("hello", "/ai", "session-a", null).requestId !== first.requestId, "Repeating a successful message must start a new request")
+assert(createChatRequest("hello", "/ai", PERSONAL_CONVERSATION_ID, null).requestId !== first.requestId, "Repeating a successful message must start a new request")
 assert(createChatRequest("hello", "/ai", "session-b", first).requestId !== first.requestId, "A different conversation must never reuse the failed request")
-assert(createChatRequest("edited", "/ai", "session-a", first).requestId !== first.requestId, "Editing the message must generate a new request ID")
+assert(createChatRequest("edited", "/ai", PERSONAL_CONVERSATION_ID, first).requestId !== first.requestId, "Editing the message must generate a new request ID")
 
 const aiModels = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiModelsPage.tsx"), "utf-8")
 assert(aiModels.includes('postPersonaJson<{ reply?: string; latencyMs?: number }>("/api/ai/test"'), "AI models must expose a non-persisting connection test")
@@ -336,8 +400,8 @@ assert(toolsPage.includes("/retry"), "Tools page must expose durable job retry")
 assert(toolsPage.includes("DailySummaryPanel"), "Tools page must expose the working Daily Summary tool")
 
 const chatDock = readFileSync(join(workspaceRoot, "src", "features", "chat", "ChatDock.tsx"), "utf-8")
-assert(chatDock.includes("useWorkspaceChat(aiSettings, setOnline)") && workspaceChat.includes("CHAT_REQUEST_TIMEOUT_MS") && workspaceChat.includes("EmptyChatReplyError"), "Companion must report timeouts and empty replies instead of fabricating success")
-assert(workspaceChat.includes("recovery =") && workspaceChat.includes("current.trim() ? current : text") && chatDock.includes('aria-label="给 Companion 发送消息"'), "Companion must expose a clear recovery path and accessible composer")
+assert(chatDock.includes("useWorkspaceChat(aiSettings, setOnline)") && workspaceChatProvider.includes("CHAT_REQUEST_TIMEOUT_MS") && workspaceChatProvider.includes("EmptyChatReplyError"), "Companion must report timeouts and empty replies instead of fabricating success")
+assert(workspaceChatProvider.includes("recovery =") && workspaceChatProvider.includes("current.trim() ? current : text") && chatDock.includes('aria-label="给 Companion 发送消息"'), "Companion must expose a clear recovery path and accessible composer")
 
 const calendarApi = readFileSync(join(workspaceRoot, "src", "features", "calendar", "calendarApi.ts"), "utf-8")
 assert(calendarApi.includes("/api/calendar/events"), "Calendar adapter must expose event APIs")
@@ -441,9 +505,10 @@ for (const file of searchableFiles) {
 }
 
 const todayFocus = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayFocus.tsx"), "utf-8")
+const todayAgentCanvas = readFileSync(join(workspaceRoot, "src", "features", "workspace", "TodayAgentCanvas.tsx"), "utf-8")
 assert(!overview.includes("getWorkspaceTodos") && !overview.includes("getWorkspaceProjects"), "Home overview must not read static todos.json/projects.json")
 assert(!todayFocus.includes("getWorkspaceTodos") && !todayFocus.includes("getWorkspaceProjects"), "TodayFocus must not read static todos.json/projects.json")
-assert(overview.includes("TodayFocus") && overview.includes("useLocalNow"), "Home overview must mount TodayFocus and use local midnight rollover (P1-05)")
+assert(overview.includes("TodayAgentCanvas") && todayAgentCanvas.includes("TodayFocus") && overview.includes("useLocalNow"), "Home overview must mount TodayAgentCanvas (with TodayFocus) and use local midnight rollover (P1-05)")
 assert(todayFocus.includes("useLocalNow"), "TodayFocus must use local midnight rollover (P1-05)")
 assert(workspaceDataProvider.includes("RUNTIME_WORK_CHANGED_EVENT"), "WorkspaceDataProvider must react to runtime todo/project mutations (P1-02)")
 
@@ -533,39 +598,109 @@ const extendedSys = normalizeSystemStatus({
 })
 assert(extendedSys.apiOnline && extendedSys.overallTone === "ok", "System status must recognize Sprint 1 extended /api/status payload")
 assert(extendedSys.nodes.some((n) => n.id === "llm" && n.detail.includes("Hermes Agent") && n.detail.includes("deepseek-chat")), "System status must render Hermes/LLM model details")
-assert(extendedSys.queues.find((q) => q.id === "analysis")?.detail.includes("未上报"), "System status must gracefully fallback when a queue is null")
+const nullQueue = extendedSys.queues.find((q) => q.id === "analysis")
+assert(nullQueue && nullQueue.pending === null && nullQueue.failed === null && nullQueue.tone === "unknown", "System status must gracefully fallback when a queue is null")
+const idleQueue = extendedSys.queues.find((q) => q.id === "background")
+assert(idleQueue && idleQueue.pending === 0 && idleQueue.failed === 0 && idleQueue.detail === "", "Idle queue must omit redundant '队列空闲，无积压' copy")
 assert(extendedSys.recentEvents[0]?.preview === "", "System status must accept privacy-redacted empty event preview without error")
 
-// Sprint 1 Round 2: Compact single-screen layout & concise copy checks
+// Plan B Desktop UI Redesign: Warm Sage tokens, unified topbar+sidebar shell, Agent C-position, collapsible Today rail
 assert(
-  overview.includes("today-core-grid") && overview.includes("today-bottom-grid") && overview.includes("DailySummaryPanel compact"),
-  "Today home must use the compact multi-column grid and compact daily summary layout",
+  overview.includes("TodayAgentCanvas")
+    && overview.includes('id="today-context-rail"')
+    && overview.includes("<DailySummaryPanel")
+    && overview.includes("compact")
+    && overview.includes("<TodayFollowUpCard")
+    && overview.includes("OverviewCalendar"),
+  "Today home must implement Plan B Agent C-position + collapsible right Today compact context rail",
+)
+assert(
+  todayAgentCanvas.includes("useWorkspaceChat")
+    && todayAgentCanvas.includes("<ChatActionCards")
+    && todayAgentCanvas.includes("ReactMarkdown")
+    && todayAgentCanvas.includes("today-agent-canvas")
+    && todayAgentCanvas.includes("today-agent-composer"),
+  "TodayAgentCanvas must reuse useWorkspaceChat + ChatActionCards + ReactMarkdown in center C-position",
 )
 assert(
   !overview.includes("一步一步，完成计划") && !overview.includes("先把注意力留给这件事") && !overview.includes("PERSONA SQLITE 运行态"),
   "Today home must not reintroduce removed filler slogans or verbose banners",
 )
 assert(
-  !workspaceSidebar.includes("个人工作区"),
-  "Workspace sidebar must not display redundant '个人工作区' heading",
+  !workspaceSidebar.includes("个人工作区")
+    && !workspaceSidebar.includes("brand-dot")
+    && workspaceSidebar.includes("brand-emblem")
+    && workspaceSidebar.includes("brand-wordmark")
+    && workspaceSidebar.includes(">Today<"),
+  "Workspace sidebar must expose refined 'Today' wordmark with geometric SVG brand emblem without redundant '个人工作区' heading or legacy dot",
 )
 assert(
-  compactStyles.includes(".demo-shell .today-core-grid") && compactStyles.includes("font-size: 19px"),
-  "Compact workspace stylesheet must define the tightened typography scale and Today multi-column grid",
-)
-
-// Sprint 1 Round 3 (Plan A): Full-viewport elastic grid + Captures / Daily Summary / Follow-up bottom row
-assert(
-  overview.includes("today-top-zone")
-    && overview.includes("TodayCapturesCard")
-    && overview.includes("DailySummaryPanel compact")
-    && overview.includes("TodayFollowUpCard"),
-  "Today home must implement Plan A 3-row elastic layout with Captures, Daily Summary, and Follow-up cards",
+  compactStyles.includes("--shell-bg: #F2EDE4")
+    && compactStyles.includes("--canvas-bg: #FCFAF6")
+    && compactStyles.includes("--surface-2: #F7F3EB")
+    && compactStyles.includes("--surface-3: #EFEAE0")
+    && compactStyles.includes("--ink: #26231D")
+    && compactStyles.includes("--accent: #4A6349")
+    && compactStyles.includes("--accent-soft: rgba(74, 99, 73, 0.12)")
+    && compactStyles.includes("--accent-ink: #2D422C"),
+  "Plan B stylesheet must define warm sage light theme tokens",
 )
 assert(
-  compactStyles.includes("grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr)")
+  compactStyles.includes("--shell-bg: #191816")
+    && compactStyles.includes("--canvas-bg: #21201D")
+    && compactStyles.includes("--surface-2: #272521")
+    && compactStyles.includes("--surface-3: #2E2C27")
+    && compactStyles.includes("--ink: #EFEAE1")
+    && compactStyles.includes("--accent: #7DA17B")
+    && compactStyles.includes("--accent-soft: rgba(125, 161, 123, 0.16)"),
+  "Plan B stylesheet must define warm sage dark theme tokens",
+)
+assert(
+  !compactStyles.includes("#155eef")
+    && !compactStyles.includes("#397bf6")
+    && !compactStyles.includes("#0d1116"),
+  "Plan B stylesheet must not retain legacy high-saturation blue or cold dark slate tokens",
+)
+assert(
+  compactStyles.includes("--left-width: 180px")
+    && compactStyles.includes("height: 42px")
+    && compactStyles.includes("background-color: var(--shell-bg)")
+    && compactStyles.includes("border-radius: 10px")
+    && compactStyles.includes("font-variant-numeric: tabular-nums")
+    && compactStyles.includes(".demo-shell .today-agent-canvas")
+    && compactStyles.includes(".demo-shell .today-context-rail")
     && compactStyles.includes(".demo-shell.today-home-frame .workspace-scroll"),
-  "Compact stylesheet must define Plan A full-viewport elastic CSS Grid for desktop viewports",
+  "Plan B stylesheet must enforce unified shell color, 180px sidebar, 42px topbar, rounded 10px canvas, tabular-nums, and Agent C-position + Today rail geometry",
+)
+// Plan B R2: /plan?project= filtering + explanatory copy removal
+const planPageSource = readFileSync(join(workspaceRoot, "src", "features", "plan", "PlanWorkspacePage.tsx"), "utf-8")
+const runtimeTodosSource = readFileSync(join(workspaceRoot, "src", "features", "todos", "RuntimeTodosPanel.tsx"), "utf-8")
+const systemStatusSource = readFileSync(join(workspaceRoot, "src", "features", "system", "systemStatus.ts"), "utf-8")
+assert(
+  planPageSource.includes('searchParams.get("project")')
+    && planPageSource.includes("plan-project-filter-bar")
+    && planPageSource.includes("全部项目")
+    && runtimeTodosSource.includes("todo.project_id === projectId"),
+  "PlanWorkspacePage and RuntimeTodosPanel must support /plan?project=<id> filtering with a clear '全部项目' reset control",
+)
+assert(
+  !todayAgentCanvas.includes("Enter 发送 · Shift+Enter 换行")
+    && !todayAgentCanvas.includes("today-stat-line")
+    && !overview.includes("today-rail-quicklink"),
+  "Home / must strip composer teaching hints, redundant top stat clutter, and duplicate right-rail nav links",
+)
+assert(
+  !systemStatusSource.includes("Next.js 前台界面（纯 SQLite 运行数据视图）")
+    && !systemStatusSource.includes("默认端口 :5173")
+    && !systemStatusSource.includes("核心运行表校验正常")
+    && !systemStatusSource.includes("唯一运行态事实源（前端只经 API 读写）")
+    && !systemStatusSource.includes("Hermes Agent 会话模式已启用")
+    && !systemStatusSource.includes("消息收件与幂等入库运行中")
+    && !systemStatusSource.includes("已配置 · 已启用")
+    && !systemStatusSource.includes("SQLite Durable Queues")
+    && !systemStatusSource.includes("包含每日总结、Obsidian 快照、记忆分析与会话队列")
+    && !systemStatusSource.includes("队列空闲，无积压"),
+  "System topology and queue cards must strip all architectural/redundant explanatory small copy",
 )
 
 const capturesApiSource = readFileSync(join(workspaceRoot, "src", "features", "captures", "capturesApi.ts"), "utf-8")
@@ -837,21 +972,26 @@ assert(
   "Both AiChatPage and ChatDock must render shared ChatActionCards",
 )
 assert(
-  workspaceChat.includes("normalizeChatActions"),
-  "useWorkspaceChat must defensively normalize optional actions[] from POST /api/chat",
+  workspaceChatProvider.includes("normalizeChatActions") && chatSyncApiSource.includes("normalizeChatActions"),
+  "WorkspaceChatProvider and chatSyncApi must defensively normalize actions[] from /api/chat and /api/chat/sync",
 )
 assert(
   chatActionsApiSource.includes("/api/chat/actions/${encodeURIComponent(action.actionId)}/confirm")
+    && chatActionsApiSource.includes("/api/chat/actions/${encodeURIComponent(action.actionId)}/dismiss")
     && chatActionsApiSource.includes("{ requestId }")
     && chatActionsApiSource.includes("notifyRuntimeWorkChanged()")
     && chatActionsApiSource.includes("notifyMemoryProposalsChanged()"),
-  "confirmChatAction must POST { requestId } to /api/chat/actions/:actionId/confirm and refresh runtime/proposal views",
+  "chatActionsApi must POST { requestId } to both confirm and dismiss endpoints and refresh runtime/proposal views",
 )
 assert(
   chatActionCardsSource.includes("if (!actions || actions.length === 0) return null")
     && chatActionCardsSource.includes("inFlightRef")
-    && chatActionCardsSource.includes("handleDismiss"),
-  "ChatActionCards must take zero space when empty, guard against re-entrancy, and handle local ignore without writes",
+    && chatActionCardsSource.includes("dismissChatAction")
+    && chatActionCardsSource.includes("待原设备确认")
+    && chatActionCardsSource.includes("已添加")
+    && chatActionCardsSource.includes("已忽略")
+    && chatActionCardsSource.includes("已过期"),
+  "ChatActionCards must take zero space when empty, guard against re-entrancy, call dismiss API, and render all 4 authoritative server states + cross-device readonly state",
 )
 
 const normalizedActions = normalizeChatActions([
@@ -914,12 +1054,203 @@ const confirmIdMap = new Map<string, string>()
 const confirmId1 = getOrCreateActionConfirmRequestId("act-todo-1", confirmIdMap)
 const confirmIdRetry = getOrCreateActionConfirmRequestId("act-todo-1", confirmIdMap)
 const confirmIdOther = getOrCreateActionConfirmRequestId("act-cal-1", confirmIdMap)
+const dismissId1 = getOrCreateActionRequestId("act-todo-1", "dismiss", confirmIdMap)
+const dismissIdRetry = getOrCreateActionRequestId("act-todo-1", "dismiss", confirmIdMap)
 assert(confirmId1 === confirmIdRetry && confirmId1 !== confirmIdOther, "Action confirm retry must reuse the exact requestId per actionId")
+assert(dismissId1 === dismissIdRetry && dismissId1 !== confirmId1, "Action dismiss retry must reuse its own idempotent requestId independently of confirm")
 
 const conflictErr = classifyChatActionConfirmError(new PersonaApiError("conflict", 409))
 const transientErr = classifyChatActionConfirmError(new PersonaApiError("server error", 503))
+const dismissErr = classifyChatActionError(new PersonaApiError("server error", 503), "dismiss")
 assert(conflictErr.status === "conflict" && conflictErr.message.includes("409"), "HTTP 409 on action confirm must produce a clear conflict status and message")
-assert(transientErr.status === "error", "HTTP 5xx on action confirm must produce a retryable error status")
+assert(transientErr.status === "error" && dismissErr.status === "error" && dismissErr.message.includes("忽略"), "HTTP 5xx on confirm/dismiss must produce retryable error statuses")
+
+// 2.2b Multi-device Chat Sync (/api/chat/sync watermark, pagination, delta loop, merge & origin badges)
+assert(
+  buildChatSyncPath({ limit: 30 }) === "/api/chat/sync?conversationId=personal%3Amain&limit=30"
+    && buildChatSyncPath({ limit: 30, before: "abc123" }) === "/api/chat/sync?conversationId=personal%3Amain&limit=30&before=abc123"
+    && buildChatSyncPath({ limit: 50, afterSeq: 12 }) === "/api/chat/sync?conversationId=personal%3Amain&limit=50&afterSeq=12",
+  "buildChatSyncPath must format conversationId=personal:main with limit/before/afterSeq cleanly",
+)
+
+const initialPage = await fetchChatSyncInitial({
+  limit: 30,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    assert(path === "/api/chat/sync?conversationId=personal%3Amain&limit=30", `Unexpected initial sync path: ${path}`)
+    return {
+      turns: [
+        {
+          jobId: "job-2",
+          sourceEventId: "ev-2",
+          replyEventId: "rep-2",
+          clientRequestId: "req-2",
+          syncSeq: 10,
+          createdAt: "2026-12-19T08:00:00.000Z",
+          updatedAt: "2026-12-19T08:00:02.000Z",
+          conversationId: "personal:main",
+          status: "succeeded",
+          origin: { channel: "mobile", label: "Android", deviceId: "dev-1" },
+          userText: "提醒我交周报",
+          replyText: "已为你生成待办建议",
+          errorMessage: null,
+          actions: [
+            {
+              actionId: "act-mobile-1",
+              kind: "todo",
+              draft: { title: "交周报" },
+              status: "pending",
+              expiresAt: "2026-12-20T08:00:00.000Z",
+              canConfirm: false,
+              canDismiss: false,
+            },
+          ],
+        },
+      ],
+      latestSyncSeq: 10,
+      hasMoreBefore: true,
+      nextBeforeCursor: "cursor-1",
+    } as T
+  },
+})
+assert(
+  initialPage.latestSyncSeq === 10
+    && initialPage.hasMoreBefore
+    && initialPage.nextBeforeCursor === "cursor-1"
+    && initialPage.turns.length === 1
+    && initialPage.turns[0]?.actions[0]?.canConfirm === false
+    && initialPage.turns[0]?.actions[0]?.canDismiss === false,
+  "fetchChatSyncInitial must preserve latestSyncSeq, before cursor, and cross-device readonly action flags",
+)
+
+const deltaCalls: string[] = []
+const drainedDelta = await fetchAllChatSyncDeltas({
+  afterSeq: 10,
+  limit: 2,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    deltaCalls.push(path)
+    if (path.includes("afterSeq=10")) {
+      return {
+        turns: [
+          {
+            jobId: "job-2",
+            sourceEventId: "ev-2",
+            replyEventId: "rep-2",
+            clientRequestId: "req-2",
+            syncSeq: 12,
+            createdAt: "2026-12-19T08:00:00.000Z",
+            updatedAt: "2026-12-19T08:01:00.000Z",
+            conversationId: "personal:main",
+            status: "succeeded",
+            origin: { channel: "mobile", label: "Android", deviceId: "dev-1" },
+            userText: "提醒我交周报",
+            replyText: "已为你生成待办建议",
+            errorMessage: null,
+            actions: [
+              {
+                actionId: "act-mobile-1",
+                kind: "todo",
+                draft: { title: "交周报" },
+                status: "confirmed",
+                expiresAt: "2026-12-20T08:00:00.000Z",
+                canConfirm: false,
+                canDismiss: false,
+                confirmedAt: "2026-12-19T08:01:00.000Z",
+              },
+            ],
+          },
+        ],
+        latestSyncSeq: 15,
+        hasMoreAfter: true,
+        nextAfterSeq: 12,
+      } as T
+    }
+    if (path.includes("afterSeq=12")) {
+      return {
+        turns: [
+          {
+            jobId: "job-3",
+            sourceEventId: "ev-3",
+            replyEventId: "rep-3",
+            clientRequestId: "req-3",
+            syncSeq: 15,
+            createdAt: "2026-12-19T08:02:00.000Z",
+            updatedAt: "2026-12-19T08:02:01.000Z",
+            conversationId: "personal:main",
+            status: "succeeded",
+            origin: { channel: "web", label: "Workspace" },
+            userText: "下一条",
+            replyText: "收到",
+            errorMessage: null,
+            actions: [],
+          },
+        ],
+        latestSyncSeq: 15,
+        hasMoreAfter: false,
+        nextAfterSeq: 15,
+      } as T
+    }
+    throw new Error(`Unexpected delta path: ${path}`)
+  },
+})
+assert(
+  deltaCalls.length === 2
+    && drainedDelta.pagesFetched === 2
+    && drainedDelta.latestSyncSeq === 15
+    && drainedDelta.turns.length === 2,
+  "fetchAllChatSyncDeltas must loop through nextAfterSeq until hasMoreAfter is false before returning final latestSyncSeq",
+)
+
+const optimisticLocal: SyncedChatTurn = {
+  jobId: "optimistic:req-3",
+  sourceEventId: "optimistic:req-3",
+  replyEventId: null,
+  clientRequestId: "req-3",
+  syncSeq: 0,
+  createdAt: "2026-12-19T08:02:00.000Z",
+  updatedAt: "2026-12-19T08:02:00.000Z",
+  conversationId: "personal:main",
+  status: "queued",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "下一条",
+  replyText: null,
+  errorMessage: null,
+  actions: [],
+  optimistic: true,
+}
+const mergedTurns = mergeSyncedTurns([...initialPage.turns, optimisticLocal], drainedDelta.turns)
+assert(
+  mergedTurns.length === 2
+    && mergedTurns[0]?.jobId === "job-2"
+    && mergedTurns[0]?.syncSeq === 12
+    && mergedTurns[0]?.actions[0]?.status === "confirmed"
+    && mergedTurns[1]?.jobId === "job-3"
+    && !mergedTurns[1]?.optimistic,
+  "mergeSyncedTurns must keep higher syncSeq for same jobId and reconcile optimistic turns by clientRequestId",
+)
+// Older lower-syncSeq turn must NOT overwrite newer higher-syncSeq turn
+const regressedAttempt = mergeSyncedTurns(mergedTurns, initialPage.turns)
+assert(
+  regressedAttempt[0]?.syncSeq === 12 && regressedAttempt[0]?.actions[0]?.status === "confirmed",
+  "mergeSyncedTurns must never overwrite a higher syncSeq turn with a stale lower syncSeq snapshot",
+)
+const patchedTurns = patchTurnActionStatus(initialPage.turns, "act-mobile-1", "dismissed")
+assert(
+  patchedTurns[0]?.actions[0]?.status === "dismissed" && patchedTurns[0]?.actions[0]?.canDismiss === false,
+  "patchTurnActionStatus must update target action status and disable further mutations",
+)
+assert(
+  formatOriginBadge({ channel: "web", label: "Workspace" }) === null
+    && formatOriginBadge({ channel: "mobile", label: "Android" }) === "手机"
+    && formatOriginBadge({ channel: "telegram", label: "Telegram" }) === "Telegram",
+  "formatOriginBadge must hide Web origin and display concise labels for mobile/Telegram turns",
+)
+const renderedMsgs = turnsToChatMessages(mergedTurns)
+assert(
+  renderedMsgs.length === 4
+    && renderedMsgs[0]?.originBadge === "手机"
+    && renderedMsgs[2]?.originBadge === null,
+  "turnsToChatMessages must map turns into user/assistant messages with non-Web origin badges without 50-item truncation",
+)
 
 // 2.3 Evening Review Aggregation Page (/ai/review) & 404 Graceful Degradation
 const aiReviewSource = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiReviewPage.tsx"), "utf-8")
@@ -1047,18 +1378,20 @@ assert(
     && clientDownloadsSource.includes("刷新版本")
     && clientDownloadsSource.includes("下载安装包")
     && clientDownloadsSource.includes("download={release.fileName}")
-    && clientDownloadsSource.includes("安装后可在 App 设置页内直接检查并覆盖更新")
-    && clientDownloadsSource.includes("尚未上架安装包，将在下次发版构建后自动可用")
+    && !clientDownloadsSource.includes("安装后可在 App 设置页内直接检查并覆盖更新")
+    && clientDownloadsSource.includes("暂未上架")
     && clientDownloadsSource.includes("复制 SHA256")
     && clientDownloadsSource.includes("已复制"),
-  "ClientDownloadsSection must expose complete available/unavailable states, SHA256 copy, refresh, and direct download link",
+  "ClientDownloadsSection must expose complete available/unavailable states, SHA256 copy, refresh, direct download link, and no redundant hint",
 )
 assert(
   systemPage.includes("<ClientDownloadsSection")
     && systemPage.includes("fetchLatestReleases")
     && systemPage.includes("CLIENT_DOWNLOADS_ANCHOR")
-    && systemPage.includes("CLIENT_DOWNLOADS_FOCUS_EVENT"),
-  "SystemWorkspacePage must mount ClientDownloadsSection in overview and focus #client-downloads across tabs",
+    && systemPage.includes("CLIENT_DOWNLOADS_FOCUS_EVENT")
+    && systemPage.includes("MOBILE_PAIRING_ANCHOR")
+    && systemPage.includes("MOBILE_PAIRING_FOCUS_EVENT"),
+  "SystemWorkspacePage must mount ClientDownloadsSection in overview and focus both #client-downloads and #mobile-pairing across tabs",
 )
 assert(
   applicationFrame.includes("href={CLIENT_DOWNLOADS_HREF}")
@@ -1068,8 +1401,8 @@ assert(
   "ApplicationFrame topbar must expose the compact download icon button pointing to /system#client-downloads",
 )
 assert(
-  !workspaceSidebar.includes("client-downloads") && !workspaceSidebar.includes("客户端下载"),
-  "Client downloads must stay in the topbar and /system without adding a 6th sidebar item",
+  workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF") && workspaceSidebar.includes("客户端下载") && workspaceSidebar.includes("扫码配对"),
+  "Plan B R2 sidebar device section must expose direct entries for Client Downloads and Mobile QR Pairing",
 )
 
 const sampleShaAndroid = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
@@ -1306,12 +1639,14 @@ assert(
   devicePanel.includes("buildMobilePairingQrPayload")
     && devicePanel.includes("renderQrCodeSvg")
     && devicePanel.includes("getPairingCountdownState")
-    && devicePanel.includes("打开手机 <code>today</code> App → 设置 → 扫码快速配对")
+    && devicePanel.includes("id={MOBILE_PAIRING_ANCHOR}")
+    && !devicePanel.includes("为 today 移动端生成扫码配对凭据")
+    && !devicePanel.includes("5 分钟有效，配对成功后即失效。")
     && devicePanel.includes("二维码已过期")
     && devicePanel.includes("重新生成")
     && devicePanel.includes('fill="#ffffff"')
     && devicePanel.includes('fill="#000000"'),
-  "MobileDevicesPanel must render 100% local SVG QR code with white quiet zone, concise hint, countdown, and expired overlay",
+  "MobileDevicesPanel must render 100% local SVG QR code with white quiet zone, anchor id, countdown, expired overlay, and no teaching prose",
 )
 for (const [label, src] of [
   ["MobileDevicesPanel.tsx", devicePanel],
@@ -1467,6 +1802,341 @@ for (const payload of qrPayloadsToVerify) {
     `Decoded QR SVG payload mismatch (V${matrix.version}): expected ${payload}, got ${decoded}`,
   )
 }
+
+// ============================================================================
+// Plan B R3: Multi-conversation management, per-conversation watermark isolation,
+// history search/archive/restore modal, protected personal:main & 409 archived
+// ============================================================================
+const historyModalSource = readFileSync(
+  join(workspaceRoot, "src", "features", "chat", "ConversationHistoryModal.tsx"),
+  "utf-8",
+)
+assert(
+  applicationFrame.includes("<ConversationHistoryModal />")
+    && workspaceSidebar.includes("sidebar-conversations-section")
+    && workspaceSidebar.includes("搜索历史对话")
+    && workspaceSidebar.includes("新建对话")
+    && workspaceSidebar.includes("isProtectedDefaultConversation")
+    && !/window\.(prompt|confirm)\(/.test(workspaceSidebar),
+  "Plan B R3: left rail must render compact Conversations section with search, create, inline rename/archive menu (protecting personal:main) and zero native dialogs",
+)
+assert(
+  historyModalSource.includes("SEARCH_DEBOUNCE_MS")
+    && historyModalSource.includes("显示已归档")
+    && historyModalSource.includes("isProtectedDefaultConversation")
+    && historyModalSource.includes("restoreConversation")
+    && historyModalSource.includes("archiveConversation")
+    && historyModalSource.includes("renameConversation")
+    && !/window\.(prompt|confirm)\(/.test(historyModalSource),
+  "Plan B R3: ConversationHistoryModal must support debounced search, show-archived toggle, inline rename, archive (protecting personal:main), and restore",
+)
+assert(
+  todayAgentCanvas.includes("agent-conv-title-btn")
+    && todayAgentCanvas.includes("agent-new-conv-btn")
+    && todayAgentCanvas.includes("chat-archived-bar")
+    && todayAgentCanvas.includes("恢复对话")
+    && todayAgentCanvas.includes("disabled={isActiveArchived}")
+    && aiChat.includes("agent-conv-title-btn")
+    && aiChat.includes("agent-new-conv-btn")
+    && aiChat.includes("chat-archived-bar")
+    && aiChat.includes("恢复对话")
+    && chatDock.includes("chat-archived-bar")
+    && chatDock.includes("恢复对话"),
+  "Plan B R3: TodayAgentCanvas, AiChatPage, and ChatDock must expose conversation title / +新对话 and archived read-only restore bar",
+)
+assert(
+  workspaceChatProvider.includes("syncStateMapRef")
+    && workspaceChatProvider.includes("ACTIVE_CONVERSATION_STORAGE_KEY")
+    && workspaceChatProvider.includes("isConversationArchivedError")
+    && workspaceChatProvider.includes("conversation_created")
+    && workspaceChatProvider.includes("conversation_archived")
+    && workspaceChatProvider.includes("conversation_restored"),
+  "Plan B R3: WorkspaceChatProvider must isolate syncStateMap per conversationId, handle 409 conversation_archived, and broadcast multi-conversation cross-tab events",
+)
+
+// 1. Path building & search/filter query parameters
+assert(
+  buildChatConversationsPath() === "/api/chat/conversations?includeArchived=0&limit=50",
+  "buildChatConversationsPath must default to includeArchived=0&limit=50",
+)
+assert(
+  buildChatConversationsPath({ includeArchived: true, limit: 25, q: "  发布节奏  " })
+    === "/api/chat/conversations?includeArchived=1&limit=25&q=%E5%8F%91%E5%B8%83%E8%8A%82%E5%A5%8F",
+  "buildChatConversationsPath must trim and URL-encode search query with includeArchived=1",
+)
+
+// 2. Fetch, create, rename, archive, restore & personal:main archive protection
+const mockConvUuid = "personal:11111111-2222-4333-8444-555555555555"
+const fetchedConvs = await fetchChatConversations({
+  includeArchived: true,
+  q: "测试",
+  fetcher: async <T>(path: string): Promise<T> => {
+    assert(
+      path === "/api/chat/conversations?includeArchived=1&limit=50&q=%E6%B5%8B%E8%AF%95",
+      `Unexpected fetchChatConversations path: ${path}`,
+    )
+    return {
+      defaultConversationId: "personal:main",
+      items: [
+        {
+          conversationId: "personal:main",
+          title: "默认对话",
+          titleSource: "default",
+          isDefault: true,
+          turnCount: 2,
+          lastMessagePreview: "主会话预览",
+          lastOrigin: { channel: "web", label: "Workspace" },
+          createdAt: "2026-12-19T01:00:00Z",
+          updatedAt: "2026-12-19T02:00:00Z",
+          archivedAt: null,
+          latestSyncSeq: 999,
+        },
+        {
+          conversationId: mockConvUuid,
+          title: "测试会话",
+          titleSource: "auto",
+          isDefault: false,
+          turnCount: 1,
+          lastMessagePreview: "匹配内容",
+          lastOrigin: { channel: "mobile", label: "Android" },
+          createdAt: "2026-12-19T01:30:00Z",
+          updatedAt: "2026-12-19T03:00:00Z",
+          archivedAt: "2026-12-19T04:00:00Z",
+          latestSyncSeq: 777,
+        },
+      ],
+    } as T
+  },
+})
+assert(
+  fetchedConvs.defaultConversationId === "personal:main"
+    && fetchedConvs.items.length === 2
+    && fetchedConvs.items[0]?.isDefault === true
+    && fetchedConvs.items[1]?.titleSource === "auto"
+    && fetchedConvs.items[1]?.archivedAt === "2026-12-19T04:00:00Z",
+  "fetchChatConversations must normalize defaultConversationId and ConversationSummary fields",
+)
+
+const createdConv = await createChatConversation({
+  mutator: async <T>(path: string, body: unknown): Promise<T> => {
+    assert(path === "/api/chat/conversations", `Unexpected create path: ${path}`)
+    assert(JSON.stringify(body) === "{}", "Default createChatConversation must send empty object")
+    return {
+      conversation: {
+        conversationId: mockConvUuid,
+        title: "新对话",
+        titleSource: "default",
+        isDefault: false,
+        turnCount: 0,
+        lastMessagePreview: null,
+        lastOrigin: null,
+        createdAt: "2026-12-19T05:00:00Z",
+        updatedAt: "2026-12-19T05:00:00Z",
+        archivedAt: null,
+        latestSyncSeq: 420, // Server reserves sqlite_sequence gap! Must NEVER pollute /sync watermark.
+      },
+    } as T
+  },
+})
+assert(createdConv.conversationId === mockConvUuid && createdConv.title === "新对话", "createChatConversation must return normalized summary")
+
+const renamedConv = await updateChatConversation(
+  mockConvUuid,
+  { title: "  产品路线图  " },
+  {
+    mutator: async <T>(path: string, body: unknown): Promise<T> => {
+      assert(path === `/api/chat/conversations/${encodeURIComponent(mockConvUuid)}`, `Unexpected PATCH path: ${path}`)
+      assert((body as { title?: string }).title === "产品路线图", "updateChatConversation must trim title")
+      return {
+        conversation: { ...createdConv, title: "产品路线图", titleSource: "manual" },
+      } as T
+    },
+  },
+)
+assert(renamedConv.title === "产品路线图" && renamedConv.titleSource === "manual", "updateChatConversation must apply manual title")
+
+const restoredConv = await updateChatConversation(
+  mockConvUuid,
+  { archived: false },
+  {
+    mutator: async <T>(_path: string, body: unknown): Promise<T> => {
+      assert((body as { archived?: boolean }).archived === false, "Restore must send { archived: false }")
+      return {
+        conversation: { ...renamedConv, archivedAt: null },
+      } as T
+    },
+  },
+)
+assert(restoredConv.archivedAt === null, "Restore must clear archivedAt")
+
+const archivedRes = await archiveChatConversation(mockConvUuid, {
+  deleter: async <T>(path: string): Promise<T> => {
+    assert(path === `/api/chat/conversations/${encodeURIComponent(mockConvUuid)}`, `Unexpected DELETE path: ${path}`)
+    return { ok: true, conversationId: mockConvUuid, archivedAt: "2026-12-19T06:00:00Z" } as T
+  },
+})
+assert(archivedRes.ok && archivedRes.archivedAt === "2026-12-19T06:00:00Z", "archiveChatConversation must soft-archive non-default conversation")
+
+// Protect personal:main against archive via both DELETE and PATCH
+let mainDeleteBlocked = false
+try {
+  await archiveChatConversation("personal:main")
+} catch (err) {
+  mainDeleteBlocked = err instanceof PersonaApiError && err.status === 400 && err.message === "default_conversation_protected"
+}
+assert(mainDeleteBlocked, "archiveChatConversation must refuse archiving personal:main with 400 default_conversation_protected")
+
+let mainPatchArchiveBlocked = false
+try {
+  await updateChatConversation("personal:main", { archived: true })
+} catch (err) {
+  mainPatchArchiveBlocked = err instanceof PersonaApiError && err.status === 400 && err.message === "default_conversation_protected"
+}
+assert(mainPatchArchiveBlocked, "updateChatConversation must refuse archiving personal:main with 400 default_conversation_protected")
+assert(
+  isProtectedDefaultConversation("personal:main")
+    && !isProtectedDefaultConversation(mockConvUuid, { isDefault: false }),
+  "isProtectedDefaultConversation must guard personal:main",
+)
+assert(
+  !validateConversationTitle("   ").valid
+    && !validateConversationTitle("字".repeat(61)).valid
+    && validateConversationTitle("合法标题").valid,
+  "validateConversationTitle must enforce non-empty <= 60 codepoints",
+)
+
+// 3. Strict per-conversation watermark isolation (list latestSyncSeq / before / POST /api/chat NEVER advance watermark)
+const convA = "personal:main"
+const convB = mockConvUuid
+let stateA = createEmptyConversationSyncState(convA)
+let stateB = createEmptyConversationSyncState(convB)
+
+// Even though conversation list reports latestSyncSeq=999 for A and 420 for B, sync state starts at 0.
+const listSummaries: ChatConversationSummary[] = fetchedConvs.items
+assert(listSummaries[0]!.latestSyncSeq === 999 && stateA.latestSyncSeq === 0, "Conversation list latestSyncSeq must NEVER initialize or overwrite /sync watermark")
+assert(createdConv.latestSyncSeq === 420 && stateB.latestSyncSeq === 0, "Newly created conversation metadata latestSyncSeq must NEVER seed /sync watermark")
+
+// Initial sync sets each conversation's watermark independently.
+const turnA1: SyncedChatTurn = {
+  jobId: "job-a1",
+  sourceEventId: "evt-a1",
+  replyEventId: "rep-a1",
+  clientRequestId: "req-a1",
+  syncSeq: 12,
+  createdAt: "2026-12-19T02:00:00Z",
+  updatedAt: "2026-12-19T02:00:01Z",
+  conversationId: convA,
+  status: "succeeded",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "A1",
+  replyText: "R-A1",
+  errorMessage: null,
+  actions: [],
+}
+const turnB1: SyncedChatTurn = {
+  jobId: "job-b1",
+  sourceEventId: "evt-b1",
+  replyEventId: "rep-b1",
+  clientRequestId: "req-b1",
+  syncSeq: 30,
+  createdAt: "2026-12-19T03:00:00Z",
+  updatedAt: "2026-12-19T03:00:01Z",
+  conversationId: convB,
+  status: "succeeded",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "B1",
+  replyText: "R-B1",
+  errorMessage: null,
+  actions: [],
+}
+stateA = applyInitialSyncPage(stateA, { turns: [turnA1], latestSyncSeq: 12, hasMoreBefore: true, nextBeforeCursor: "cur-a" })
+stateB = applyInitialSyncPage(stateB, { turns: [turnB1], latestSyncSeq: 30, hasMoreBefore: false, nextBeforeCursor: null })
+assert(stateA.latestSyncSeq === 12 && stateB.latestSyncSeq === 30, "Per-conversation initial sync must isolate watermarks")
+
+// Older (`before`) pagination on A with higher server latestSyncSeq=88 MUST NOT advance A's watermark.
+stateA = applyOlderSyncPage(stateA, {
+  turns: [{ ...turnA1, jobId: "job-a0", sourceEventId: "evt-a0", syncSeq: 5, createdAt: "2026-12-19T01:00:00Z" }],
+  latestSyncSeq: 88,
+  hasMoreBefore: false,
+  nextBeforeCursor: null,
+})
+assert(stateA.latestSyncSeq === 12 && stateA.turns.length === 2, "applyOlderSyncPage must NEVER advance latestSyncSeq")
+
+// Local POST /api/chat receipt on B with syncSeq=55 MUST NOT advance B's watermark.
+stateB = applyLocalSendReceipt(stateB, {
+  ...turnB1,
+  jobId: "job-b2",
+  sourceEventId: "evt-b2",
+  clientRequestId: "req-b2",
+  syncSeq: 55,
+  createdAt: "2026-12-19T03:10:00Z",
+  userText: "B2",
+  replyText: "R-B2",
+})
+assert(stateB.latestSyncSeq === 30 && stateB.turns.length === 2, "applyLocalSendReceipt must NEVER advance latestSyncSeq")
+
+// Delta sync on B drains multi-page `hasMoreAfter=true` -> `false` and ONLY advances B, leaving A at 12.
+const deltaPaths: string[] = []
+const drainedB = await fetchAllChatSyncDeltas({
+  conversationId: convB,
+  afterSeq: stateB.latestSyncSeq,
+  fetcher: async <T>(path: string): Promise<T> => {
+    deltaPaths.push(path)
+    if (path.includes("afterSeq=30")) {
+      return {
+        turns: [{ ...turnB1, jobId: "job-b2", sourceEventId: "evt-b2", syncSeq: 55 }],
+        latestSyncSeq: 60,
+        hasMoreAfter: true,
+        nextAfterSeq: 55,
+      } as T
+    }
+    return {
+      turns: [{ ...turnB1, jobId: "job-b3", sourceEventId: "evt-b3", syncSeq: 60, createdAt: "2026-12-19T03:11:00Z", userText: "B3", replyText: "R-B3" }],
+      latestSyncSeq: 60,
+      hasMoreAfter: false,
+      nextAfterSeq: 60,
+    } as T
+  },
+})
+stateB = applyDeltaSyncResult(stateB, drainedB)
+assert(
+  deltaPaths.length === 2
+    && deltaPaths[0]?.includes(`conversationId=${encodeURIComponent(convB)}`)
+    && deltaPaths[1]?.includes("afterSeq=55")
+    && stateB.latestSyncSeq === 60
+    && stateA.latestSyncSeq === 12,
+  "Delta sync must drain all pages for the target conversationId without affecting other conversations' watermarks",
+)
+
+// 4. 409 conversation_archived, 404 fallback & optimistic rollback
+assert(
+  isConversationArchivedError(new PersonaApiError("conversation_archived", 409))
+    && !isConversationArchivedError(new PersonaApiError("idempotency key conflict", 409))
+    && isConversationNotFoundError(new PersonaApiError("conversation_not_found", 404)),
+  "Error classifiers must accurately distinguish 409 conversation_archived and 404 conversation_not_found",
+)
+const withOptimistic = applyLocalSendReceipt(stateB, {
+  ...turnB1,
+  jobId: "optimistic:req-opt",
+  sourceEventId: "optimistic:req-opt",
+  clientRequestId: "req-opt",
+  syncSeq: 0,
+  optimistic: true,
+})
+const afterRollback = removeOptimisticTurn(withOptimistic, "req-opt")
+assert(
+  !afterRollback.turns.some((t) => t.clientRequestId === "req-opt"),
+  "removeOptimisticTurn must clean up optimistic placeholder on 409 conversation_archived",
+)
+assert(
+  resolveActiveConversationId("personal:00000000-0000-4000-8000-000000000000", fetchedConvs.items, "personal:main")
+    === "personal:main",
+  "resolveActiveConversationId must fall back to personal:main when stored preference does not exist",
+)
+assert(
+  resolveActiveConversationId(mockConvUuid, fetchedConvs.items, "personal:main") === mockConvUuid,
+  "resolveActiveConversationId must retain valid existing conversationId",
+)
 
 console.log("workspace entry contract ok")
 

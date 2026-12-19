@@ -24,7 +24,7 @@ export default function AiLayout({ children }: { children: React.ReactNode }) {
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var v=JSON.parse(localStorage.getItem('persona-workspace-appearance')||'{}');var t=v.theme||'light';document.documentElement.dataset.theme=t==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=document.documentElement.dataset.theme==='dark'?'#0d1116':'#f6f7f8';});document.documentElement.dataset.motion=v.motion===false?'off':'on';document.documentElement.style.setProperty('--accent-hue',String(v.accentHue||165));}catch(e){document.documentElement.dataset.theme='light';document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content='#f6f7f8';});}})();`,
+            __html: `(function(){try{var v=JSON.parse(localStorage.getItem('persona-workspace-appearance')||'{}');var t=v.theme||'light';document.documentElement.dataset.theme=t==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=document.documentElement.dataset.theme==='dark'?'#191816':'#F2EDE4';});document.documentElement.dataset.motion=v.motion===false?'off':'on';document.documentElement.style.setProperty('--accent-hue',String(v.accentHue||130));}catch(e){document.documentElement.dataset.theme='light';document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content='#F2EDE4';});}})();`,
           }}
         />
       </head>

@@ -33,6 +33,10 @@
   "duplicate": false,
   "conversationJobId": "b528e99e-c232-460f-a27d-3c82b9b5db23",
   "conversationJobStatus": "succeeded",
+  "conversationId": "personal:main",
+  "jobId": "b528e99e-c232-460f-a27d-3c82b9b5db23",
+  "sourceEventId": "303ff991-690a-4d24-b8ba-253993b64115",
+  "syncSeq": 4,
   "actions": [{
     "actionId": "7d86a17b-6407-4d8f-b355-4638e71979ff",
     "sourceEventId": "303ff991-690a-4d24-b8ba-253993b64115",
@@ -42,7 +46,7 @@
 }
 ```
 
-客户端可忽略 `actions`。每项仅返回上例四个字段，`sourceEventId` 指向原输入。服务端保存建议，绑定原输入和本次成功的 `system/companion_reply`。同键同内容重放聊天时沿用原回复和仍可确认的动作 ID。忽略建议不会写入业务目标。
+客户端可忽略 `actions`。聊天响应每项仅返回上例四个字段，`sourceEventId` 指向原输入。服务端保存建议，绑定原输入和本次成功的 `system/companion_reply`。同键同内容重放聊天时沿用原回复和仍可确认的动作 ID。用户选择忽略时，向 `POST /api/chat/actions/:actionId/dismiss` 提交 `{"requestId":"skip-01"}`，不写入业务目标。新增轮次标识、同步完整状态和权限见 [个人聊天同步](api-smoke-test.md#个人聊天同步)。
 
 - `todo` 要求 `title`，可选 `dueDate`（真实日期）和 `projectId`（输入中明确给出且项目仍接受待办）。确认后创建开放 Todo。
 - `calendar` 要求 `title`、有效 `tagId` 和 `schedule`。全天的 `endDate` 不含在内。定时示例为 `{"kind":"timed","startsAt":"2027-03-02T09:00:00+08:00","endsAt":"2027-03-02T10:00:00+08:00","timeZone":"Asia/Shanghai"}`。Mock 可用「明天下午3点开组会」或「帮我记录下周一晚上有社团大会」生成定时日程。仅安排日期时生成全天日程，省略日期时取输入当天，优先使用 `personal`，不存在时选首个可用标签。
@@ -72,7 +76,7 @@
 - `requestId` 为 1–128 位，以 ASCII 字母或数字开头，后续允许字母、数字、点、下划线、冒号和短横线。`Idempotency-Key` 不能替代请求体，提供时须一致。多传草稿、来源、版本、目标等字段或键不合法返回 `400`。
 - 待确认建议的版本为 1，从回复时间起有效 24 小时。工作台只能确认 Web 动作。已认证 Android 设备通过 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 确认本机动作，确认键按设备隔离。私密输入与 Telegram 不生成建议。未知或范围外返回 `404`，重复确认也检查归属。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
 - 确认使用 SQLite 立即事务串行核对并写入 Event、目标及结果，任一步失败全部回滚。复用 Todo 创建用例时还会产生其原有的 Todo Event。网络中断或服务失败后使用原键重试。
-- 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做。仅首次成功的键占用确认接口的键空间，已被其他动作占用的键返回 `409`。
+- 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做。仅首次成功的键占用本端确认与忽略共用的动作键空间，已被其他动作占用的键返回 `409`。
 - 记忆提案的 `source_event_id` 指向原输入。确认不会写长期记忆或 Profile。审核人仍须按冷却和交叉验证要求核实，调用 `POST /api/memory/proposals/:id/review`，如 `{"decision":"reject","reason":"偏好仍需观察"}`。接受与拒绝都要求原因，缺失返回 `400`。只有另行接受后才按键渐进更新 Profile，审核 Event 保留来源关联。确认有效期不代替审核冷却规则。
 
 ## 晚间复盘

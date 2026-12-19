@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);
 CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_events_chat_scope ON events(
+  CASE WHEN json_valid(metadata) THEN coalesce(json_extract(metadata, '$.chat_scope'), 'personal:main') END,
+  timestamp DESC
+) WHERE source = 'web' AND type = 'message';
 CREATE INDEX IF NOT EXISTS idx_events_telegram_identity ON events(
   source,
   json_extract(payload, '$.chat_id'),
@@ -50,16 +54,95 @@ CREATE TABLE IF NOT EXISTS chat_actions (
   draft_json TEXT NOT NULL CHECK (json_valid(draft_json) AND json_type(draft_json) = 'object'),
   version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
   expires_at TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'dismissed', 'expired')),
   request_id TEXT UNIQUE,
   confirmation_event_id TEXT UNIQUE REFERENCES events(id),
   target_id TEXT,
+  dismissal_event_id TEXT UNIQUE REFERENCES events(id),
+  dismissed_at TEXT,
   UNIQUE (reply_event_id, kind, draft_json),
   CHECK (
-    (status = 'pending' AND request_id IS NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
+    (status IN ('pending', 'expired') AND request_id IS NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
     OR (status = 'confirmed' AND request_id IS NOT NULL AND confirmation_event_id IS NOT NULL AND target_id IS NOT NULL)
+    OR (status = 'dismissed' AND request_id IS NOT NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
+  ),
+  CHECK (
+    (status = 'dismissed' AND dismissal_event_id IS NOT NULL AND dismissed_at IS NOT NULL)
+    OR (status <> 'dismissed' AND dismissal_event_id IS NULL AND dismissed_at IS NULL)
   )
 );
+CREATE INDEX IF NOT EXISTS idx_chat_pending_expiry ON chat_actions(expires_at) WHERE status = 'pending';
+CREATE TRIGGER IF NOT EXISTS chat_action_terminal BEFORE UPDATE OF status ON chat_actions
+WHEN OLD.status <> 'pending' AND NEW.status <> OLD.status
+BEGIN
+  SELECT RAISE(ABORT, 'chat action already resolved');
+END;
+
+-- One revision pointer per job, never a copy of a message. SQLite allocates
+-- a new integer in the same transaction even for a multi-row recovery.
+CREATE TABLE IF NOT EXISTS chat_turn_sync (
+  sync_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL UNIQUE REFERENCES conversation_jobs(id) ON DELETE CASCADE,
+  first_seq INTEGER,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+INSERT INTO chat_turn_sync(job_id, updated_at)
+  SELECT j.id, strftime('%Y-%m-%dT%H:%M:%fZ', j.updated_at) FROM conversation_jobs j
+  JOIN events e ON e.id = j.source_event_id
+  WHERE e.source = 'web' AND e.type = 'message'
+    AND NOT EXISTS (SELECT 1 FROM chat_turn_sync WHERE job_id = j.id)
+  ORDER BY j.created_at, j.id;
+
+CREATE TABLE IF NOT EXISTS chat_conversations (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  title_source TEXT NOT NULL DEFAULT 'default' CHECK (title_source IN ('default', 'auto', 'manual')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT CHECK (id <> 'personal:main' OR archived_at IS NULL),
+  sync_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_recent
+  ON chat_conversations(updated_at DESC, created_at DESC, id);
+
+-- The backfill above initializes the AUTOINCREMENT counter even on an empty
+-- database. Reserve one number for the built-in conversation exactly once.
+UPDATE sqlite_sequence SET seq = seq + 1
+  WHERE name = 'chat_turn_sync' AND NOT EXISTS (SELECT 1 FROM chat_conversations WHERE id = 'personal:main');
+INSERT INTO chat_conversations(id, title, created_at, updated_at, sync_seq)
+  SELECT 'personal:main', '主对话', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'), seq
+  FROM sqlite_sequence WHERE name = 'chat_turn_sync'
+    AND NOT EXISTS (SELECT 1 FROM chat_conversations WHERE id = 'personal:main');
+
+CREATE TRIGGER IF NOT EXISTS chat_sync_insert AFTER INSERT ON conversation_jobs
+WHEN EXISTS (SELECT 1 FROM events WHERE id = NEW.source_event_id AND source = 'web' AND type = 'message')
+BEGIN
+  INSERT INTO chat_turn_sync(job_id) VALUES (NEW.id);
+END;
+-- Preserve the initial sequence as a fence for older pages. Explicit
+-- deletion avoids inheriting a parent statement's conflict policy on FK updates.
+CREATE TRIGGER IF NOT EXISTS chat_sync_advance AFTER UPDATE OF updated_at ON chat_turn_sync
+BEGIN
+  DELETE FROM chat_turn_sync WHERE sync_seq = OLD.sync_seq;
+  INSERT INTO chat_turn_sync(job_id, first_seq, updated_at)
+    VALUES (NEW.job_id, coalesce(OLD.first_seq, OLD.sync_seq), NEW.updated_at);
+END;
+CREATE TRIGGER IF NOT EXISTS chat_sync_job AFTER UPDATE OF status, reply_event_id, error_code ON conversation_jobs
+WHEN OLD.status <> NEW.status OR OLD.reply_event_id IS NOT NEW.reply_event_id OR OLD.error_code <> NEW.error_code
+BEGIN
+  UPDATE chat_turn_sync SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS chat_sync_action_insert AFTER INSERT ON chat_actions
+BEGIN
+  UPDATE chat_turn_sync SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    WHERE job_id = (SELECT id FROM conversation_jobs WHERE source_event_id = NEW.source_event_id AND reply_event_id = NEW.reply_event_id);
+END;
+CREATE TRIGGER IF NOT EXISTS chat_sync_action_status AFTER UPDATE OF status ON chat_actions
+WHEN NEW.status <> OLD.status
+BEGIN
+  UPDATE chat_turn_sync SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    WHERE job_id = (SELECT id FROM conversation_jobs WHERE source_event_id = NEW.source_event_id AND reply_event_id = NEW.reply_event_id);
+END;
 
 CREATE TABLE IF NOT EXISTS hermes_conversation_sessions (
   conversation_id TEXT PRIMARY KEY,

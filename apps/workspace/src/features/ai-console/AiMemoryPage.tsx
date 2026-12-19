@@ -289,7 +289,7 @@ export function AiMemoryPage() {
                   {item.source_text?.trim() ? <pre>{item.source_text}</pre> : <p>来源原文不可用</p>}
                 </div>
                 <div className="ai-memory-proposal-review">
-                  <label htmlFor={`proposal-reason-${item.id}`}>审核原因 <span>接受和拒绝都必填</span></label>
+                  <label htmlFor={`proposal-reason-${item.id}`}>审核原因</label>
                   <textarea
                     id={`proposal-reason-${item.id}`}
                     rows={2}
@@ -315,7 +315,7 @@ export function AiMemoryPage() {
                 </div>
               </article>
             ))}
-            {!proposalsLoading && !proposalsError && visibleProposals.length === 0 ? <div className="ai-memory-state">{proposals.length === 0 ? "当前没有待审核提案" : "没有匹配的提案"}</div> : null}
+            {!proposalsLoading && !proposalsError && visibleProposals.length === 0 ? <div className="ai-memory-state">{proposals.length === 0 ? "暂无待审核提案" : "无匹配提案"}</div> : null}
             {!proposalsLoading && !proposalsError && proposalsHasMore ? (
               <div className="ai-memory-load-more">
                 {proposalsMoreError ? <p className="ai-memory-proposal-error" role="alert">{proposalsMoreError}</p> : null}
@@ -356,7 +356,6 @@ export function AiMemoryPage() {
                 <div><strong>{sourceCounts.profileWithSource}</strong><span>画像已关联来源</span><small>{sourceCounts.profileMissingSource} 条缺少来源</small></div>
                 <div><strong>{sourceCounts.timelineWithSource}</strong><span>时间线已关联来源</span><small>{sourceCounts.timelineMissingSource} 条缺少来源</small></div>
               </div>
-              <p className="memory-source-caption">最近 100 条记录的来源追溯。</p>
               <h3>画像来源</h3>
               {sourceProfile.filter(item => `${item.key} ${item.value}`.toLowerCase().includes(normalizedQuery)).map(item => <SourceRow key={`profile-${item.id}`} title={item.key} description={formatMemoryValue(item.value)} sourceId={item.source_event_id} event={item.source_event_id && expandedSourceEvents[item.source_event_id] ? sourceEvents[item.source_event_id] : undefined} loading={sourceEventLoading === item.source_event_id} onInspect={inspectSource} />)}
               {sourceProfile.length === 0 ? <p className="ai-memory-state">没有画像记录。</p> : null}

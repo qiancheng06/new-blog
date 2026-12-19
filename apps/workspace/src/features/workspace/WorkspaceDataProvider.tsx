@@ -9,6 +9,7 @@ import {
   type RuntimeProject,
   type RuntimeTodo,
 } from "./runtimeWorkApi"
+import { listPendingMemoryProposals, MEMORY_PROPOSALS_CHANGED_EVENT } from "./followUpApi"
 
 interface WorkspaceSnapshot {
   /** Legacy/frozen static Obsidian index snapshots (kept for frozen /knowledge, /inbox, /tags routes). */
@@ -25,6 +26,7 @@ interface WorkspaceSnapshot {
   runtimeTodos: RuntimeTodo[]
   runtimeTodosTotal: number
   runtimeTodosTruncated: boolean
+  pendingProposalsCount: number
   runtimeLoading: boolean
   runtimeErrors: Partial<Record<"projects" | "todos", string>>
   refreshRuntime: () => Promise<void>
@@ -48,6 +50,7 @@ export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
     | "runtimeTodos"
     | "runtimeTodosTotal"
     | "runtimeTodosTruncated"
+    | "pendingProposalsCount"
     | "runtimeLoading"
     | "runtimeErrors"
   >>({
@@ -57,6 +60,7 @@ export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
     runtimeTodos: [],
     runtimeTodosTotal: 0,
     runtimeTodosTruncated: false,
+    pendingProposalsCount: 0,
     runtimeLoading: true,
     runtimeErrors: {},
   })
@@ -92,9 +96,10 @@ export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
 
   const refreshRuntime = useCallback(async () => {
     setRuntimeState(current => ({ ...current, runtimeLoading: true }))
-    const [projects, todos] = await Promise.allSettled([
+    const [projects, todos, proposals] = await Promise.allSettled([
       listAllRuntimeProjects(),
       listAllRuntimeTodos(),
+      listPendingMemoryProposals(50),
     ])
     setRuntimeState(current => ({
       runtimeProjects: projects.status === "fulfilled" ? projects.value.items : current.runtimeProjects,
@@ -103,6 +108,7 @@ export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
       runtimeTodos: todos.status === "fulfilled" ? todos.value.items : current.runtimeTodos,
       runtimeTodosTotal: todos.status === "fulfilled" ? todos.value.total : current.runtimeTodosTotal,
       runtimeTodosTruncated: todos.status === "fulfilled" ? todos.value.truncated : current.runtimeTodosTruncated,
+      pendingProposalsCount: proposals.status === "fulfilled" ? proposals.value.length : current.pendingProposalsCount,
       runtimeLoading: false,
       runtimeErrors: {
         ...(projects.status === "rejected" ? { projects: "运行项目暂时无法读取，请确认 Persona API 在线。" } : {}),
@@ -124,10 +130,12 @@ export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState === "visible") void refreshRuntime()
     }
     window.addEventListener(RUNTIME_WORK_CHANGED_EVENT, handleRuntimeChanged)
+    window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, handleRuntimeChanged)
     window.addEventListener("focus", handleRuntimeChanged)
     document.addEventListener("visibilitychange", handleVisibility)
     return () => {
       window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, handleRuntimeChanged)
+      window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, handleRuntimeChanged)
       window.removeEventListener("focus", handleRuntimeChanged)
       document.removeEventListener("visibilitychange", handleVisibility)
     }

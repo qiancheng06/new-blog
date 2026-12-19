@@ -26,9 +26,11 @@ const filterLabels: Record<TodoFilter, string> = { open: "待处理", waiting: "
 export function RuntimeTodosPanel({
   initialFilter = "open",
   searchQuery = "",
+  projectId = "",
 }: {
   initialFilter?: TodoFilter
   searchQuery?: string
+  projectId?: string
 }) {
   const [todos, setTodos] = useState<RuntimeTodo[]>([])
   const [todosTotal, setTodosTotal] = useState(0)
@@ -40,13 +42,17 @@ export function RuntimeTodosPanel({
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [createOpen, setCreateOpen] = useState(false)
-  const [draft, setDraft] = useState({ title: "", dueDate: "", projectId: "" })
+  const [draft, setDraft] = useState({ title: "", dueDate: "", projectId })
   const [waitingEditorId, setWaitingEditorId] = useState<string | null>(null)
   const [waitingReason, setWaitingReason] = useState("")
 
   useEffect(() => {
     setFilter(initialFilter)
   }, [initialFilter])
+
+  useEffect(() => {
+    setDraft(current => ({ ...current, projectId }))
+  }, [projectId])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -68,18 +74,22 @@ export function RuntimeTodosPanel({
 
   const projectNames = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects])
   const normalizedQuery = searchQuery.trim().toLowerCase()
-  const visibleTodos = useMemo(() => todos.filter((todo) => {
+  const scopedTodos = useMemo(
+    () => (projectId ? todos.filter(todo => todo.project_id === projectId) : todos),
+    [todos, projectId],
+  )
+  const visibleTodos = useMemo(() => scopedTodos.filter((todo) => {
     if (todo.status !== filter) return false
     if (!normalizedQuery) return true
     const projectName = todo.project_id ? (projectNames.get(todo.project_id) ?? "") : ""
     return `${todo.title} ${todo.state_reason} ${projectName}`.toLowerCase().includes(normalizedQuery)
-  }), [todos, filter, normalizedQuery, projectNames])
+  }), [scopedTodos, filter, normalizedQuery, projectNames])
   const counts = useMemo(() => ({
-    open: todos.filter(todo => todo.status === "open").length,
-    waiting: todos.filter(todo => todo.status === "waiting").length,
-    done: todos.filter(todo => todo.status === "done").length,
-    cancelled: todos.filter(todo => todo.status === "cancelled").length,
-  }), [todos])
+    open: scopedTodos.filter(todo => todo.status === "open").length,
+    waiting: scopedTodos.filter(todo => todo.status === "waiting").length,
+    done: scopedTodos.filter(todo => todo.status === "done").length,
+    cancelled: scopedTodos.filter(todo => todo.status === "cancelled").length,
+  }), [scopedTodos])
   const assignableProjects = projects.filter(project => project.status === "active" || project.status === "paused")
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
@@ -93,7 +103,7 @@ export function RuntimeTodosPanel({
         ...(draft.dueDate ? { dueDate: draft.dueDate } : {}),
         ...(draft.projectId ? { projectId: draft.projectId } : {}),
       })
-      setDraft({ title: "", dueDate: "", projectId: "" })
+      setDraft({ title: "", dueDate: "", projectId })
       setCreateOpen(false)
       setFilter("open")
       setNotice("已添加待办")
@@ -153,7 +163,7 @@ export function RuntimeTodosPanel({
   return <Panel
     id="runtime-todos"
     title="行动"
-    stats={<><span>共 {todosTotal}{todosTruncated ? "+" : ""}</span></>}
+    stats={<><span>共 {projectId ? scopedTodos.length : `${todosTotal}${todosTruncated ? "+" : ""}`}</span></>}
     actions={<div className="runtime-panel-actions"><button className="compact-button" type="button" onClick={() => void load()} disabled={loading || busyId !== null}><RefreshCw size={13} />刷新</button><button className="compact-button active" type="button" onClick={() => setCreateOpen(open => !open)} aria-expanded={createOpen}><Plus size={13} />新建行动</button></div>}
   >
     <div className="runtime-filter-row" role="group" aria-label="筛选运行行动">{(Object.keys(filterLabels) as TodoFilter[]).map(status => <button key={status} type="button" className={`compact-button ${filter === status ? "active" : ""}`} aria-pressed={filter === status} onClick={() => setFilter(status)}>{filterLabels[status]}<span>{counts[status]}</span></button>)}</div>
@@ -168,7 +178,7 @@ export function RuntimeTodosPanel({
     {loading && todos.length === 0 ? <SkeletonRows rows={3} /> : null}
     {!loading && !error && visibleTodos.length === 0 ? <StateBlock title={`暂无${filterLabels[filter]}行动`} message={normalizedQuery ? `未找到「${searchQuery}」` : ""} /> : null}
     {!error && visibleTodos.length > 0 && <div className="runtime-record-list">{visibleTodos.map(todo => <article className="runtime-todo-card" key={todo.id}>
-      <div className="runtime-todo-main"><span className={`runtime-todo-mark ${todo.status}`} aria-hidden="true">{todo.status === "done" ? <Check size={12} /> : todo.status === "waiting" ? <CirclePause size={13} /> : todo.status === "cancelled" ? <CircleX size={13} /> : <Circle size={14} />}</span><div><h3>{todo.title}</h3><p className="runtime-card-meta">{todo.due_date ? `截止 ${formatDueDate(todo.due_date)}` : "未设置截止日期"}{todo.project_id ? ` · ${projectNames.get(todo.project_id) ?? "项目已归档"}` : " · 未关联项目"}</p></div></div>
+      <div className="runtime-todo-main"><span className={`runtime-todo-mark ${todo.status}`} aria-hidden="true">{todo.status === "done" ? <Check size={12} /> : todo.status === "waiting" ? <CirclePause size={13} /> : todo.status === "cancelled" ? <CircleX size={13} /> : <Circle size={14} />}</span><div><h3>{todo.title}</h3>{(todo.due_date || todo.project_id) ? <p className="runtime-card-meta">{[todo.due_date ? `截止 ${formatDueDate(todo.due_date)}` : "", todo.project_id ? (projectNames.get(todo.project_id) ?? "已归档") : ""].filter(Boolean).join(" · ")}</p> : null}</div></div>
       <div className="runtime-todo-controls"><label><span className="sr-only">为“{todo.title}”关联项目</span><select aria-label={`为${todo.title}关联项目`} value={todo.project_id ?? ""} disabled={busyId !== null} onChange={event => void handleAssign(todo, event.target.value)}><option value="">未关联项目</option>{projects.map(project => <option key={project.id} value={project.id} disabled={project.status === "done" || project.status === "archived"}>{project.name}{project.status === "archived" || project.status === "done" ? "（已结束）" : ""}</option>)}</select></label>
         {todo.status === "open" ? <><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => { setWaitingEditorId(todo.id); setWaitingReason("") }}><CirclePause size={13} />等待中</button><button type="button" className="runtime-text-button primary" disabled={busyId !== null} onClick={() => void handleStatus(todo, "done")}><Check size={13} />完成</button><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "cancelled")}><CircleX size={13} />取消</button></> : todo.status === "waiting" ? <><button type="button" className="runtime-text-button primary" disabled={busyId !== null} onClick={() => void handleStatus(todo, "open")}><RotateCcw size={13} />恢复处理</button><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "done")}><Check size={13} />完成</button><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "cancelled")}><CircleX size={13} />取消</button></> : <button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "open")}><RotateCcw size={13} />重新打开</button>}
       </div>

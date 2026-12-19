@@ -15,7 +15,8 @@ import {
   type ConversationJobRow,
   type ConversationJobStatus,
 } from "../domain/conversation-job/store.js"
-import { getEventById, getEventConversationId, insertEvent, type EventRow } from "../domain/event/store.js"
+import { getEventById, getEventConversationId, insertEvent, isPersonalChat, type EventRow } from "../domain/event/store.js"
+import { isUserReadable, parseObject } from "../domain/event/feed.js"
 import {
   createCompanionReplyEvent,
   createConversationRetryRequestedEvent,
@@ -25,6 +26,8 @@ import { withTransaction } from "../infra/db/pool.js"
 import { enqueueMemoryAnalysis } from "./background-tasks.js"
 import { saveChatActions } from "./chat-actions.js"
 import { rememberHermesConversationSession } from "../domain/conversation-job/hermes-session-store.js"
+import { recordChatActivity } from "../domain/conversation-job/personal.js"
+import { requireChatConversation } from "./chat-conversations.js"
 import { config } from "../infra/config/index.js"
 
 export interface ConversationJob {
@@ -120,6 +123,7 @@ export function executeConversationJob(
               memoryEnabled: dependencies.memoryEnabled !== false,
             })
           }
+          recordChatActivity(attempt.id, "reply")
           return {
             job: toConversationJob(getConversationJobById(attempt.id)!),
             replyEvent,
@@ -182,12 +186,15 @@ export function retryConversationJob(
   const job = getConversationJobById(id)
   if (!job) throw new ConversationJobNotFoundError("conversation job not found")
   const sourceEvent = getEventById(job.source_event_id)
-  if (!sourceEvent || (reason === "manual" && getEventConversationId(sourceEvent)?.startsWith("mobile:"))) {
+  const scope = sourceEvent && parseObject(sourceEvent.metadata)?.conversation_id
+  if (!sourceEvent || (reason === "manual" && typeof scope === "string" && scope.startsWith("mobile:"))) {
     throw new ConversationJobNotFoundError("conversation source event not found")
   }
   if (job.status !== "failed") throw new ConversationJobConflictError("conversation job is not retryable")
 
   const retryEvent = withTransaction(() => {
+    const conversationId = getEventConversationId(sourceEvent)
+    if (isPersonalChat(conversationId)) requireChatConversation(conversationId, true)
     const event = insertEvent(createConversationRetryRequestedEvent({
       conversation_job_id: job.id,
       source_event_id: sourceEvent.id,
@@ -224,7 +231,10 @@ export function recoverConversationJobsAtStartup(): number {
 
 function readSucceededResult(job: ConversationJobRow, sourceEvent: EventRow): ConversationExecutionResult {
   const replyEvent = job.reply_event_id ? getEventById(job.reply_event_id) : null
-  if (!replyEvent) throw new ConversationJobConflictError("conversation reply event is unavailable")
+  if (!replyEvent || replyEvent.source !== "system" || replyEvent.type !== "companion_reply" ||
+      !isUserReadable(parseObject(replyEvent.metadata)) || parseObject(replyEvent.payload)?.in_reply_to !== sourceEvent.id) {
+    throw new ConversationJobConflictError("conversation reply event is unavailable")
+  }
   const payload = parseMetadata(replyEvent.payload)
   const companionReply = typeof payload.text === "string" ? payload.text : ""
   if (!companionReply) throw new ConversationJobConflictError("conversation reply event is invalid")

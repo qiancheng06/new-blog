@@ -229,25 +229,28 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
   // 1. Workspace frontend node
   const workspaceNode: TopologyNodeSummary = {
     id: "workspace",
-    title: "Workspace 工作台",
+    title: "Workspace",
     endpoint: workspaceUrl,
     tone: "ok",
     badge: "运行中",
-    detail: "Next.js 前台界面（纯 SQLite 运行数据视图）",
-    meta: "默认端口 :5173",
+    detail: workspaceUrl,
+    meta: "",
   }
 
   // 2. Persona API node
+  const personaFacts = [
+    apiBaseUrl,
+    ...(apiListening && eventsToday !== null ? [`今日事件 ${eventsToday}`] : []),
+    ...(apiListening && uptimeSeconds !== null ? [`运行 ${formatUptime(uptimeSeconds)}`] : []),
+  ]
   const personaNode: TopologyNodeSummary = {
     id: "persona-api",
     title: "Persona API",
     endpoint: apiBaseUrl,
     tone: !apiListening ? "error" : overallTone === "error" ? "error" : overallTone === "warn" ? "warn" : "ok",
     badge: !apiListening ? "离线" : overallTone === "warn" ? "降级" : overallTone === "error" ? "未就绪" : "在线",
-    detail: apiListening
-      ? `今日事件 ${eventsToday ?? 0} 条${timeZone ? ` · 时区 ${timeZone}` : ""}`
-      : "无法连接 Persona Application API，请检查服务进程。",
-    meta: uptimeSeconds !== null ? `已运行 ${formatUptime(uptimeSeconds)}` : "端口 :3001",
+    detail: personaFacts.join(" · "),
+    meta: "",
   }
 
   // 3. SQLite database node
@@ -267,18 +270,18 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
 
   const sqliteNode: TopologyNodeSummary = {
     id: "sqlite",
-    title: "SQLite 运行数据库",
+    title: "SQLite",
     endpoint: "data/persona-os.db",
     tone: sqliteConnected === true ? "ok" : sqliteConnected === false ? "error" : "unknown",
-    badge: sqliteConnected === true ? "已连接" : sqliteConnected === false ? "连接异常" : "未上报",
+    badge: sqliteConnected === true ? "已连接" : sqliteConnected === false ? "异常" : "未上报",
     detail: sqliteConnected === true
       ? (typeof todoOpen === "number" || typeof projectActive === "number"
-          ? `${projectActive ?? 0} 个活跃项目 · ${todoOpen ?? 0} 项待处理待办 · ${memoryCount ?? 0} 条记忆`
-          : "核心运行表校验正常")
+          ? `项目 ${projectActive ?? 0} · 待办 ${todoOpen ?? 0} · 记忆 ${memoryCount ?? 0}`
+          : "data/persona-os.db")
       : sqliteConnected === false
-        ? "SQLite 检查失败，请确认数据库文件与迁移状态。"
-        : "未上报 / 等待后端扩展",
-    meta: "唯一运行态事实源（前端只经 API 读写）",
+        ? "data/persona-os.db"
+        : "未上报",
+    meta: "",
   }
 
   // 4. LLM / Hermes mode node
@@ -295,14 +298,14 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
 
   const llmNode: TopologyNodeSummary = {
     id: "llm",
-    title: "LLM / Agent 引擎",
+    title: "LLM / Agent",
     endpoint: llmProvider ? formatLlmProvider(llmProvider, llmMode) : "未上报",
     tone: !llmProvider ? "unknown" : llmReady === false || llmProvider === "unsupported" ? "error" : llmProvider === "mock" ? "warn" : "ok",
     badge: !llmProvider ? "未上报" : llmReady === false ? "配置异常" : llmProvider === "mock" ? "Mock 模式" : "就绪",
     detail: llmProvider
-      ? `模式：${formatLlmProvider(llmProvider, llmMode)}${llmModel ? ` · 模型 ${llmModel}` : ""}`
-      : "未上报 / 等待后端扩展",
-    meta: llmProvider === "hermes" ? "Hermes Agent 会话模式已启用" : "支持 DeepSeek / Hermes / 自定义兼容接口",
+      ? `${formatLlmProvider(llmProvider, llmMode)}${llmModel ? ` · ${llmModel}` : ""}`
+      : "未上报",
+    meta: "",
   }
 
   // 5. Telegram inbox node
@@ -320,22 +323,12 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
 
   const telegramNode: TopologyNodeSummary = {
     id: "telegram",
-    title: "Telegram 收件通道",
+    title: "Telegram",
     endpoint: "Bot Gateway",
     tone: tgTone,
     badge: formatTelegramStatus(tgStatus, tgExt?.configured, tgExt?.enabled),
-    detail: !tgStatus
-      ? "未上报 / 等待后端扩展"
-      : tgStatus === "running"
-        ? "消息收件与幂等入库运行中"
-        : tgStatus === "disabled"
-          ? "未配置或已禁用（不影响 Web 工作台）"
-          : tgStatus === "starting"
-            ? "正在建立 Telegram 连接…"
-            : "通道未处于运行状态，请检查 Token 与网络代理。",
-    meta: typeof tgExt?.configured === "boolean"
-      ? (tgExt.configured ? (tgExt.enabled ? "已配置 · 已启用" : "已配置 · 未启用") : "未配置 Token")
-      : "由 Persona 后端托管",
+    detail: "Bot Gateway",
+    meta: "",
   }
 
   // 6. Schedulers
@@ -382,8 +375,8 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
   const anyQueueKnown = queues.some((q) => q.pending !== null || q.failed !== null)
   const queueNode: TopologyNodeSummary = {
     id: "queues",
-    title: "调度与后台队列",
-    endpoint: "SQLite Durable Queues",
+    title: "后台队列",
+    endpoint: "",
     tone: !anyQueueKnown
       ? "unknown"
       : totalFailed > 0 || schedulers.some((s) => s.tone === "error")
@@ -393,9 +386,9 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
           : "ok",
     badge: !anyQueueKnown ? "未上报" : totalFailed > 0 ? `${totalFailed} 项失败` : totalPending > 0 ? `${totalPending} 项待执行` : "健康",
     detail: !anyQueueKnown
-      ? "未上报 / 等待后端扩展"
-      : `待执行 ${totalPending} · 失败 ${totalFailed}（可重试失败任务 ${failedJobs.length}）`,
-    meta: "包含每日总结、Obsidian 快照、记忆分析与会话队列",
+      ? "未上报"
+      : `待执行 ${totalPending} · 失败 ${totalFailed}`,
+    meta: "",
   }
 
   const recentEvents = Array.isArray(statusPayload?.recent_events)
@@ -439,7 +432,7 @@ export function normalizeOrcaSyncStatus(
       state: "disabled",
       tone: "unknown",
       badge: "未启用",
-      detail: "未启用或暂无同步快照（只读摘要，不影响工作台使用）",
+      detail: "",
     }
   }
 
@@ -482,7 +475,7 @@ function normalizeScheduler(
       label,
       tone: "unknown",
       statusLabel: "未上报",
-      detail: "未上报 / 等待后端扩展",
+      detail: "",
     }
   }
   const tone: SystemTone = status === "idle" || status === "running"
@@ -517,10 +510,6 @@ function normalizeScheduler(
   if (typeof legacy?.failureCount === "number" && legacy.failureCount > 0) {
     parts.push(`累计失败 ${legacy.failureCount} 次`)
   }
-  if (parts.length === 0) {
-    parts.push(status === "disabled" ? "当前配置未开启" : "暂无历史执行记录")
-  }
-
   return { id, label, tone, statusLabel, detail: parts.join(" · ") }
 }
 
@@ -538,7 +527,7 @@ function normalizeQueue(
       tone: "unknown",
       pending: null,
       failed: null,
-      detail: "未上报 / 等待后端扩展",
+      detail: "",
     }
   }
   const pending = typeof source.pending === "number"
@@ -549,10 +538,8 @@ function normalizeQueue(
   const failed = typeof source.failed === "number" ? source.failed : 0
   const tone: SystemTone = failed > 0 ? "error" : pending > 0 ? "warn" : "ok"
   const detail = failed > 0
-    ? `${failed} 项失败待排查 · ${pending} 项排队`
-    : pending > 0
-      ? `${pending} 项等待处理`
-      : "队列空闲，无积压"
+    ? `${failed} 项失败待排查`
+    : ""
   return { id, label, tone, pending, failed, detail }
 }
 

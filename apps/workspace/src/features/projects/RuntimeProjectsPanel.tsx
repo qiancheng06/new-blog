@@ -1,7 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
-import { Archive, Check, CirclePause, CirclePlay, Pencil, Plus, RefreshCw } from "lucide-react"
+import Link from "next/link"
+import { Archive, Check, CirclePause, CirclePlay, ListTodo, Pencil, Plus, RefreshCw } from "lucide-react"
 import { Panel } from "@/shared/ui/Panel"
 import { SkeletonRows, StateBlock } from "@/shared/ui/StateBlock"
 import {
@@ -26,7 +27,13 @@ interface ProjectDraft {
   reason: string
 }
 
-export function RuntimeProjectsPanel({ searchQuery = "" }: { searchQuery?: string }) {
+export function RuntimeProjectsPanel({
+  searchQuery = "",
+  defaultCreateOpen = false,
+}: {
+  searchQuery?: string
+  defaultCreateOpen?: boolean
+}) {
   const [projects, setProjects] = useState<RuntimeProject[]>([])
   const [projectsTotal, setProjectsTotal] = useState(0)
   const [projectsTruncated, setProjectsTruncated] = useState(false)
@@ -35,10 +42,14 @@ export function RuntimeProjectsPanel({ searchQuery = "" }: { searchQuery?: strin
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
-  const [createOpen, setCreateOpen] = useState(false)
+  const [createOpen, setCreateOpen] = useState(defaultCreateOpen)
   const [createDraft, setCreateDraft] = useState({ name: "", summary: "", topics: "" })
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState<ProjectDraft | null>(null)
+
+  useEffect(() => {
+    if (defaultCreateOpen) setCreateOpen(true)
+  }, [defaultCreateOpen])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -183,6 +194,9 @@ export function RuntimeProjectsPanel({ searchQuery = "" }: { searchQuery?: strin
           <div className="runtime-topic-list">{project.topics.map(topic => <span key={topic}>{topic}</span>)}</div>
           <p className="runtime-card-meta">{projectTodos.length} 项关联行动 · {openCount} 项未完成</p>
           <div className="runtime-card-actions">
+            <Link href={`/plan?project=${encodeURIComponent(project.id)}`} className="runtime-text-button">
+              <ListTodo size={13} />待办
+            </Link>
             <button type="button" className="runtime-text-button" onClick={() => beginEdit(project)} disabled={busyId !== null}><Pencil size={13} />编辑</button>
             {actions.map(action => {
               const blocked = (action.status === "done" || action.status === "archived") && openCount > 0

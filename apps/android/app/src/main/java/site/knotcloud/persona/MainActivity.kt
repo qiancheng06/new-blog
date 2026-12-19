@@ -22,7 +22,16 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
+import java.time.LocalTime
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,7 +59,7 @@ class MainActivity : ComponentActivity() {
         }
       }
       Intent.ACTION_SEND -> {
-        setIntent(incoming)
+        setIntent(Intent(this, MainActivity::class.java))
         share = incoming
       }
     }
@@ -60,8 +69,8 @@ class MainActivity : ComponentActivity() {
     super.onCreate(state)
     enableEdgeToEdge()
     try {
-      if (state == null || intent.action == Intent.ACTION_SEND) receive(intent)
-      else if (intent.action == Intent.ACTION_VIEW) setIntent(Intent(this, MainActivity::class.java))
+      if (state == null) receive(intent)
+      else if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) setIntent(Intent(this, MainActivity::class.java))
       setContent {
         PersonaTheme {
           val context = LocalContext.current
@@ -110,11 +119,22 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val personaState by persona.state.collectAsState()
   val nav = rememberNavController()
   val currentRoute = nav.currentBackStackEntryAsState().value?.destination?.route ?: "today"
-  val sharedText = share?.getStringExtra(Intent.EXTRA_TEXT)
-  var sharedConsumed by rememberSaveable(share) { mutableStateOf(false) }
-  var captureOpen by rememberSaveable(share) { mutableStateOf(!sharedText.isNullOrBlank()) }
+  val editor = persona.quickAdd
+  val add: (AddMode) -> Unit = { editor.open(it, calendar.state.value.page.date) }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val today by produceState(LocalDate.now(), lifecycle) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      while (true) {
+        value = LocalDate.now()
+        delay(minOf(60_000L, 86_400_000L - LocalTime.now().toNanoOfDay() / 1_000_000))
+      }
+    }
+  }
+  val notices = remember { SnackbarHostState() }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
+
+  LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.conversations.refresh() }
 
   LaunchedEffect(personaState.calendarKey) {
     val deviceId = personaState.calendarKey
@@ -123,15 +143,23 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     if (deviceId != null) persona.todos.refresh()
   }
 
-  LaunchedEffect(personaState.captureSaved) {
-    if (personaState.captureSaved) {
-      captureOpen = false
-      sharedConsumed = true
-      persona.clearError()
+  LaunchedEffect(share) {
+    val text = share?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    if (!text.isNullOrBlank()) {
+      snapshotFlow { editor.saving }.first { !it }
+      editor.open(AddMode.Capture, calendar.state.value.page.date, text)
+    }
+  }
+
+  LaunchedEffect(editor) {
+    snapshotFlow { editor.receipt }.filterNotNull().collectLatest { message ->
+      editor.clearReceipt()
+      notices.showSnackbar(message, duration = SnackbarDuration.Short)
     }
   }
 
   Scaffold(
+    snackbarHost = { SnackbarHost(notices) },
     containerColor = MaterialTheme.colorScheme.background,
     bottomBar = {
       if (!WindowInsets.isImeVisible) PersonaBottomBar(
@@ -144,36 +172,23 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
             restoreState = true
           }
         },
-        onCapture = { captureOpen = true },
+        onAdd = { add(AddMode.Event) },
       )
     },
   ) { padding ->
     NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
-      composable("today") { TodayScreen(calendar, persona.todos) }
-      composable("tools") { ToolsScreen(persona) }
+      composable("today") { TodayScreen(calendar, persona.todos, today, add) }
+      composable("tools") { ToolsScreen() }
       composable("chat") { ChatScreen(persona, calendar) }
       composable("settings") { SettingsScreen(persona) }
     }
   }
 
-  if (captureOpen) {
-    ModalBottomSheet(
-      onDismissRequest = {
-        if (!personaState.busy) {
-          captureOpen = false
-          sharedConsumed = true
-        }
-      },
-      sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-      containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-      key(share) { CaptureSheet(persona, if (sharedConsumed) "" else sharedText.orEmpty()) }
-    }
-  }
+  editor.draft?.let { QuickAddSheet(it, persona, calendar, today) }
 }
 
 @Composable
-private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNavigate: (String) -> Unit, onCapture: () -> Unit) {
+private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNavigate: (String) -> Unit, onAdd: () -> Unit) {
   NavigationBar(
     containerColor = MaterialTheme.colorScheme.surface,
     tonalElevation = 3.dp,
@@ -188,7 +203,7 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
     }
     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
       FloatingActionButton(
-        onClick = onCapture,
+        onClick = onAdd,
         modifier = Modifier.offset(y = (-10).dp).size(58.dp),
         shape = CircleShape,
         containerColor = MaterialTheme.colorScheme.primary,
@@ -216,52 +231,102 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
 @Composable
 private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel) {
   val state by viewModel.state.collectAsState()
-  val statuses by viewModel.cards.state.collectAsState()
-  val sending = state.busy && state.operation == Operation.Chat
-  val scroll = rememberLazyListState()
-  LaunchedEffect(state.chat.size) {
-    if (state.chat.isNotEmpty()) scroll.scrollToItem(state.chat.lastIndex)
+  val chats = viewModel.conversations
+  key(chats) {
+    val directory by chats.state.collectAsState()
+    LaunchedEffect(chats) { chats.refresh() }
+    directory.history?.let { history ->
+      key(history) {
+        ConversationScreen(state, chats, directory, history) { viewModel.confirm(history, it, calendar::confirmed) }
+      }
+    }
+    if (directory.sheet) ConversationSheet(chats, directory)
   }
+}
+
+@Composable
+private fun ConversationScreen(
+  state: PersonaUiState, chats: Conversations, directory: ConversationState, history: ChatHistory,
+  confirm: (ChatAction) -> Unit,
+) {
+  val chat by history.state.collectAsState()
+  val statuses by history.cards.state.collectAsState()
+  val sending = chat.sendingId != null
+  val scroll = rememberLazyListState()
+  val turns = chat.snapshot.turns
+  // Inspect the old layout before Compose anchors the previous item by key.
+  val newest = turns.lastOrNull()?.key
+  val follow = remember(newest) {
+    scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset == 0
+  }
+  LaunchedEffect(newest) { if (follow) scroll.scrollToItem(0) }
 
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("Persona", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-      if (!state.paired) Text("本地演示", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    ConversationHeader(chats, directory, chat.refreshing, state.paired)
+    (chat.notice ?: directory.error)?.let { Text(it, Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall) }
+    // The bottom is index zero. Older pages extend the far end, leaving the
+    // visible turn and offset intact even when the history button disappears.
     LazyColumn(
       state = scroll, modifier = Modifier.weight(1f).fillMaxWidth(),
+      reverseLayout = true,
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
     ) {
-      if (state.chat.isEmpty()) item { ChatBubble(ChatLine(false, "今天想聊什么？")) }
-      items(state.chat) { line ->
-        Column {
-          ChatBubble(line)
-          line.actions.forEach { action ->
+      if (turns.isEmpty()) item { ChatBubble(false, "今天想聊什么？") }
+      items(turns.asReversed(), key = { it.key }) { turn ->
+        val local = turn.mine(state.deviceId)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (!local) Text(
+            if (turn.origin.channel == "web") "工作台" else turn.origin.label,
+            Modifier.align(Alignment.End).padding(end = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+          )
+          ChatBubble(true, turn.userText)
+          turn.replyText?.let { ChatBubble(false, it) }
+          if (turn.status == "failed" && !(local && chat.sendingId != null && turn.clientRequestId == chat.sendingId)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text("消息处理失败", color = MaterialTheme.colorScheme.error)
+              if (!chat.archived && turn.retryable(state.deviceId)) TextButton(onClick = { history.submit(turn) }, enabled = !state.busy && !sending) {
+                Text("重试")
+              }
+            }
+          } else if (turn.status != "succeeded") {
+            Text("正在思考…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          turn.actions.forEach { action ->
             val status = statuses[action.actionId] ?: ActionStatus()
-            if (!status.hidden) ChatActionCard(action, status,
-              confirm = { viewModel.confirm(action, calendar::confirmed) },
-              ignore = { viewModel.cards.ignore(action.actionId) })
+            ChatActionCard(action, status, local, chat.archived,
+              confirm = { confirm(action) },
+              ignore = { history.resolve(action, confirm = false) })
           }
         }
       }
-      if (sending) item { Text("正在思考…", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+      if (chat.snapshot.hasMoreBefore) item(key = "history") {
+        TextButton(onClick = history::earlier, enabled = !chat.loadingBefore, modifier = Modifier.fillMaxWidth()) {
+          Text(if (chat.loadingBefore) "加载中…" else "加载更早记录")
+        }
+      }
     }
-    if (state.operation == Operation.Chat) state.error?.let {
-      Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
-    }
-    Row(
+    if (chat.archived) Row(
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text("已归档，仅可阅读", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+      directory.index.current?.let { item ->
+        TextButton(onClick = { chats.restore(item) }, enabled = !directory.writing) { Text("恢复对话") }
+      }
+    } else Row(
       modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(10.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       OutlinedTextField(
-        value = state.chatInput, onValueChange = viewModel::draft, modifier = Modifier.weight(1f),
+        value = chat.draft, onValueChange = history::draft, modifier = Modifier.weight(1f),
         placeholder = { Text("说点什么…") }, maxLines = 4, shape = RoundedCornerShape(24.dp), readOnly = sending,
       )
       Spacer(Modifier.width(8.dp))
       FilledIconButton(
-        onClick = viewModel::sendChat,
-        enabled = state.chatInput.isNotBlank() && !state.busy,
+        onClick = { history.submit() },
+        enabled = chat.draft.isNotBlank() && !state.busy && !sending,
         modifier = Modifier.size(48.dp),
       ) { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送") }
     }
@@ -270,13 +335,13 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
 
 @Composable
 private fun ChatActionCard(
-  action: ChatAction, status: ActionStatus, confirm: () -> Unit, ignore: () -> Unit,
+  action: ChatAction, status: ActionStatus, local: Boolean, archived: Boolean, confirm: () -> Unit, ignore: () -> Unit,
 ) {
   val draft = action.draft
   val (kind, success) = when (action.kind) {
     "calendar" -> "日程" to "已加入日历"
     "todo" -> "待办" to "已加入待办"
-    else -> "记忆提案" to "已生成提案"
+    else -> "记忆提案" to "已生成提案，待工作台审核"
   }
   val details = when (action.kind) {
     "calendar" -> listOfNotNull(draft.schedule?.reviewLabel(), draft.tagId?.let { "标签 · $it" })
@@ -285,17 +350,31 @@ private fun ChatActionCard(
   }
   OutlinedCard(Modifier.fillMaxWidth().padding(top = 6.dp)) {
     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(kind, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+      val terminal = when (action.status) {
+        "confirmed" -> "已添加"
+        "dismissed" -> "已忽略"
+        "expired" -> "已过期"
+        else -> null
+      }
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(kind, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        if (terminal != null) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+          Text(terminal, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        }
+      }
       Text(if (action.kind == "memoryProposal") draft.key.orEmpty() else draft.title.orEmpty(),
         style = MaterialTheme.typography.titleMedium)
       details.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-      status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-      if (status.result != null) {
-        Text(success, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
-      } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = ignore, enabled = !status.pending) { Text("忽略") }
-        if (!status.blocked) Button(onClick = confirm, enabled = !status.pending) {
-          Text(if (status.pending) "确认中…" else "确认添加")
+      if (action.status == "confirmed") Text(success, color = MaterialTheme.colorScheme.primary)
+      if (action.status == "pending" && !archived) {
+        status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (!local) Text("待原设备确认", style = MaterialTheme.typography.labelMedium)
+        else if (!status.blocked) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+          val enabled = !status.pending && status.result == null && status.dismissed == null
+          if (action.dismissible) TextButton(onClick = ignore, enabled = enabled) { Text("忽略") }
+          if (action.confirmable) Button(onClick = confirm, enabled = enabled) {
+            Text("确认添加")
+          }
         }
       }
     }
@@ -303,57 +382,22 @@ private fun ChatActionCard(
 }
 
 @Composable
-private fun ChatBubble(line: ChatLine) {
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start) {
+private fun ChatBubble(fromUser: Boolean, text: String) {
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = if (fromUser) Arrangement.End else Arrangement.Start) {
     Surface(
       shape = RoundedCornerShape(
         topStart = 20.dp, topEnd = 20.dp,
-        bottomStart = if (line.fromUser) 20.dp else 6.dp,
-        bottomEnd = if (line.fromUser) 6.dp else 20.dp,
+        bottomStart = if (fromUser) 20.dp else 6.dp,
+        bottomEnd = if (fromUser) 6.dp else 20.dp,
       ),
-      color = if (line.fromUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+      color = if (fromUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
       modifier = Modifier.fillMaxWidth(0.82f),
     ) {
       Text(
-        line.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        color = if (fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
       )
     }
-  }
-}
-
-@Composable
-private fun CaptureSheet(viewModel: PersonaViewModel, initialText: String) {
-  var text by rememberSaveable { mutableStateOf(initialText) }
-  var type by rememberSaveable { mutableStateOf("note") }
-  val state by viewModel.state.collectAsState()
-
-  Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
-    .padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-    Text(if (state.paired) "快速记录" else "快速记录 · 本地演示", style = MaterialTheme.typography.titleLarge)
-    Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      listOf("note" to "笔记", "idea" to "想法", "journal" to "日记").forEach { (value, label) ->
-        FilterChip(enabled = !state.busy, selected = type == value, onClick = { type = value }, label = { Text(label) })
-      }
-    }
-    Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
-      value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth(),
-      minLines = 3, maxLines = 6, enabled = !state.busy,
-      placeholder = { Text("此刻在想什么？") }, shape = RoundedCornerShape(20.dp),
-    )
-    if (state.operation == Operation.Capture) state.error?.let {
-      Spacer(Modifier.height(8.dp))
-      Text(it, color = MaterialTheme.colorScheme.error)
-    }
-    Spacer(Modifier.height(16.dp))
-    Button(
-      onClick = { viewModel.saveCapture(type, text.trim()) },
-      enabled = text.isNotBlank() && !state.busy,
-      modifier = Modifier.fillMaxWidth().height(54.dp),
-      shape = RoundedCornerShape(18.dp),
-    ) { Text(if (state.busy) "正在保存…" else "保存记录") }
   }
 }
 

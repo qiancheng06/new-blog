@@ -137,7 +137,7 @@ export function CalendarWorkspace() {
       .catch(() => {
         if (!active) return
         setApiOnline(false)
-        setCalendarError("Persona API 暂不可用，当前缓存仍可查看，写入已暂停。")
+        setCalendarError("API 离线，仅只读。")
       })
       .finally(() => { if (active) setDataReady(true) })
     return () => { active = false }

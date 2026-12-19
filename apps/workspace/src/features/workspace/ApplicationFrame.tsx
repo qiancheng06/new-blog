@@ -1,61 +1,170 @@
 "use client"
 
-import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react"
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react"
 import Link from "next/link"
-import { Bell, Command, Download, GripVertical, MessageCircle, Moon, Search, Sun } from "lucide-react"
+import { usePathname } from "next/navigation"
+import {
+  Bell,
+  Command,
+  Download,
+  GripVertical,
+  MessageCircle,
+  Moon,
+  PanelRight,
+  Search,
+  Sparkles,
+  Sun,
+} from "lucide-react"
 import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
 import { ChatDock } from "@/features/chat/ChatDock"
-import { AI_API_KEY_SESSION_KEY, AI_SETTINGS_KEY, defaultAiSettings, parseAiSettings } from "@/features/chat/aiSettings"
+import { ConversationHistoryModal } from "@/features/chat/ConversationHistoryModal"
+import { WorkspaceChatProvider } from "@/features/chat/WorkspaceChatProvider"
+import {
+  AI_API_KEY_SESSION_KEY,
+  AI_SETTINGS_KEY,
+  defaultAiSettings,
+  parseAiSettings,
+  type AiSettingsConfig,
+} from "@/features/chat/aiSettings"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
 import { parseWorkspaceAppearance, WORKSPACE_APPEARANCE_KEY } from "./appearance"
 import { MobileWorkspaceNav } from "./MobileWorkspaceNav"
-import { WorkspaceSidebar } from "./WorkspaceSidebar"
 import { WorkspaceDataProvider } from "./WorkspaceDataProvider"
+import { WorkspaceSidebar } from "./WorkspaceSidebar"
 
-interface ApplicationFrameProps { children: ReactNode; className?: string }
-
-export function ApplicationFrame(props: ApplicationFrameProps) {
-  return <WorkspaceDataProvider><WorkspaceFrame {...props} /></WorkspaceDataProvider>
+interface ApplicationFrameProps {
+  children: ReactNode
+  className?: string
 }
 
-/** The approved demo shell, with persistent settings and real Companion integration. */
+export interface WorkspaceShellControls {
+  aiSettings: AiSettingsConfig
+  todayRailOpen: boolean
+  setTodayRailOpen: (next: boolean | ((current: boolean) => boolean)) => void
+  toggleTodayRail: () => void
+}
+
+const WorkspaceShellControlsContext = createContext<WorkspaceShellControls | null>(null)
+
+export function useWorkspaceShellControls(): WorkspaceShellControls {
+  const ctx = useContext(WorkspaceShellControlsContext)
+  if (!ctx) {
+    return {
+      aiSettings: defaultAiSettings,
+      todayRailOpen: true,
+      setTodayRailOpen: () => {},
+      toggleTodayRail: () => {},
+    }
+  }
+  return ctx
+}
+
+const WIDTHS_STORAGE_KEY = "persona-panel-widths-v3"
+const DEFAULT_LEFT_WIDTH = 180
+const DEFAULT_RIGHT_WIDTH = 324
+
+export function ApplicationFrame(props: ApplicationFrameProps) {
+  return (
+    <WorkspaceDataProvider>
+      <WorkspaceFrame {...props} />
+    </WorkspaceDataProvider>
+  )
+}
+
+/** Plan B unified warm-sage desktop shell with Agent C-position home & default-collapsed module dock. */
 function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
+  const pathname = usePathname()
+  const isHome = pathname === "/"
+  const isFullAiChat = pathname === "/ai"
+  const allowRightCompanionDock = !isHome && !isFullAiChat
+
   const [dark, setDark] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
-  const [widths, setWidths] = useState({ left: 200, right: 310 })
+  const [desktopAssistantOpen, setDesktopAssistantOpen] = useState(false)
+  const [todayRailOpen, setTodayRailOpen] = useState(true)
+  const [widths, setWidths] = useState({ left: DEFAULT_LEFT_WIDTH, right: DEFAULT_RIGHT_WIDTH })
   const [aiSettings, setAiSettings] = useState(defaultAiSettings)
+
   const searchRef = useRef<HTMLInputElement>(null)
   const assistantTriggerRef = useRef<HTMLButtonElement>(null)
+  const desktopAssistantTriggerRef = useRef<HTMLButtonElement>(null)
   const assistantPanelRef = useRef<HTMLDivElement>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+
+  const toggleTodayRail = useCallback(() => {
+    setTodayRailOpen((current) => !current)
+  }, [])
+
+  useEffect(() => {
+    // Collapse right Companion dock when switching into routes that own full chat canvas.
+    if (!allowRightCompanionDock) {
+      setAssistantOpen(false)
+      setDesktopAssistantOpen(false)
+    }
+  }, [allowRightCompanionDock])
+
   useEffect(() => {
     const sync = () => {
       const appearance = parseWorkspaceAppearance(localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
-      const resolved = appearance.theme === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : appearance.theme === "dark"
+      const resolved =
+        appearance.theme === "system"
+          ? matchMedia("(prefers-color-scheme: dark)").matches
+          : appearance.theme === "dark"
       document.documentElement.dataset.theme = resolved ? "dark" : "light"
       document.documentElement.dataset.motion = appearance.motion ? "on" : "off"
       document.documentElement.style.setProperty("--accent-hue", String(appearance.accentHue))
+      document
+        .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
+        .forEach((meta) => {
+          meta.content = resolved ? "#191816" : "#F2EDE4"
+        })
       setDark(resolved)
-      setAiSettings({ ...parseAiSettings(localStorage.getItem(AI_SETTINGS_KEY)), apiKey: sessionStorage.getItem(AI_API_KEY_SESSION_KEY) ?? "" })
+      setAiSettings({
+        ...parseAiSettings(localStorage.getItem(AI_SETTINGS_KEY)),
+        apiKey: sessionStorage.getItem(AI_API_KEY_SESSION_KEY) ?? "",
+      })
     }
     sync()
     try {
-      const saved = JSON.parse(localStorage.getItem("persona-panel-widths") ?? "null")
-      if (saved) setWidths({ left: Math.max(168, Math.min(320, Number(saved.left) || 200)), right: Math.max(292, Math.min(440, Number(saved.right) || 310)) })
-    } catch { /* Use the demo defaults when saved dimensions are invalid. */ }
+      const saved = JSON.parse(localStorage.getItem(WIDTHS_STORAGE_KEY) ?? "null")
+      if (saved) {
+        setWidths({
+          left: Math.max(168, Math.min(240, Number(saved.left) || DEFAULT_LEFT_WIDTH)),
+          right: Math.max(292, Math.min(440, Number(saved.right) || DEFAULT_RIGHT_WIDTH)),
+        })
+      }
+    } catch {
+      /* Use Plan B compact defaults when saved dimensions are invalid. */
+    }
     const media = matchMedia("(prefers-color-scheme: dark)")
     const events = ["persona-appearance-change", "persona-ai-settings-change", "storage", "focus"]
     media.addEventListener("change", sync)
-    events.forEach(name => window.addEventListener(name, sync))
+    events.forEach((name) => window.addEventListener(name, sync))
     const shortcuts = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); searchRef.current?.focus() }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        searchRef.current?.focus()
+      }
     }
     window.addEventListener("keydown", shortcuts)
     return () => {
       media.removeEventListener("change", sync)
-      events.forEach(name => window.removeEventListener(name, sync))
+      events.forEach((name) => window.removeEventListener(name, sync))
       window.removeEventListener("keydown", shortcuts)
     }
   }, [])
+
   useEffect(() => {
     if (!assistantOpen) return
     let focusFrame = requestAnimationFrame(() => {
@@ -67,14 +176,24 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         requestAnimationFrame(() => assistantTriggerRef.current?.focus())
       }
       if (event.key === "Tab") {
-        const controls = Array.from(assistantPanelRef.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), textarea') ?? []).filter(element => element.getClientRects().length > 0)
-        const first = controls[0], last = controls[controls.length - 1]
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+        const controls = Array.from(
+          assistantPanelRef.current?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), textarea") ?? [],
+        ).filter((element) => element.getClientRects().length > 0)
+        const first = controls[0]
+        const last = controls[controls.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
       }
     }
     const desktop = matchMedia("(min-width: 901px)")
-    const closeOnDesktop = () => { if (desktop.matches) setAssistantOpen(false) }
+    const closeOnDesktop = () => {
+      if (desktop.matches) setAssistantOpen(false)
+    }
     window.addEventListener("keydown", closeOnEscape)
     desktop.addEventListener("change", closeOnDesktop)
     return () => {
@@ -83,59 +202,215 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       desktop.removeEventListener("change", closeOnDesktop)
     }
   }, [assistantOpen])
+
   function resize(side: "left" | "right", value: number) {
-    setWidths(current => {
-      const next = { ...current, [side]: Math.max(side === "left" ? 168 : 292, Math.min(side === "left" ? 320 : 440, value)) }
-      localStorage.setItem("persona-panel-widths", JSON.stringify(next))
+    setWidths((current) => {
+      const next = {
+        ...current,
+        [side]: Math.max(
+          side === "left" ? 168 : 292,
+          Math.min(side === "left" ? 240 : 440, value),
+        ),
+      }
+      localStorage.setItem(WIDTHS_STORAGE_KEY, JSON.stringify(next))
       return next
     })
   }
+
   function toggleTheme() {
     const appearance = parseWorkspaceAppearance(localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
-    localStorage.setItem(WORKSPACE_APPEARANCE_KEY, JSON.stringify({ ...appearance, theme: dark ? "light" : "dark" }))
+    localStorage.setItem(
+      WORKSPACE_APPEARANCE_KEY,
+      JSON.stringify({ ...appearance, theme: dark ? "light" : "dark" }),
+    )
     window.dispatchEvent(new Event("persona-appearance-change"))
   }
-  const separator = (side: "left" | "right") => <div className={`resize-handle ${side}-handle`} role="separator" aria-label={side === "left" ? "调整左侧栏宽度" : "调整 AI 侧栏宽度"} aria-orientation="vertical" aria-valuemin={side === "left" ? 168 : 292} aria-valuemax={side === "left" ? 320 : 440} aria-valuenow={widths[side]} tabIndex={0}
-    onKeyDown={event => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); resize(side, widths[side] + (event.key === "ArrowRight" ? 12 : -12) * (side === "left" ? 1 : -1)) } }}
-    onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId) }}
-    onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) { const bounds = event.currentTarget.parentElement!.getBoundingClientRect(); resize(side, side === "left" ? event.clientX - bounds.left : bounds.right - event.clientX) } }}
-    onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }}><GripVertical size={16} /></div>
-  return (
-    <div className={`demo-shell theme-${dark ? "dark" : "light"} ${className}`} style={{ "--left-width": `${widths.left}px`, "--right-width": `${widths.right}px` } as CSSProperties}>
-      <WorkspaceSidebar />
-      {separator("left")}
-      <section className="workspace-content" aria-label="工作区内容" inert={assistantOpen ? true : undefined}>
-        <header className="topbar">
-          <MobileWorkspaceNav compact />
-          <form className="command-bar" action="/plan" method="get"><Search size={14} /><input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" /><kbd><Command size={11} /> K</kbd></form>
-          <GlobalQuickCapture />
-          <div className="topbar-actions">
-            <Link
-              className="icon-button client-downloads-topbar-button"
-              href={CLIENT_DOWNLOADS_HREF}
-              title="下载客户端"
-              aria-label="下载客户端"
-              onClick={() => {
-                if (typeof window !== "undefined") {
-                  window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
-                }
-              }}
-            >
-              <Download size={15} />
-            </Link>
-            <Link className="icon-button notification-button" href="/plan?tab=actions" aria-label="查看待办行动"><Bell size={15} /></Link>
-            <button className="icon-button" type="button" onClick={toggleTheme} aria-label={dark ? "切换白天模式" : "切换夜晚模式"}>{dark ? <Sun size={15} /> : <Moon size={15} />}</button>
-            <button ref={assistantTriggerRef} className="icon-button mobile-assistant-button" type="button" aria-label="打开 Companion" aria-expanded={assistantOpen} aria-controls="workspace-companion" onClick={() => setAssistantOpen(true)}><MessageCircle size={15} /></button>
-            <Link href="/system" className="mini-avatar" aria-label="系统与设置">我</Link>
-          </div>
-        </header>
-        <div className="workspace-scroll">{children}</div>
-      </section>
-      {separator("right")}
-      <button className={`assistant-scrim ${assistantOpen ? "visible" : ""}`} type="button" aria-label="关闭 Companion" tabIndex={assistantOpen ? 0 : -1} onClick={() => setAssistantOpen(false)} />
-      <div ref={assistantPanelRef} id="workspace-companion" role={assistantOpen ? "dialog" : undefined} aria-modal={assistantOpen ? true : undefined} aria-label={assistantOpen ? "Companion 助手" : undefined} className={`assistant-shell ${assistantOpen ? "mobile-open" : ""}`}>
-        <ChatDock inline aiSettings={aiSettings} onClose={() => { setAssistantOpen(false); requestAnimationFrame(() => assistantTriggerRef.current?.focus()) }} />
-      </div>
+
+  const separator = (side: "left" | "right") => (
+    <div
+      className={`resize-handle ${side}-handle`}
+      role="separator"
+      aria-label={side === "left" ? "调整左侧栏宽度" : "调整 AI 侧栏宽度"}
+      aria-orientation="vertical"
+      aria-valuemin={side === "left" ? 168 : 292}
+      aria-valuemax={side === "left" ? 240 : 440}
+      aria-valuenow={widths[side]}
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault()
+          resize(side, widths[side] + (event.key === "ArrowRight" ? 12 : -12) * (side === "left" ? 1 : -1))
+        }
+      }}
+      onPointerDown={(event) => {
+        event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          const container = side === "left" ? shellRef.current : stageRef.current
+          if (!container) return
+          const bounds = container.getBoundingClientRect()
+          resize(side, side === "left" ? event.clientX - bounds.left : bounds.right - event.clientX)
+        }
+      }}
+      onPointerUp={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      }}
+    >
+      <GripVertical size={12} />
     </div>
+  )
+
+  const shellControls = useMemo<WorkspaceShellControls>(
+    () => ({ aiSettings, todayRailOpen, setTodayRailOpen, toggleTodayRail }),
+    [aiSettings, todayRailOpen, toggleTodayRail],
+  )
+
+  const showDesktopDock = allowRightCompanionDock && desktopAssistantOpen
+
+  return (
+    <WorkspaceShellControlsContext.Provider value={shellControls}>
+      <WorkspaceChatProvider aiSettings={aiSettings}>
+        <div
+          ref={shellRef}
+          className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"} ${className}`}
+          style={{ "--left-width": `${widths.left}px`, "--right-width": `${widths.right}px` } as CSSProperties}
+        >
+        <WorkspaceSidebar />
+        {separator("left")}
+        <section className="workspace-content" aria-label="工作区内容">
+          <header className="topbar">
+            <MobileWorkspaceNav compact />
+            <form className="command-bar" action="/plan" method="get">
+              <Search size={13} aria-hidden="true" />
+              <input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" />
+              <kbd>
+                <Command size={10} aria-hidden="true" /> K
+              </kbd>
+            </form>
+            <GlobalQuickCapture />
+            <div className="topbar-actions">
+              <Link
+                className="icon-button client-downloads-topbar-button"
+                href={CLIENT_DOWNLOADS_HREF}
+                title="下载客户端"
+                aria-label="下载客户端"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
+                  }
+                }}
+              >
+                <Download size={14} />
+              </Link>
+              <Link className="icon-button notification-button" href="/plan?tab=actions" title="查看待办行动" aria-label="查看待办行动">
+                <Bell size={14} />
+              </Link>
+              <button
+                className="icon-button"
+                type="button"
+                title={dark ? "切换浅色主题" : "切换深色主题"}
+                onClick={toggleTheme}
+                aria-label={dark ? "切换白天模式" : "切换夜晚模式"}
+              >
+                {dark ? <Sun size={14} /> : <Moon size={14} />}
+              </button>
+              {isHome ? (
+                <button
+                  type="button"
+                  className={`topbar-pill-toggle today-rail-toggle ${todayRailOpen ? "active" : ""}`}
+                  aria-expanded={todayRailOpen}
+                  aria-controls="today-context-rail"
+                  aria-label={todayRailOpen ? "收起今日上下文栏" : "展开今日上下文栏"}
+                  title={todayRailOpen ? "收起今日栏" : "展开今日栏"}
+                  onClick={toggleTodayRail}
+                >
+                  <PanelRight size={13} aria-hidden="true" />
+                  <span>今日栏</span>
+                </button>
+              ) : null}
+              {allowRightCompanionDock ? (
+                <>
+                  <button
+                    ref={desktopAssistantTriggerRef}
+                    type="button"
+                    className={`topbar-pill-toggle desktop-assistant-toggle ${desktopAssistantOpen ? "active" : ""}`}
+                    aria-expanded={desktopAssistantOpen}
+                    aria-controls="workspace-companion"
+                    aria-label={desktopAssistantOpen ? "收起 Companion 助手" : "展开 Companion 助手"}
+                    title={desktopAssistantOpen ? "收起 Companion" : "展开 Companion"}
+                    onClick={() => setDesktopAssistantOpen((current) => !current)}
+                  >
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>Companion</span>
+                  </button>
+                  <button
+                    ref={assistantTriggerRef}
+                    className="icon-button mobile-assistant-button"
+                    type="button"
+                    aria-label="打开 Companion"
+                    aria-expanded={assistantOpen}
+                    aria-controls="workspace-companion"
+                    onClick={() => setAssistantOpen(true)}
+                  >
+                    <MessageCircle size={14} />
+                  </button>
+                </>
+              ) : null}
+              <Link href="/system" className="mini-avatar" aria-label="系统与设置">
+                我
+              </Link>
+            </div>
+          </header>
+
+          <div ref={stageRef} className={`workspace-stage ${showDesktopDock ? "has-desktop-assistant" : ""}`}>
+            <div className="workspace-scroll" inert={assistantOpen ? true : undefined}>
+              {children}
+            </div>
+            {showDesktopDock ? separator("right") : null}
+            {allowRightCompanionDock ? (
+              <>
+                <button
+                  className={`assistant-scrim ${assistantOpen ? "visible" : ""}`}
+                  type="button"
+                  aria-label="关闭 Companion"
+                  tabIndex={assistantOpen ? 0 : -1}
+                  onClick={() => setAssistantOpen(false)}
+                />
+                <div
+                  ref={assistantPanelRef}
+                  id="workspace-companion"
+                  role={assistantOpen ? "dialog" : undefined}
+                  aria-modal={assistantOpen ? true : undefined}
+                  aria-label="Companion 助手"
+                  className={`assistant-shell ${assistantOpen ? "mobile-open" : ""} ${showDesktopDock ? "desktop-open" : ""}`}
+                >
+                  <ChatDock
+                    inline
+                    aiSettings={aiSettings}
+                    onClose={() => {
+                      setDesktopAssistantOpen(false)
+                      setAssistantOpen(false)
+                      requestAnimationFrame(() => {
+                        if (window.matchMedia("(min-width: 901px)").matches) {
+                          desktopAssistantTriggerRef.current?.focus()
+                        } else {
+                          assistantTriggerRef.current?.focus()
+                        }
+                      })
+                    }}
+                  />
+                </div>
+              </>
+            ) : null}
+          </div>
+        </section>
+        </div>
+        <ConversationHistoryModal />
+      </WorkspaceChatProvider>
+    </WorkspaceShellControlsContext.Provider>
   )
 }

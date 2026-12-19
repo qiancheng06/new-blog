@@ -1,4 +1,5 @@
-import type { EventRow } from "../../domain/event/store.js"
+import { getEventsByIds, isPersonalChat, type EventRow } from "../../domain/event/store.js"
+import { isUserReadable, parseObject } from "../../domain/event/feed.js"
 import { buildMemoryContextText, getMemoryContext } from "../../domain/memory/index.js"
 import { ANALYSIS_PROMPT, COMPANION_PROMPT } from "./persona.js"
 import { buildOpenTodoContextText } from "../../domain/todo/store.js"
@@ -6,6 +7,7 @@ import { buildActiveProjectContextText } from "../../domain/project/store.js"
 import { buildWorkingStateContextText } from "../../domain/working-state/store.js"
 
 export interface PromptContext {
+  conversationId?: string
   recentEvents?: EventRow[]
   memoryText?: string
   memoryQuery?: string
@@ -24,8 +26,29 @@ export interface BuiltPrompts {
   workingStateText: string
 }
 
+function promptMemory(context: PromptContext) {
+  const memory = getMemoryContext({ query: context.memoryQuery })
+  if (isPersonalChat(context.conversationId)) {
+    // Keep global memory, but do not reintroduce hidden inputs through
+    // their Profile, Timeline or search projections.
+    const sources = [
+      ...memory.profile.map(row => row.source_event_id),
+      ...memory.timelineEvents.map(row => row.source_event_id),
+      ...memory.relevant.map(row => row.sourceEventId),
+    ]
+    const visible = new Set(getEventsByIds(sources.filter((id): id is string => id !== null))
+      .filter(event => event.source !== "telegram" && isUserReadable(parseObject(event.metadata)))
+      .map(event => event.id))
+    const allowed = (id: string | null) => id === null || visible.has(id)
+    memory.profile = memory.profile.filter(row => allowed(row.source_event_id))
+    memory.timelineEvents = memory.timelineEvents.filter(row => allowed(row.source_event_id))
+    memory.relevant = memory.relevant.filter(row => allowed(row.sourceEventId))
+  }
+  return buildMemoryContextText(memory)
+}
+
 export function buildPrompts(context: PromptContext = {}): BuiltPrompts {
-  const memoryText = context.memoryText ?? buildMemoryContextText(getMemoryContext({ query: context.memoryQuery }))
+  const memoryText = context.memoryText ?? promptMemory(context)
   const todoText = context.todoText ?? readTodoContextSafely()
   const projectText = context.projectText ?? readProjectContextSafely()
   const workingStateText = context.workingStateText ?? readWorkingStateContextSafely()

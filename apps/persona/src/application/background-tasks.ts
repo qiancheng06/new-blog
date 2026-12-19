@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto"
 import { hostname } from "os"
 import { buildPrompts } from "../ai-runtime/prompts/prompt-builder.js"
-import { getEventById, getEventsByIds } from "../domain/event/store.js"
+import { getEventById, getEventConversationId, getEventsByIds } from "../domain/event/store.js"
 import { applyMemoryPatchWithinTransaction, type MemoryPatchWriteResult } from "../domain/memory/index.js"
 import { config } from "../infra/config/index.js"
 import { callAnalysis } from "../infra/llm/deepseek.js"
@@ -265,6 +265,7 @@ async function executeClaimedJob(job: BackgroundJobRow): Promise<void> {
   const payload = parseMemoryAnalysisPayload(job.payload)
   const recentEvents = getEventsByIds(payload.historyEventIds)
   const prompts = buildPrompts({
+    conversationId: getEventConversationId(sourceEvent),
     recentEvents,
     ...(payload.memoryEnabled ? {} : { memoryText: "" }),
   })
