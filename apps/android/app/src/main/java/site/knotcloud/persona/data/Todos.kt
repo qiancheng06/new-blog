@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import retrofit2.HttpException
 import retrofit2.http.*
+import java.time.LocalDate
 
 @Serializable data class Todo(
   val id: String,
@@ -37,9 +38,31 @@ data class TodoState(
   val writing: Boolean = false,
   val items: List<Todo> = emptyList(),
   val error: String? = null,
-  val editing: Boolean = false,
-  val needsReview: Boolean = false,
-)
+  val unsupported: Boolean = false,
+  val reviewTitle: String? = null,
+) {
+  val needsReview get() = reviewTitle != null
+}
+
+internal data class TodoGroups(val active: List<Todo>, val completed: List<Todo>)
+
+internal fun List<Todo>.groups(): TodoGroups {
+  // ISO civil dates sort chronologically. This places all overdue dates first, then
+  // today, future dates and undated items. Equal dates retain the server order.
+  val active = filter { it.status == "open" || it.status == "waiting" }
+    .sortedWith(compareBy(nullsLast()) { it.dueDate })
+  return TodoGroups(active, filter { it.status == "done" })
+}
+
+internal enum class DueKind { Overdue, Today, Other }
+
+internal fun Todo.dueKind(today: LocalDate) = when {
+  dueDate == null -> null
+  status == "done" -> DueKind.Other
+  dueDate < today.toString() -> DueKind.Overdue
+  dueDate == today.toString() -> DueKind.Today
+  else -> DueKind.Other
+}
 
 class Todos(private val scope: CoroutineScope, private val apiProvider: () -> TodoApi?) {
   private val ui = MutableStateFlow(TodoState())
@@ -66,6 +89,7 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
           val page = api.todos(limit = 20, offset = items.size)
           ensureActive()
           check(page.offset == items.size)
+          check(page.items.isNotEmpty() || items.size >= page.total)
           items.addAll(page.items)
         } while (page.items.isNotEmpty() && items.size < page.total)
       }
@@ -73,35 +97,35 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
       val error = result.exceptionOrNull()
       ui.value = when {
         // Only a missing collection endpoint on an old server disables this feature.
-        items.isEmpty() && (error as? HttpException)?.code() == 404 -> TodoState()
-        error != null -> ui.value.copy(loading = false, error = error.apiMessage())
-        else -> ui.value.copy(available = true, loading = false,
+        items.isEmpty() && (error as? HttpException)?.code() == 404 ->
+          TodoState(unsupported = true, reviewTitle = ui.value.reviewTitle)
+        error != null -> ui.value.copy(loading = false, unsupported = false, error = error.apiMessage())
+        else -> ui.value.copy(available = true, loading = false, unsupported = false,
           items = items.distinctBy { it.id }.filter { it.status != "cancelled" }.sortedBy { it.id != focus })
       }
     }
   }
 
-  fun edit(open: Boolean) {
-    if (!ui.value.writing && !ui.value.needsReview) ui.value = ui.value.copy(editing = open, error = null)
-  }
-
   fun reviewed() {
-    if (!ui.value.loading && ui.value.error == null) ui.value = ui.value.copy(needsReview = false)
+    if (ui.value.available && !ui.value.loading && ui.value.error == null) ui.value = ui.value.copy(reviewTitle = null)
   }
 
-  fun create(value: TodoCreate) {
-    if (ui.value.editing) write { it.createTodo(value) }
+  fun create(value: TodoCreate, onResult: (Throwable?) -> Unit) {
+    write(value.title, onResult) { it.createTodo(value) }
   }
 
   fun toggle(todo: Todo) {
     val change = if (todo.status == "done") TodoChange("open", "手机端重新打开待办")
       else TodoChange("done", "手机端勾选完成")
-    write { it.changeTodo(todo.id, change) }
+    write(todo.title) { it.changeTodo(todo.id, change) }
   }
 
-  private fun write(request: suspend (TodoApi) -> TodoResponse) {
-    val api = apiProvider() ?: return
-    if (!ui.value.available || ui.value.loading || ui.value.writing || ui.value.needsReview) return
+  private fun write(title: String, onCreate: ((Throwable?) -> Unit)? = null, request: suspend (TodoApi) -> TodoResponse) {
+    val api = apiProvider()
+    if (api == null || !ui.value.available || ui.value.loading || ui.value.writing || ui.value.needsReview) {
+      onCreate?.invoke(IllegalStateException())
+      return
+    }
     ui.value = ui.value.copy(writing = true, error = null)
     writeJob = scope.launch {
       val result = runCatching { request(api).todo }
@@ -109,16 +133,18 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
       ui.value = ui.value.copy(writing = false)
       result.onSuccess { item ->
         val previous = ui.value.items
-        val items = if (ui.value.editing) listOf(item) + previous.filterNot { it.id == item.id }
+        val items = if (onCreate != null) listOf(item) + previous.filterNot { it.id == item.id }
           else previous.map { if (it.id == item.id) item else it }
-        ui.value = ui.value.copy(items = items, editing = false)
+        ui.value = ui.value.copy(items = items)
+        if (onCreate != null) refresh(item.id)
       }.onFailure { error ->
         if (error.uncertainWrite()) {
           // No idempotency key exists for todo writes. Only replay the collection GET.
-          ui.value = ui.value.copy(editing = false, needsReview = true)
+          ui.value = ui.value.copy(reviewTitle = title)
           refresh()
-        } else ui.value = ui.value.copy(error = error.apiMessage())
+        } else if (onCreate == null) ui.value = ui.value.copy(error = error.apiMessage())
       }
+      onCreate?.invoke(result.exceptionOrNull())
     }
   }
 }

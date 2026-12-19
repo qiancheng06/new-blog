@@ -4,8 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -29,9 +27,6 @@ data class PersonaUiState(
   val error: String? = null,
   val chat: List<ChatLine> = emptyList(),
   val captures: List<CaptureRecord> = emptyList(),
-  val captureSaved: Boolean = false,
-  val loadingCaptures: Boolean = false,
-  val capturesError: String? = null,
   val pairingCodeHint: String = "工作台「系统」→「外观与服务」→「移动设备」",
 )
 
@@ -48,7 +43,7 @@ class PersonaViewModel internal constructor(
   private var chatRetry: ChatRequest? = null
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
-  private var capturesJob: Job? = null
+  internal val quickAdd = QuickAdd()
   internal val pairing = Pairing(viewModelScope, session) {
     resetDevice()
     clearCalendar()
@@ -59,21 +54,6 @@ class PersonaViewModel internal constructor(
     viewModelScope.launch {
       state.first { !it.busy }
       pairing.deepLink(text)
-    }
-  }
-
-  fun refreshCaptures() {
-    val api = apiProvider() ?: return
-    capturesJob?.cancel()
-    _state.value = _state.value.copy(loadingCaptures = true, capturesError = null)
-    capturesJob = viewModelScope.launch {
-      val result = runCatching { api.captures() }
-      ensureActive()
-      _state.value = _state.value.copy(
-        captures = result.getOrNull()?.items ?: _state.value.captures,
-        loadingCaptures = false,
-        capturesError = result.exceptionOrNull()?.apiMessage(),
-      )
     }
   }
 
@@ -122,23 +102,14 @@ class PersonaViewModel internal constructor(
     }
   }
 
-  fun saveCapture(type: String, text: String) = launch(Operation.Capture) {
-    val value = text.trim()
-    if (value.isEmpty()) return@launch
+  internal fun saveCapture(type: String, value: String, onResult: (Throwable?) -> Unit) = launch(Operation.Capture, onResult) {
     val api = apiProvider()
     if (api != null && session.isPaired()) {
       val request = captureRetry?.takeIf { it.type == type && it.text == value }
         ?: CaptureRequest(type, value, UUID.randomUUID().toString())
       captureRetry = request
-      val result = api.capture(request)
+      api.capture(request)
       captureRetry = null
-      capturesJob?.cancel()
-      _state.value = _state.value.copy(
-        loadingCaptures = false,
-        capturesError = null,
-        captures = listOf(result.capture) + _state.value.captures.filterNot { it.id == result.capture.id },
-        captureSaved = true,
-      )
     } else {
       val local = CaptureRecord(
         id = UUID.randomUUID().toString(),
@@ -147,13 +118,13 @@ class PersonaViewModel internal constructor(
         timestamp = java.time.Instant.now().toString(),
         createdAt = java.time.Instant.now().toString(),
       )
-      _state.value = _state.value.copy(captures = listOf(local) + _state.value.captures, captureSaved = true)
+      _state.value = _state.value.copy(captures = listOf(local) + _state.value.captures)
     }
   }
 
   private fun resetDevice() {
     updates.bind(null)
-    capturesJob?.cancel()
+    quickAdd.reset()
     chatRetry = null
     captureRetry = null
     cards.clear()
@@ -169,16 +140,19 @@ class PersonaViewModel internal constructor(
     _state.value = PersonaUiState(error = if (revoked) null else "已断开本机连接。请在工作台确认设备已撤销。")
   }
 
-  fun clearError() {
-    _state.value = _state.value.copy(error = null, captureSaved = false)
-  }
-
-  private fun launch(operation: Operation = Operation.Connection, work: suspend () -> Unit) {
-    if (_state.value.busy) return
-    _state.value = _state.value.copy(busy = true, operation = operation, error = null, captureSaved = false)
+  private fun launch(
+    operation: Operation = Operation.Connection, onResult: ((Throwable?) -> Unit)? = null, work: suspend () -> Unit,
+  ) {
+    if (_state.value.busy) {
+      onResult?.invoke(IllegalStateException())
+      return
+    }
+    _state.value = _state.value.copy(busy = true, operation = operation, error = null)
     viewModelScope.launch {
-      runCatching { work() }.onFailure { error ->
-        _state.value = _state.value.copy(error = error.apiMessage(pairing = operation == Operation.Connection && !_state.value.paired))
+      val failure = runCatching { work() }.exceptionOrNull()
+      if (onResult != null) onResult(failure)
+      else if (failure != null) {
+        _state.value = _state.value.copy(error = failure.apiMessage(pairing = operation == Operation.Connection && !_state.value.paired))
       }
       _state.value = _state.value.copy(busy = false)
     }
