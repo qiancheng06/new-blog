@@ -37,6 +37,11 @@ export function ChatDock({
     loadOlder,
     messages,
     send,
+    activeConversationId,
+    activeConversation,
+    isActiveArchived,
+    conversationMutating,
+    restoreConversation,
   } = useWorkspaceChat(aiSettings, setOnline)
   const [contextOpen, setContextOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -127,8 +132,8 @@ export function ChatDock({
       <div className="assistant-header">
         <div className="assistant-title-row">
           <span className={`context-pulse ${online ? "" : "offline"}`} aria-hidden="true" />
-          <h2>Companion</h2>
-          <span className="assistant-state-badge">{online ? "在线" : "离线"}</span>
+          <h2 title={activeConversation.title}>{activeConversation.isDefault ? "Companion" : activeConversation.title}</h2>
+          <span className="assistant-state-badge">{isActiveArchived ? "已归档" : online ? "在线" : "离线"}</span>
         </div>
         <div className="assistant-header-actions">
           <Link href="/system?tab=models" className="icon-button" title="模型与连接设置" aria-label="系统与连接设置">
@@ -200,22 +205,36 @@ export function ChatDock({
       </div>
 
       <div className="assistant-footer">
+        {isActiveArchived ? (
+          <div className="chat-archived-bar compact" role="status">
+            <span>已归档</span>
+            <button
+              type="button"
+              className="chat-archived-restore-btn"
+              disabled={conversationMutating}
+              onClick={() => void restoreConversation(activeConversationId)}
+            >
+              恢复对话
+            </button>
+          </div>
+        ) : null}
         <form className="composer" onSubmit={send}>
           <textarea
             ref={inputRef}
             value={input}
+            disabled={isActiveArchived}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
-                void send(event)
+                if (!isActiveArchived) void send(event)
               }
             }}
-            placeholder="输入消息…"
+            placeholder={isActiveArchived ? "已归档 · 恢复后可发送" : "输入消息…"}
             aria-label="给 Companion 发送消息"
             rows={2}
           />
-          <button className="send-button" type="submit" disabled={!input.trim() || loading} aria-label="发送消息">
+          <button className="send-button" type="submit" disabled={isActiveArchived || !input.trim() || loading} aria-label="发送消息">
             <Send size={13} aria-hidden="true" />
           </button>
         </form>

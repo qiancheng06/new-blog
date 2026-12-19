@@ -3,8 +3,20 @@
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { Bot, Eraser, Send, SlidersHorizontal, Sparkles, UserRound, X } from "lucide-react"
+import {
+  Bot,
+  Check,
+  Eraser,
+  History,
+  Plus,
+  Send,
+  SlidersHorizontal,
+  Sparkles,
+  UserRound,
+  X,
+} from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
+import { validateConversationTitle } from "@/features/chat/chatSyncApi"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { useAiConsole } from "./AiConsoleShell"
 
@@ -27,13 +39,39 @@ export function AiChatPage() {
     loadOlder,
     clearMessages,
     send: sendChat,
+    activeConversationId,
+    activeConversation,
+    isActiveArchived,
+    conversationMutating,
+    openHistoryModal,
+    createConversation,
+    renameConversation,
+    restoreConversation,
   } = useWorkspaceChat(settings)
   const [paramsOpen, setParamsOpen] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState("")
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
   const paramsTriggerRef = useRef<HTMLButtonElement>(null)
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const lastTailIdRef = useRef<string>("")
+
+  useEffect(() => {
+    lastTailIdRef.current = ""
+    prependAnchorRef.current = null
+    setRenaming(false)
+  }, [activeConversationId])
+
+  useEffect(() => {
+    if (!renaming) return
+    const frame = window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [renaming])
 
   useLayoutEffect(() => {
     const container = scrollRef.current
@@ -49,7 +87,7 @@ export function AiChatPage() {
       lastTailIdRef.current = tailId
       container.scrollTo({ top: container.scrollHeight })
     }
-  }, [messages, loading])
+  }, [messages, loading, activeConversationId])
 
   async function handleLoadOlder() {
     const container = scrollRef.current
@@ -82,14 +120,86 @@ export function AiChatPage() {
     window.requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
+  function startRename() {
+    setRenameDraft(activeConversation.title)
+    setRenaming(true)
+  }
+
+  async function submitRename(event: FormEvent) {
+    event.preventDefault()
+    const validation = validateConversationTitle(renameDraft)
+    if (!validation.valid) {
+      setRenaming(false)
+      return
+    }
+    await renameConversation(activeConversationId, validation.title)
+    setRenaming(false)
+  }
+
+  async function handleNewConversation() {
+    const created = await createConversation()
+    if (created) {
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    }
+  }
+
   return (
     <div className="ai-page ai-chat-page">
       <div className="ai-chat-layout ai-chat-layout-focused">
-        <section className="ai-chat-surface" aria-label="AI 对话">
+        <section className="ai-chat-surface" aria-label="AI 对话" data-conversation-id={activeConversationId}>
           <header>
-            <div>
+            <div className="ai-chat-header-left">
               <Bot size={15} />
-              <strong>对话</strong>
+              {renaming ? (
+                <form className="agent-conv-rename-form" onSubmit={(event) => void submitRename(event)}>
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    maxLength={60}
+                    value={renameDraft}
+                    aria-label="重命名当前对话"
+                    onChange={(event) => setRenameDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault()
+                        setRenaming(false)
+                      }
+                    }}
+                  />
+                  <button type="submit" className="today-card-icon-btn" aria-label="保存标题">
+                    <Check size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="today-card-icon-btn"
+                    aria-label="取消重命名"
+                    onClick={() => setRenaming(false)}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="agent-conv-title-btn"
+                    title={`${activeConversation.title}（点击重命名）`}
+                    onClick={startRename}
+                  >
+                    <span>{activeConversation.title}</span>
+                  </button>
+                  {isActiveArchived ? <span className="agent-conv-archived-tag">已归档</span> : null}
+                  <button
+                    type="button"
+                    className="today-card-icon-btn"
+                    title="历史对话"
+                    aria-label="历史对话"
+                    onClick={openHistoryModal}
+                  >
+                    <History size={12} aria-hidden="true" />
+                  </button>
+                </>
+              )}
               <span>{settings.connectionMode === "custom" ? settings.model || "自定义模型" : "服务端模型"}</span>
               <span className={`ai-inline-status ${online ? "online" : "offline"}`}>
                 <i className={`ai-health-dot ${online ? "online" : "offline"}`} />
@@ -97,6 +207,17 @@ export function AiChatPage() {
               </span>
             </div>
             <div className="ai-chat-surface-actions">
+              <button
+                type="button"
+                className="agent-new-conv-btn"
+                title="新建对话"
+                aria-label="新建对话"
+                disabled={conversationMutating}
+                onClick={() => void handleNewConversation()}
+              >
+                <Plus size={11.5} aria-hidden="true" />
+                <span>新对话</span>
+              </button>
               <button
                 ref={paramsTriggerRef}
                 type="button"
@@ -134,11 +255,13 @@ export function AiChatPage() {
               <div className="ai-chat-empty">
                 <span><Sparkles size={21} /></span>
                 <strong>开始一段对话</strong>
-                <div className="ai-quick-prompts">
-                  {quickPrompts.map((prompt) => (
-                    <button key={prompt} type="button" onClick={() => setInput(prompt)}>{prompt}</button>
-                  ))}
-                </div>
+                {!isActiveArchived ? (
+                  <div className="ai-quick-prompts">
+                    {quickPrompts.map((prompt) => (
+                      <button key={prompt} type="button" onClick={() => setInput(prompt)}>{prompt}</button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
             {messages.map((message) => (
@@ -169,26 +292,42 @@ export function AiChatPage() {
             ) : null}
           </div>
 
-          <form className="ai-composer" onSubmit={send}>
-            <textarea
-              ref={textareaRef}
-              rows={3}
-              value={input}
-              placeholder="输入消息"
-              aria-label="输入 AI 消息"
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  void send(event)
-                }
-              }}
-            />
-            <div>
-              <span />
-              <button type="submit" title="发送" aria-label="发送" disabled={!input.trim() || loading}><Send size={17} /></button>
-            </div>
-          </form>
+          <div className="ai-composer-wrap">
+            {isActiveArchived ? (
+              <div className="chat-archived-bar ai-archived-bar" role="status">
+                <span>已归档</span>
+                <button
+                  type="button"
+                  className="chat-archived-restore-btn"
+                  disabled={conversationMutating}
+                  onClick={() => void restoreConversation(activeConversationId)}
+                >
+                  恢复对话
+                </button>
+              </div>
+            ) : null}
+            <form className={`ai-composer${isActiveArchived ? " is-disabled" : ""}`} onSubmit={send}>
+              <textarea
+                ref={textareaRef}
+                rows={3}
+                value={input}
+                disabled={isActiveArchived}
+                placeholder={isActiveArchived ? "已归档 · 恢复对话后可继续发送" : "输入消息"}
+                aria-label="输入 AI 消息"
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    if (!isActiveArchived) void send(event)
+                  }
+                }}
+              />
+              <div>
+                <span />
+                <button type="submit" title="发送" aria-label="发送" disabled={isActiveArchived || !input.trim() || loading}><Send size={17} /></button>
+              </div>
+            </form>
+          </div>
         </section>
       </div>
 

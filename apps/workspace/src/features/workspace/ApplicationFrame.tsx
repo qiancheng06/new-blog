@@ -27,6 +27,7 @@ import {
 } from "lucide-react"
 import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
 import { ChatDock } from "@/features/chat/ChatDock"
+import { ConversationHistoryModal } from "@/features/chat/ConversationHistoryModal"
 import { WorkspaceChatProvider } from "@/features/chat/WorkspaceChatProvider"
 import {
   AI_API_KEY_SESSION_KEY,
@@ -408,6 +409,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
           </div>
         </section>
         </div>
+        <ConversationHistoryModal />
       </WorkspaceChatProvider>
     </WorkspaceShellControlsContext.Provider>
   )

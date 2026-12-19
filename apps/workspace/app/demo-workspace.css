@@ -3500,7 +3500,7 @@ body {
 
 .demo-shell .today-rail-header {
   flex: 0 0 auto;
-  height: 34px;
+  height: 30px;
   padding: 0 8px 0 11px;
   display: flex;
   align-items: center;
@@ -3533,7 +3533,7 @@ body {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
 }
@@ -3596,7 +3596,7 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 7px 10px;
+  padding: 6px 9px;
   border-bottom: 1px solid var(--line);
   overflow: hidden;
 }
@@ -3606,8 +3606,8 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-bottom: 5px;
-  min-height: 18px;
+  margin-bottom: 4px;
+  min-height: 17px;
 }
 .demo-shell .today-rail-sec-head h2,
 .demo-shell .today-rail-bottom .today-card-head h2 {
@@ -3626,14 +3626,14 @@ body {
 
 /* 2. Today Todos inside Rail */
 .demo-shell .today-rail-todos {
-  flex: 0.85 1 0;
-  min-height: 98px;
+  flex: 0.72 1 0;
+  min-height: 86px;
 }
 .demo-shell .today-rail-todos .today-todo-list li {
   grid-template-columns: 14px minmax(0, 1fr) auto;
-  min-height: 25px;
+  min-height: 23px;
   gap: 7px;
-  padding: 2px 1px;
+  padding: 1.5px 1px;
   font-size: 12px;
 }
 .demo-shell .today-rail-todos .today-todo-list .check {
@@ -3662,8 +3662,8 @@ body {
 
 /* 3. Mini Calendar + Time-Block Schedule Strips inside Rail */
 .demo-shell .today-rail-calendar {
-  flex: 0.92 1 0;
-  min-height: 168px;
+  flex: 0.84 1 0;
+  min-height: 156px;
 }
 .demo-shell .today-rail-calendar .today-mini-cal .calendar-week {
   gap: 1px;
@@ -3674,12 +3674,12 @@ body {
   margin-top: 2px;
 }
 .demo-shell .today-rail-calendar .today-mini-cal .calendar-days span {
-  min-height: 17px;
+  min-height: 16px;
   font-size: 10.5px;
 }
 .demo-shell .today-rail-calendar .today-mini-cal .calendar-days .today {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   background: var(--accent);
   color: var(--accent-on);
   font-weight: 600;
@@ -3695,12 +3695,12 @@ body {
 }
 .demo-shell .today-rail-schedule-list {
   flex: 1 1 0;
-  min-height: 36px;
+  min-height: 30px;
   max-height: none;
-  margin-top: 5px;
-  padding-top: 5px;
+  margin-top: 4px;
+  padding-top: 4px;
   border-top: 1px solid var(--line);
-  gap: 4px;
+  gap: 3px;
 }
 .demo-shell .today-schedule-block {
   flex: 0 0 auto;
@@ -3733,12 +3733,12 @@ body {
 
 /* 4. Bottom Collapsible / Compact Dual Cards (Daily Summary & Follow-up / Orca) */
 .demo-shell .today-rail-bottom {
-  flex: 1.55 1 0;
-  min-height: 185px;
+  flex: 1.92 1 0;
+  min-height: 196px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 7px 8px 8px;
+  gap: 5px;
+  padding: 6px 8px 6px;
   background: var(--surface-2);
   overflow: hidden;
 }
@@ -3746,24 +3746,24 @@ body {
   flex: 1 1 0;
   min-height: 0;
   height: auto;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--canvas-bg);
   overflow: hidden;
 }
 .demo-shell .today-rail-bottom > .daily-note-compact {
-  flex: 0.82 1 0;
+  flex: 0.72 1 0;
 }
 .demo-shell .today-rail-bottom > .today-followup-card {
-  flex: 1.28 1 0;
+  flex: 1.52 1 0;
 }
 .demo-shell .today-rail-bottom > .today-card.is-collapsed {
   flex: 0 0 auto;
 }
 .demo-shell .today-rail-bottom .today-card-head {
-  margin-bottom: 4px;
-  min-height: 20px;
+  margin-bottom: 3px;
+  min-height: 18px;
 }
 .demo-shell .today-rail-bottom > .today-card.is-collapsed .today-card-head {
   margin-bottom: 0;
@@ -3815,17 +3815,22 @@ body {
   padding: 0;
 }
 .demo-shell .today-rail-bottom .daily-note-compact-body .daily-note-summary {
+  margin: 0;
   font-size: 11.5px;
-  line-height: 1.45;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .demo-shell .today-rail-bottom .daily-note-compact-highlights {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   padding-left: 14px;
   font-size: 11px;
-  line-height: 1.35;
+  line-height: 1.32;
 }
 .demo-shell .today-rail-bottom .daily-note-topics {
-  margin-top: 4px;
+  margin-top: 3px;
   gap: 3px;
 }
 .demo-shell .today-rail-bottom .daily-note-topics span {
@@ -3837,14 +3842,14 @@ body {
 .demo-shell .today-rail-bottom .today-followup-body {
   max-height: none;
   overflow-y: auto;
-  gap: 5px;
+  gap: 4px;
 }
 .demo-shell .today-rail-bottom .today-followup-section {
   flex: 0 0 auto;
   gap: 2px;
 }
 .demo-shell .today-rail-bottom .today-followup-section + .today-followup-section {
-  padding-top: 5px;
+  padding-top: 4px;
 }
 .demo-shell .today-rail-bottom .today-followup-subhead {
   font-size: 11px;
@@ -3853,17 +3858,33 @@ body {
   overflow-y: visible;
 }
 .demo-shell .today-rail-bottom .today-followup-row {
-  padding: 2px 3px;
+  padding: 1.5px 3px;
 }
 .demo-shell .today-rail-bottom .today-followup-row strong {
   font-size: 11.5px;
+  line-height: 1.3;
 }
 .demo-shell .today-rail-bottom .today-followup-row small {
   font-size: 10.5px;
+  line-height: 1.25;
+}
+.demo-shell .today-rail-bottom .today-orca-section {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.demo-shell .today-rail-bottom .today-orca-row {
+  min-height: 20px;
+  padding: 1.5px 3px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+.demo-shell .today-rail-bottom .today-orca-hint {
+  font-size: 10px;
+  line-height: 1.2;
 }
 .demo-shell .today-rail-bottom .today-empty,
 .demo-shell .today-rail-bottom .today-empty-inline {
-  margin: 2px 0;
+  margin: 1px 0;
   font-size: 11px;
 }
 .demo-shell .today-count-pill {
@@ -3906,9 +3927,14 @@ body {
    Plan B R2: 3-section Left Sidebar + Bottom Status/System Row + Plan Filter
    ========================================================================== */
 .demo-shell .sidebar-section {
-  margin-top: 14px;
-  padding-top: 10px;
+  margin-top: 11px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+.demo-shell .sidebar-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 .demo-shell .sidebar-section-head {
   display: flex;
@@ -3922,12 +3948,16 @@ body {
   letter-spacing: .02em;
 }
 .demo-shell .sidebar-section-action {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
+  padding: 0;
+  border: 0;
   border-radius: 5px;
+  background: transparent;
   color: var(--faint);
+  cursor: pointer;
   transition: background-color .14s ease, color .14s ease;
 }
 .demo-shell .sidebar-section-action:hover {
@@ -4119,6 +4149,603 @@ body {
 .demo-shell .chat-action-readonly-state {
   background: var(--surface-3);
   color: var(--muted);
+}
+
+/* ==========================================================================
+   Plan B R3: Multi-Conversation Sidebar, Header Controls, Archived Bar & Modal
+   ========================================================================== */
+.demo-shell .sidebar-conversations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.demo-shell .sidebar-conv-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 7px;
+}
+.demo-shell .sidebar-conv-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  min-height: 27px;
+  height: 27px;
+  padding: 0 24px 0 9px;
+  border: 0;
+  background: transparent;
+  font-size: 11.5px;
+  text-align: left;
+}
+.demo-shell .sidebar-conv-more-btn {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  opacity: 0;
+  transition: opacity .12s ease, background-color .12s ease, color .12s ease;
+}
+.demo-shell .sidebar-conv-row:hover .sidebar-conv-more-btn,
+.demo-shell .sidebar-conv-row:focus-within .sidebar-conv-more-btn,
+.demo-shell .sidebar-conv-row.menu-open .sidebar-conv-more-btn {
+  opacity: 1;
+}
+.demo-shell .sidebar-conv-more-btn:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-conv-menu {
+  position: absolute;
+  right: 4px;
+  top: calc(100% + 2px);
+  z-index: 95;
+  min-width: 104px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.demo-shell .sidebar-conv-menu button {
+  height: 26px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11.5px;
+  text-align: left;
+  white-space: nowrap;
+}
+.demo-shell .sidebar-conv-menu button:hover {
+  background: var(--surface-2);
+}
+.demo-shell .sidebar-conv-menu button.danger {
+  color: var(--red);
+}
+.demo-shell .sidebar-conv-menu button.danger:hover {
+  background: color-mix(in srgb, var(--red) 9%, var(--canvas-bg));
+}
+.demo-shell .sidebar-conv-rename-form {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+}
+.demo-shell .sidebar-conv-rename-form input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 23px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font-size: 11.5px;
+  outline: 0;
+}
+.demo-shell .sidebar-conv-mini-btn {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+.demo-shell .sidebar-conv-mini-btn:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-conv-history-btn {
+  min-height: 26px;
+  height: 26px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 11px;
+  text-align: left;
+}
+.demo-shell .sidebar-conv-history-btn:hover {
+  color: var(--ink);
+}
+
+/* Center C-Stage & /ai Single-row Conversation Header Controls */
+.demo-shell .agent-header-sep {
+  color: var(--line-strong);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+.demo-shell .agent-conv-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 230px;
+}
+.demo-shell .agent-conv-title-btn {
+  min-width: 0;
+  max-width: 185px;
+  height: 24px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  transition: background-color .12s ease;
+}
+.demo-shell .agent-conv-title-btn:hover {
+  background: var(--surface-2);
+}
+.demo-shell .agent-conv-title-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .agent-conv-archived-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+.demo-shell .agent-conv-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.demo-shell .agent-conv-rename-form input {
+  width: 156px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font-size: 12px;
+  outline: 0;
+}
+.demo-shell .agent-new-conv-btn {
+  height: 22px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
+}
+.demo-shell .agent-new-conv-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .ai-chat-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Archived Conversation Read-only Banner */
+.demo-shell .chat-archived-bar {
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto 6px;
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.demo-shell .chat-archived-bar.ai-archived-bar {
+  max-width: none;
+  width: auto;
+  margin: 0 10px 6px;
+}
+.demo-shell .chat-archived-bar.compact {
+  max-width: none;
+  margin: 0 0 6px;
+  padding: 4px 8px;
+}
+.demo-shell .chat-archived-restore-btn {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.demo-shell .chat-archived-restore-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.demo-shell .today-agent-composer.is-disabled,
+.demo-shell .ai-composer.is-disabled {
+  opacity: .68;
+}
+.demo-shell .today-agent-composer.is-disabled textarea,
+.demo-shell .ai-composer.is-disabled textarea {
+  cursor: not-allowed;
+}
+
+/* Conversation History Modal */
+.conv-history-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(25, 24, 22, 0.34);
+  backdrop-filter: blur(2px);
+}
+.conv-history-modal {
+  width: min(520px, calc(100vw - 24px));
+  max-height: min(600px, calc(100dvh - 48px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-strong, rgba(66, 58, 45, 0.15));
+  border-radius: 12px;
+  background: var(--canvas-bg, var(--panel));
+  color: var(--ink, var(--text));
+  box-shadow: 0 18px 48px rgba(24, 22, 18, 0.22);
+  overflow: hidden;
+}
+.conv-history-head {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 12px 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.conv-history-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.conv-history-title svg {
+  color: var(--accent, var(--green));
+}
+.conv-history-title h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.conv-history-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.conv-history-new-btn {
+  height: 26px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent, var(--green));
+  color: var(--accent-on, #fff);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.conv-history-new-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.conv-history-close-btn {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.conv-history-close-btn:hover {
+  background: var(--surface-2, var(--surface));
+  color: var(--ink, var(--text));
+}
+.conv-history-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2, var(--surface));
+}
+.conv-history-search {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--canvas-bg, var(--panel));
+  color: var(--muted);
+}
+.conv-history-search:focus-within {
+  border-color: var(--accent, var(--green));
+}
+.conv-history-search input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink, var(--text));
+  font-size: 12px;
+}
+.conv-history-search-clear {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.conv-history-archived-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.conv-history-archived-toggle input {
+  accent-color: var(--accent, var(--green));
+}
+.conv-history-list {
+  flex: 1 1 0;
+  min-height: 180px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.conv-history-state {
+  margin: 28px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.conv-history-state.error {
+  color: var(--red);
+}
+.conv-history-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.conv-history-row:hover {
+  background: var(--surface-2, var(--surface));
+}
+.conv-history-row.active {
+  background: var(--accent-soft, rgba(74, 99, 73, 0.12));
+  border-color: color-mix(in srgb, var(--accent, var(--green)) 28%, transparent);
+}
+.conv-history-row.archived {
+  opacity: .84;
+}
+.conv-history-row-main {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.conv-history-row-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.conv-history-row-top strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.conv-pill {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 550;
+}
+.conv-pill.default {
+  background: var(--accent-soft, rgba(74, 99, 73, 0.12));
+  color: var(--accent-ink, var(--green));
+  border-color: transparent;
+}
+.conv-history-row-meta {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--faint, var(--muted-2));
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.conv-history-preview {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conv-history-row-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.conv-row-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.conv-row-icon-btn:hover:not(:disabled) {
+  background: var(--surface-3, var(--surface-strong));
+  color: var(--ink, var(--text));
+}
+.conv-row-icon-btn.confirm {
+  color: var(--accent, var(--green));
+}
+.conv-row-icon-btn.danger:hover:not(:disabled) {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+.conv-row-restore-btn {
+  height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent, var(--green)) 36%, var(--line));
+  border-radius: 5px;
+  background: var(--accent-soft, rgba(74, 99, 73, 0.12));
+  color: var(--accent-ink, var(--green));
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.conv-row-restore-btn:hover:not(:disabled) {
+  background: var(--accent, var(--green));
+  color: var(--accent-on, #fff);
+}
+.conv-history-rename-form {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.conv-history-rename-form input {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--accent, var(--green));
+  border-radius: 6px;
+  background: var(--canvas-bg, var(--panel));
+  color: var(--ink, var(--text));
+  font-size: 12px;
+  outline: 0;
+}
+.conv-history-edit-error {
+  flex: 1 0 100%;
+  color: var(--red);
+  font-size: 11px;
 }
 
 /* Responsive fallback for Home (/) on narrow / mobile viewports */
