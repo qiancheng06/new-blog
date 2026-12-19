@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
@@ -237,7 +239,9 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
     LaunchedEffect(chats) { chats.refresh() }
     directory.history?.let { history ->
       key(history) {
-        ConversationScreen(state, chats, directory, history) { viewModel.confirm(history, it, calendar::confirmed) }
+        ConversationScreen(state, chats, directory, history) { action, direct ->
+          viewModel.confirm(history, action, direct, calendar::confirmed)
+        }
       }
     }
     if (directory.sheet) ConversationSheet(chats, directory)
@@ -247,7 +251,7 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
 @Composable
 private fun ConversationScreen(
   state: PersonaUiState, chats: Conversations, directory: ConversationState, history: ChatHistory,
-  confirm: (ChatAction) -> Unit,
+  confirm: (ChatAction, Boolean) -> Unit,
 ) {
   val chat by history.state.collectAsState()
   val statuses by history.cards.state.collectAsState()
@@ -282,7 +286,12 @@ private fun ConversationScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
           )
           ChatBubble(true, turn.userText)
-          turn.replyText?.let { ChatBubble(false, it) }
+          turn.replyText?.let {
+            ChatBubble(false, it)
+            if (turn.status == "succeeded" && turn.injectedMemories.isNotEmpty()) {
+              ReferenceChip(turn.injectedMemories)
+            }
+          }
           if (turn.status == "failed" && !(local && chat.sendingId != null && turn.clientRequestId == chat.sendingId)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Text("消息处理失败", color = MaterialTheme.colorScheme.error)
@@ -296,7 +305,7 @@ private fun ConversationScreen(
           turn.actions.forEach { action ->
             val status = statuses[action.actionId] ?: ActionStatus()
             ChatActionCard(action, status, local, chat.archived,
-              confirm = { confirm(action) },
+              confirm = { direct -> confirm(action, direct) },
               ignore = { history.resolve(action, confirm = false) })
           }
         }
@@ -334,14 +343,34 @@ private fun ConversationScreen(
 }
 
 @Composable
+private fun ReferenceChip(references: List<MemoryReference>) {
+  var expanded by remember(references) { mutableStateOf(false) }
+  Column {
+    SuggestionChip(
+      onClick = { expanded = !expanded },
+      label = { Text("引用记忆 ${references.size}") },
+      icon = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(18.dp)) },
+      shape = CircleShape,
+      modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+    )
+    if (expanded) references.forEach {
+      Text("· ${it.label}", Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ChatActionCard(
-  action: ChatAction, status: ActionStatus, local: Boolean, archived: Boolean, confirm: () -> Unit, ignore: () -> Unit,
+  action: ChatAction, status: ActionStatus, local: Boolean, archived: Boolean, confirm: (Boolean) -> Unit, ignore: () -> Unit,
 ) {
   val draft = action.draft
   val (kind, success) = when (action.kind) {
     "calendar" -> "日程" to "已加入日历"
     "todo" -> "待办" to "已加入待办"
-    else -> "记忆提案" to "已生成提案，待工作台审核"
+    "memoryProposal" -> "记忆提案" to null
+    else -> return
   }
   val details = when (action.kind) {
     "calendar" -> listOfNotNull(draft.schedule?.reviewLabel(), draft.tagId?.let { "标签 · $it" })
@@ -351,7 +380,7 @@ private fun ChatActionCard(
   OutlinedCard(Modifier.fillMaxWidth().padding(top = 6.dp)) {
     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       val terminal = when (action.status) {
-        "confirmed" -> "已添加"
+        "confirmed" -> action.memoryOutcome ?: "已添加"
         "dismissed" -> "已忽略"
         "expired" -> "已过期"
         else -> null
@@ -365,15 +394,18 @@ private fun ChatActionCard(
       Text(if (action.kind == "memoryProposal") draft.key.orEmpty() else draft.title.orEmpty(),
         style = MaterialTheme.typography.titleMedium)
       details.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-      if (action.status == "confirmed") Text(success, color = MaterialTheme.colorScheme.primary)
+      if (action.status == "confirmed" && success != null) Text(success, color = MaterialTheme.colorScheme.primary)
       if (action.status == "pending" && !archived) {
         status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (!local) Text("待原设备确认", style = MaterialTheme.typography.labelMedium)
-        else if (!status.blocked) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        else if (!status.blocked) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
           val enabled = !status.pending && status.result == null && status.dismissed == null
           if (action.dismissible) TextButton(onClick = ignore, enabled = enabled) { Text("忽略") }
-          if (action.confirmable) Button(onClick = confirm, enabled = enabled) {
-            Text("确认添加")
+          if (action.confirmable) {
+            if (action.kind == "memoryProposal") {
+              TextButton(onClick = { confirm(false) }, enabled = enabled) { Text("加入待审") }
+              Button(onClick = { confirm(true) }, enabled = enabled && !status.directBlocked) { Text("直接记住") }
+            } else Button(onClick = { confirm(false) }, enabled = enabled) { Text("确认添加") }
           }
         }
       }
@@ -423,6 +455,7 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
         }
       }
     }
+    if (state.paired) key(viewModel.memories) { MemorySettings(viewModel.memories) }
     Card {
       ListItem(
         headlineContent = { Text("扫码快速配对") },

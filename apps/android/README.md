@@ -21,7 +21,7 @@
 
 ## 协作边界
 
-Android 客户端只能依赖 `docs/04-application/mobile-api-v1.md` 中记录的接口。接口字段或认证流程变化时，由 Application Agent 先更新 Mobile API 合同和服务端 contract，再由 Android Client Agent 适配客户端。
+Android 客户端只依赖 [Mobile API v1](../../docs/04-application/mobile-api-v1.md) 及其中引用的[多级记忆接口](../../docs/04-application/memory-v2.md)。接口字段或认证流程变化时，由 Application Agent 先更新 Mobile API 合同和服务端 contract，再由 Android Client Agent 适配客户端。
 
 Android 的本地数据模型、缓存策略和 UI 可以独立演进，但不能把客户端缓存或
 Demo 数据当作 Persona 的事实源。重要写入必须通过 Mobile API，由 Persona
@@ -34,6 +34,7 @@ Application 处理 Event、版本校验和持久化。
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 扫码快速配对或输入配对码连接，也可用系统相机打开链接 |
 | 对话管理 | `GET/POST /chat/conversations`、`PATCH/DELETE /chat/conversations/{conversationId}` | Chat 历史、搜索、新建、重命名、归档和恢复 |
 | 聊天与历史 | `GET /chat/sync`、`POST /chat`、`POST /chat/actions/{actionId}/confirm` 和 `/dismiss` | Chat 多端历史、回复及日程、待办和记忆提案卡片 |
+| 记忆与偏好 | `GET /memory/proposals?status=pending`、`POST /memory/proposals/{id}/review`、`GET /memory/profile?state=active`、`POST /memory/profile` 和 `/memory/profile/pin` | 已配对的 Settings → 记忆与偏好 |
 | 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Today 全局清单、中央 `＋` → 待办 |
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
@@ -76,7 +77,9 @@ Chat 与工作台和 Windows 同步个人对话。点顶栏历史图标或标题
 - 首屏默认 30 轮。点顶部「加载更早记录」用 `before` 翻页，保留阅读位置。列表按输入时间和 `jobId` 排序，迟到回复和卡片更新仍在原轮次显示。按 `jobId` 合并，优先较高的 `syncSeq`，仅用本机来源的 `clientRequestId` 对齐乐观消息。
 - 应用私有的 `noBackupFilesDir` 缓存按规范化服务基址（含完整路径）和设备 ID 隔离。`conversations/index.json` 保存列表和当前选择，每个会话独立原子保存轮次、卡片、历史游标和水位，主对话沿用 `chat.json`，其他对话使用 `conversations/<UUID>.json`。输入草稿仅在各自会话内存中保留。断开或成功换绑会清理旧数据，换绑失败保留原连接。缓存仅供客户端使用。
 - 每个会话的 `/chat/sync` 首屏保存同页 `latestSyncSeq`，包括 0。之后从已保存的水位请求 `afterSeq`，按 `nextAfterSeq` 连续取页，明确取尽才提交新水位。中断后从原水位重拉。列表摘要的 `latestSyncSeq` 可包含元数据变更。列表、历史翻页、发送、确认和忽略的回执均不推进水位。
-- 仅原设备可根据 `canConfirm` 和 `canDismiss` 操作待处理卡片。确认和忽略分别只发送 `{requestId}`，重试各自复用原键。确认日程跳到对应日期并重新读取，确认待办刷新全局清单，确认记忆只生成待审核提案。忽略由服务端记录，不创建目标。保留「已添加」「已忽略」「已过期」及草稿摘要，过期状态由服务端同步。旧服务无建议时只显示回复。
+- 仅原设备可根据 `canConfirm` 和 `canDismiss` 操作未归档会话中的待处理卡片。日程、待办确认及所有忽略只传 `{requestId}`。确认日程跳到对应日期并重新读取，确认待办刷新全局清单。忽略不创建目标，过期状态由服务端同步。
+- 仅 `memoryProposal` 卡片提供「直接记住」和「加入待审」。核对名称和内容后，两者向同一确认接口分别发送 `{requestId,directApply:true}`、`{requestId,directApply:false}`。同一卡片同一操作的重试复用原键。仅确认回执的 `directApply` 或同步卡片的 `result.directApply` 为 true 时显示「已直接记住」。旧服务忽略参数或重放首次待审结果时显示「已提交待审」。遇到 409 会重新同步，仍可审核的卡片需要用户自行选择加入待审。
+- 有引用的回复下方可点「引用记忆 N」查看标题。当前服务在 `GET /chat/sync` 的轮次中返回 `injectedMemories`，即时 `POST /chat` 未附带，回复后自动同步补齐。兼容即时回执带相同字段的服务。仅保留 profile、topic、timeline 中 ID 和标题非空的引用，按层级和 ID 去重。空列表和旧轮次不占位。
 
 待办读写和确认卡遵循 Mobile v1 配套服务契约。待办响应的 `project_id`、`project_name` 可空。待办写入没有 `version` 或 `requestId`。日程确认卡在设备时区与原时区时间不同时显示两组时间。
 
@@ -101,6 +104,16 @@ Chat 与工作台和 Windows 同步个人对话。点顶栏历史图标或标题
 3. 切换到带网关前缀的测试地址并重启，检查日历、待办、同步、提醒及更新均属于新设备。再复验系统文本分享、断开设备和手动连接。单元测试的离线二维码往返不能代替真机镜头、光线和厂商系统相机兼容验证。
 
 实现参考 [CameraX 图像分析](https://developer.android.com/media/camera/camerax/analyze)、[可选硬件声明](https://developer.android.com/guide/topics/manifest/uses-feature-element) 和 [网络安全配置](https://developer.android.com/privacy-and-security/security-config)。
+
+### Settings → 记忆与偏好
+
+进入已配对的 Settings 时读取待审和活跃画像的第一页。角标使用服务端待审 `total`，两组列表分别按 `limit/offset` 加载更多。只在相应集合首屏返回 404 时隐藏该组，两组均不支持时隐藏入口。写入路由缺失时隐藏对应操作，单条记录不可见、重复审核或翻页错误不会关闭整组。可在右上角刷新。
+
+- 待审卡片显示 `proposal_key`、解码一次的 `proposed_value`、有效 `confidence` 百分比和可见的 `source_text` 摘录。通过和拒绝分别提交 `decision=accept` 和 `decision=reject`，省略原因。批准后以重新读取的画像为准。
+- 画像按 `pinned` 分为置顶和活跃项。点右上角「＋」输入名称和内容，保存同名项会更新已有内容。提交 `{key,value}`，勾选置顶后用返回的 key 单独提交 `{key,pinned:true}`。保存成功后置顶未确认时，核对画像行并仅重试「置顶」。结果不明时先回读，不自动重发写入。
+- 操作后刷新角标和两组列表。设置页的记忆、来源和编辑草稿只保存在当前配对的内存中。切换设备或断开时丢弃数据和迟到响应。Chat 中的引用和确认结果随所属会话缓存。
+
+隔离复验时，用本地合成数据配对，分别确认两张卡片，展开引用，刷新并重启核对终态。在 Settings 对照多页待审总数，通过和拒绝各一项。新增时模拟保存成功、置顶失败，核对重试仅调用 pin。换绑到两个集合都返回 404 的测试服务后，核对入口隐藏且旧设备内容消失。
 
 ### Settings 与应用内更新
 

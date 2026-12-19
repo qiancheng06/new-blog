@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.*
 import retrofit2.HttpException
 import java.io.File
 import java.time.Instant
@@ -32,10 +31,6 @@ data class ConversationSummary(
 internal fun conversationTitle(raw: String): String? = raw.trim { it.isWhitespace() || it == '\uFEFF' }.takeIf {
   it.codePointCount(0, it.length) in 1..60 && it.codePoints().noneMatch { cp -> cp == 0 || cp in 0xd800..0xdfff }
 }
-
-internal fun HttpException.conversationError(): String? = runCatching {
-  Json.parseToJsonElement(response()!!.errorBody()!!.string()).jsonObject["error"]?.jsonPrimitive?.content
-}.getOrNull()
 
 @Serializable
 internal data class ConversationIndex(
@@ -160,7 +155,7 @@ internal class Conversations(
         ui.value = ui.value.copy(legacy = false)
       } catch (e: Exception) {
         ensureActive()
-        if (e is HttpException && e.code() == 404 && e.conversationError() != "conversation_not_found") {
+        if (e is HttpException && e.code() == 404 && e.apiErrorCode() != "conversation_not_found") {
           supportsConversations = false
           closeSheet()
           ui.value = ui.value.copy(legacy = true)

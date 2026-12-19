@@ -2,9 +2,14 @@ package site.knotcloud.persona.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.*
 import retrofit2.HttpException
 import java.io.IOException
 import java.net.SocketTimeoutException
+
+internal fun HttpException.apiErrorCode(): String? = runCatching {
+  Json.parseToJsonElement(response()!!.errorBody()!!.string()).jsonObject["error"]?.jsonPrimitive?.content
+}.getOrNull()
 
 fun Throwable.uncertainWrite() = this is IOException || this is SerializationException ||
   (this is HttpException && (code() == 408 || code() in 500..599))
