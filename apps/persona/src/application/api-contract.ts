@@ -1,16 +1,17 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http"
 import { deepStrictEqual } from "node:assert/strict"
+import { once } from "node:events"
 import { format } from "util"
 import type { ProviderRecord } from "./sprint-2-contract.js"
 
 const contractTag = `codex-api-contract-${Date.now()}`
-const port = Number(process.env.API_PORT) || 3103
-const fakeProviderPort = port + 1
 
 process.env.LLM_PROVIDER = "mock"
-process.env.API_PORT = String(port)
 process.env.TELEGRAM_TOKEN = ""
 process.env.OBSIDIAN_VAULT_PATH = ""
+const fakeProviderRequests: ProviderRecord[] = []
+const fakeProvider = await startFakeProvider(0, fakeProviderRequests)
+const fakeProviderPort = listeningPort(fakeProvider)
 process.env.PERSONA_ANALYSIS_ENDPOINT = `http://127.0.0.1:${fakeProviderPort}/v1/chat/completions`
 process.env.OPENAI_API_KEY = ""
 delete process.env.ORCA_SYNC_TOKEN
@@ -28,15 +29,21 @@ const { applyMemoryPatch } = await import("../domain/memory/store.js")
 const { randomUUID } = await import("crypto")
 
 initializeDb()
-const fakeProviderRequests: ProviderRecord[] = []
-const fakeProvider = await startFakeProvider(fakeProviderPort, fakeProviderRequests)
 const workingStateSnapshot = queryOne<WorkingStateSnapshot>(
   `SELECT current_project_id, active_topics, current_questions, mode,
           state_event_id, state_reason, updated_at
    FROM working_state WHERE id = 'primary'`,
 )
 if (!workingStateSnapshot) throw new Error("Working State singleton is missing")
-const server = startApiServer({ port, hostname: "127.0.0.1" })
+const server = startApiServer({ port: 0, hostname: "127.0.0.1" })
+await once(server, "listening")
+const port = listeningPort(server)
+
+function listeningPort(server: Server) {
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("missing contract listener")
+  return address.port
+}
 const originalLog = console.log
 const originalError = console.error
 let leaked = false
@@ -55,6 +62,7 @@ try {
   await verifyStatusSignals(port)
   await verifyNotFound(port)
   await verifyInvalidChat(port)
+  await verifyWorkspaceBoundary(port, fakeProviderPort)
   await verifyMockConnections(port, fakeProviderPort)
   assert(fakeProviderRequests.length === 0, "mock must not contact a custom provider")
   // Exercise the real adapter only against the local fixture, before starting
@@ -160,6 +168,33 @@ async function verifyNotFound(portNumber: number): Promise<void> {
   assert(response.status === 404, `missing route expected 404, got ${response.status}`)
   const body = await response.json() as { error?: string }
   assert(body.error === "not found", "missing route error must be not found")
+}
+
+async function verifyWorkspaceBoundary(port: number, providerPort: number) {
+  const api = `http://127.0.0.1:${port}/api`
+  const headers = { "Content-Type": "application/json" }
+  const post = (path: string, data: object, token?: string) => fetch(api + path, {
+    method: "POST", body: JSON.stringify(data), headers: token ? { ...headers, Authorization: "Bearer " + token } : headers,
+  })
+  for (const extra of [{ page: "windows" }, { page: "android" }, { platform: "windows" }, { deviceId: "spoof" },
+    { conversationId: "mobile:00000000-0000-4000-8000-000000000001" }]) {
+    assert((await post("/chat", { text: contractTag, ...extra })).status === 400, "Web cannot claim a device")
+  }
+  const { code } = await (await post("/mobile/pairing-code", {})).json() as { code: string }
+  const { accessToken } = await (await post("/mobile/v1/pair", { code, platform: "windows" })).json() as { accessToken: string }
+  assert(Boolean(accessToken), "expected paired Windows token")
+  const ai = { endpoint: `http://127.0.0.1:${providerPort}/v1/chat/completions`, model: "fixture", apiKey: contractTag }
+  const rejected = await post("/mobile/v1/ai/test", { ai }, accessToken)
+  assert(rejected.status === 400 && !(await rejected.text()).includes(contractTag), "device cannot redirect or echo probe")
+  assert((await post("/ai/test", { ai }, accessToken)).status === 403, "Web AI test rejects device tokens")
+  for (const path of ["/daily-summaries/generate", "/memory/proposals/id/approve", "/memory/proposals/id/reject"]) {
+    assert((await post(path, {})).status === 404, "device aliases stay off Web")
+  }
+  const preflight = await fetch(api + "/mobile/v1/profile/avatar", {
+    method: "OPTIONS", headers: { Origin: "http://127.0.0.1:5173" },
+  })
+  assert(preflight.status === 204 && !preflight.headers.get("access-control-allow-headers")?.includes("Authorization"),
+    "device endpoints do not broaden CORS")
 }
 
 async function verifyInvalidChat(portNumber: number): Promise<void> {

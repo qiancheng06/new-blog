@@ -65,7 +65,16 @@ function issueTokens(deviceId: string) {
   return { deviceId, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt }
 }
 
+export interface AuthenticatedDevice {
+  id: string
+  platform: "android" | "windows"
+}
+
 export function pairMobileDevice(input: Record<string, unknown>) {
+  const platform = input.platform === undefined ? "android" : input.platform
+  if (platform !== "android" && platform !== "windows") {
+    throw new MobileDeviceValidationError("platform must be android or windows")
+  }
   const code = typeof input.code === "string" ? input.code.trim().toUpperCase() : ""
   if (code.length < 8) throw new MobileDeviceValidationError("code is required")
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 80) : ""
@@ -78,7 +87,8 @@ export function pairMobileDevice(input: Record<string, unknown>) {
     )
     if (!claimed.changes) return null
     const deviceId = randomUUID()
-    run("INSERT INTO mobile_devices (id, name, app_version) VALUES (?, ?, ?)", [deviceId, name || "Android device", version])
+    run("INSERT INTO mobile_devices (id, name, app_version, platform) VALUES (?, ?, ?, ?)",
+      [deviceId, name || (platform === "windows" ? "Windows device" : "Android device"), version, platform])
     return issueTokens(deviceId)
   })
 }
@@ -100,15 +110,14 @@ export function rotateMobileTokens(token: unknown) {
   })
 }
 
-export function authenticateMobileDevice(token: string): string | null {
+export function authenticateMobileDevice(token: string): AuthenticatedDevice | null {
   if (!token) return null
-  const device = queryOne<{ id: string }>(
+  return queryOne<AuthenticatedDevice>(
     `UPDATE mobile_devices SET last_seen_at = datetime('now')
      WHERE revoked_at IS NULL AND id = (
        SELECT device_id FROM mobile_access_tokens
        WHERE token_hash = ? AND julianday(expires_at) > julianday('now')
-     ) RETURNING id`,
+     ) AND platform IN ('android', 'windows') RETURNING id, platform`,
     [hash(token)],
   )
-  return device?.id ?? null
 }

@@ -39,7 +39,7 @@ const candidate = z.discriminatedUnion("kind", [
 type Candidate = z.infer<typeof candidate>
 interface ActionRow {
   id: string
-  origin: "web" | "android"
+  origin: "web" | "android" | "windows"
   device_id: string | null
   source_event_id: string
   reply_event_id: string
@@ -66,9 +66,9 @@ function actionInput(event: EventRow) {
   if (conversation !== undefined && !isPersonalChat(conversation) &&
       (typeof conversation !== "string" || !isWebConversationId(conversation))) return null
   // Only createWorkspaceEvent's authenticated mobileDeviceId can set this namespace.
-  if (payload.page === "android") {
+  if (payload.page === "android" || payload.page === "windows") {
     if (!conversation?.startsWith("mobile:")) return null
-    return { text: payload.text, origin: "android", deviceId: conversation.slice("mobile:".length) }
+    return { text: payload.text, origin: payload.page, deviceId: conversation.slice("mobile:".length) }
   }
   if (conversation && !isPersonalChat(conversation) && !conversation.startsWith("workspace:")) return null
   return { text: payload.text, origin: "web", deviceId: null }

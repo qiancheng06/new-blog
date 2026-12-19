@@ -52,12 +52,12 @@ export function syncChat(params: URLSearchParams, deviceId: string | null = null
     const more = rows.length > limit
     if (more) rows.pop()
     const cards = syncedActionsByReply(rows.flatMap(row => row.replyEventId ? [row.replyEventId] : []), deviceId)
-    const turns = rows.map(({ deviceId: owner, android, status, ...row }) => ({
+    const turns = rows.map(({ deviceId: owner, mobile, status, ...row }) => ({
       ...row,
       conversationId,
       status: status === "pending" ? "queued" : status,
-      origin: owner || android
-        ? { channel: "mobile", label: "Android", ...(owner ? { deviceId: owner } : {}) }
+      origin: mobile
+        ? { channel: "mobile", label: mobile, ...(owner ? { deviceId: owner } : {}) }
         : { channel: "web", label: "Workspace" },
       errorMessage: status === "failed" ? "processing failed" : null,
       actions: row.replyEventId ? cards.get(row.replyEventId) ?? [] : [],
