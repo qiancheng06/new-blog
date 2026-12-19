@@ -37,7 +37,10 @@ import {
   type AiSettingsConfig,
 } from "@/features/chat/aiSettings"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
+import { isDesktopBundleBuild } from "@/shared/desktop/desktopBridge"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { parseWorkspaceAppearance, WORKSPACE_APPEARANCE_KEY } from "./appearance"
+import { DesktopPairingGate, useDesktopSession } from "./DesktopPairingGate"
 import {
   closeWindow,
   getWindowMaximized,
@@ -85,21 +88,24 @@ const DEFAULT_RIGHT_WIDTH = 324
 
 export function ApplicationFrame(props: ApplicationFrameProps) {
   return (
-    <WorkspaceDataProvider>
-      <WorkspaceFrame {...props} />
-    </WorkspaceDataProvider>
+    <DesktopPairingGate>
+      <WorkspaceDataProvider>
+        <WorkspaceFrame {...props} />
+      </WorkspaceDataProvider>
+    </DesktopPairingGate>
   )
 }
 
 /** Plan B unified warm-sage desktop shell with Agent C-position home & default-collapsed module dock. */
 function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
-  const pathname = usePathname()
+  const { isDesktop } = useDesktopSession()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const isHome = pathname === "/"
   const isFullAiChat = pathname === "/ai"
   const allowRightCompanionDock = !isHome && !isFullAiChat
 
   const [dark, setDark] = useState(false)
-  const [tauriDesktop, setTauriDesktop] = useState(false)
+  const [tauriDesktop, setTauriDesktop] = useState(() => isDesktopBundleBuild())
   const [windowMaximized, setWindowMaximized] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [desktopAssistantOpen, setDesktopAssistantOpen] = useState(false)
@@ -344,19 +350,21 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
             <GlobalQuickCapture />
             <div className="topbar-drag-spacer" aria-hidden="true" />
             <div className="topbar-actions">
-              <Link
-                className="icon-button client-downloads-topbar-button"
-                href={CLIENT_DOWNLOADS_HREF}
-                title="下载客户端"
-                aria-label="下载客户端"
-                onClick={() => {
-                  if (typeof window !== "undefined") {
-                    window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
-                  }
-                }}
-              >
-                <Download size={14} />
-              </Link>
+              {!isDesktop ? (
+                <Link
+                  className="icon-button client-downloads-topbar-button"
+                  href={CLIENT_DOWNLOADS_HREF}
+                  title="下载客户端"
+                  aria-label="下载客户端"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
+                    }
+                  }}
+                >
+                  <Download size={14} />
+                </Link>
+              ) : null}
               <Link className="icon-button notification-button" href="/plan?tab=actions" title="查看待办行动" aria-label="查看待办行动">
                 <Bell size={14} />
               </Link>

@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Archive, ArrowUpRight, BookOpen, Check, FilePlus2, LoaderCircle, PenLine, RefreshCw, Send, Sparkles } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { isDesktopBundle, isDesktopBundleBuild } from "@/shared/desktop/desktopBridge"
 
 type BlogStatus = "draft" | "published" | "archived"
 interface BlogPost {
@@ -21,6 +22,7 @@ type Filter = "all" | BlogStatus
 const publicBlogUrl = (process.env.NEXT_PUBLIC_BLOG_BASE_URL || process.env.NEXT_PUBLIC_BLOG_URL)?.replace(/\/+$/, "") || "http://127.0.0.1:5175"
 
 export function BlogPublishingPage() {
+  const [desktopMode, setDesktopMode] = useState(() => isDesktopBundleBuild())
   const [posts, setPosts] = useState<BlogPost[]>([])
   const [selected, setSelected] = useState<BlogPost | null>(null)
   const [isNew, setIsNew] = useState(false)
@@ -34,7 +36,17 @@ export function BlogPublishingPage() {
   const [savedSnapshot, setSavedSnapshot] = useState("")
   const [tagsInput, setTagsInput] = useState("")
 
+  useEffect(() => {
+    if (isDesktopBundle()) {
+      setDesktopMode(true)
+    }
+  }, [])
+
   const loadPosts = useCallback(async (preserveId?: string) => {
+    if (isDesktopBundle()) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError("")
     try {
@@ -193,6 +205,27 @@ export function BlogPublishingPage() {
   }), [posts])
 
   const editorClass = `blog-publishing-editor ${mobilePreview ? "preview-active" : ""}`
+
+  if (desktopMode) {
+    return (
+      <main className="module-page blog-publishing-page">
+        <header className="module-page-header blog-publishing-header">
+          <div>
+            <h1>博客发布</h1>
+          </div>
+        </header>
+        <section className="system-section" aria-label="仅 Web 端可用">
+          <div className="blog-editor-empty">
+            <span><BookOpen size={19} /></span>
+            <strong>仅 Web 端可用</strong>
+            <a className="blog-public-link" href={publicBlogUrl} target="_blank" rel="noreferrer">
+              <BookOpen size={14} />打开公开博客<ArrowUpRight size={13} />
+            </a>
+          </div>
+        </section>
+      </main>
+    )
+  }
 
   return <main className="module-page blog-publishing-page">
     <header className="module-page-header blog-publishing-header">

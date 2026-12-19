@@ -18,6 +18,7 @@ import {
   validateConversationTitle,
   type ChatConversationSummary,
 } from "./chatSyncApi"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { useOptionalWorkspaceChatContext } from "./WorkspaceChatProvider"
 
 const SEARCH_DEBOUNCE_MS = 220
@@ -38,7 +39,7 @@ function formatRelativeUpdatedAt(value: string): string {
 
 export function ConversationHistoryModal() {
   const chat = useOptionalWorkspaceChatContext()
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const router = useRouter()
 
   const [query, setQuery] = useState("")

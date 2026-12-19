@@ -1,4 +1,4 @@
-import { personaUrl } from "../../shared/api/personaApi"
+import { getPersonaJson } from "../../shared/api/personaApi"
 
 export type OrcaItemStatus = "needs_you" | "in_progress" | "waiting" | "planned" | string
 
@@ -169,24 +169,17 @@ export function formatOrcaSyncTime(value: string | null | undefined): string {
 }
 
 /**
- * Read-only fetch for `GET /api/orca/snapshot`.
+ * Read-only fetch for `GET /api/orca/snapshot` routed via `getPersonaJson`
+ * (Web mode uses `personaUrl("/api/orca/snapshot")`; desktop bundle uses Tauri IPC Bearer proxy).
  * Always degrades silently on 404, non-2xx, offline network errors, or non-JSON bodies.
  */
 export async function fetchOrcaSnapshot(init?: RequestInit): Promise<OrcaSnapshotResponse> {
   try {
-    const response = await fetch(personaUrl("/api/orca/snapshot"), {
+    const payload = await getPersonaJson<unknown>("/api/orca/snapshot", {
       ...init,
       method: "GET",
       cache: init?.cache ?? "no-store",
-      headers: {
-        Accept: "application/json",
-        ...init?.headers,
-      },
     })
-    if (!response.ok) {
-      return createEmptyOrcaSnapshotResponse()
-    }
-    const payload = await response.json()
     return normalizeOrcaSnapshotResponse(payload)
   } catch {
     return createEmptyOrcaSnapshotResponse()

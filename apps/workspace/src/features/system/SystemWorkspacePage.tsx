@@ -25,6 +25,7 @@ import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
 import { MOBILE_PAIRING_ANCHOR, MOBILE_PAIRING_FOCUS_EVENT } from "@/features/ai-console/mobilePairingQr"
 import { fetchOrcaSnapshot, type OrcaSnapshotResponse } from "@/features/orca/orcaSnapshotApi"
 import { ClientDownloadsSection } from "@/features/releases/ClientDownloadsSection"
+import { DesktopUpdateSection } from "@/features/releases/DesktopUpdateSection"
 import {
   CLIENT_DOWNLOADS_ANCHOR,
   CLIENT_DOWNLOADS_FOCUS_EVENT,
@@ -32,8 +33,11 @@ import {
   fetchLatestReleases,
   type LatestReleasesSnapshot,
 } from "@/features/releases/releasesApi"
-import { getPersonaJson, PERSONA_API_BASE, postPersonaJson } from "@/shared/api/personaApi"
+import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
+import { getPersonaJson, PERSONA_API_BASE, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { contentUrl } from "@/shared/data/workspaceSources"
+import { DESKTOP_UPDATE_ANCHOR, DESKTOP_UPDATE_FOCUS_EVENT, isDesktopBundle } from "@/shared/desktop/desktopBridge"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   normalizeSystemStatus,
   type FailedBackgroundJob,
@@ -59,8 +63,9 @@ function parseSystemTab(value: string | null | undefined, fallback: SystemTab): 
 }
 
 function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: SystemTab }) {
+  const { isDesktop, session } = useDesktopSession()
   const router = useRouter()
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const searchParams = useSearchParams()
   const queryTab = searchParams.get("tab")
   const [tab, setTab] = useState<SystemTab>(() => parseSystemTab(queryTab, initialTab))
@@ -75,12 +80,18 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [releasesLoading, setReleasesLoading] = useState(true)
   const [releasesInitialized, setReleasesInitialized] = useState(false)
   const [pendingDownloadsScroll, setPendingDownloadsScroll] = useState(false)
+  const [pendingDesktopUpdateScroll, setPendingDesktopUpdateScroll] = useState(false)
   const [pendingPairingScroll, setPendingPairingScroll] = useState(false)
   const [retryingJobId, setRetryingJobId] = useState("")
   const [retryError, setRetryError] = useState("")
 
   useEffect(() => {
     if (typeof window !== "undefined") {
+      if (window.location.hash === `#${DESKTOP_UPDATE_ANCHOR}`) {
+        setTab("overview")
+        setPendingDesktopUpdateScroll(true)
+        return
+      }
       if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
         setTab("overview")
         setPendingDownloadsScroll(true)
@@ -104,6 +115,13 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
         router.replace(`/system#${CLIENT_DOWNLOADS_ANCHOR}`, { scroll: false })
       }
     }
+    const focusDesktopUpdate = () => {
+      setTab("overview")
+      setPendingDesktopUpdateScroll(true)
+      if (pathname === "/system" && queryTab && queryTab !== "overview") {
+        router.replace(`/system#${DESKTOP_UPDATE_ANCHOR}`, { scroll: false })
+      }
+    }
     const focusMobilePairing = () => {
       setTab("settings")
       setPendingPairingScroll(true)
@@ -112,26 +130,48 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       }
     }
     const handleHashChange = () => {
-      if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
+      if (window.location.hash === `#${DESKTOP_UPDATE_ANCHOR}`) {
+        focusDesktopUpdate()
+      } else if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
         focusClientDownloads()
       } else if (window.location.hash === `#${MOBILE_PAIRING_ANCHOR}`) {
         focusMobilePairing()
       }
     }
-    if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
+    if (window.location.hash === `#${DESKTOP_UPDATE_ANCHOR}`) {
+      focusDesktopUpdate()
+    } else if (window.location.hash === `#${CLIENT_DOWNLOADS_ANCHOR}`) {
       focusClientDownloads()
     } else if (window.location.hash === `#${MOBILE_PAIRING_ANCHOR}`) {
       focusMobilePairing()
     }
     window.addEventListener("hashchange", handleHashChange)
+    window.addEventListener(DESKTOP_UPDATE_FOCUS_EVENT, focusDesktopUpdate)
     window.addEventListener(CLIENT_DOWNLOADS_FOCUS_EVENT, focusClientDownloads)
     window.addEventListener(MOBILE_PAIRING_FOCUS_EVENT, focusMobilePairing)
     return () => {
       window.removeEventListener("hashchange", handleHashChange)
+      window.removeEventListener(DESKTOP_UPDATE_FOCUS_EVENT, focusDesktopUpdate)
       window.removeEventListener(CLIENT_DOWNLOADS_FOCUS_EVENT, focusClientDownloads)
       window.removeEventListener(MOBILE_PAIRING_FOCUS_EVENT, focusMobilePairing)
     }
   }, [pathname, queryTab, router])
+
+  useEffect(() => {
+    if (!pendingDesktopUpdateScroll || tab !== "overview") return
+    if (typeof window === "undefined") return
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(DESKTOP_UPDATE_ANCHOR)
+      if (target) {
+        const reduced =
+          document.documentElement.dataset.motion === "off"
+          || window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" })
+      }
+      setPendingDesktopUpdateScroll(false)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingDesktopUpdateScroll, tab])
 
   useEffect(() => {
     if (!pendingDownloadsScroll || tab !== "overview") return
@@ -187,11 +227,16 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const loadSystemStatus = useCallback(async () => {
     setLoading(true)
     setRetryError("")
+    const desktop = isDesktop || isDesktopBundle()
     const [statusResult, readyResult, healthResult, jobsResult, orcaResult] = await Promise.allSettled([
       getPersonaJson<PersonaStatusPayload>("/api/status"),
-      getPersonaJson<PersonaReadyPayload>("/ready"),
+      desktop
+        ? Promise.resolve<PersonaReadyPayload | null>(null)
+        : getPersonaJson<PersonaReadyPayload>("/ready"),
       getPersonaJson<PersonaHealthPayload>("/health"),
-      getPersonaJson<{ items?: FailedBackgroundJob[] }>("/api/background-jobs?status=failed&limit=10"),
+      desktop
+        ? Promise.resolve<{ items?: FailedBackgroundJob[] }>({ items: [] })
+        : getPersonaJson<{ items?: FailedBackgroundJob[] }>("/api/background-jobs?status=failed&limit=10"),
       fetchOrcaSnapshot(),
     ])
 
@@ -199,30 +244,40 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
     setReadyPayload(readyResult.status === "fulfilled" ? readyResult.value : null)
     setHealthPayload(healthResult.status === "fulfilled" ? healthResult.value : null)
     setFailedJobs(
-      jobsResult.status === "fulfilled" && Array.isArray(jobsResult.value.items)
+      !desktop && jobsResult.status === "fulfilled" && Array.isArray(jobsResult.value.items)
         ? jobsResult.value.items
         : [],
     )
     setOrcaSnapshot(orcaResult.status === "fulfilled" ? orcaResult.value : null)
     setLoading(false)
-  }, [])
+  }, [isDesktop])
 
   const loadReleases = useCallback(async () => {
+    if (isDesktop) {
+      setReleasesLoading(false)
+      setReleasesInitialized(true)
+      return
+    }
     setReleasesLoading(true)
     const next = await fetchLatestReleases()
     setReleases(next)
     setReleasesInitialized(true)
     setReleasesLoading(false)
-  }, [])
+  }, [isDesktop])
 
   useEffect(() => {
     void loadSystemStatus()
-    void loadReleases()
-  }, [loadSystemStatus, loadReleases])
+    if (!isDesktop) {
+      void loadReleases()
+    } else {
+      setReleasesLoading(false)
+      setReleasesInitialized(true)
+    }
+  }, [isDesktop, loadSystemStatus, loadReleases])
 
   const snapshot = useMemo(
     () => normalizeSystemStatus({
-      apiBaseUrl: PERSONA_API_BASE,
+      apiBaseUrl: session?.apiBaseUrl || PERSONA_API_BASE,
       workspaceUrl,
       statusPayload,
       readyPayload,
@@ -230,17 +285,22 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       failedJobs,
       orcaSnapshot,
     }),
-    [workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs, orcaSnapshot],
+    [session?.apiBaseUrl, workspaceUrl, statusPayload, readyPayload, healthPayload, failedJobs, orcaSnapshot],
   )
 
   async function retryJob(id: string) {
+    if (isDesktop || isDesktopBundle()) return
     setRetryingJobId(id)
     setRetryError("")
     try {
       await postPersonaJson(`/api/background-jobs/${encodeURIComponent(id)}/retry`, {})
       await loadSystemStatus()
-    } catch {
-      setRetryError("后台任务重试失败，请稍后重试。")
+    } catch (error) {
+      if (error instanceof PersonaApiError && error.status === 404) {
+        setFailedJobs([])
+      } else {
+        setRetryError("后台任务重试失败，请稍后重试。")
+      }
     } finally {
       setRetryingJobId("")
     }
@@ -306,12 +366,16 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       >
         {tab === "overview" ? (
           <div className="system-overview-stack">
-            <ClientDownloadsSection
-              releases={releases}
-              loading={releasesLoading}
-              initialized={releasesInitialized}
-              onRefresh={() => void loadReleases()}
-            />
+            {isDesktop ? (
+              <DesktopUpdateSection />
+            ) : (
+              <ClientDownloadsSection
+                releases={releases}
+                loading={releasesLoading}
+                initialized={releasesInitialized}
+                onRefresh={() => void loadReleases()}
+              />
+            )}
 
             <section className="system-section" aria-label="多端口与服务拓扑状态">
               <header className="system-section-head">
@@ -397,7 +461,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
               </div>
             </section>
 
-            {snapshot.failedJobs.length > 0 || retryError ? (
+            {!isDesktop && (snapshot.failedJobs.length > 0 || retryError) ? (
               <section className="system-section" aria-label="失败的后台任务">
                 <header className="system-section-head">
                   <div>

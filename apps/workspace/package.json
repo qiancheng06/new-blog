@@ -1,0 +1,8 @@
+{
+  "name": "@persona/workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "export:desktop": "node ./scripts/export-desktop-static.mjs"
+  }
+}

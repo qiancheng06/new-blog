@@ -4,10 +4,11 @@ import { Menu, Sparkles, X } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 
 export function MobileWorkspaceNav({ compact = false }: { compact?: boolean }) {
-  const pathname = usePathname()
+  const pathname = normalizeWorkspacePathname(usePathname())
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
