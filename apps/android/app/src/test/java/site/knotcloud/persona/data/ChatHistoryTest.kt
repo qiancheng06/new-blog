@@ -32,7 +32,7 @@ class ChatHistoryTest {
     val reads = mutableListOf<Pair<Long?, String?>>()
     var page: suspend () -> ChatPage = { error("unexpected read") }
     var post: suspend (ChatRequest) -> ChatResponse = { error("unexpected post") }
-    override suspend fun syncChat(afterSeq: Long?, before: String?): ChatPage {
+    override suspend fun syncChat(afterSeq: Long?, before: String?, conversationId: String?): ChatPage {
       reads += afterSeq to before
       return page()
     }

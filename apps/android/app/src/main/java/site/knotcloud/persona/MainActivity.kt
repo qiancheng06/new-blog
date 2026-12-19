@@ -134,7 +134,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
 
-  LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.history.refresh() }
+  LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.conversations.refresh() }
 
   LaunchedEffect(personaState.calendarKey) {
     val deviceId = personaState.calendarKey
@@ -231,13 +231,29 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
 @Composable
 private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel) {
   val state by viewModel.state.collectAsState()
-  val history = viewModel.history
+  val chats = viewModel.conversations
+  key(chats) {
+    val directory by chats.state.collectAsState()
+    LaunchedEffect(chats) { chats.refresh() }
+    directory.history?.let { history ->
+      key(history) {
+        ConversationScreen(state, chats, directory, history) { viewModel.confirm(history, it, calendar::confirmed) }
+      }
+    }
+    if (directory.sheet) ConversationSheet(chats, directory)
+  }
+}
+
+@Composable
+private fun ConversationScreen(
+  state: PersonaUiState, chats: Conversations, directory: ConversationState, history: ChatHistory,
+  confirm: (ChatAction) -> Unit,
+) {
   val chat by history.state.collectAsState()
   val statuses by history.cards.state.collectAsState()
-  val sending = state.busy && state.operation == Operation.Chat
+  val sending = chat.sendingId != null
   val scroll = rememberLazyListState()
   val turns = chat.snapshot.turns
-  LaunchedEffect(history) { history.refresh() }
   // Inspect the old layout before Compose anchors the previous item by key.
   val newest = turns.lastOrNull()?.key
   val follow = remember(newest) {
@@ -246,15 +262,8 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
   LaunchedEffect(newest) { if (follow) scroll.scrollToItem(0) }
 
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("Persona", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-      if (!state.paired) Text("本地演示", color = MaterialTheme.colorScheme.onSurfaceVariant)
-      else IconButton(onClick = history::refresh, enabled = !chat.refreshing) {
-        if (chat.refreshing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else Icon(Icons.Outlined.Refresh, contentDescription = "刷新聊天")
-      }
-    }
-    chat.notice?.let { Text(it, Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall) }
+    ConversationHeader(chats, directory, chat.refreshing, state.paired)
+    (chat.notice ?: directory.error)?.let { Text(it, Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall) }
     // The bottom is index zero. Older pages extend the far end, leaving the
     // visible turn and offset intact even when the history button disappears.
     LazyColumn(
@@ -277,7 +286,7 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
           if (turn.status == "failed" && !(local && chat.sendingId != null && turn.clientRequestId == chat.sendingId)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Text("消息处理失败", color = MaterialTheme.colorScheme.error)
-              if (turn.retryable(state.deviceId)) TextButton(onClick = { viewModel.sendChat(turn) }, enabled = !state.busy) {
+              if (!chat.archived && turn.retryable(state.deviceId)) TextButton(onClick = { history.submit(turn) }, enabled = !state.busy && !sending) {
                 Text("重试")
               }
             }
@@ -286,8 +295,8 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
           }
           turn.actions.forEach { action ->
             val status = statuses[action.actionId] ?: ActionStatus()
-            ChatActionCard(action, status, local,
-              confirm = { viewModel.confirm(action, calendar::confirmed) },
+            ChatActionCard(action, status, local, chat.archived,
+              confirm = { confirm(action) },
               ignore = { history.resolve(action, confirm = false) })
           }
         }
@@ -298,21 +307,26 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
         }
       }
     }
-    if (state.operation == Operation.Chat) state.error?.let {
-      Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
-    }
-    Row(
+    if (chat.archived) Row(
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text("已归档，仅可阅读", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+      directory.index.current?.let { item ->
+        TextButton(onClick = { chats.restore(item) }, enabled = !directory.writing) { Text("恢复对话") }
+      }
+    } else Row(
       modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(10.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       OutlinedTextField(
-        value = state.chatInput, onValueChange = viewModel::draft, modifier = Modifier.weight(1f),
+        value = chat.draft, onValueChange = history::draft, modifier = Modifier.weight(1f),
         placeholder = { Text("说点什么…") }, maxLines = 4, shape = RoundedCornerShape(24.dp), readOnly = sending,
       )
       Spacer(Modifier.width(8.dp))
       FilledIconButton(
-        onClick = { viewModel.sendChat() },
-        enabled = state.chatInput.isNotBlank() && !state.busy,
+        onClick = { history.submit() },
+        enabled = chat.draft.isNotBlank() && !state.busy && !sending,
         modifier = Modifier.size(48.dp),
       ) { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送") }
     }
@@ -321,7 +335,7 @@ private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel)
 
 @Composable
 private fun ChatActionCard(
-  action: ChatAction, status: ActionStatus, local: Boolean, confirm: () -> Unit, ignore: () -> Unit,
+  action: ChatAction, status: ActionStatus, local: Boolean, archived: Boolean, confirm: () -> Unit, ignore: () -> Unit,
 ) {
   val draft = action.draft
   val (kind, success) = when (action.kind) {
@@ -352,7 +366,7 @@ private fun ChatActionCard(
         style = MaterialTheme.typography.titleMedium)
       details.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
       if (action.status == "confirmed") Text(success, color = MaterialTheme.colorScheme.primary)
-      if (action.status == "pending") {
+      if (action.status == "pending" && !archived) {
         status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (!local) Text("待原设备确认", style = MaterialTheme.typography.labelMedium)
         else if (!status.blocked) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

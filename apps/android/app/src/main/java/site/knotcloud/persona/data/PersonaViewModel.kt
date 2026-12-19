@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
-enum class Operation { Chat, Capture, Connection }
+enum class Operation { Capture, Connection }
 
 enum class ConnectionMode { Demo, Live }
 
@@ -22,7 +22,6 @@ data class PersonaUiState(
   val calendarKey: String? = null,
   val busy: Boolean = false,
   val operation: Operation = Operation.Connection,
-  val chatInput: String = "",
   val error: String? = null,
   val captures: List<CaptureRecord> = emptyList(),
   val pairingCodeHint: String = "工作台「系统」→「外观与服务」→「移动设备」",
@@ -38,7 +37,7 @@ class PersonaViewModel internal constructor(
   private val _state = MutableStateFlow(PersonaUiState())
   val state: StateFlow<PersonaUiState> = _state
 
-  internal lateinit var history: ChatHistory
+  internal lateinit var conversations: Conversations
     private set
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
@@ -62,7 +61,7 @@ class PersonaViewModel internal constructor(
     val paired = session.isPaired()
     val device = if (paired) session.deviceId() else null
     val owner = if (paired) session.calendarKey() else null
-    history = ChatHistory(viewModelScope, device, owner, if (paired) apiProvider() else null, chatFile)
+    conversations = Conversations(viewModelScope, device, owner, if (paired) apiProvider() else null, chatFile)
     _state.value = PersonaUiState(
       paired = paired,
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
@@ -72,19 +71,7 @@ class PersonaViewModel internal constructor(
     updates.bind(_state.value.deviceId)
   }
 
-  fun draft(value: String) {
-    _state.value = _state.value.copy(chatInput = value)
-  }
-
-  fun sendChat(retry: ChatTurn? = null) = launch(Operation.Chat) {
-    val value = retry?.userText ?: _state.value.chatInput.trim()
-    if (value.isEmpty()) return@launch
-    val current = history
-    current.send(value, retry)
-    if (current === history && _state.value.chatInput.trim() == value) draft("")
-  }
-
-  fun confirm(action: ChatAction, onCalendar: (Schedule) -> Unit) {
+  internal fun confirm(history: ChatHistory, action: ChatAction, onCalendar: (Schedule) -> Unit) {
     history.resolve(action, confirm = true) { result ->
       when (result.kind) {
         "calendar" -> action.draft.schedule?.let(onCalendar)
@@ -117,7 +104,7 @@ class PersonaViewModel internal constructor(
     updates.bind(null)
     quickAdd.reset()
     captureRetry = null
-    history.clear()
+    conversations.clear()
     todos.clear()
   }
 
