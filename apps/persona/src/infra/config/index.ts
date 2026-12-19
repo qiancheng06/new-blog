@@ -15,6 +15,7 @@ export interface RuntimeConfig {
   analysisEndpoint: string
   analysisApiKey: string
   analysisModel: string
+  memoryContextMaxChars: number
   apiPort: number
   apiHost: string
   allowedOrigins: string[]
@@ -57,6 +58,8 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
     hermesApiKey: mock ? "" : env.HERMES_API_KEY?.trim() || "",
     hermesModel,
     analysisEndpoint,
+    memoryContextMaxChars: /^\d{1,6}$/.test(env.PERSONA_MEMORY_CONTEXT_MAX_CHARS?.trim() ?? "")
+      ? Number(env.PERSONA_MEMORY_CONTEXT_MAX_CHARS) : 6000,
     analysisApiKey: mock ? "" : env.PERSONA_ANALYSIS_API_KEY?.trim() || "",
     analysisModel: env.PERSONA_ANALYSIS_MODEL?.trim()
       || (llmProvider === "hermes" && !analysisEndpoint ? hermesModel : llmModel),

@@ -3,6 +3,8 @@ import { callAnalysis } from "../infra/llm/deepseek.js"
 import {
   beginAnalysisJobAttempt,
   ensureAnalysisJob,
+  deferAnalysisJob,
+  findAnalysisTask,
   getAnalysisJobById,
   getAnalysisJobBySourceEventId,
   getAnalysisJobStats,
@@ -21,7 +23,8 @@ import { createAnalysisRetryRequestedEvent } from "../domain/event/types.js"
 import { applyMemoryPatch } from "../domain/memory/store.js"
 import { withTransaction } from "../infra/db/pool.js"
 import { buildPrompts } from "../ai-runtime/prompts/prompt-builder.js"
-import { trackBackgroundTask } from "./background-tasks.js"
+import { setTimeout as delay } from "node:timers/promises"
+import { ANALYSIS_RETRY_SECONDS, retryBackgroundJob, trackBackgroundTask } from "./background-tasks.js"
 import { reserveOrderedMemoryCommit, type OrderedMemoryCommitReservation } from "./ordered-memory-commit.js"
 
 export interface AnalysisJob {
@@ -101,7 +104,7 @@ export function parseAnalysisJobStatus(value: string | undefined): AnalysisJobSt
 export function retryAnalysisJob(idValue: string): AnalysisRetryResult {
   const id = idValue.trim()
   if (!id) throw new AnalysisJobValidationError("analysis job id is required")
-  const job = getAnalysisJobById(id)
+  const job = findAnalysisTask(id)
   if (!job) throw new AnalysisJobNotFoundError("analysis job not found")
   if (job.status !== "failed") throw new AnalysisJobConflictError("analysis job is not retryable")
 
@@ -112,11 +115,18 @@ export function retryAnalysisJob(idValue: string): AnalysisRetryResult {
       analysis_job_id: job.id,
       source_event_id: sourceEvent.id,
     }))
+    if (!getAnalysisJobById(job.id)) {
+      retryBackgroundJob(job.id, event.id)
+      return event
+    }
     const pending = requestAnalysisJobRetry(job.id, event.id)
     if (!pending) throw new AnalysisJobConflictError("analysis job is not retryable")
     return event
   })
 
+  if (!getAnalysisJobById(id)) {
+    return { job: toAnalysisJob(findAnalysisTask(id)!), retryEventId: retryEvent.id }
+  }
   const prompts = buildStoredEventPrompts(sourceEvent)
   const reservation = reserveOrderedMemoryCommit()
   const running = scheduleAnalysisAttempt(
@@ -142,24 +152,29 @@ function scheduleAnalysisAttempt(
     throw new AnalysisJobConflictError("analysis job is not pending")
   }
 
-  let analysisFailed = false
-  const task = reservation.run(
-    async () => {
-      try {
-        return await analyze()
-      } catch (err) {
-        analysisFailed = true
-        markAnalysisJobFailed(running.id, running.attempt_count, "analysis_error")
-        throw err
+  // Release the ordered commit slot before backing off. A failed attempt
+  // must not delay unrelated captures or overwrite a newer source on retry.
+  const attempt = async (current: AnalysisJobRow, slot: OrderedMemoryCommitReservation, retries: number): Promise<void> => {
+    let analyzed = false
+    try {
+      await slot.run(analyze, result => {
+        analyzed = true
+        completeAnalysisJob(current, result)
+      })
+    } catch {
+      const code = analyzed ? "memory_error" : "analysis_error"
+      const seconds = ANALYSIS_RETRY_SECONDS[retries]
+      if (!seconds) {
+        markAnalysisJobFailed(current.id, current.attempt_count, code)
+        throw new Error(`analysis job failed (${code})`)
       }
-    },
-    (result) => completeAnalysisJob(running, result),
-  ).catch(() => {
-    const errorCode = analysisFailed ? "analysis_error" : "memory_error"
-    if (!analysisFailed) markAnalysisJobFailed(running.id, running.attempt_count, errorCode)
-    throw new Error(`analysis job failed (${errorCode})`)
-  })
-
+      if (!deferAnalysisJob(current, code)) return
+      await delay(seconds * 1000)
+      const next = beginAnalysisJobAttempt(current.id)
+      if (next) await attempt(next, reserveOrderedMemoryCommit(), retries + 1)
+    }
+  }
+  const task = attempt(running, reservation, 0)
   trackBackgroundTask(task, `analysis-job:${running.id}`)
   return toAnalysisJob(running)
 }

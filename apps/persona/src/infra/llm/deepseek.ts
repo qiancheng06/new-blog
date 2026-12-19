@@ -106,11 +106,13 @@ const analysisResultSchema = z.object({
     })).max(50),
     topic_updates: z.array(z.object({
       name: z.string().trim().min(1).max(255),
-      summary: z.string().trim().min(1).max(4_000).optional(),
+      summary: z.preprocess(value => value === null || (typeof value === "string" && !value.trim()) ? undefined : value,
+        z.string().trim().min(1).max(4_000).optional()),
     })).max(50),
     timeline_events: z.array(z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      type: z.enum(["insight", "shift", "milestone"]),
+      date: z.iso.date(),
+      type: z.preprocess(value => typeof value === "string" && !["insight", "shift", "milestone"].includes(value)
+        ? "insight" : value, z.enum(["insight", "shift", "milestone"])),
       summary: z.string().trim().min(1).max(4_000),
     })).max(50),
   }),
@@ -181,7 +183,7 @@ const draftTools = [
     }, ["title"]),
   },
   {
-    name: "propose_memory", description: "建议稳定偏好，确认后仍需另行审核。",
+    name: "propose_memory", description: "提炼用户明确要求记住的稳定偏好，等待用户确认。",
     parameters: objectSchema({
       key: { type: "string", maxLength: 64 }, proposedValue: { type: "string", maxLength: 500 },
     }),
@@ -216,7 +218,7 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
     ? options.apiKey
     : usesHermes
       ? config.hermesApiKey
-      : config.openaiApiKey
+      : options.jsonResponse && options.apiKey ? options.apiKey : config.openaiApiKey
   const model = options.model ?? (usesHermes ? config.hermesModel : config.llmModel)
 
   const body = JSON.stringify({
@@ -344,20 +346,15 @@ export async function callAnalysis(
     return createMockAnalysisResult(userMessage, history)
   }
 
-  const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }]
   const historyText = history?.trim()
-
-  if (historyText) {
-    messages.push({ role: "user", content: historyText })
-  }
-
-  messages.push({ role: "user", content: userMessage })
-
   const content = await createChatCompletion({
-    endpoint: connection.endpoint,
-    apiKey: connection.apiKey || config.openaiApiKey || undefined,
-    model: connection.model,
-    messages,
+    endpoint: connection.endpoint ?? (config.analysisEndpoint || undefined),
+    apiKey: connection.apiKey ?? (config.analysisApiKey || config.openaiApiKey || undefined),
+    model: connection.model ?? config.analysisModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: historyText ? JSON.stringify({ history: historyText, userMessage }) : userMessage },
+    ],
     temperature: 0.3,
     maxTokens: 2000,
     jsonResponse: true,
@@ -365,7 +362,7 @@ export async function callAnalysis(
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(content) as unknown
+    parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")) as unknown
   } catch {
     throw new Error("LLM analysis response was not valid JSON")
   }
@@ -445,6 +442,7 @@ function createMockAnalysisResult(userMessage: string, history?: string): Analys
           key: "last_mock_message",
           value: trimmed,
           confidence: 0.5,
+          cooling_required: /倾向|好像|不确定|可能|似乎|也许|心情|情绪/.test(trimmed),
         },
       ],
       topic_updates: [
@@ -455,7 +453,7 @@ function createMockAnalysisResult(userMessage: string, history?: string): Analys
       ],
       timeline_events: [
         {
-          date: new Date().toISOString().slice(0, 10),
+          date: new Intl.DateTimeFormat("sv-SE", { timeZone: config.timeZone }).format(new Date()),
           type: "insight",
           summary: `Mock analysis observed: ${trimmed.slice(0, 80)}`,
         },

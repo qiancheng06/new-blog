@@ -201,6 +201,7 @@ export function createChatActionEvent(type: "chat_action_confirmed" | "chat_acti
   reply_event_id: string
   kind: "todo" | "calendar" | "memoryProposal"
   version: number
+  direct_apply?: boolean
 }): Event {
   return {
     source: "web",
@@ -291,7 +292,18 @@ export function createWebCaptureEventId(requestId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+export function createMemoryEditEvent(
+  type: "memory_profile_pin" | "memory_topic_pin" | "memory_topic_edit" | "memory_timeline_added" | "memory_timeline_state",
+  payload: Record<string, unknown>,
+): Event {
+  return { source: "web", type, payload, timestamp: new Date().toISOString(),
+    metadata: { purpose: "memory_governance", visibility: "user" } }
+}
+
 export interface MemoryProfileCorrectionPayload {
+  pinned?: boolean
+  confidence?: number
+  source_event_id?: string
   key: string
   value: unknown
   reason?: string
@@ -465,6 +477,8 @@ export interface MemoryProposalReviewPayload {
   proposal_id: string
   source_event_id: string
   proposal_key: string
+  applied_key?: string
+  applied_value?: unknown
   decision: "accept" | "reject"
   reason: string
 }

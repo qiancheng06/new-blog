@@ -64,6 +64,7 @@ export interface HistoryCursor {
 }
 
 interface PersonalTurn {
+  injected: string | null
   jobId: string
   sourceEventId: string
   replyEventId: string | null
@@ -94,7 +95,7 @@ export function readPersonalTurns(conversationId: string, limit: number, before?
   const boundary = before ? `AND (input.timestamp, job.id) < (?, ?) AND ${inSnapshot}`
     : afterSeq !== undefined ? "AND sync.sync_seq > ?" : ""
   const params = before ? [before.time, before.id, before.fence] : afterSeq !== undefined ? [afterSeq] : []
-  return query<PersonalTurn>(`SELECT job.id AS jobId, input.id AS sourceEventId, reply.id AS replyEventId,
+  return query<PersonalTurn>(`SELECT job.injected_memories AS injected, job.id AS jobId, input.id AS sourceEventId, reply.id AS replyEventId,
       CASE WHEN json_type(input.metadata, '$.client_request_id') = 'text'
         THEN json_extract(input.metadata, '$.client_request_id') END AS clientRequestId,
       sync.sync_seq AS syncSeq, input.timestamp AS createdAt, sync.updated_at AS updatedAt, job.status,

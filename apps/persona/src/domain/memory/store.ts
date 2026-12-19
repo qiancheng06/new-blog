@@ -1,8 +1,12 @@
+import { isDeepStrictEqual } from "node:util"
+import { isReviewableText } from "../event/visibility.js"
+import { getEventById } from "../event/store.js"
+import { topicVisibility, visibleMemory } from "./visibility.js"
 import { randomUUID } from "crypto"
-import { query, queryOne, run, withTransaction } from "../../infra/db/pool.js"
+import { iterate, query, queryOne, run, withTransaction } from "../../infra/db/pool.js"
 import {
   createCoolingProfileProposals,
-  getMemoryProposalStats,
+  pageMemoryProposals,
   type MemoryProposalRow,
 } from "../memory-proposal/store.js"
 import type { MemoryPatch, MemoryPatchWriteOptions, ProfileUpdate, TimelineEventPatch, TopicUpdate } from "./types.js"
@@ -11,7 +15,15 @@ import { searchMemory, type MemorySearchResult } from "./search.js"
 
 export type MemoryListState = MemoryProjectionState | "all"
 
-export interface TopicRow {
+interface ReferenceFields {
+  pinned: number
+  last_referenced_at: string | null
+  reference_count: number
+}
+
+export interface TopicRow extends ReferenceFields {
+  visibility: string
+  source_event_id: string | null
   id: string
   name: string
   first_seen_at: string
@@ -25,7 +37,10 @@ export interface TopicRow {
   state_updated_at: string | null
 }
 
-export interface ProfileRow {
+export interface ProfileRow extends ReferenceFields {
+  confidence: number
+  manual: number
+  memory_tier: string
   id: string
   key: string
   value: string
@@ -37,7 +52,10 @@ export interface ProfileRow {
   state_updated_at: string | null
 }
 
-export interface TimelineEventRow {
+export interface TimelineEventRow extends ReferenceFields {
+  state: MemoryProjectionState
+  state_event_id: string | null
+  state_reason: string | null
   id: string
   date: string
   type: "insight" | "shift" | "milestone"
@@ -83,6 +101,7 @@ export interface ProfileListOptions extends MemoryListOptions {
 }
 
 export interface TimelineListOptions extends MemoryListOptions {
+  state?: MemoryListState
   type?: TimelineEventRow["type"]
   date?: string
   sourceEventId?: string
@@ -110,11 +129,12 @@ export function applyMemoryPatchWithinTransaction(
   patch: MemoryPatch,
   options: MemoryPatchWriteOptions = {},
 ): MemoryPatchWriteResult {
+  const proposals: MemoryProposalRow[] = []
   return {
-    topics: upsertTopicUpdates(patch.topic_updates),
-    profile: upsertProfileUpdates(patch.profile_updates, options),
+    topics: upsertTopicUpdates(patch.topic_updates, options),
+    profile: upsertProfileUpdates(patch.profile_updates, options, proposals),
     timelineEvents: appendTimelineEvents(patch.timeline_events, options),
-    proposals: createCoolingProfileProposals(patch.profile_updates, options.sourceEventId),
+    proposals,
   }
 }
 
@@ -130,22 +150,9 @@ export function getMemoryContext(options: {
   const timelineLimit = normalizeLimit(options.timelineLimit ?? 8)
 
   return {
-    topics: query<TopicRow>(
-      `SELECT * FROM topics
-       WHERE state = 'active'
-       ORDER BY last_active_at DESC, message_count DESC LIMIT ?`,
-      [topicLimit]
-    ),
-    profile: query<ProfileRow>(
-      `SELECT * FROM profile
-       WHERE state = 'active'
-       ORDER BY updated_at DESC LIMIT ?`,
-      [profileLimit]
-    ),
-    timelineEvents: query<TimelineEventRow>(
-      `SELECT * FROM timeline_events ORDER BY date DESC, created_at DESC LIMIT ?`,
-      [timelineLimit]
-    ),
+    topics: listMemoryTopics({ limit: topicLimit }),
+    profile: listMemoryProfile({ limit: profileLimit }),
+    timelineEvents: listMemoryTimelineEvents({ limit: timelineLimit }),
     relevant: readRelevantMemory(options.query, options.relevantLimit),
   }
 }
@@ -155,7 +162,7 @@ export function getMemoryStats(): MemoryStats {
     topics: readCount("topics"),
     profile: readCount("profile"),
     timelineEvents: readCount("timeline_events"),
-    pendingProposals: getMemoryProposalStats().pending,
+    pendingProposals: pageMemoryProposals({ status: "pending", limit: 1 }).total,
   }
 }
 
@@ -173,9 +180,28 @@ export function inspectMemory(options: {
   }
 }
 
+function visiblePage<T extends ProfileRow | TopicRow | TimelineEventRow>(
+  sql: string, params: unknown[], options: MemoryListOptions, count: boolean,
+) {
+  const items: T[] = []
+  const limit = normalizeLimit(options.limit ?? 20)
+  const offset = normalizeOffset(options.offset ?? 0)
+  let total = 0
+  for (const row of iterate<T>(sql, params)) {
+    if (!visibleMemory(row)) continue
+    if (total++ >= offset && items.length < limit) items.push(row)
+    if (!count && items.length >= limit) break
+  }
+  return { items, total, limit, offset }
+}
+
 export function listMemoryTopics(options: TopicListOptions = {}): TopicRow[] {
+  return pageMemoryTopics(options, false).items
+}
+
+export function pageMemoryTopics(options: TopicListOptions = {}, count = true) {
   const params: unknown[] = []
-  const where: string[] = []
+  const where: string[] = ["visibility = 'user'"]
 
   if (options.name?.trim()) {
     where.push("name LIKE ?")
@@ -183,19 +209,16 @@ export function listMemoryTopics(options: TopicListOptions = {}): TopicRow[] {
   }
   applyStateFilter(where, params, options.state)
 
-  params.push(normalizeLimit(options.limit ?? 20))
-  params.push(normalizeOffset(options.offset ?? 0))
-
-  return query<TopicRow>(
-    `SELECT * FROM topics
+  return visiblePage<TopicRow>(`SELECT * FROM topics
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY last_active_at DESC, message_count DESC, name ASC, id ASC
-     LIMIT ? OFFSET ?`,
-    params
-  )
+     ORDER BY pinned DESC, last_active_at DESC, message_count DESC, name ASC, id ASC`, params, options, count)
 }
 
 export function listMemoryProfile(options: ProfileListOptions = {}): ProfileRow[] {
+  return pageMemoryProfile(options, false).items
+}
+
+export function pageMemoryProfile(options: ProfileListOptions = {}, count = true) {
   const params: unknown[] = []
   const where: string[] = []
 
@@ -205,19 +228,16 @@ export function listMemoryProfile(options: ProfileListOptions = {}): ProfileRow[
   }
   applyStateFilter(where, params, options.state)
 
-  params.push(normalizeLimit(options.limit ?? 20))
-  params.push(normalizeOffset(options.offset ?? 0))
-
-  return query<ProfileRow>(
-    `SELECT * FROM profile
+  return visiblePage<ProfileRow>(`SELECT * FROM profile
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY updated_at DESC, key ASC, id ASC
-     LIMIT ? OFFSET ?`,
-    params
-  )
+     ORDER BY pinned DESC, updated_at DESC, key ASC, id ASC`, params, options, count)
 }
 
 export function listMemoryTimelineEvents(options: TimelineListOptions = {}): TimelineEventRow[] {
+  return pageMemoryTimelineEvents(options, false).items
+}
+
+export function pageMemoryTimelineEvents(options: TimelineListOptions = {}, count = true) {
   const params: unknown[] = []
   const where: string[] = []
 
@@ -234,16 +254,24 @@ export function listMemoryTimelineEvents(options: TimelineListOptions = {}): Tim
     params.push(options.sourceEventId.trim())
   }
 
-  params.push(normalizeLimit(options.limit ?? 20))
-  params.push(normalizeOffset(options.offset ?? 0))
-
-  return query<TimelineEventRow>(
-    `SELECT * FROM timeline_events
+  applyStateFilter(where, params, options.state)
+  return visiblePage<TimelineEventRow>(`SELECT * FROM timeline_events
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY date DESC, created_at DESC, id DESC
-     LIMIT ? OFFSET ?`,
-    params
-  )
+     ORDER BY pinned DESC, date DESC, created_at DESC, id DESC`, params, options, count)
+}
+
+export function getTimelineById(id: string) {
+  return queryOne<TimelineEventRow>("SELECT * FROM timeline_events WHERE id = ?", [id])
+}
+
+export function changeTimelineState(options: { id: string; state: MemoryProjectionState; reason: string; eventId: string }) {
+  run("UPDATE timeline_events SET state=?, state_event_id=?, state_reason=? WHERE id=?",
+    [options.state, options.eventId, options.reason, options.id])
+  return getTimelineById(options.id)
+}
+
+export function pinMemory(table: "profile" | "topics", id: string, pinned: boolean) {
+  run(`UPDATE ${table} SET pinned=? WHERE id=?`, [Number(pinned), id])
 }
 
 export function getMemoryProfileById(id: string): ProfileRow | null {
@@ -306,58 +334,146 @@ export function updateTopicState(options: {
 }
 
 export function buildMemoryContextText(context: MemoryContext = getMemoryContext()): string {
-  const lines: string[] = []
-  const relevantIds = new Set(context.relevant.map((item) => `${item.entityType}:${item.entityId}`))
-
-  if (context.relevant.length > 0) {
-    lines.push("Relevant memory:")
-    for (const item of context.relevant) lines.push(`- ${formatRelevantMemory(item)}`)
-  }
-
-  const remainingProfile = context.profile.filter((item) => !relevantIds.has(`profile:${item.id}`))
-  if (remainingProfile.length > 0) {
-    lines.push("Profile:")
-    for (const item of remainingProfile) {
-      lines.push(`- ${item.key}: ${formatProfileValue(item.value)}`)
-    }
-  }
-
-  const remainingTopics = context.topics.filter((item) => !relevantIds.has(`topic:${item.id}`))
-  if (remainingTopics.length > 0) {
-    lines.push("Topics:")
-    for (const topic of remainingTopics) {
-      const summary = topic.summary ? ` - ${topic.summary}` : ""
-      lines.push(`- ${topic.name}${summary}`)
-    }
-  }
-
-  const remainingTimeline = context.timelineEvents.filter((item) => !relevantIds.has(`timeline:${item.id}`))
-  if (remainingTimeline.length > 0) {
-    lines.push("Timeline:")
-    for (const event of remainingTimeline) {
-      lines.push(`- ${event.date} [${event.type}] ${event.summary}`)
-    }
-  }
-
-  return lines.join("\n")
+  return renderMemoryContext(context, Infinity).text
 }
 
-export function upsertTopicUpdates(updates: TopicUpdate[]): TopicRow[] {
+export interface InjectedMemory {
+  tier: "profile" | "topic" | "timeline"
+  id: string
+  label: string
+}
+
+const tables = { profile: "profile", topic: "topics", timeline: "timeline_events" } as const
+
+export function recordReferences(items: InjectedMemory[]) {
+  for (const { tier, id } of items) {
+    run(`UPDATE ${tables[tier]} SET reference_count = reference_count + 1, last_referenced_at = datetime('now') WHERE id = ?`, [id])
+  }
+}
+
+// A previously safe label may have been suppressed or edited since this reply.
+export function readableReferences(stored: string): InjectedMemory[] {
+  try {
+    const items = JSON.parse(stored) as InjectedMemory[]
+    return items.flatMap(({ tier, id, label }) => {
+      if (!Object.hasOwn(tables, tier) || typeof id !== "string" || typeof label !== "string" || !isReviewableText(label)) return []
+      const row = queryOne(`SELECT * FROM ${tables[tier]} WHERE id=? AND state='active'`, [id])
+      if (!row || !visibleMemory(row)) return []
+      const current = tier === "profile" ? row.key : tier === "topic" ? row.name : row.date + " " + row.type
+      return (isReviewableText(current) ? current : tier) === label ? [{ tier, id, label }] : []
+    })
+  } catch { return [] }
+}
+
+export function renderMemoryContext(context: MemoryContext, maxChars: number, focus: MemorySearchResult[] = []) {
+  let text = ""
+  let section = ""
+  const injectedMemories: InjectedMemory[] = []
+  const seen = new Set<string>()
+  function add(group: string, tier: InjectedMemory["tier"], id: string, label: string, line: string) {
+    const key = tier + ":" + id
+    if (seen.has(key)) return
+    if (!isReviewableText(label)) label = tier
+    const prefix = (text ? "\n" : "") + (group === section ? "" : group + ":\n") + "- "
+    const available = Math.min(800, maxChars - text.length - prefix.length)
+    if (available <= 0 || (available < line.length && available < label.length + 12)) return
+    const rendered = line.length <= available ? line : line.slice(0, available - 1).replace(/[\uD800-\uDBFF]$/, "") + "…"
+    text += prefix + rendered
+    section = group
+    seen.add(key)
+    injectedMemories.push({ tier, id, label })
+  }
+  const profile = (item: ProfileRow) => add("Profile", "profile", item.id, item.key,
+    `${item.key}: ${formatProfileValue(item.value)}`)
+  const topic = (item: TopicRow) => add("Topics", "topic", item.id, item.name,
+    item.name + (item.summary ? " - " + item.summary : ""))
+  const hit = (item: MemorySearchResult, group: string) => {
+    if (item.entityType === "daily_note") return
+    add(group, item.entityType, item.entityId, item.entityType === "timeline" ? item.date + " " + item.title : item.title,
+      formatRelevantMemory(item))
+  }
+  context.profile.filter(item => item.pinned).forEach(profile)
+  context.topics.filter(item => item.pinned).forEach(topic)
+  focus.forEach(item => hit(item, "Working memory"))
+  context.relevant.forEach(item => hit(item, "Relevant memory"))
+  context.profile.forEach(profile)
+  context.topics.forEach(topic)
+  context.timelineEvents.forEach(item => add("Timeline", "timeline", item.id, item.date + " " + item.type,
+    `${item.date} [${item.type}] ${item.summary}`))
+  return { text, injectedMemories }
+}
+
+export function upsertTopicUpdates(updates: TopicUpdate[], options: MemoryPatchWriteOptions = {}): TopicRow[] {
   return updates
     .map(normalizeTopicUpdate)
     .filter((update): update is TopicUpdate => update !== null)
-    .map((update) => upsertTopic(update))
+    .map((update) => upsertTopic(update, options))
 }
 
 export function upsertProfileUpdates(
   updates: ProfileUpdate[],
-  options: MemoryPatchWriteOptions = {}
+  options: MemoryPatchWriteOptions = {},
+  proposals: MemoryProposalRow[] = [],
 ): ProfileRow[] {
-  return updates
-    .map(normalizeProfileUpdate)
-    .filter((update): update is ProfileUpdate => update !== null)
-    .map((update) => upsertProfile(update, options))
-    .filter((row): row is ProfileRow => row !== null)
+  const written: ProfileRow[] = []
+  const pending: Parameters<typeof createCoolingProfileProposals>[0] = []
+  for (const update of updates) {
+    const key = update.key.trim()
+    if (!key) continue
+    const existing = getProfileByKey(key)
+    const confidence = update.confidence
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) throw new Error("invalid confidence")
+    let value = update.value
+    let manual = Boolean(options.manual)
+    if (!manual) {
+      if (existing && existing.state !== "active") continue
+      if (existing && (topicVisibility(options.sourceEventId) !== topicVisibility(existing.source_event_id ?? undefined) ||
+          isStaleProfileSource(existing.source_event_id, options.sourceEventId))) {
+        // A cooled suggestion is independent evidence. Never copy an
+        // inaccessible or newer value into a proposal from this source.
+        if (update.cooling_required) pending.push({ ...update, key })
+        continue
+      }
+      const previous = existing && JSON.parse(existing.value)
+      const source = existing?.source_event_id && getEventById(existing.source_event_id)
+      const corrected = existing?.manual || (source && ["memory_profile_correction", "memory_proposal_accepted"].includes(source.type))
+      const protectedBy = corrected ? "manual" : existing?.pinned ? "pinned" :
+        existing && existing.confidence >= 0.8 ? "high_confidence" : null
+      if (Array.isArray(value)) {
+        const merged: unknown[] = []
+        for (const item of [...(Array.isArray(previous) ? previous : []), ...value]) {
+          if (!merged.some(old => isDeepStrictEqual(old, item))) merged.push(item)
+        }
+        value = merged
+      }
+      if (existing && !update.cooling_required && isDeepStrictEqual(previous, value)) continue
+      const additive = Array.isArray(previous) && Array.isArray(value) &&
+        !value.slice(previous.length).some(v => typeof v === "string" && /不再|讨厌|不喜欢|放弃|取消|^not /i.test(v))
+      const conflict = existing && protectedBy && !additive
+        ? { reason: protectedBy, previous: existing.value, source: existing.source_event_id } : undefined
+      if (conflict || update.cooling_required || confidence < 0.3) {
+        if (options.sourceEventId || update.cooling_required) pending.push({ ...update, key, conflict, cooling_required: true })
+        continue
+      }
+      manual = Boolean(corrected)
+    }
+    const storedConfidence = !options.manual && existing && Array.isArray(value)
+      ? Math.max(existing.confidence, confidence) : confidence
+    run(`INSERT INTO profile (id,key,value,confidence,source_event_id,manual,pinned)
+      VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, confidence=excluded.confidence,
+        source_event_id=excluded.source_event_id, manual=excluded.manual, pinned=excluded.pinned, updated_at=datetime('now')`,
+    [existing?.id ?? randomUUID(), key, JSON.stringify(value), storedConfidence,
+      options.sourceEventId ?? existing?.source_event_id ?? null, Number(manual),
+      options.pinned === undefined ? existing?.pinned ?? 0 : Number(options.pinned)])
+    written.push(getProfileByKey(key)!)
+  }
+  proposals.push(...createCoolingProfileProposals(pending, options.sourceEventId))
+  return written
+}
+
+export function getProfileByKey(key: string) {
+  return queryOne<ProfileRow>("SELECT * FROM profile WHERE key = ?", [key])
 }
 
 function formatRelevantMemory(item: MemorySearchResult): string {
@@ -378,56 +494,25 @@ export function appendTimelineEvents(
     .map((event) => appendTimelineEvent(event, options))
 }
 
-function upsertTopic(update: TopicUpdate): TopicRow {
-  const existing = queryOne<TopicRow>("SELECT * FROM topics WHERE name = ?", [update.name])
-  const summary = update.summary ?? existing?.summary ?? ""
-
-  if (existing) {
-    run(
-      `UPDATE topics
-       SET last_active_at = datetime('now'),
-           message_count = message_count + 1,
-           summary = ?
-       WHERE id = ?`,
-      [summary, existing.id]
-    )
-    return queryOne<TopicRow>("SELECT * FROM topics WHERE id = ?", [existing.id])!
-  }
-
-  const id = randomUUID()
-  run(
-    `INSERT INTO topics (id, name, summary, message_count)
-     VALUES (?, ?, ?, 1)`,
-    [id, update.name, summary]
-  )
-  return queryOne<TopicRow>("SELECT * FROM topics WHERE id = ?", [id])!
+export function getTopicByName(name: string, visibility = "user") {
+  return queryOne<TopicRow>("SELECT * FROM topics WHERE name = ? AND visibility = ?", [name, visibility])
 }
 
-function upsertProfile(update: ProfileUpdate, options: MemoryPatchWriteOptions): ProfileRow | null {
-  const existing = queryOne<ProfileRow>("SELECT * FROM profile WHERE key = ?", [update.key])
-  const value = JSON.stringify(update.value)
-
-  if (existing) {
-    if (!options.allowStaleProfile && isStaleProfileSource(existing.source_event_id, options.sourceEventId)) return null
-    const sourceEventId = options.sourceEventId ?? existing.source_event_id
-    run(
-      `UPDATE profile
-       SET value = ?,
-           source_event_id = ?,
-           updated_at = datetime('now')
-       WHERE id = ?`,
-      [value, sourceEventId, existing.id]
-    )
-    return queryOne<ProfileRow>("SELECT * FROM profile WHERE id = ?", [existing.id])!
-  }
-
-  const id = randomUUID()
-  run(
-    `INSERT INTO profile (id, key, value, source_event_id)
-     VALUES (?, ?, ?, ?)`,
-    [id, update.key, value, options.sourceEventId ?? null]
-  )
-  return queryOne<ProfileRow>("SELECT * FROM profile WHERE id = ?", [id])!
+function upsertTopic(update: TopicUpdate, options: MemoryPatchWriteOptions): TopicRow {
+  const visibility = topicVisibility(options.sourceEventId)
+  const existing = getTopicByName(update.name, visibility)
+  if (existing && !options.manual && (existing.state !== "active" ||
+      (visibility === "user" && !visibleMemory(existing)))) return existing
+  const summary = update.summary ?? existing?.summary ?? ""
+  const id = existing?.id ?? randomUUID()
+  run(`INSERT INTO topics (id, name, summary, message_count, source_event_id, visibility, pinned)
+    VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(name,visibility) DO UPDATE SET last_active_at=datetime('now'),
+      message_count=topics.message_count + excluded.message_count, summary=excluded.summary,
+      source_event_id=excluded.source_event_id, pinned=excluded.pinned`,
+  [id, update.name, summary, options.manual ? 0 : 1, options.sourceEventId ?? existing?.source_event_id ?? null,
+    visibility, options.pinned === undefined ? existing?.pinned ?? 0 : Number(options.pinned)])
+  return getMemoryTopicById(id)!
 }
 
 function isStaleProfileSource(currentSourceEventId: string | null, incomingSourceEventId: string | undefined): boolean {
@@ -471,18 +556,6 @@ function normalizeTopicUpdate(update: TopicUpdate): TopicUpdate | null {
 
   const summary = update.summary?.trim()
   return summary ? { name, summary } : { name }
-}
-
-function normalizeProfileUpdate(update: ProfileUpdate): ProfileUpdate | null {
-  if (update.cooling_required) return null
-
-  const key = update.key.trim()
-  if (!key) return null
-
-  return {
-    ...update,
-    key,
-  }
 }
 
 function normalizeTimelineEvent(event: TimelineEventPatch): TimelineEventPatch | null {
@@ -532,28 +605,30 @@ function applyStateFilter(where: string[], params: unknown[], state: MemoryListS
 }
 
 function readCount(tableName: "topics" | "profile" | "timeline_events"): number {
-  const where = tableName === "timeline_events" ? "" : " WHERE state = 'active'"
-  const row = queryOne<{ count: number }>(`SELECT COUNT(*) as count FROM ${tableName}${where}`)
-  return row ? Number(row.count) : 0
+  let total = 0
+  for (const row of iterate<ProfileRow | TopicRow | TimelineEventRow>(`SELECT * FROM ${tableName} WHERE state = 'active'`, [])) {
+    if (visibleMemory(row)) total++
+  }
+  return total
 }
 
 function readSourceCount(tableName: "profile" | "timeline_events", sourceExists: boolean): number {
-  const condition = sourceExists
-    ? "m.source_event_id IS NOT NULL AND e.id IS NOT NULL"
-    : "m.source_event_id IS NOT NULL AND e.id IS NULL"
-  const row = queryOne<{ count: number }>(
-    `SELECT COUNT(*) as count
-     FROM ${tableName} m
-     LEFT JOIN events e ON e.id = m.source_event_id
-     WHERE ${condition}`
+  const rows = iterate<ProfileRow | TimelineEventRow>(
+    `SELECT m.* FROM ${tableName} m LEFT JOIN events e ON e.id=m.source_event_id
+       WHERE m.source_event_id IS NOT NULL AND e.id IS ${sourceExists ? "NOT" : ""} NULL`, [],
   )
-  return row ? Number(row.count) : 0
+  let count = 0
+  for (const row of rows) {
+    // Missing-source diagnostics expose a count only, never detached values.
+    if (!sourceExists || visibleMemory(row)) count++
+  }
+  return count
 }
 
 function readRelevantMemory(searchText: string | undefined, limit: number | undefined): MemorySearchResult[] {
   if (!searchText?.trim()) return []
   try {
-    return searchMemory(searchText, { limit: limit ?? 6 })
+    return searchMemory(searchText, { limit: limit ?? 6, allowDailyNote: () => false })
   } catch {
     console.error("[memory search] retrieval unavailable; using recent Memory fallback")
     return []

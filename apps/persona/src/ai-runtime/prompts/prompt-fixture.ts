@@ -177,7 +177,7 @@ function verifyAnalysisSchema(): void {
     ...valid,
     memory_patch: {
       ...valid.memory_patch,
-      timeline_events: [{ date: "2026-07-15", type: "reflection", summary: "private-schema-marker" }],
+      timeline_events: [{ date: "2026-07-15", type: 123, summary: "private-schema-marker" }],
     },
   }, "memory_patch.timeline_events.0.type", "private-schema-marker")
 }

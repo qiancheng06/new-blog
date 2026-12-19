@@ -96,16 +96,17 @@ export function markConversationJobSucceeded(
   id: string,
   attemptCount: number,
   replyEventId: string,
+  injected: import("../memory/store.js").InjectedMemory[] = [],
 ): boolean {
   const result = run(
     `UPDATE conversation_jobs
      SET status = 'succeeded',
          error_code = '',
-         reply_event_id = ?,
+         reply_event_id = ?, injected_memories = ?,
          finished_at = datetime('now'),
          updated_at = datetime('now')
      WHERE id = ? AND status = 'running' AND attempt_count = ?`,
-    [replyEventId, id, attemptCount],
+    [replyEventId, JSON.stringify(injected), id, attemptCount],
   )
   return result.changes > 0
 }

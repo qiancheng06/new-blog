@@ -1,12 +1,17 @@
+import { z } from "zod"
+import { unsafeDisplayText } from "./visible-content.js"
+import { visibleMemory } from "../domain/memory/visibility.js"
+import { isTodoDueDate } from "../domain/todo/validation.js"
+import { requireDeviceSummary } from "./daily-review.js"
 import {
   getMemoryStats,
   getMemoryProfileById,
   getMemoryTopicById,
   inspectMemory,
   inspectMemorySources,
-  listMemoryProfile,
-  listMemoryTimelineEvents,
-  listMemoryTopics,
+  pageMemoryProfile, pageMemoryTimelineEvents, pageMemoryTopics,
+  appendTimelineEvents, getTimelineById, changeTimelineState,
+  getProfileByKey, getTopicByName, pinMemory, upsertTopicUpdates,
   upsertProfileUpdates,
   updateProfileState,
   updateTopicState,
@@ -19,13 +24,13 @@ import {
   type TimelineListOptions,
   type TopicListOptions,
   type TopicRow,
-  searchMemory,
+  searchMemoryPage,
   normalizeMemorySearchQuery,
   type MemorySearchResult,
 } from "../domain/memory/index.js"
 import {
   getMemoryProposalById,
-  listMemoryProposals,
+  pageMemoryProposals,
   markMemoryProposalReviewed,
   type MemoryProposalDecision,
   type MemoryProposalListOptions,
@@ -35,6 +40,7 @@ import {
 import { insertEvent, type EventRow } from "../domain/event/store.js"
 import { withTransaction } from "../infra/db/pool.js"
 import {
+  createMemoryEditEvent,
   createMemoryProfileCorrectionEvent,
   createMemoryProfileStateEvent,
   createMemoryProposalReviewEvent,
@@ -42,22 +48,19 @@ import {
   type MemoryProjectionState,
 } from "../domain/event/types.js"
 
-import { deviceSourceVisible } from "./events.js"
-
-function visibleToDevice(row: { source_event_id?: string | null; state_event_id?: string | null; review_event_id?: string | null }) {
-  return [row.source_event_id, row.state_event_id, row.review_event_id].every(id => id == null || deviceSourceVisible(id))
-}
-
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 
 export interface PagedMemoryResult<T> {
   items: T[]
+  total: number
   limit: number
   offset: number
 }
 
 export interface ProfileCorrectionInput {
+  pinned?: boolean
+  confidence?: number
   key: string
   value: unknown
   reason?: string
@@ -87,7 +90,9 @@ export interface TopicStateChangeResult {
 export interface MemoryProposalReviewInput {
   id: string
   decision: MemoryProposalDecision
-  reason: string
+  reason?: string
+  proposedValue?: unknown
+  key?: string
 }
 
 export interface MemoryProposalReviewResult {
@@ -98,6 +103,8 @@ export interface MemoryProposalReviewResult {
 
 export interface MemorySearchResponse {
   items: MemorySearchResult[]
+  offset: number
+  total: number
   limit: number
 }
 
@@ -106,17 +113,11 @@ export function getMemoryOverview(options: {
   profileLimit?: number
   timelineLimit?: number
 } = {}, device = false): MemoryInspection {
-  const inspection = inspectMemory({
+  return inspectMemory({
     topicLimit: clampLimit(options.topicLimit),
     profileLimit: clampLimit(options.profileLimit),
     timelineLimit: clampLimit(options.timelineLimit),
   })
-  if (device) {
-    inspection.topics = inspection.topics.filter(visibleToDevice)
-    inspection.profile = inspection.profile.filter(visibleToDevice)
-    inspection.timelineEvents = inspection.timelineEvents.filter(visibleToDevice)
-  }
-  return inspection
 }
 
 export function getMemoryStatusStats() {
@@ -125,20 +126,17 @@ export function getMemoryStatusStats() {
 
 export function getMemoryTopics(options: TopicListOptions = {}, device = false): PagedMemoryResult<TopicRow> {
   const paging = normalizePaging(options)
-  const items = listMemoryTopics({ ...options, ...paging })
-  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
+  return pageMemoryTopics({ ...options, ...paging })
 }
 
 export function getMemoryProfile(options: ProfileListOptions = {}, device = false): PagedMemoryResult<ProfileRow> {
   const paging = normalizePaging(options)
-  const items = listMemoryProfile({ ...options, ...paging })
-  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
+  return pageMemoryProfile({ ...options, ...paging })
 }
 
 export function getMemoryTimelineEvents(options: TimelineListOptions = {}, device = false): PagedMemoryResult<TimelineEventRow> {
   const paging = normalizePaging(options)
-  const items = listMemoryTimelineEvents({ ...options, ...paging })
-  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
+  return pageMemoryTimelineEvents({ ...options, ...paging })
 }
 
 export function getMemorySourceInspection(): MemorySourceInspection {
@@ -149,47 +147,135 @@ export function getMemoryProposals(
   options: MemoryProposalListOptions = {}, device = false,
 ): PagedMemoryResult<MemoryProposalRow> {
   const paging = normalizePaging(options)
-  const items = listMemoryProposals({ ...options, ...paging })
-  return { items: device ? items.filter(visibleToDevice) : items, ...paging }
+  return pageMemoryProposals({ ...options, ...paging })
 }
 
-export function getMemorySearch(input: { query: string; limit?: number }): MemorySearchResponse {
+export function getMemorySearch(input: { query: string; limit?: number; offset?: number; state?: MemoryListState }): MemorySearchResponse {
   const rawQuery = input.query.trim()
   if (!rawQuery) throw new MemoryValidationError("memory search query is required")
   if (rawQuery.length > 500) throw new MemoryValidationError("memory search query is too long")
   const query = normalizeMemorySearchQuery(rawQuery)
   const limit = clampSearchLimit(input.limit)
-  return { items: searchMemory(query, { limit }), limit }
+  return searchMemoryPage(query, { limit, offset: normalizeOffset(input.offset), state: input.state,
+    allowDailyNote(date) {
+      try { requireDeviceSummary(date); return true } catch { return false }
+    },
+  })
 }
 
-export function correctMemoryProfile(input: ProfileCorrectionInput): ProfileCorrectionResult {
-  const key = input.key.trim()
-  if (!key) throw new MemoryValidationError("key is required")
+const field = (size: number) => z.string().trim().min(1).max(size).refine(value => !unsafeDisplayText(value))
+const keyField = field(255).refine(value => !/^(?:password|api[_ -]?key|token|secret|密钥|密码|令牌)$/i.test(value)).regex(/^[\p{L}\p{N}_][\p{L}\p{N}_. -]*$/u)
+const reasonField = field(1000)
+const pin = z.boolean().optional()
 
+function validValue(value: unknown, depth = 0): boolean {
+  if (value == null || depth > 12) return false
+  if (typeof value === "string") return Boolean(value.trim()) && !unsafeDisplayText(value)
+  if (Array.isArray(value)) return value.length > 0 && value.every(item => validValue(item, depth + 1))
+  if (typeof value === "object") {
+    const entries = Object.entries(value)
+    return entries.length > 0 && entries.every(([key, item]) => validValue(key, depth + 1) && validValue(item, depth + 1))
+  }
+  return typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+}
+const valueField = z.unknown().refine(value => {
+  if (!validValue(value)) return false
+  const encoded = JSON.stringify(value)
+  return encoded.length <= 16000 && !unsafeDisplayText(encoded.replaceAll('\\"', '"'))
+})
+const profileSchema = z.strictObject({
+  key: keyField, value: valueField, reason: reasonField.optional(), pinned: pin,
+  confidence: z.number().min(0).max(1).optional(),
+})
+const topicSchema = z.strictObject({ name: field(255), summary: field(4000), pinned: pin, reason: reasonField.optional() })
+const timelineSchema = z.strictObject({
+  date: z.string().refine(isTodoDueDate), type: z.enum(["insight", "shift", "milestone"]),
+  summary: field(4000), reason: reasonField.optional(),
+})
+const stateSchema = z.strictObject({
+  id: field(255), state: z.enum(["active", "archived", "suppressed"]), reason: reasonField,
+})
+
+function validate<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input)
+  if (!result.success) throw new MemoryValidationError("invalid memory fields")
+  return result.data
+}
+
+function requireVisible<T extends ProfileRow | TopicRow | TimelineEventRow>(row: T | null): T {
+  if (!row || !visibleMemory(row)) throw new MemoryNotFoundError("memory not found")
+  return row
+}
+
+function checkProfileTarget(key: string) {
+  const row = getProfileByKey(key)
+  return row && requireVisible(row)
+}
+
+export function correctMemoryProfile(input: unknown, directSource?: string): ProfileCorrectionResult {
+  const fields = validate(profileSchema, input)
   return withTransaction(() => {
+    const previous = checkProfileTarget(fields.key)
+    if (directSource && previous && previous.state !== "active") throw new MemoryConflictError("restore profile first")
+    const confidence = fields.confidence ?? 1
     const event = insertEvent(createMemoryProfileCorrectionEvent({
-      key,
-      value: input.value,
-      reason: input.reason?.trim() || undefined,
+      ...fields, confidence, reason: fields.reason ?? "用户手动修正", source_event_id: directSource,
     }))
-
     const [profile] = upsertProfileUpdates(
-      [{ key, value: input.value, confidence: 1 }],
-      { sourceEventId: event.id, allowStaleProfile: true }
+      [{ key: fields.key, value: fields.value, confidence }],
+      { sourceEventId: event.id, manual: true, pinned: fields.pinned },
     )
-
-    if (!profile) throw new Error("profile correction did not write a row")
-
-    return { event, profile }
+    return { event, profile: requireVisible(profile) }
   })
+}
+
+export const memoryWriters = {
+  "/memory/profile": (body: unknown) => correctMemoryProfile(body),
+  "/memory/profile/corrections": (body: unknown) => correctMemoryProfile(body),
+  "/memory/profile/state": (body: unknown) => changeMemoryProfileState(validate(stateSchema, body)),
+  "/memory/topics/state": (body: unknown) => changeMemoryTopicState(validate(stateSchema, body)),
+  "/memory/profile/pin": (body: unknown) => withTransaction(() => {
+    const fields = validate(z.strictObject({ key: keyField, pinned: z.boolean(), reason: reasonField.optional() }), body)
+    const row = requireVisible(getProfileByKey(fields.key))
+    const event = insertEvent(createMemoryEditEvent("memory_profile_pin", { ...fields, target_id: row.id }))
+    pinMemory("profile", row.id, fields.pinned)
+    return { event, profile: getMemoryProfileById(row.id)! }
+  }),
+  "/memory/topics": (body: unknown) => withTransaction(() => {
+    const fields = validate(topicSchema, body)
+    const row = getTopicByName(fields.name)
+    if (row) requireVisible(row)
+    const event = insertEvent(createMemoryEditEvent("memory_topic_edit", { ...fields, target_id: row?.id }))
+    const [topic] = upsertTopicUpdates([fields], { sourceEventId: event.id, manual: true, pinned: fields.pinned })
+    return { event, topic: requireVisible(topic) }
+  }),
+  "/memory/topics/pin": (body: unknown) => withTransaction(() => {
+    const fields = validate(z.strictObject({
+      id: field(255).optional(), name: field(255).optional(), pinned: z.boolean(), reason: reasonField.optional(),
+    }).refine(data => Boolean(data.id) !== Boolean(data.name)), body)
+    const row = requireVisible(fields.id ? getMemoryTopicById(fields.id) : getTopicByName(fields.name!))
+    const event = insertEvent(createMemoryEditEvent("memory_topic_pin", { ...fields, target_id: row.id }))
+    pinMemory("topics", row.id, fields.pinned)
+    return { event, topic: getMemoryTopicById(row.id)! }
+  }),
+  "/memory/timeline": (body: unknown) => withTransaction(() => {
+    const fields = validate(timelineSchema, body)
+    const event = insertEvent(createMemoryEditEvent("memory_timeline_added", fields))
+    const [timeline] = appendTimelineEvents([fields], { sourceEventId: event.id })
+    return { event, timeline }
+  }),
+  "/memory/timeline/state": (body: unknown) => withTransaction(() => {
+    const fields = validate(stateSchema, body)
+    requireVisible(getTimelineById(fields.id))
+    const event = insertEvent(createMemoryEditEvent("memory_timeline_state", { ...fields, target_id: fields.id }))
+    return { event, timeline: changeTimelineState({ ...fields, eventId: event.id })! }
+  }),
 }
 
 export function changeMemoryProfileState(input: MemoryStateChangeInput): ProfileStateChangeResult {
   const normalized = normalizeStateChangeInput(input)
-  const current = getMemoryProfileById(normalized.id)
-  if (!current) throw new MemoryNotFoundError("profile not found")
-
   return withTransaction(() => {
+    const current = requireVisible(getMemoryProfileById(normalized.id))
     const event = insertEvent(createMemoryProfileStateEvent({
       target_id: current.id,
       target_key: current.key,
@@ -204,10 +290,8 @@ export function changeMemoryProfileState(input: MemoryStateChangeInput): Profile
 
 export function changeMemoryTopicState(input: MemoryStateChangeInput): TopicStateChangeResult {
   const normalized = normalizeStateChangeInput(input)
-  const current = getMemoryTopicById(normalized.id)
-  if (!current) throw new MemoryNotFoundError("topic not found")
-
   return withTransaction(() => {
+    const current = requireVisible(getMemoryTopicById(normalized.id))
     const event = insertEvent(createMemoryTopicStateEvent({
       target_id: current.id,
       target_key: current.name,
@@ -222,19 +306,30 @@ export function changeMemoryTopicState(input: MemoryStateChangeInput): TopicStat
 
 export function reviewMemoryProposal(input: MemoryProposalReviewInput, device = false): MemoryProposalReviewResult {
   const id = input.id.trim()
-  const reason = typeof input.reason === "string" ? input.reason.trim() : ""
+  const reason = input.reason === undefined ? "用户手动确认" : validate(reasonField, input.reason)
   if (!id) throw new MemoryValidationError("proposal id is required")
   if (input.decision !== "accept" && input.decision !== "reject") {
     throw new MemoryValidationError("proposal decision is invalid")
   }
-  if (!reason) throw new MemoryValidationError("reason is required")
 
   return withTransaction(() => {
     const current = getMemoryProposalById(id)
-    if (!current || (device && !visibleToDevice(current))) throw new MemoryNotFoundError("memory proposal not found")
+    if (!current || !visibleMemory(current)) throw new MemoryNotFoundError("memory proposal not found")
     if (current.status !== "pending") throw new MemoryConflictError("memory proposal is already reviewed")
 
+    const accepted = input.decision === "accept"
+    const key = accepted ? validate(keyField, input.key === undefined ? current.proposal_key : input.key) : undefined
+    let value = input.proposedValue
+    if (accepted) {
+      if (value === undefined) {
+        try { value = JSON.parse(current.proposed_value) } catch { throw new MemoryValidationError("invalid proposal value") }
+      }
+      validate(valueField, value)
+    } else value = undefined
+    if (key) checkProfileTarget(key)
     const event = insertEvent(createMemoryProposalReviewEvent({
+      applied_key: key,
+      applied_value: value,
       proposal_id: current.id,
       source_event_id: current.source_event_id,
       proposal_key: current.proposal_key,
@@ -246,11 +341,11 @@ export function reviewMemoryProposal(input: MemoryProposalReviewInput, device = 
     if (input.decision === "accept") {
       const [written] = upsertProfileUpdates(
         [{
-          key: current.proposal_key,
-          value: JSON.parse(current.proposed_value) as unknown,
+          key: key!,
+          value,
           confidence: current.confidence,
         }],
-        { sourceEventId: event.id, allowStaleProfile: true },
+        { sourceEventId: event.id, manual: true },
       )
       if (!written) throw new Error("accepted memory proposal did not write a Profile row")
       profile = written

@@ -1,3 +1,4 @@
+import { contextSourcesVisible } from "../event/visibility.js"
 import { randomUUID } from "crypto"
 import { query, queryOne, run } from "../../infra/db/pool.js"
 import type { EventRow } from "../event/store.js"
@@ -174,6 +175,7 @@ export function countUnresolvedTodosForProject(projectId: string): number {
 
 export function buildActiveProjectContextText(limit = 8): string {
   return listProjects({ status: "active", limit: normalizeLimit(limit) })
+    .filter(project => contextSourcesVisible(project.source_event_id, project.state_event_id))
     .map((project) => {
       const details = [
         project.summary,

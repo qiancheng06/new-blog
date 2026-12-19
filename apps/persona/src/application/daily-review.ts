@@ -21,6 +21,7 @@ interface Proposal {
   sourceEventId: string
   key: string
   proposedValue: string
+  confidence: number
   createdAt: string
 }
 
@@ -59,7 +60,7 @@ function readDailyReview(options: ReviewOptions, device: boolean) {
       AND (e.source IN ('web','telegram') OR e.type = 'companion_reply')
       ORDER BY julianday(e.timestamp), e.id`, range)
     const proposals = query<Proposal>(`SELECT p.id, p.source_event_id AS sourceEventId,
-        p.proposal_key AS key, p.proposed_value AS proposedValue, p.created_at AS createdAt
+        p.confidence, p.proposal_key AS key, p.proposed_value AS proposedValue, p.created_at AS createdAt
       FROM events e JOIN memory_proposals p ON p.source_event_id = e.id
       WHERE ${inDay} AND p.status = 'pending' AND e.source IN ('web','telegram')
       ORDER BY julianday(e.timestamp), e.id, p.id`, range)
@@ -71,7 +72,7 @@ function readDailyReview(options: ReviewOptions, device: boolean) {
         WHERE e.type = 'companion_reply' AND json_valid(e.payload) AND ${inDay}
     )`, [date, ...range])
     const safe = reviewFilter([...events, ...sources])
-    const visible = new Set<string>()
+    const visible = new Map<string, string>()
     const captures = []
     const readable = (source: EventRow) => device ? deviceEventVisible(source) : isUserReadable(parseObject(source.metadata))
     let summaryAllowed = sources.every(readable)
@@ -84,7 +85,7 @@ function readDailyReview(options: ReviewOptions, device: boolean) {
         continue
       }
       if (!isCaptureSource(source)) continue
-      visible.add(id)
+      if (readable(event) && (event.source === "telegram" || deviceEventVisible(event))) visible.set(id, text)
       if (isCaptureType(type)) captures.push({ id, source, type, timestamp, text: text.slice(0, MAX_CAPTURE_TEXT_LENGTH) })
     }
     const pending = proposals.flatMap(row => {
@@ -92,7 +93,7 @@ function readDailyReview(options: ReviewOptions, device: boolean) {
       try {
         const proposedValue: unknown = JSON.parse(row.proposedValue)
         if (!safeValue(proposedValue, safe)) return []
-        return [{ ...row, proposedValue }]
+        return [{ ...row, proposedValue, sourceText: visible.get(row.sourceEventId)! }]
       } catch {
         return []
       }

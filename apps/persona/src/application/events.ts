@@ -5,31 +5,8 @@ import {
 } from "../domain/event/feed.js"
 import { EventSource, type EventSource as EventSourceValue } from "../domain/event/types.js"
 
-import { getEventById, isPersonalChat, isWebConversationId, type EventRow } from "../domain/event/store.js"
-import { unsafeDisplayText } from "./visible-content.js"
-
-// Devices may inspect personal sources, never raw feeds, hidden parents,
-// independent Workspace conversations or Telegram identifiers/messages.
-export function deviceEventVisible(event: EventRow | null, depth = 0): boolean {
-  if (!event || depth > 8) return false
-  const metadata = parseObject(event.metadata)
-  const payload = parseObject(event.payload)
-  if (!metadata || !isUserReadable(metadata) || !payload) return false
-  if (event.source !== "web" && !(event.source === "system" &&
-      (event.type === "companion_reply" || event.type === "summary_ready"))) return false
-  if ("chat_scope" in metadata && !isPersonalChat(metadata.chat_scope)) return false
-  const id = metadata.conversation_id
-  if (id !== undefined && !isPersonalChat(id) && !(typeof id === "string" && isWebConversationId(id))) return false
-  if ([payload.text, payload.reason, payload.summary, metadata.purpose].some(
-    value => typeof value === "string" && unsafeDisplayText(value))) return false
-  const parent = event.type === "companion_reply" ? payload.in_reply_to : payload.source_event_id
-  if (parent == null) return event.type !== "companion_reply"
-  return typeof parent === "string" && deviceEventVisible(getEventById(parent), depth + 1)
-}
-
-export function deviceSourceVisible(id: string): boolean {
-  return deviceEventVisible(getEventById(id))
-}
+import { deviceSourceVisible } from "../domain/event/visibility.js"
+export { deviceEventVisible, deviceSourceVisible } from "../domain/event/visibility.js"
 
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100

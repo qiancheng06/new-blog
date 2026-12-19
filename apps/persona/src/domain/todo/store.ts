@@ -1,3 +1,4 @@
+import { contextSourcesVisible } from "../event/visibility.js"
 import { randomUUID } from "crypto"
 import { query, queryOne, run } from "../../infra/db/pool.js"
 import type { EventRow } from "../event/store.js"
@@ -174,8 +175,8 @@ export function updateTodoProject(options: {
 }
 
 export function buildOpenTodoContextText(limit = 10): string {
-  const items = query<TodoRow & { project_name: string | null }>(
-    `SELECT todos.*, p.name AS project_name
+  const items = query<TodoRow & { project_name: string | null; project_source: string | null }>(
+    `SELECT todos.*, p.name AS project_name, p.source_event_id AS project_source
      FROM todos
      LEFT JOIN projects p ON p.id = todos.project_id
      WHERE todos.status = 'open' AND ${visibleTodo}
@@ -184,6 +185,7 @@ export function buildOpenTodoContextText(limit = 10): string {
     [normalizeLimit(limit)],
   )
   return items
+    .filter(todo => contextSourcesVisible(todo.source_event_id, todo.state_event_id, todo.project_event_id, todo.project_source))
     .map((todo) => [
       "- ",
       todo.due_date ? `[due ${todo.due_date}] ` : "",

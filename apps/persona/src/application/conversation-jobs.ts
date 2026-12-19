@@ -28,6 +28,7 @@ import { saveChatActions } from "./chat-actions.js"
 import { rememberHermesConversationSession } from "../domain/conversation-job/hermes-session-store.js"
 import { recordChatActivity } from "../domain/conversation-job/personal.js"
 import { requireChatConversation } from "./chat-conversations.js"
+import { recordReferences } from "../domain/memory/store.js"
 import { config } from "../infra/config/index.js"
 
 export interface ConversationJob {
@@ -99,37 +100,50 @@ export function executeConversationJob(
         const processed = await processMessage(sourceEvent, {
           ...dependencies,
           hermesAttemptNumber: attempt.attempt_count,
-        })
+        }, true)
         companionGenerated = true
-        return withTransaction(() => {
-          const replyEvent = insertEvent(createCompanionReplyEvent({
-            text: processed.companionReply,
-            in_reply_to: sourceEvent.id,
-          }, parseMetadata(sourceEvent.metadata)))
-          const succeeded = markConversationJobSucceeded(attempt.id, attempt.attempt_count, replyEvent.id)
-          if (!succeeded) throw new ConversationJobStateError()
-          if (processed.hermesSession) {
-            rememberHermesConversationSession({
-              ...processed.hermesSession,
-              eventId: sourceEvent.id,
-            })
-          }
-          if (processed.actions.length) {
-            saveChatActions(sourceEvent, replyEvent, processed.actions)
-          } else if (!processed.skipAutomaticMemory && !dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
-            enqueueMemoryAnalysis({
-              sourceEventId: sourceEvent.id,
-              historyEventIds: processed.historyEventIds,
-              memoryEnabled: dependencies.memoryEnabled !== false,
-            })
-          }
-          recordChatActivity(attempt.id, "reply")
-          return {
-            job: toConversationJob(getConversationJobById(attempt.id)!),
-            replyEvent,
-            companionReply: processed.companionReply,
-          }
-        })
+        try {
+          return withTransaction(() => {
+            const replyEvent = insertEvent(createCompanionReplyEvent({
+              text: processed.companionReply,
+              in_reply_to: sourceEvent.id,
+            }, parseMetadata(sourceEvent.metadata)))
+            const succeeded = markConversationJobSucceeded(attempt.id, attempt.attempt_count, replyEvent.id, processed.injectedMemories)
+            if (!succeeded) throw new ConversationJobStateError()
+            recordReferences(processed.injectedMemories)
+            if (processed.hermesSession) {
+              rememberHermesConversationSession({
+                ...processed.hermesSession,
+                eventId: sourceEvent.id,
+              })
+            }
+            let savedMemory = false
+            if (processed.actions.length) {
+              try {
+                savedMemory = withTransaction(() => saveChatActions(sourceEvent, replyEvent, processed.actions))
+              } catch {
+                console.error("[chat actions] could not save suggestions")
+              }
+            }
+            recordChatActivity(attempt.id, "reply")
+            processed.finishAnalysis?.(savedMemory)
+            if (!savedMemory && !dependencies.callAnalysis && dependencies.backgroundAnalysis !== false) {
+              enqueueMemoryAnalysis({
+                sourceEventId: sourceEvent.id,
+                historyEventIds: processed.historyEventIds,
+                memoryEnabled: dependencies.memoryEnabled !== false,
+              })
+            }
+            return {
+              job: toConversationJob(getConversationJobById(attempt.id)!),
+              replyEvent,
+              companionReply: processed.companionReply,
+            }
+          })
+        } catch (error) {
+          processed.finishAnalysis?.(true)
+          throw error
+        }
       })
     } catch (err) {
       const errorCode: Exclude<ConversationJobErrorCode, ""> = err instanceof ConversationJobStateError
