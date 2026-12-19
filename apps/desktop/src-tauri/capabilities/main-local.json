@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-local",
+  "description": "Window controls, update progress and the paired Mobile v1 bridge for the bundled today UI.",
+  "platforms": ["windows"],
+  "windows": ["main"],
+  "local": true,
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-desktop-get-app-info",
+    "allow-desktop-session-status",
+    "allow-desktop-pair",
+    "allow-desktop-unpair",
+    "allow-desktop-api-request",
+    "allow-desktop-check-update",
+    "allow-desktop-download-and-install-update"
+  ]
+}
