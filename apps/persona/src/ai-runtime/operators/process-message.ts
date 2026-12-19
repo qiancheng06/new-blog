@@ -3,7 +3,7 @@ import { callAnalysis, callCompanion } from "../../infra/llm/deepseek.js"
 import type { EventRow } from "../../domain/event/store.js"
 import { reserveOrderedMemoryCommit } from "../../application/ordered-memory-commit.js"
 import { scheduleAnalysisForEvent } from "../../application/analysis-jobs.js"
-import { hasActionCue, isActionTurn, proposeChatActions } from "../../application/chat-actions.js"
+import { hasActionCue, proposeChatActions } from "../../application/chat-actions.js"
 import { containsSecret, isReviewableText } from "../../application/visible-content.js"
 import { buildCompanionSystemPrompt, buildPrompts } from "../prompts/prompt-builder.js"
 import { config } from "../../infra/config/index.js"
@@ -34,10 +34,12 @@ export interface ProcessMessageOptions extends ProcessMessageDependencies {
 export async function processMessage(
   eventRow: EventRow,
   options: ProcessMessageOptions = {},
+  deferAnalysis = false,
 ): Promise<{
   companionReply: string
   actions: Awaited<ReturnType<typeof proposeChatActions>>
-  skipAutomaticMemory: boolean
+  finishAnalysis?: (skip: boolean) => void
+  injectedMemories: ReturnType<typeof buildPrompts>["injectedMemories"]
   historyEventIds: string[]
   hermesSession?: { conversationId: string; sessionId: string }
 }> {
@@ -103,24 +105,24 @@ export async function processMessage(
       (hasActionCue(userText) && !isReviewableText(reply)))
       ? CONVERSATION_FALLBACK_REPLY : reply
 
-    // A suggested turn must never auto-apply its contents via either Memory path.
-    // Explicit Analysis dependencies belong to governed/recovery flows. Normal
-    // chat requests enqueue durable background work after the reply is persisted.
-    const skipAutomaticMemory = isActionTurn(eventRow)
-    if (!skipAutomaticMemory && options.callAnalysis && memoryCommit && options.backgroundAnalysis !== false) {
-      scheduleAnalysisForEvent({
-        sourceEventId: eventRow.id,
-        reservation: memoryCommit,
-        analyze: () => options.callAnalysis!(prompts.analysisSystemPrompt, userText, prompts.historyText),
-      })
-    } else {
-      memoryCommit?.cancel()
+    // A standalone caller never saves cards. The job owner can defer this
+    // decision until the reply and any valid cards have actually been stored.
+    const finishAnalysis = (skip: boolean) => {
+      if (!skip && options.callAnalysis && memoryCommit && options.backgroundAnalysis !== false) {
+        scheduleAnalysisForEvent({
+          sourceEventId: eventRow.id,
+          reservation: memoryCommit,
+          analyze: () => options.callAnalysis!(prompts.analysisSystemPrompt, userText, prompts.historyText),
+        })
+      } else memoryCommit?.cancel()
     }
+    if (!deferAnalysis) finishAnalysis(false)
 
     return {
       companionReply,
       actions,
-      skipAutomaticMemory,
+      ...(deferAnalysis ? { finishAnalysis } : {}),
+      injectedMemories: prompts.injectedMemories,
       historyEventIds: recentEvents.map((event) => event.id),
       ...(usesHermesSession && conversationId && hermesSessionId
         ? { hermesSession: { conversationId, sessionId: hermesSessionId } }

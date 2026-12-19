@@ -50,13 +50,13 @@
 
 - `todo` 要求 `title`，可选 `dueDate`（真实日期）和 `projectId`（输入中明确给出且项目仍接受待办）。确认后创建开放 Todo。
 - `calendar` 要求 `title`、有效 `tagId` 和 `schedule`。全天的 `endDate` 不含在内。定时示例为 `{"kind":"timed","startsAt":"2027-03-02T09:00:00+08:00","endsAt":"2027-03-02T10:00:00+08:00","timeZone":"Asia/Shanghai"}`。Mock 可用「明天下午3点开组会」或「帮我记录下周一晚上有社团大会」生成定时日程。仅安排日期时生成全天日程，省略日期时取输入当天，优先使用 `personal`，不存在时选首个可用标签。
-- `memoryProposal` 要求 `key` 和非空文本 `proposedValue`。Mock 默认键为 `preference`，也可输入 `记住偏好：communication_style=先说结论`。确认仅创建 pending 提案。
+- `memoryProposal` 要求 `key` 和非空文本 `proposedValue`。Mock 默认键为 `preference`，也可输入 `记住偏好：communication_style=先说结论`。确认默认创建 pending 提案。
 
-真实模式在有待办、日程、提醒或偏好等线索时并行执行[独立的结构化提取](../02-persona/prompt-pack.md)。逐项严格校验类型、字段、与输入的关联和业务约束，去重后最多 5 项。无效结构、失败或超时不覆盖正常回复。Companion 正文不承载原始模型 JSON。动作请求跳过自动 Memory 分析，避免确认之前写入同一目标。普通对话沿用原流程。
+真实模式在有待办、日程、提醒或偏好等线索时并行执行[独立的结构化提取](../02-persona/prompt-pack.md)。逐项严格校验类型、字段、与输入的关联和业务约束，去重后最多 5 项。无效结构、失败或超时不覆盖正常回复。Companion 正文不承载原始模型 JSON。只有成功保存有效记忆卡片的轮次跳过自动分析，其他轮次照常排队。
 
 ## 逐条确认
 
-`POST /api/chat/actions/7d86a17b-6407-4d8f-b355-4638e71979ff/confirm` 仅接收以下 JSON 对象。
+`POST /api/chat/actions/7d86a17b-6407-4d8f-b355-4638e71979ff/confirm` 默认提交以下 JSON 对象。记忆卡片可另传布尔 directApply。
 
 ```json
 {"requestId":"confirm-pref-01"}
@@ -77,7 +77,7 @@
 - 待确认建议的版本为 1，从回复时间起有效 24 小时。工作台只能确认 Web 动作。已认证 Android 设备通过 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 确认本机动作，确认键按设备隔离。私密输入与 Telegram 不生成建议。未知或范围外返回 `404`，重复确认也检查归属。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
 - 确认使用 SQLite 立即事务串行核对并写入 Event、目标及结果，任一步失败全部回滚。复用 Todo 创建用例时还会产生其原有的 Todo Event。网络中断或服务失败后使用原键重试。
 - 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做。仅首次成功的键占用本端确认与忽略共用的动作键空间，已被其他动作占用的键返回 `409`。
-- 记忆提案的 `source_event_id` 指向原输入。确认不会写长期记忆或 Profile。审核人仍须按冷却和交叉验证要求核实，调用 `POST /api/memory/proposals/:id/review`，如 `{"decision":"reject","reason":"偏好仍需观察"}`。接受与拒绝都要求原因，缺失返回 `400`。只有另行接受后才按键渐进更新 Profile，审核 Event 保留来源关联。确认有效期不代替审核冷却规则。
+- 默认记忆提案的 source_event_id 指向原输入。接受时可以修订 key 和 proposedValue。接受和拒绝的 reason 省略时记录「用户手动确认」。稳定偏好可在用户核对后用 directApply=true 一步生效，targetId 此时指向画像。具体权限和示例见[多级记忆接口](memory-v2.md)。
 
 ## 晚间复盘
 
@@ -93,7 +93,7 @@
   },
   "dailySummary": null,
   "pendingProposals": {
-    "items": [{"id":"589c28dd-bbae-4f81-9a45-16dc3f21e07e","sourceEventId":"303ff991-690a-4d24-b8ba-253993b64115","key":"preference","proposedValue":"回复简短","createdAt":"2027-03-03 08:00:00"}],
+    "items": [{"id":"589c28dd-bbae-4f81-9a45-16dc3f21e07e","sourceEventId":"303ff991-690a-4d24-b8ba-253993b64115","key":"preference","proposedValue":"回复简短","confidence":0.5,"sourceText":"记住偏好：回复简短","createdAt":"2027-03-03 08:00:00"}],
     "total": 1, "limit": 20, "offset": 0
   }
 }

@@ -24,5 +24,6 @@ export interface MemoryPatch {
 
 export interface MemoryPatchWriteOptions {
   sourceEventId?: string
-  allowStaleProfile?: boolean
+  manual?: boolean
+  pinned?: boolean
 }

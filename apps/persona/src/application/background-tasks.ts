@@ -68,7 +68,7 @@ interface MemoryAnalysisPayload {
 
 const WORKER_POLL_MS = 750
 const WORKER_LEASE_MINUTES = 10
-const RETRY_DELAYS_SECONDS = [10, 60, 300]
+export const ANALYSIS_RETRY_SECONDS = [1, 2, 4] as const
 const workerId = `${hostname()}:${process.pid}:${randomUUID()}`
 const pendingTasks = new Map<Promise<void>, string>()
 let workerRunning = false
@@ -86,9 +86,9 @@ export function enqueueMemoryAnalysis(options: EnqueueMemoryAnalysisOptions): Ba
 
   run(
     `INSERT OR IGNORE INTO background_jobs
-       (id, type, source_event_id, payload, idempotency_key)
-     VALUES (?, 'memory_analysis', ?, ?, ?)`,
-    [id, sourceEventId, JSON.stringify(payload), idempotencyKey],
+       (id, type, source_event_id, payload, idempotency_key, max_attempts)
+     VALUES (?, 'memory_analysis', ?, ?, ?, ?)`,
+    [id, sourceEventId, JSON.stringify(payload), idempotencyKey, ANALYSIS_RETRY_SECONDS.length + 1],
   )
   const row = queryOne<BackgroundJobRow>("SELECT * FROM background_jobs WHERE idempotency_key = ?", [idempotencyKey])
   if (!row) throw new Error("memory analysis job could not be enqueued")
@@ -165,19 +165,20 @@ export function listBackgroundJobs(options: {
   return rows.map(toSummary)
 }
 
-export function retryBackgroundJob(id: string): BackgroundJobSummary {
+export function retryBackgroundJob(id: string, retryEventId?: string): BackgroundJobSummary {
   const normalizedId = id.trim()
   const existing = queryOne<BackgroundJobRow>("SELECT * FROM background_jobs WHERE id = ?", [normalizedId])
   if (!existing) throw new BackgroundJobNotFoundError("background job not found")
   if (existing.status !== "failed") throw new BackgroundJobConflictError("only failed jobs can be retried")
 
-  run(
+  const result = run(
     `UPDATE background_jobs
-     SET status = 'queued', attempts = 0, available_at = datetime('now'), locked_at = NULL,
+     SET retry_event_id = ?, status = 'queued', attempts = 0, available_at = datetime('now'), locked_at = NULL,
          lock_owner = NULL, last_error = NULL, completed_at = NULL, updated_at = datetime('now')
      WHERE id = ? AND status = 'failed'`,
-    [normalizedId],
+    [retryEventId ?? null, normalizedId],
   )
+  if (!result.changes) throw new BackgroundJobConflictError("job is not failed")
   const updated = queryOne<BackgroundJobRow>("SELECT * FROM background_jobs WHERE id = ?", [normalizedId])!
   wakeBackgroundTaskWorker()
   return toSummary(updated)
@@ -271,11 +272,7 @@ async function executeClaimedJob(job: BackgroundJobRow): Promise<void> {
   })
   const sourcePayload = JSON.parse(sourceEvent.payload) as Record<string, unknown>
   const userText = typeof sourcePayload.text === "string" ? sourcePayload.text : ""
-  const result = await callAnalysis(prompts.analysisSystemPrompt, userText, prompts.historyText, {
-    endpoint: config.analysisEndpoint || undefined,
-    apiKey: config.analysisApiKey || config.openaiApiKey || undefined,
-    model: config.analysisModel || config.llmModel,
-  })
+  const result = await callAnalysis(prompts.analysisSystemPrompt, userText, prompts.historyText)
 
   const written = completeJobWithMemoryPatch(job, result.memory_patch)
   logMemoryWrite(written)
@@ -291,8 +288,8 @@ function completeJobWithMemoryPatch(
       `UPDATE background_jobs
        SET status = 'succeeded', completed_at = datetime('now'), locked_at = NULL,
            lock_owner = NULL, last_error = NULL, updated_at = datetime('now')
-       WHERE id = ? AND status = 'running' AND lock_owner = ?`,
-      [job.id, workerId],
+       WHERE id = ? AND status = 'running' AND lock_owner = ? AND attempts = ?`,
+      [job.id, workerId, job.attempts],
     )
     if (updated.changes !== 1) throw new Error("background job lease was lost before commit")
     return written
@@ -303,21 +300,21 @@ function recordJobFailure(job: BackgroundJobRow, error: unknown): void {
   const message = sanitizeJobError(error)
   const shouldRetry = job.attempts < job.max_attempts
   if (shouldRetry) {
-    const delaySeconds = RETRY_DELAYS_SECONDS[Math.min(job.attempts - 1, RETRY_DELAYS_SECONDS.length - 1)]
+    const delaySeconds = ANALYSIS_RETRY_SECONDS[Math.min(job.attempts - 1, ANALYSIS_RETRY_SECONDS.length - 1)]
     run(
       `UPDATE background_jobs
        SET status = 'queued', available_at = datetime('now', ?), locked_at = NULL,
            lock_owner = NULL, last_error = ?, updated_at = datetime('now')
-       WHERE id = ? AND status = 'running' AND lock_owner = ?`,
-      [`+${delaySeconds} seconds`, message, job.id, workerId],
+       WHERE id = ? AND status = 'running' AND lock_owner = ? AND attempts = ?`,
+      [`+${delaySeconds} seconds`, message, job.id, workerId, job.attempts],
     )
   } else {
     run(
       `UPDATE background_jobs
        SET status = 'failed', locked_at = NULL, lock_owner = NULL, last_error = ?,
            completed_at = datetime('now'), updated_at = datetime('now')
-       WHERE id = ? AND status = 'running' AND lock_owner = ?`,
-      [message, job.id, workerId],
+       WHERE id = ? AND status = 'running' AND lock_owner = ? AND attempts = ?`,
+      [message, job.id, workerId, job.attempts],
     )
   }
   console.error(`[background job error] memory analysis ${shouldRetry ? "retry scheduled" : "failed"}`)

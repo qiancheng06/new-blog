@@ -99,6 +99,10 @@ try {
   await verifyChatActions(port, fakeProviderPort, fakeProviderRequests)
   await verifyDailyReview(port)
   await verifyChatSync(port, fakeProviderPort, fakeProviderRequests)
+  const { verifyMemoryV2, verifyAnalysisV2, verifyMemoryPolicy } = await import("./memory-v2-contract.js")
+  await verifyMemoryV2(port)
+  await verifyAnalysisV2(port, fakeProviderPort, fakeProviderRequests)
+  verifyMemoryPolicy()
   assert(!leaked, "runtime logs must not contain Orca secrets, chat, provider errors, or memory contents")
   originalLog("api contract ok")
 } finally {
@@ -445,6 +449,16 @@ async function startFakeProvider(
     }
     const messages = body.messages as Array<{ role?: string; content?: string }>
     const userText = [...messages].reverse().find((message) => message.role === "user")?.content ?? ""
+    if (body.response_format && !body.tools) {
+      const content = JSON.stringify({
+        research: { core_points: [], hidden_assumptions: [], open_questions: [] },
+        critic: { confidence: 0.8, evidence_gaps: [], counter_examples: [] },
+        memory_patch: { profile_updates: [], topic_updates: [{ name: "契约分析", summary: "" }],
+          timeline_events: [{ date: "2027-03-01", type: "unknown", summary: "契约观察" }] },
+      })
+      res.end(JSON.stringify({ choices: [{ message: { content: "\u0060\u0060\u0060json\n" + content + "\n\u0060\u0060\u0060" } }] }))
+      return
+    }
     if (body.tools && /超时|主回复失败/.test(userText)) {
       // A late, otherwise valid draft must never be saved.
       setTimeout(() => res.end(JSON.stringify({ choices: [{ message: {
@@ -2004,14 +2018,14 @@ async function verifyMemoryProposals(portNumber: number): Promise<void> {
     items?: Array<{ id?: string; source_text?: string | null }>
   }>(`http://127.0.0.1:${portNumber}/api/memory/proposals?status=pending&sourceEventId=${rejectedSourceEventId}`)
   assert(
-    privateSourceProposal.items?.find((item) => item.id === rejectedProposal.id)?.source_text === null,
+    !privateSourceProposal.items?.some(item => item.id === rejectedProposal.id),
     "pending proposal API must not disclose private source text",
   )
   const nonObjectMetadataProposalResult = await getJson<{
     items?: Array<{ id?: string; source_text?: string | null }>
   }>(`http://127.0.0.1:${portNumber}/api/memory/proposals?status=pending&sourceEventId=${nonObjectMetadataSourceEventId}`)
   assert(
-    nonObjectMetadataProposalResult.items?.find((item) => item.id === nonObjectMetadataProposal.id)?.source_text === null,
+    !nonObjectMetadataProposalResult.items?.some(item => item.id === nonObjectMetadataProposal.id),
     "pending proposal API must not disclose source text when metadata is not a JSON object",
   )
 
@@ -2059,11 +2073,19 @@ async function verifyMemoryProposals(portNumber: number): Promise<void> {
   )
   assert(repeatedReview.status === 409, `repeated proposal review expected 409, got ${repeatedReview.status}`)
 
+  const forbidden = await fetch(`http://127.0.0.1:${portNumber}/api/memory/proposals/${rejectedProposal.id}/review`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: "reject" }),
+  })
+  assert(forbidden.status === 404, "private proposals must not be reviewable")
+  const publicReject = applyMemoryPatch({
+    profile_updates: [{ key: rejectedKey, value: "reject", confidence: 0.61, cooling_required: true }],
+    topic_updates: [], timeline_events: [],
+  }, { sourceEventId: acceptedSourceEventId }).proposals[0]
   const rejected = await postJson<{
     eventId?: string
     proposal?: { status?: string; review_event_id?: string }
     profile?: unknown
-  }>(`http://127.0.0.1:${portNumber}/api/memory/proposals/${rejectedProposal.id}/review`, {
+  }>(`http://127.0.0.1:${portNumber}/api/memory/proposals/${publicReject.id}/review`, {
     decision: "reject",
     reason: `not stable during ${contractTag}`,
   })

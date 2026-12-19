@@ -29,7 +29,9 @@ Telegram 标识和 Event payload。
 | 列名 | 类型 | 说明 |
 |------|------|------|
 | id | UUID PK | |
-| name | VARCHAR(255) | 主题名称 |
+| name | VARCHAR(255) | 主题名称，与 visibility 联合唯一 |
+| source_event_id | TEXT NULL | 最近一次有效来源 |
+| visibility | TEXT | 默认 user，隔离 telegram、private 与无来源的 legacy |
 | first_seen_at | TIMESTAMPTZ | |
 | last_active_at | TIMESTAMPTZ | |
 | message_count | INT | 关联消息数 |
@@ -100,7 +102,10 @@ clears that relationship in the same transaction as the Project state change.
 |------|------|------|
 | id | UUID PK | |
 | key | VARCHAR(255) | interests / style / preferences |
-| value | JSONB | |
+| value | JSON text | 画像单键的 JSON 值 |
+| confidence | REAL | 默认 0.7，范围 0–1 |
+| manual | INTEGER | 人工处理标记，默认 0 |
+| memory_tier | TEXT | 默认 profile |
 | source_event_id | UUID | 来源事件 |
 | updated_at | TIMESTAMPTZ | |
 
@@ -116,11 +121,14 @@ Profile，而是进入 `memory_proposals` 等待显式接受或拒绝，避免�
 | source_event_id | UUID FK | immutable Analysis source Event |
 | proposal_type | TEXT | currently `profile` |
 | proposal_key | TEXT | candidate Profile key |
-| proposed_value | JSON text | candidate Profile value |
+| proposed_value | JSON text | 原提案值，审核时不改写 |
+| conflict_reason | TEXT NULL | manual、pinned 或 high_confidence |
+| previous_value | JSON text NULL | 冲突时旧值 |
+| previous_source_event_id | TEXT NULL | 原值来源，读取时复核 |
 | confidence | REAL | bounded 0-1 model confidence |
 | status | TEXT | pending / accepted / rejected |
 | review_event_id | UUID FK | immutable accept/reject audit Event |
-| review_reason | TEXT | required human reason after review |
+| review_reason | TEXT | 审核说明，省略时写入默认说明 |
 | created_at | TIMESTAMPTZ | |
 | reviewed_at | TIMESTAMPTZ | |
 | updated_at | TIMESTAMPTZ | |
@@ -135,6 +143,8 @@ Profile，而是进入 `memory_proposals` 等待显式接受或拒绝，避免�
 | summary | TEXT | |
 | source_event_id | UUID | |
 | created_at | TIMESTAMPTZ | |
+
+画像、主题和时间线共有 `state`（默认 active，允许 archived、suppressed）、`state_event_id`、`state_reason`、`pinned`（默认 0）、`last_referenced_at` 和 `reference_count`（默认 0）。时间线状态原因和事件初始为空。新回复在 `conversation_jobs.injected_memories` 写入 JSON 数组，旧轮次为 NULL。后台分析任务的 `retry_event_id` 保存从分析管理入口发起的最近一次重试事件。
 
 ### daily_notes
 
@@ -165,9 +175,8 @@ Profile，而是进入 `memory_proposals` 等待显式接受或拒绝，避免�
 | memory_date | UNINDEXED TEXT | recency tie-breaker |
 
 `memory_search` is never a source of truth. Triggers synchronize source writes
-and startup rebuilds the entire index. Search and Prompt retrieval always filter
-`state = active`; proposals are not indexed.
-| updated_at | TIMESTAMPTZ | |
+and startup rebuilds the entire index. Prompt retrieval only uses active rows.
+Search defaults to active and accepts explicit state filters. Proposals are excluded.
 
 ### conversation_jobs
 
@@ -204,15 +213,14 @@ and startup rebuilds the entire index. Search and Prompt retrieval always filter
 `AnalysisResult.memory_patch` is persisted by the Memory domain through the
 current SQLite projections:
 
-- `topic_updates` maps to `topics`. `name` is unique, so writes are upserts:
+- `topic_updates` maps to `topics`. `(name, visibility)` is unique, so writes are upserts:
   new topics are inserted, existing topics refresh `last_active_at`, increment
   `message_count`, and replace `summary` only when a new summary is provided.
 - `profile_updates` maps to `profile`. `key` is unique, so writes are
   progressive upserts of the JSON-encoded `value` with the latest
-  `source_event_id`. A `cooling_required` update maps to `memory_proposals`
-  instead and remains outside AI context until accepted.
-- `timeline_events` maps to `timeline_events`. Writes are append-only and never
-  update existing rows.
+  `source_event_id`. Array additions are deduplicated. Low confidence, cooling
+  and protected-value conflicts require acceptance before entering AI context.
+- `timeline_events` maps to `timeline_events`. Analysis appends facts. Audited state changes preserve the original summary and source.
 - One `memory_patch` is applied inside a single SQLite transaction. If any
   Topic, Profile, Timeline, or proposal write fails, all writes from that patch
   roll back.

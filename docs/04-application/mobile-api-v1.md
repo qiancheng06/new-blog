@@ -58,24 +58,28 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、POST /daily-summaries | GET、POST /daily-summaries · POST /daily-summaries/generate | GET limit、offset → {items}。两个 M POST 均传 {date?} → {note,summaryEventId,eventCount}，日期 YYYY-MM-DD |
 | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | 详情 {note}，归档传 {} → {note,archiveEventId,status}，M 隐去 relativePath 和 archivePath，来源不可见为 404，未配置 Vault 为 503 |
 | GET /memory · GET /memory/sources | GET /memory · GET /memory/sources | topicLimit、profileLimit、timelineLimit → stats、topics、profile、timelineEvents。sources 仅来源计数 |
-| GET /memory/topics · GET /memory/profile · GET /memory/timeline | GET /memory/topics · GET /memory/profile · GET /memory/timeline | limit、offset → {items,limit,offset}。依次可筛 name/state、key/state、type/date/sourceEventId |
-| GET /memory/proposals · POST /memory/proposals/:id/review | GET /memory/proposals · POST /memory/proposals/:id/review | status、sourceEventId、limit、offset。审核 decision=accept 或 reject 加人工 reason → {eventId,proposal,profile}，仅接受时增量更新，重复审核 409 |
-| 复用 review | POST /memory/proposals/:id/approve · POST /memory/proposals/:id/reject | 传 {reason}，分别映射 accept、reject，冲突决定 400，隐藏来源 404 |
+| GET /memory/topics · GET /memory/profile · GET /memory/timeline | GET /memory/topics · GET /memory/profile · GET /memory/timeline | limit、offset、state → {items,total,limit,offset}。依次可筛 name、key、type/date/sourceEventId |
+| GET /memory/search | GET /memory/search | q、state、limit、offset → {items,total,limit,offset} |
+| POST /memory/profile、/memory/profile/corrections、/memory/profile/pin、/memory/profile/state | 同 Web | key、value、pinned、confidence 或状态变更 → {eventId,profile} |
+| POST /memory/topics、/memory/topics/pin、/memory/topics/state | 同 Web | 名称和摘要、置顶或状态变更 → {eventId,topic} |
+| POST /memory/timeline、/memory/timeline/state | 同 Web | 日期、类型和摘要或状态变更 → {eventId,timeline} |
+| GET /memory/proposals · POST /memory/proposals/:id/review | GET /memory/proposals · POST /memory/proposals/:id/review | status、sourceEventId、limit、offset。审核 decision=accept 或 reject，reason 可选，接受时可修订 key 和 proposedValue → {eventId,proposal,profile}，仅接受时增量更新，重复审核 409 |
+| 复用 review | POST /memory/proposals/:id/approve · POST /memory/proposals/:id/reject | 可传 {} 或 {reason}，分别映射 accept、reject，冲突决定 400，隐藏来源 404 |
 | GET /events/:id | GET /events/:id | 仅 {event} 安全投影。M 对私密、不可见父来源、Telegram、独立会话及无权项返回 404，不开放原始 payload、metadata |
 | GET、POST /chat/conversations · PATCH、DELETE /chat/conversations/:id | GET、POST /chat/conversations · PATCH、DELETE /chat/conversations/:id | includeArchived、limit、q。创建 title?，修改 title 或 archived，删除为软归档，主会话禁止归档 |
 | POST /chat · GET /chat/sync | POST /chat · GET /chat/sync | text、requestId?、conversationId? → Companion、actions 与回执。同步 conversationId、limit、before 或 afterSeq，按会话保存水位。M 只选个人会话，无自定义模型 |
-| POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | 仅 {requestId}。原来源和原设备可操作，跨端、跨设备含重放均 404，原端重复成功 duplicate=true |
+| POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | 传 {requestId}，确认记忆时可加 directApply。原来源和原设备可操作，跨端、跨设备含重放均 404，原端重复成功 duplicate=true |
 | GET、POST /captures · GET /captures/:id | GET、POST /captures | type、source、q、limit、offset。创建 type、text、requestId?，W 新建 202，M 新建 201，重复 200。详情仅 W |
 | GET /releases/latest | GET /releases/latest | W 返回 {android,windows}。M 按单个 platform 查询，默认 android，Windows 更新须显式传 windows，downloadPath 含对应前缀 |
 | GET、HEAD /releases/:platform/download | GET、HEAD /releases/:platform/download | android 或 windows，GET 文件流，HEAD 同响应头，无可用版本 404 |
 | GET /background-jobs · POST /background-jobs/:id/retry | — | Web 系统页实际调用，列表含自由文本 lastError，重试会让后台重新分析历史并可能写回记忆，均保留 Web-only |
 | GET /analysis-jobs · GET /conversation-jobs · POST /analysis-jobs/:id/retry · POST /conversation-jobs/:id/retry | — | 仅 Web，任务与恢复管理 |
-| GET /events · GET /conversations · GET /conversations/:id · GET /memory/search | — | 仅 Web，完整查询和历史回放 |
-| POST /memory/profile/corrections · POST /memory/profile/state · POST /memory/topics/state · POST /archives/obsidian/snapshot | — | 仅 Web，画像与主题治理、整库快照 |
+| GET /events · GET /conversations · GET /conversations/:id | — | 仅 Web，完整查询和历史回放 |
+| POST /archives/obsidian/snapshot | — | 仅 Web，整库快照 |
 | POST /runtime/shutdown · GET、POST、DELETE /persona/runtime | — | 本机进程管理。后者属 Workspace Next.js，均无设备路由 |
 | GET、POST /blog · GET、PUT、PATCH /blog/:id | — | Workspace Next.js 本机博客发布，不经 Persona 设备接口 |
 
-写入使用 `application/json`。除头像外正文仍限 64 KiB。项目、待办、工作状态、审核都沿用原用例和审计事务。设备数据接口省略归档路径，含可识别密钥、凭据或本机路径的展示字段会被遮盖。记忆和总结列表按原分页窗口剔除不可见来源，可能出现短页，来源计数等聚合依然为全局值。复盘、生成、读取和归档均核对当日可见性，无法安全展示的总结不下发。设备不能通过审核别名绕过人工理由或修改其他画像字段。
+写入使用 `application/json`。除头像外正文仍限 64 KiB。项目、待办、工作状态、审核都沿用原用例和审计事务。设备数据接口省略归档路径，含可识别密钥、凭据或本机路径的展示字段会被遮盖。记忆列表先按可见性和状态筛选，再计算 total 和分页。总结列表按原分页窗口剔除不可见来源，可能出现短页。复盘、生成、读取和归档均核对当日可见性，无法安全展示的总结不下发。设备审核别名沿用相同校验、默认理由和审计，只有接受时可以修订键和值。
 
 ## 数据接口
 
@@ -141,6 +145,8 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 ## 对话与确认
 
+完整请求、字段类型、示例、默认值和错误见[多级记忆接口](memory-v2.md)。复盘待审项带 confidence 和 sourceText。同步轮次的可选 injectedMemories 为 {tier,id,label} 数组。设备只可写可见个人记忆，不能管理任务。
+
 以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，发送 JSON 使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`platform`、`deviceId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
 
 指定会话发送示例为 `{"conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","text":"继续写周报","requestId":"weekly-1"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，已归档返回 `409 {"error":"conversation_archived"}`，均不创建轮次。发送键按设备和个人会话隔离，重试沿用原会话、原键和原输入。旧移动请求中非个人命名空间的标识仍被忽略，不能选择 Telegram、工作台独立会话或冒充其他设备。
@@ -165,14 +171,14 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 `actions` 最多 5 项，字段与 [Web 动作](sprint-2-api-draft.md) 一致。全天日程的 `schedule` 示例为 `{"kind":"allDay","startDate":"2027-03-02","endDate":"2027-03-03"}`，结束日期不含在内。`todo` 草稿示例为 `{"title":"交周报","dueDate":"2027-03-02"}`，可省略日期，可带 `projectId`。`memoryProposal` 草稿示例为 `{"key":"preference","proposedValue":"回复简短"}`。闲聊、提取失败或超时均可返回 `actions: []`，正常显示 `reply`。主回复失败返回 `500`，携带 `eventId` 与 `conversationJobId` 时可用原聊天请求重试。
 
-客户端只在用户核对并点击确认后，向 `POST /chat/actions/a1/confirm` 提交 `{"requestId":"confirm-club"}`。不传草稿、版本、设备或其他字段。成功返回 `200`。
+客户端只在用户核对并点击确认后，向 `POST /chat/actions/a1/confirm` 提交 `{"requestId":"confirm-club"}`。仅 memoryProposal 确认可附加布尔 directApply，不传草稿、版本或设备。成功返回 `200`。
 
 ```json
 {"eventId":"audit1","kind":"calendar","targetId":"calendar1","duplicate":false}
 ```
 
 - 聊天的 `requestId` 可选，建议每次新消息使用一个 UUID，网络重试保留原键。相同设备、键和内容回读原回复及仍待确认的草稿，换内容返回 `409`。确认必须在正文提供独立的 `requestId`。两者均为 1–128 位，首位 ASCII 字母或数字，其后允许 ASCII 字母、数字和 `._:-`。同时发送 `Idempotency-Key` 请求头时值须一致，格式或字段错误返回 `400`。
-- 未确认不创建目标。确认响应的 `eventId` 是审计事件，`targetId` 是新日程、待办或待审记忆提案的 ID。记忆提案仍须在工作台另行审核，设备不能调用审核接口。
+- 未确认不创建目标。确认响应的 `eventId` 是审计事件，`targetId` 是新日程、待办或待审记忆提案的 ID。默认记忆提案可在两端审核。明确要求记住稳定偏好并由用户确认时可传 directApply=true，响应同时返回 directApply=true，targetId 指生效的画像。
 - `actionId` 与来源和设备绑定。其他设备、跨 Web 与移动端、未知动作均为 `404`，包括重复确认。带设备 Bearer 访问工作台管理或 Web 确认接口返回 `403`。待确认动作从回复起有效 24 小时，过期、业务冲突或本设备确认键已用于另一动作返回 `409`。同一动作重试只返回原结果和 `duplicate:true`，已成功的确认不受过期影响。
 
 忽略一张仍待处理的卡，向 `POST /chat/actions/a1/dismiss` 仅发送 `{"requestId":"dismiss-club"}`。返回 `200`，只追加一次审计事件，不创建目标。

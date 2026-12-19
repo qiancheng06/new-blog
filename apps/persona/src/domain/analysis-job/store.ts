@@ -49,14 +49,30 @@ export function getAnalysisJobBySourceEventId(sourceEventId: string): AnalysisJo
   return queryOne<AnalysisJobRow>("SELECT * FROM analysis_jobs WHERE source_event_id = ?", [sourceEventId])
 }
 
+// Read both queues without copying or reclaiming work. Never expose raw
+// provider errors through the analysis API.
+const analysisRows = `(
+  SELECT id, source_event_id, status, attempt_count, error_code, retry_event_id,
+    created_at, started_at, finished_at, updated_at FROM analysis_jobs
+  UNION ALL
+  SELECT id, source_event_id, CASE status WHEN 'queued' THEN 'pending' ELSE status END,
+    attempts, CASE WHEN last_error IS NULL THEN '' ELSE 'analysis_error' END,
+    retry_event_id, created_at, locked_at, completed_at, updated_at
+  FROM background_jobs WHERE type = 'memory_analysis'
+)`
+
+export function findAnalysisTask(id: string) {
+  return queryOne<AnalysisJobRow>(`SELECT * FROM ${analysisRows} WHERE id = ?`, [id])
+}
+
 export function listAnalysisJobs(options: AnalysisJobListOptions = {}): AnalysisJobRow[] {
   const where = options.status ? "WHERE status = ?" : ""
   const params: unknown[] = options.status ? [options.status] : []
   params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
   return query<AnalysisJobRow>(
-    `SELECT * FROM analysis_jobs
+    `SELECT * FROM ${analysisRows}
      ${where}
-     ORDER BY updated_at DESC, created_at DESC
+     ORDER BY updated_at DESC, created_at DESC, id
      LIMIT ? OFFSET ?`,
     params,
   )
@@ -98,6 +114,14 @@ export function markAnalysisJobSucceeded(id: string, attemptCount: number): Anal
     [id, attemptCount],
   )
   return result.changes === 1 ? getAnalysisJobById(id) : null
+}
+
+export function deferAnalysisJob(job: AnalysisJobRow, error: AnalysisJobErrorCode): boolean {
+  return run(
+    `UPDATE analysis_jobs SET status = 'pending', error_code = ?, updated_at = datetime('now')
+     WHERE id = ? AND status = 'running' AND attempt_count = ?`,
+    [error, job.id, job.attempt_count],
+  ).changes === 1
 }
 
 export function markAnalysisJobFailed(

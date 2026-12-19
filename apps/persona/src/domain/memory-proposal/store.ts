@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto"
-import { query, queryOne, run } from "../../infra/db/pool.js"
+import { visibleMemory } from "../memory/visibility.js"
+import { iterate, queryOne, run } from "../../infra/db/pool.js"
 import type { ProfileUpdate } from "../memory/types.js"
 
 export type MemoryProposalStatus = "pending" | "accepted" | "rejected"
@@ -19,6 +20,9 @@ export interface MemoryProposalRow {
   reviewed_at: string | null
   updated_at: string
   source_text: string | null
+  conflict_reason: string | null
+  previous_value: string | null
+  previous_source_event_id: string | null
 }
 
 export interface MemoryProposalListOptions {
@@ -28,15 +32,9 @@ export interface MemoryProposalListOptions {
   offset?: number
 }
 
-export interface MemoryProposalStats {
-  pending: number
-  accepted: number
-  rejected: number
-}
-
 const MEMORY_PROPOSAL_SELECT = `
   SELECT proposal.*,
-    CASE WHEN source_event.source IN ('telegram', 'web') AND source_event.type = 'message' THEN
+    CASE WHEN source_event.source = 'web' AND source_event.type IN ('message','note','idea','journal') THEN
       CASE WHEN json_valid(source_event.metadata) THEN
         CASE WHEN json_valid(source_event.payload) THEN
           CASE WHEN json_type(source_event.metadata) = 'object' AND (
@@ -56,7 +54,7 @@ const MEMORY_PROPOSAL_SELECT = `
 `
 
 export function createCoolingProfileProposals(
-  updates: ProfileUpdate[],
+  updates: Array<ProfileUpdate & { conflict?: { reason: string; previous: string; source: string | null } }>,
   sourceEventId: string | undefined,
 ): MemoryProposalRow[] {
   const candidates = updates
@@ -76,10 +74,12 @@ export function createCoolingProfileProposals(
 
     run(
       `INSERT INTO memory_proposals (
-         id, source_event_id, proposal_type, proposal_key, proposed_value, confidence
-       ) VALUES (?, ?, 'profile', ?, ?, ?)
+         id, source_event_id, proposal_type, proposal_key, proposed_value, confidence,
+         conflict_reason, previous_value, previous_source_event_id
+       ) VALUES (?, ?, 'profile', ?, ?, ?, ?, ?, ?)
        ON CONFLICT (source_event_id, proposal_type, proposal_key, proposed_value) DO NOTHING`,
-      [randomUUID(), sourceEventId, candidate.key, candidate.value, candidate.confidence],
+      [randomUUID(), sourceEventId, candidate.key, candidate.value, candidate.confidence,
+        candidate.conflict?.reason ?? null, candidate.conflict?.previous ?? null, candidate.conflict?.source ?? null],
     )
     const row = queryOne<MemoryProposalRow>(
       `${MEMORY_PROPOSAL_SELECT}
@@ -97,7 +97,7 @@ export function getMemoryProposalById(id: string): MemoryProposalRow | null {
   return queryOne<MemoryProposalRow>(`${MEMORY_PROPOSAL_SELECT} WHERE proposal.id = ?`, [id])
 }
 
-export function listMemoryProposals(options: MemoryProposalListOptions = {}): MemoryProposalRow[] {
+export function pageMemoryProposals(options: MemoryProposalListOptions = {}) {
   const where: string[] = []
   const params: unknown[] = []
   if (options.status) {
@@ -108,25 +108,18 @@ export function listMemoryProposals(options: MemoryProposalListOptions = {}): Me
     where.push("proposal.source_event_id = ?")
     params.push(options.sourceEventId.trim())
   }
-  params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
-
-  return query<MemoryProposalRow>(
-    `${MEMORY_PROPOSAL_SELECT}
-     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY proposal.created_at DESC, proposal.rowid DESC
-     LIMIT ? OFFSET ?`,
-    params,
-  )
-}
-
-export function getMemoryProposalStats(): MemoryProposalStats {
-  const stats: MemoryProposalStats = { pending: 0, accepted: 0, rejected: 0 }
-  for (const row of query<{ status: MemoryProposalStatus; count: number }>(
-    "SELECT status, COUNT(*) AS count FROM memory_proposals GROUP BY status",
+  const limit = normalizeLimit(options.limit ?? 20)
+  const offset = normalizeOffset(options.offset ?? 0)
+  const items: MemoryProposalRow[] = []
+  let total = 0
+  for (const row of iterate<MemoryProposalRow>(
+    `${MEMORY_PROPOSAL_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+     ORDER BY proposal.created_at DESC, proposal.rowid DESC`, params,
   )) {
-    stats[row.status] = Number(row.count)
+    if (!visibleMemory(row)) continue
+    if (total++ >= offset && items.length < limit) items.push(row)
   }
-  return stats
+  return { items, total, limit, offset }
 }
 
 export function markMemoryProposalReviewed(options: {
@@ -148,10 +141,11 @@ export function markMemoryProposalReviewed(options: {
 interface NormalizedCandidate {
   key: string
   value: string
+  conflict?: { reason: string; previous: string; source: string | null }
   confidence: number
 }
 
-function normalizeCandidate(update: ProfileUpdate): NormalizedCandidate | null {
+function normalizeCandidate(update: ProfileUpdate & Pick<NormalizedCandidate, "conflict">): NormalizedCandidate | null {
   const key = update.key.trim()
   if (!key) return null
   const value = JSON.stringify(update.value)
@@ -159,7 +153,7 @@ function normalizeCandidate(update: ProfileUpdate): NormalizedCandidate | null {
   if (!Number.isFinite(update.confidence) || update.confidence < 0 || update.confidence > 1) {
     throw new Error("memory proposal confidence must be between 0 and 1")
   }
-  return { key, value, confidence: update.confidence }
+  return { key, value, confidence: update.confidence, conflict: update.conflict }
 }
 
 function normalizeLimit(value: number): number {

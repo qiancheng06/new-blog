@@ -18,6 +18,17 @@ Run `npm.cmd run fixture:persona` after changing this pack, `prompt-builder.ts`,
 
 ---
 
+## 记忆预算与分析配置
+
+每次构建 Analysis 提示时按 `PERSONA_TIME_ZONE`（默认 Asia/Shanghai）写入当日 YYYY-MM-DD 和时区。示例日期随请求生成。当前输入是唯一提取依据，有历史时将 `{history,userMessage}` 编码为单条 user 消息。模型只返回隐藏 JSON，允许最外层 Markdown JSON 围栏。空白或 null 主题摘要视为未提供，未知时间线类型字符串回退 insight，其他字段仍按 Zod 校验，错误只报告路径。
+
+- Profile 优先使用 communication_style、interests、preferences、habits、skills、goals、work_style、language。数组只提交新增项。矛盾、暂态情绪和推测必须冷却。Mock 输入含「倾向」「好像」「不确定」等词也触发 cooling_required。
+- 时间线只收明确洞见、持续转变和重要里程碑。临时日程、待办、情绪和寒暄不应成为时间线事件。
+- 聊天与 note、idea、journal 共用 `PERSONA_ANALYSIS_ENDPOINT`、`PERSONA_ANALYSIS_MODEL`、`PERSONA_ANALYSIS_API_KEY`。未指定独立端点时使用当前提供方，Hermes 仍使用其服务认证。自定义分析端点缺分析密钥时沿用 OPENAI_API_KEY。Mock 不访问端点。对话工具调用及会话标识与后台分析分开。
+- `PERSONA_MEMORY_CONTEXT_MAX_CHARS` 设置 memoryContextMaxChars，默认 6000，0 关闭长期记忆块。接受一至六位非负整数，非法配置回退默认。按 JS 字符串长度计入分隔符、标签、说明、标题和列表符号，单项至多 800。近期会话、工作状态正文、项目与待办块单独管理。
+- 按置顶画像、置顶主题、当前项目名和关联主题、当前输入命中、近期活跃项排列。按层和 ID 去重，预算不足会截断或跳过。长期记忆仅共享可见的 profile、topic、timeline。每日摘要包含多条来源，不自动注入。近期对话严格按会话取，个人流排除私密、独立工作台和 Telegram 的来源链。Telegram 会话只取该聊天的近期对话，不注入个人长期记忆和工作上下文。
+- 成功回复提交时记录裁剪后的引用，详情见[同步与复盘](../04-application/memory-v2.md#同步和复盘)。Companion 仍是唯一默认外显通道，不输出内部推理或记忆块。
+
 ## Web 和 Android 动作建议（隐藏结构化提取）
 
 工作台与已认证 Android 的可见消息出现待办、提醒、日程、记住、偏好或时间加活动等线索时，`chatActionsPrompt` 与 Companion 并行运行。
@@ -43,9 +54,9 @@ Web 可使用本次已验证的自定义连接，否则按服务端 Analysis 连
 | 提醒我明天交周报 | 待办「交周报」，3 月 2 日截止 |
 | 记住偏好：回复简短 | 偏好「回复简短」，确认后生成待审提案 |
 
-候选逐项经过严格 Zod、输入相关性、敏感字段和业务校验。标题可去掉时间和分隔符，偏好值仍须来自原文。无效项丢弃，去重后最多 5 项。
+候选逐项经过严格 Zod、输入相关性、敏感字段和业务校验。标题可去掉时间和分隔符，偏好值可提炼改写，须有记忆意图并保留本轮输入的文字依据。无效项丢弃，去重后最多 5 项。
 主回复模型预算为 30 秒。独立提取预算为 15 秒，超时会取消请求，异常、拒绝或非法 JSON 只产生空动作。主回复失败会取消提取并保留失败任务。
-动作请求跳过两条自动 Memory 写入路径，避免提取降级时绕过确认和审核。普通 Analysis 协议不变。
+只有实际保存了有效 memoryProposal 的轮次才跳过自动分析。仅有待办、日历、空动作、误触发、提取失败或超时都照常入队。混合卡片按同一规则处理。用户可在核对稳定偏好后选择[直接生效](../04-application/memory-v2.md#对话确认和审核)。
 运行 `npm.cmd run fixture:persona`、`npm.cmd run contract:api` 和 `npm.cmd run contract:mobile` 验证提示词、提取与[设备确认](../04-application/mobile-api-v1.md)。
 
 ## Analysis Prompt（隐藏通道）
@@ -129,10 +140,7 @@ Memory 相关内容只作为 memory_patch 建议，不直接落库，也不要�
 1. 只提交建议，不直接落库
 2. 情绪化内容必须标注冷却期
 3. 检测到与现有 profile 矛盾的信息时，标注冲突，不要立即覆盖
-4. Timeline 事件仅在以下情况提交：
-   - 新主题出现且连续 3 次以上
-   - 用户明确表达观点变化
-   - 长时间跨度后回访旧主题
+4. Timeline 仅接收有明确依据的洞见、持续转变或重要里程碑。使用事件当地日期。
 
 ---
 

@@ -12,6 +12,7 @@ import type { CompanionCompletionOptions } from "../infra/llm/deepseek.js"
 import { createCalendarEvent, listCalendarTags, validateCalendarCreation } from "./calendar.js"
 import { getCurrentDailySummaryDate } from "./daily-summary.js"
 import { createTodo, validateTodoCreation } from "./todos.js"
+import { correctMemoryProfile, MemoryValidationError } from "./memory.js"
 import { isReviewableText } from "./visible-content.js"
 
 const ACTION_VERSION = 1
@@ -90,7 +91,12 @@ function readBoundDraft(value: unknown, input: string): Candidate | null {
   if (!result.success) return null
   const action = result.data
   if (action.kind === "memoryProposal") {
-    if (!/记住|偏好|\bremember\b/i.test(input) || !input.includes(action.draft.proposedValue)) return null
+    if (!/记住|偏好|\bremember\b/i.test(input) || !isReviewableText(input)) return null
+    // This tool sees only this input. Permit paraphrases with an anchor in it.
+    const compact = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+    const source = compact(input.replace(/记住|偏好|\bremember\b/gi, ""))
+    const value = compact(action.draft.proposedValue)
+    if (!source.includes(value) && ![...value.matchAll(/(?=(..))/gu)].some(m => source.includes(m[1]))) return null
   } else if (!relatedTitle(input, action.draft.title)) return null
   if (action.kind === "todo" && action.draft.projectId && !input.includes(action.draft.projectId)) return null
   return action
@@ -111,11 +117,6 @@ function validateCandidate(value: unknown, input: string): Candidate | null {
 }
 
 export { hasActionCue }
-
-export function isActionTurn(source: EventRow): boolean {
-  const input = actionInput(source)
-  return Boolean(input && hasActionCue(input.text))
-}
 
 export async function proposeChatActions(source: EventRow, connection: CompanionCompletionOptions, parent?: AbortSignal): Promise<Candidate[]> {
   try {
@@ -152,13 +153,16 @@ export async function proposeChatActions(source: EventRow, connection: Companion
 
 export function saveChatActions(source: EventRow, reply: EventRow, actions: Candidate[]) {
   const input = actionInput(source)
-  if (!input) return
+  if (!input) return false
+  let savedMemory = false
   const expiresAt = new Date(Date.parse(reply.timestamp) + ACTION_TTL_MS).toISOString()
   for (const { kind, draft } of actions) {
-    run(`INSERT INTO chat_actions (id, source_event_id, reply_event_id, kind, draft_json, version, expires_at, origin, device_id)
+    const result = run(`INSERT INTO chat_actions (id, source_event_id, reply_event_id, kind, draft_json, version, expires_at, origin, device_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [randomUUID(), source.id, reply.id, kind, JSON.stringify(draft), ACTION_VERSION, expiresAt, input.origin, input.deviceId])
+    if (kind === "memoryProposal" && result.changes === 1) savedMemory = true
   }
+  return savedMemory
 }
 
 function pendingDraft(row: ActionRow, input: string): Candidate | null {
@@ -172,7 +176,7 @@ export type ChatAction = Candidate & { actionId: string; sourceEventId: string }
 // caller's pending, currently valid drafts.
 function boundActions(replyIds: string[]) {
   if (!replyIds.length) return []
-  const rows = query<ActionRow & { confirmed_at: string | null }>(`SELECT a.*, audit.timestamp AS confirmed_at FROM chat_actions a
+  const rows = query<ActionRow & { confirmed_at: string | null; audit: string | null }>(`SELECT a.*, audit.timestamp AS confirmed_at, audit.payload AS audit FROM chat_actions a
     JOIN conversation_jobs j ON j.source_event_id = a.source_event_id AND j.reply_event_id = a.reply_event_id
     LEFT JOIN events audit ON audit.id = a.confirmation_event_id
     WHERE j.status = 'succeeded'
@@ -216,7 +220,7 @@ export type SyncedAction = Candidate & {
   canDismiss: boolean
   confirmedAt?: string
   dismissedAt?: string
-  result?: { kind: Candidate["kind"]; targetId: string }
+  result?: { kind: Candidate["kind"]; targetId: string; directApply?: boolean }
 }
 
 export function syncedActionsByReply(replyIds: string[], deviceId: string | null) {
@@ -233,7 +237,8 @@ export function syncedActionsByReply(replyIds: string[], deviceId: string | null
       canDismiss: allowed, canConfirm: allowed,
       ...(row.confirmed_at ? { confirmedAt: row.confirmed_at } : {}),
       ...(row.dismissed_at ? { dismissedAt: row.dismissed_at } : {}),
-      ...(row.target_id ? { result: { kind: row.kind, targetId: row.target_id } } : {}),
+      ...(row.target_id ? { result: { kind: row.kind, targetId: row.target_id,
+        ...(row.audit && parseObject(row.audit)?.direct_apply === true ? { directApply: true } : {}) } } : {}),
     })
     results.set(row.reply_event_id, items)
   }
@@ -245,7 +250,7 @@ export function expirePendingChatActions() {
 }
 
 export function resolveChatAction(
-  operation: "confirm" | "dismiss", actionId: string, requestId: string, deviceId: string | null = null,
+  operation: "confirm" | "dismiss", actionId: string, requestId: string, deviceId: string | null = null, directApply?: boolean,
 ) {
   const outcome = withImmediateTransaction(() => {
     const row = queryOne<ActionRow>("SELECT * FROM chat_actions WHERE id = ?", [actionId])
@@ -262,8 +267,14 @@ export function resolveChatAction(
         queryOne("SELECT 1 FROM chat_actions WHERE request_id = ? AND id <> ?", [requestId, actionId])) {
       throw new ChatActionConflictError()
     }
+    if (directApply !== undefined && (operation !== "confirm" || row.kind !== "memoryProposal")) {
+      throw new MemoryValidationError("directApply requires memoryProposal")
+    }
     if (row.status === "confirmed" && operation === "confirm") {
-      return { eventId: row.confirmation_event_id, kind: row.kind, targetId: row.target_id, duplicate: true }
+      const audit = row.confirmation_event_id && getEventById(row.confirmation_event_id)
+      const applied = audit && parseObject(audit.payload)?.direct_apply === true
+      return { eventId: row.confirmation_event_id, kind: row.kind, targetId: row.target_id, duplicate: true,
+        ...(applied ? { directApply: true } : {}) }
     }
     if (row.status === "dismissed" && operation === "dismiss") {
       return { eventId: row.dismissal_event_id, actionId, status: row.status, dismissedAt: row.dismissed_at, duplicate: true }
@@ -286,12 +297,22 @@ export function resolveChatAction(
     }
     const action = pendingDraft(row, input.text)
     if (!action) throw new ChatActionConflictError()
-    const event = insertEvent(createChatActionEvent("chat_action_confirmed", audit))
-    const targetId = createTarget(action, row.source_event_id)
+    if (directApply && (!hasActionCue(input.text) ||
+        !/^(?:请\s*)?(?:帮我|给我|替我)?\s*(?:记住|remember\b|(?:我的?)?偏好[：:])/iu.test(input.text.trim()) ||
+        !/偏好|习惯|喜欢|希望|以后|总是|优先|倾向|prefer|always|like/i.test(input.text) ||
+        /倾向|好像|不确定|情绪|心情|也许|可能|暂时|难过|焦虑|生气|伤心/.test(input.text))) {
+      throw new ChatActionConflictError()
+    }
+    const event = insertEvent(createChatActionEvent("chat_action_confirmed",
+      { ...audit, ...(directApply ? { direct_apply: true } : {}) }))
+    const targetId = directApply && action.kind === "memoryProposal"
+      ? correctMemoryProfile({ key: action.draft.key, value: action.draft.proposedValue, reason: "用户确认直接记住偏好" },
+        row.source_event_id).profile.id
+      : createTarget(action, row.source_event_id)
     const result = run(`UPDATE chat_actions SET status = 'confirmed', request_id = ?, confirmation_event_id = ?, target_id = ?
       WHERE id = ? AND status = 'pending' AND version = ?`, [requestId, event.id, targetId, row.id, ACTION_VERSION])
     if (result.changes !== 1) throw new ChatActionConflictError()
-    return { eventId: event.id, kind: action.kind, targetId, duplicate: false }
+    return { eventId: event.id, kind: action.kind, targetId, duplicate: false, ...(directApply ? { directApply: true } : {}) }
   })
   if (!outcome) throw new ChatActionConflictError()
   return outcome

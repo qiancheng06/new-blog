@@ -23,6 +23,10 @@ export function query<T = any>(sql: string, params?: unknown[]): T[] {
   return (params ? stmt.all(...params) : stmt.all()) as T[]
 }
 
+export function iterate<T>(sql: string, params: unknown[]): IterableIterator<T> {
+  return _db.prepare(sql).iterate(...params) as IterableIterator<T>
+}
+
 export function queryOne<T = any>(sql: string, params?: unknown[]): T | null {
   const stmt = _db.prepare(sql)
   const row = params ? stmt.get(...params) : stmt.get()
@@ -46,13 +50,20 @@ export function initializeDb(): void {
   const sql = readFileSync(schemaPath, "utf-8")
 
   withImmediateTransaction(() => {
+    // Replace old FTS triggers together with the projections they depend on.
+    for (const tier of ["topic", "timeline", "profile"]) {
+      _db.exec(`DROP TRIGGER IF EXISTS memory_search_${tier}_insert;
+                DROP TRIGGER IF EXISTS memory_search_${tier}_update;`)
+    }
     _db.exec(sql)
+    migrateProjectionState(sql)
+    ensureColumn("conversation_jobs", "injected_memories", "TEXT")
+    ensureColumn("background_jobs", "retry_event_id", "TEXT")
     ensureColumn("mobile_devices", "platform", "TEXT NOT NULL DEFAULT 'android' CHECK (platform IN ('android', 'windows'))")
     const previous = queryOne<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='chat_actions'")
     if (!previous?.sql.includes("'windows'")) migrateChatActions(sql)
   })
   migrateWorkspaceHistory()
-  migrateProjectionState()
   migrateProjectTodoSchema(_db)
   migrateDailyNotes()
   migrateCalendarSchema()
@@ -90,7 +101,24 @@ function migrateWorkspaceHistory(): void {
   })
 }
 
-function migrateProjectionState(): void {
+function migrateProjectionState(schema: string): void {
+  for (const table of ["profile", "topics", "timeline_events"] as const) {
+    ensureColumn(table, "pinned", "INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))")
+    ensureColumn(table, "last_referenced_at", "TEXT")
+    ensureColumn(table, "reference_count", "INTEGER NOT NULL DEFAULT 0")
+  }
+  ensureColumn("timeline_events", "state", "TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','archived','suppressed'))")
+  ensureColumn("timeline_events", "state_event_id", "TEXT REFERENCES events(id)")
+  ensureColumn("timeline_events", "state_reason", "TEXT")
+  ensureColumn("profile", "confidence", "REAL DEFAULT 0.7 CHECK (confidence BETWEEN 0 AND 1)")
+  ensureColumn("profile", "memory_tier", "TEXT NOT NULL DEFAULT 'profile'")
+  ensureColumn("profile", "manual", "INTEGER NOT NULL DEFAULT 0")
+  ensureColumn("memory_proposals", "conflict_reason", "TEXT")
+  ensureColumn("memory_proposals", "previous_value", "TEXT")
+  ensureColumn("memory_proposals", "previous_source_event_id", "TEXT")
+  ensureColumn("topics", "source_event_id", "TEXT")
+  const legacy = ensureColumn("topics", "visibility", "TEXT NOT NULL DEFAULT 'user'")
+
   ensureColumn("profile", "state", "TEXT NOT NULL DEFAULT 'active'")
   ensureColumn("profile", "state_event_id", "TEXT REFERENCES events(id)")
   ensureColumn("profile", "state_reason", "TEXT NOT NULL DEFAULT ''")
@@ -99,6 +127,22 @@ function migrateProjectionState(): void {
   ensureColumn("topics", "state_event_id", "TEXT REFERENCES events(id)")
   ensureColumn("topics", "state_reason", "TEXT NOT NULL DEFAULT ''")
   ensureColumn("topics", "state_updated_at", "TEXT")
+
+  // The former UNIQUE(name) mixed channels. Preserve unattributable rows
+  // intact in their own namespace, including counts and governance history.
+  if (legacy) {
+    const definition = schema.match(/CREATE TABLE IF NOT EXISTS topics \([\s\S]*?\n\);/)?.[0]
+    if (!definition) throw new Error("topics definition missing")
+    const dependents = query<{ sql: string }>(`SELECT sql FROM sqlite_master
+      WHERE tbl_name = 'topics' AND type IN ('index','trigger') AND sql IS NOT NULL`)
+    _db.exec(definition.replace("topics", "upgraded_topics"))
+    const columns = query<{ name: string }>("PRAGMA table_info(upgraded_topics)").map(row => row.name).join(", ")
+    _db.exec(`INSERT INTO upgraded_topics (${columns}) SELECT ${columns} FROM topics ORDER BY rowid;
+      UPDATE upgraded_topics SET visibility = 'legacy' WHERE source_event_id IS NULL;
+      DROP TABLE topics;
+      ALTER TABLE upgraded_topics RENAME TO topics;`)
+    for (const { sql } of dependents) _db.exec(sql)
+  }
 
   _db.exec("CREATE INDEX IF NOT EXISTS idx_profile_state_updated ON profile(state, updated_at DESC);")
   _db.exec("CREATE INDEX IF NOT EXISTS idx_topics_state_active ON topics(state, last_active_at DESC);")
@@ -129,7 +173,7 @@ function rebuildMemorySearchIndex(): void {
       `INSERT INTO memory_search (
          entity_type, entity_id, title, body, state, source_event_id, memory_date
        )
-       SELECT 'topic', id, name, summary, state, NULL, last_active_at FROM topics`,
+       SELECT 'topic', id, name, summary, state, source_event_id, last_active_at FROM topics`,
     )
     _db.exec(
       `INSERT INTO memory_search (
@@ -141,7 +185,7 @@ function rebuildMemorySearchIndex(): void {
       `INSERT INTO memory_search (
          entity_type, entity_id, title, body, state, source_event_id, memory_date
        )
-       SELECT 'timeline', id, type, summary, 'active', source_event_id, date FROM timeline_events`,
+       SELECT 'timeline', id, type, summary, state, source_event_id, date FROM timeline_events`,
     )
     _db.exec(
       `INSERT INTO memory_search (
@@ -156,7 +200,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "profile" | "topics" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
+  tableName: "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
   columnName: string,
   definition: string,
 ): boolean {

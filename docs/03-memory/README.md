@@ -60,14 +60,13 @@ inserted.
 
 - `applyMemoryPatch(patch, { sourceEventId })`: writes topic, profile, timeline,
   and cooled Profile proposals in one domain transaction.
-- `upsertTopicUpdates(updates)`: creates topics by name or refreshes existing
-  topics, increments `message_count`, and updates `last_active_at`.
-- `upsertProfileUpdates(updates, { sourceEventId })`: progressively updates
-  profile keys by replacing the JSON value and latest source event reference.
-  Updates marked `cooling_required` never enter Profile directly; they are
-  persisted as pending `memory_proposals` for explicit review.
-- `appendTimelineEvents(events, { sourceEventId })`: appends immutable timeline
-  rows. Existing timeline rows are never updated.
+- `upsertTopicUpdates(updates, { sourceEventId })` updates active topics by
+  name and visibility, increments `message_count`, and refreshes the source.
+- `upsertProfileUpdates(updates, { sourceEventId })` merges array additions.
+  Low confidence, cooling and protected-value conflicts go to review.
+  Archived and suppressed keys stay inactive.
+- `appendTimelineEvents(events, { sourceEventId })` appends facts. Later state
+  and reference updates preserve the original summary and source.
 - `getMemoryContext({ topicLimit, profileLimit, timelineLimit })`: reads the
   latest topic, profile, and timeline rows for AI runtime context.
 - `inspectMemory({ topicLimit, profileLimit, timelineLimit })`: returns a
@@ -128,86 +127,28 @@ startup compensation, interrupted-attempt recovery, and bounded retries. Run
 state contains no Memory text. Manual exports remain available without changing
 scheduled-run state.
 
-## Current read loop
+## 多级记忆与升级
 
-`apps/persona/src/ai-runtime/operators/process-message.ts` now reads memory before
-calling Companion:
+`initializeDb()` 在事务中用缺列检查升级旧库，保留 Event、画像、主题、时间线、任务、动作和原有同步序号。旧主题原先按名称全局聚合，无法可靠拆出私密来源的摘要与计数。迁移保留原行和治理记录，将无来源旧行置于 legacy 分区，取消单列唯一约束。新数据使用 (name,visibility) 唯一键。重复启动不会重新归类或重置引用计数。具体列见[数据模型](data-model.md)。
 
-1. Application saves the incoming Event.
-2. AI runtime searches Memory using the current user text and also loads bounded
-   recent active Memory.
-3. Companion receives relevant results first, followed by deduplicated recent
-   long-term context.
-4. Analysis runs asynchronously and returns a `memory_patch`.
-5. Analysis calls may overlap, but Memory commits follow input reservation order.
-6. Memory writes stable patch items and pending cooled proposals with the saved
-   Event id as provenance.
+主题按 user、private、telegram 隔离。自动更新只累加同分区活跃行，保留无新增摘要时的旧摘要。人工编辑不增加消息数。画像、主题、时间线、提案在分页前复核来源、治理事件和父事件，私密链、跨渠道及不安全字段不进入个人流。原始来源 Event 不可改写。
 
-A failed Analysis releases its queue slot so later Memory commits continue. If
-Companion fails before Analysis is scheduled, the reservation is cancelled for
-the same reason. This keeps replies responsive without allowing an older,
-slower patch to overwrite newer Profile state.
+## 画像治理
 
-## Durable Analysis jobs
+- 每次只处理 patch 指定的键。自动写入不能复活 archived 或 suppressed，也不能用旧来源覆盖更新的画像。时间相同时按 Event 插入顺序裁决。跨渠道同键不混合。
+- confidence 小于 0.3 或 cooling_required 为 true 时只进入待审。数组保留旧顺序并深比较去重，追加新成员。相同事实不下调已有保护。人工修正或审核过、置顶或原置信度至少 0.8 的画像遇到不一致标量、类型变更或明显否定的数组增量，保留旧值并产生带 conflict_reason、previous_value 和原来源的待审项。冲突判定是保守规则，无法穷尽自然语言矛盾。
+- `memory_proposals` 按来源、类型、键、提案值去重。待审和拒绝不入画像、FTS 或提示。审核仅一次，接受可修订单键和值，拒绝忽略修订。审计保留原提案和实际应用内容。手动修正和审核可显式替换单键值，保留原状态，恢复需单独审计。新建手动画像的置信度默认 1，标记 manual，后续低置信输入不能取消保护。
+- 确认聊天卡默认只产生待审提案。显式核对稳定偏好后可选 directApply，原输入、确认和修正均可追溯。详见[接口及错误](../04-application/memory-v2.md)。
 
-Every asynchronous Analysis is represented by one `analysis_jobs` row keyed by
-its immutable source Event. The state machine is `pending -> running ->
-succeeded|failed`; attempts use privacy-safe error codes and never persist user
-text, provider output, or raw exception messages.
+## 检索与引用
 
-Memory projection writes and `succeeded` commit in one database transaction.
-Manual retries are allowed only from `failed`, append an
-`analysis_retry_requested` Event, and increment `attempt_count`. Jobs left in
-`pending` or `running` after a process interruption become failed with
-`error_code = interrupted` on the next runtime start.
+FTS5 trigram 索引由写入触发器同步，初始化由投影重建。索引记录 topic 来源及 timeline 状态，引用计数不触发重建。查询先去除常见前缀，再取最多 96 个三元组与长词、最多 96 个候选分词，超长问题兼顾首尾。中文一二字及英文词另做参数化子串匹配。可见性和状态在分页前检查。搜索故障时提示仍可回退近期记忆。
 
-Profile updates compare source Event timestamps. A recovered older Analysis may
-still add its previously unwritten Topic or Timeline evidence, but it cannot
-replace Profile state already sourced from a newer Event.
-When timestamps tie, Event insertion order breaks the tie. Governed manual
-Profile corrections explicitly bypass this automatic stale-source guard.
+[Prompt Builder](../02-persona/prompt-pack.md#记忆预算与分析配置) 在预算内选材。成功回复和引用元数据、计数同事务提交。重放、仅构建提示和读取记录不计数。历史引用只保存 tier、id 和简短 label，不保存整份提示，返回前再次检查当前状态和标签。
 
-This is the current minimal memory loop. It is intentionally simple: Memory
-decides how rows are read and written, while Persona only consumes formatted
-context and proposes future patches.
+## 持久任务
 
-## Query-aware retrieval
-
-`memory_search` is a derived SQLite FTS5 table using the trigram tokenizer. It
-indexes active-state metadata for Profile, Topic, Timeline, and Daily Note
-projections. Source tables remain authoritative:
-
-- insert/update/delete triggers synchronize runtime writes
-- `initializeDb()` rebuilds the complete index from source projections
-- exact substring matches rank first; trigram term matches provide broader
-  Chinese and Latin recall
-- one- and two-character searches use the exact substring path
-- archived or suppressed Profile/Topic rows remain indexed with their state but
-  are excluded from all search and Prompt retrieval
-- pending/rejected proposals are never indexed
-- Prompt retrieval catches index failures and falls back to bounded recent
-  Memory; the explicit search API still reports failures for diagnosis
-
-Relevant results are capped and each formatted item is truncated before Prompt
-assembly. FTS rows are not provenance and must never be edited directly.
-
-## Cooling and proposal review
-
-`cooling_required` is a governance boundary, not a discard flag. Each valid
-cooled Profile update becomes one deduplicated pending `memory_proposals` row.
-Pending and rejected values are excluded from Profile and therefore cannot
-enter Companion prompts.
-
-Application exposes:
-
-- `GET /api/memory/proposals?status=&sourceEventId=&limit=&offset=`
-- `POST /api/memory/proposals/:id/review`
-
-Review requires `decision = accept|reject` and a non-empty reason. Acceptance
-atomically appends a `memory_proposal_accepted` Event, writes the proposed value
-to Profile, and marks the proposal accepted. Rejection appends a
-`memory_proposal_rejected` Event and leaves Profile unchanged. A proposal can be
-reviewed only once; later attempts return a conflict.
+聊天默认写 background_jobs，Capture 和有序分析写 analysis_jobs。两者共用分析配置、初次尝试后最多三次退避重试，按 1、2、4 秒等待。任务状态与 patch 成功提交原子化。失败任务通过 Web 的 [Analysis 管理接口](../04-application/api-smoke-test.md#get-apianalysis-jobs) 查看和重试。
 
 ## Read-only inspection contract
 
@@ -236,11 +177,11 @@ Workspace and debug panels must read Memory through Application HTTP APIs, not
 through SQLite files or domain stores directly. The current read routes are:
 
 - `GET /api/memory`
-- `GET /api/memory/topics?limit=&offset=&name=`
-- `GET /api/memory/profile?limit=&offset=&key=`
-- `GET /api/memory/timeline?limit=&offset=&type=&date=&sourceEventId=`
+- `GET /api/memory/topics?limit=&offset=&name=&state=`
+- `GET /api/memory/profile?limit=&offset=&key=&state=`
+- `GET /api/memory/timeline?limit=&offset=&state=&type=&date=&sourceEventId=`
 - `GET /api/memory/sources`
-- `GET /api/memory/search?q=&limit=`
+- `GET /api/memory/search?q=&limit=&offset=&state=`
 - `GET /api/memory/proposals?status=&sourceEventId=&limit=&offset=`
 
 These routes are implemented through `apps/persona/src/application/memory.ts`.
@@ -283,8 +224,7 @@ Memory then updates the Profile row through the normal domain write path and
 sets `source_event_id` to the correction Event id.
 
 Do not add profile delete, raw Memory patch, or SQL/admin cleanup routes without
-a separate schema/projection design. Forgetting or hiding profile facts requires
-a later governed flow; physical deletion must not be used as a shortcut.
+a separate schema/projection design. Use the audited state endpoints for hiding and restoring facts.
 
 ## Real-Mode Evaluation Cleanup Boundary
 
@@ -312,7 +252,6 @@ Automatic cleanup is intentionally narrow:
 - `profile` rows are listed for review, not deleted automatically. Profile is an
   upsert table, so deleting a row may remove a long-term fact that existed before
   the test.
-- `topics` are listed for review, not deleted automatically. Topics currently do
-  not store `source_event_id`.
+- `topics` are listed for review, not deleted automatically. Topic source IDs describe the latest evidence only.
 - `events` are listed for review, not deleted automatically. Events remain the
   immutable fact source unless a separate governance/admin cleanup is approved.

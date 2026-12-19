@@ -45,6 +45,7 @@ export function actionProviderFixture(text: string) {
       kind: "timed", timeZone: "Asia/Shanghai", startsAt: "2027-03-08T19:00:00+08:00", endsAt: "2027-03-08T21:00:00+08:00",
     } }),
   ]
+  if (text.includes("先写结论")) calls.push(call("propose_memory", { key: "report_style", proposedValue: "周报结论优先" }))
   if (text.includes("记住")) calls.push(call("propose_memory", { key: "preference", proposedValue: "回复简短" }))
   if (text.includes("周报")) calls.push(call("create_todo", { title: "交周报", dueDate: "2027-03-02" }))
   if (!text.includes("读书")) return {
@@ -89,6 +90,7 @@ export async function verifyChatActions(port: number, providerPort: number, requ
   for (const text of ["加待办", "安排日程：", "记住偏好 ！", "加待办：密码=hidden", "加待办：chat_id=112233"]) {
     const result = await chat(text)
     assert.deepEqual(result.actions, [])
+    assert(queryOne("SELECT 1 FROM background_jobs WHERE source_event_id=?", [result.eventId]))
     assert.doesNotMatch(JSON.stringify(result), /hidden|112233/)
   }
 
@@ -120,9 +122,13 @@ export async function verifyChatActions(port: number, providerPort: number, requ
     assert.equal(queryOne("SELECT reply_event_id FROM chat_actions WHERE id = ?", [action.actionId]).reply_event_id,
       result.replyEventId)
     assert(!queryOne("SELECT 1 FROM analysis_jobs WHERE source_event_id = ?", [result.eventId]))
-    assert(!queryOne("SELECT 1 FROM background_jobs WHERE source_event_id = ?", [result.eventId]))
+    assert.equal(queryOne("SELECT COUNT(*) AS n FROM background_jobs WHERE source_event_id = ?", [result.eventId]).n,
+      action.kind === "memoryProposal" ? 0 : 1)
     actions.push(action)
   }
+  for (let i = 0; i < 200 && getPendingBackgroundTaskCount(); i++) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(counts()[4], before[4] + 2)
+  before[4] += 2
   assert.deepEqual(counts(), before)
   const [todo, calendar, memory] = actions
   const key = { requestId: "confirm-todo" }
@@ -170,7 +176,7 @@ export async function verifyChatActions(port: number, providerPort: number, requ
     assert.equal(JSON.parse(audit.payload).source_event_id, actions[i].sourceEventId)
   }
   const reviewPath = `memory/proposals/${third.targetId}/review`
-  await request(reviewPath, { decision: "accept" }, 400)
+  await request(reviewPath, { decision: "accept", proposedValue: "" }, 400)
   assert.deepEqual(counts(), before.map((n, i) => i < 3 ? n + 1 : n))
   assert(!queryOne("SELECT 1 FROM profile WHERE key = 'preference'"))
   const pending = await request(`memory/proposals?sourceEventId=${memory.sourceEventId}`)
@@ -211,6 +217,7 @@ export async function verifyChatActions(port: number, providerPort: number, requ
 
   const initialConfig = { ...config }
   config.llmProvider = "deepseek"
+  config.analysisEndpoint = `http://127.0.0.1:${providerPort}/v1/chat/completions`
   try {
     const ai = { endpoint: `http://127.0.0.1:${providerPort}/v1/chat/completions`,
       model: "local-fixture", backgroundAnalysis: false }
@@ -288,12 +295,13 @@ async function verifySpokenActions(request: ReturnType<typeof api>) {
 }
 
 async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpoint: string }, records: ProviderRecord[]) {
-  const custom = (text: string, status = 200) => request("chat", { text, ai, requestId: randomUUID() }, status)
+  const custom = (text: string, status = 200) => request("chat", { text, ai: { ...ai, backgroundAnalysis: true }, requestId: randomUUID() }, status)
   for (const text of ["加待办：异常", "加待办：参数非法", "提醒我交周报被拒绝"]) {
     const empty = await custom(text)
     assert.equal(empty.reply, "custom provider reply: " + text)
     assert.equal(empty.conversationJobStatus, "succeeded")
     assert.deepEqual(empty.actions, [])
+    assert(queryOne("SELECT 1 FROM background_jobs WHERE source_event_id=?", [empty.eventId]))
   }
   const failed = await custom("加待办：主回复失败", 500)
   assert.deepEqual(queryOne("SELECT status, error_code FROM conversation_jobs WHERE id = ?", [failed.conversationJobId]),
@@ -305,6 +313,7 @@ async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpo
   assert(elapsed >= 14_000 && elapsed < 20_000, "tool deadline must be independent and bounded")
   assert.equal(slow.reply, "custom provider reply: 加待办：工具超时")
   assert.deepEqual(slow.actions, [])
+  assert(queryOne("SELECT 1 FROM background_jobs WHERE source_event_id=?", [slow.eventId]))
   await new Promise(resolve => setTimeout(resolve, 1_200))
   for (const phrase of ["主回复失败", "工具超时"]) {
     const calls = records.filter(record => record.body.tools && JSON.stringify(record.body.messages).includes(phrase))
@@ -340,7 +349,7 @@ async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpo
     assert.deepEqual(history.items.find((item: { sourceEventId: string }) => item.sourceEventId === first.eventId).actions, first.actions)
     const pref = await request("chat", { text: "记住偏好：回复简短", conversationId })
     assert.equal(pref.actions[0].kind, "memoryProposal")
-    const calls = records.slice(from)
+    const calls = records.slice(from).filter(record => !record.body.response_format || record.body.tools)
     assert.equal(calls.length, 6)
     for (const record of calls) {
       assert.equal(record.authorization, "Bearer " + config.hermesApiKey)
@@ -418,8 +427,8 @@ export async function verifyDailyReview(port: number) {
     assert.equal(result.dailySummary, null)
     assert.equal(result.captures.total, 3)
     assert.deepEqual(result.pendingProposals.items, [
-      { id: first.id, sourceEventId: idea.id, key: "preference", proposedValue: { color: "绿色" }, createdAt: first.created_at },
-      { id: last.id, sourceEventId: message.id, key: "preference", proposedValue: "简单", createdAt: "2031-03-11 12:00:00" },
+      { id: first.id, sourceEventId: idea.id, key: "preference", confidence: 0.5, sourceText: "新点子", proposedValue: { color: "绿色" }, createdAt: first.created_at },
+      { id: last.id, sourceEventId: message.id, key: "preference", confidence: 0.5, sourceText: "普通聊天", proposedValue: "简单", createdAt: "2031-03-11 12:00:00" },
     ])
     const paged = await request(`${url}&limit=1&captureOffset=2&proposalOffset=1`)
     assert.deepEqual(paged.captures, { items: [result.captures.items[2]], total: 3, limit: 1, offset: 2 })
@@ -427,7 +436,7 @@ export async function verifyDailyReview(port: number) {
     const empty = await request(`${url}&limit=101&proposalOffset=99`)
     assert.deepEqual(empty.pendingProposals, { items: [], total: 2, limit: 100, offset: 99 })
     assert.equal(empty.captures.items.length, 3)
-    assert.doesNotMatch(JSON.stringify(result), /887766554|11223344|778899|chat_id|payload|metadata|次日|前夜|普通聊天/)
+    assert.doesNotMatch(JSON.stringify(result), /887766554|11223344|778899|chat_id|payload|metadata|次日|前夜/)
     assert.equal(changes(), before, "reading an absent summary must not write anything")
 
     const { note: summary } = await generateDailySummary({ date })

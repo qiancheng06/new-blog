@@ -62,7 +62,7 @@ function createAnalysisResult(userMessage: string): AnalysisResult {
     research: { core_points: [], hidden_assumptions: [], open_questions: [] },
     critic: { confidence: 0, counter_examples: [], evidence_gaps: [] },
     memory_patch: {
-      profile_updates: [{ key: profileKey(), value: userMessage, confidence: 1 }],
+      profile_updates: [{ key: profileKey(), value: userMessage, confidence: 0.6 }],
       topic_updates: [],
       timeline_events: [],
     },

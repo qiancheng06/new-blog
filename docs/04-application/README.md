@@ -23,6 +23,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 常读文档
 
+- [多级记忆接口](memory-v2.md) 汇总 Web 与设备的读写、分页、确认、审核与引用。
+
 - [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
 - [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
 - [mobile-api-v1.md](mobile-api-v1.md) 和 `npm.cmd run contract:mobile` 覆盖 Android 配对、令牌轮换、设备撤销、个人会话管理与同步、对话动作确认与待办读写。
@@ -75,7 +77,7 @@ Telegram 文本到 Event 的纯转换逻辑位于
 本地 Workspace 的 Companion chat 入口默认连接 Application API
 `http://127.0.0.1:3001`。在线检查使用 `GET /health`，聊天请求使用
 `POST /api/chat`；`/api/chat` 会进入 Conversation Flow，并可能按当前 LLM
-配置触发真实模型调用。工作台、桌面和已配对 Android 省略 `conversationId` 时使用 `personal:main`，也可用服务端创建的 `personal:<UUID>` 跨端续聊。近期对话、Hermes 会话键和发送重试按会话隔离。全局记忆、待办、日历和项目继续共享。个人聊天的提示词排除能追溯到私密或 Telegram 输入的 Profile、时间线和记忆检索项，不改变记忆写入和审核流程。
+配置触发真实模型调用。工作台、桌面和已配对 Android 省略 `conversationId` 时使用 `personal:main`，也可用服务端创建的 `personal:<UUID>` 跨端续聊。近期对话、Hermes 会话键和发送重试按会话隔离。全局记忆、待办、日历和项目继续共享。个人聊天提示会复核画像、主题、时间线、检索项和工作上下文的来源链，包括审核与治理事件，排除私密和 Telegram 输入。
 
 工作台的 [个人会话列表与管理](api-smoke-test.md#个人会话列表与管理) 使用 `/api/chat/conversations`，沿用网关与来源限制。[Mobile v1](mobile-api-v1.md#个人会话列表与管理) 使用 `/api/mobile/v1/chat/conversations`，先验证设备 Bearer。双端均支持创建、按标题及可见正文搜索、改名、软归档与恢复。归档保留历史，发送返回 `409`，主对话禁止归档。列表、搜索与 [个人聊天同步](api-smoke-test.md#个人聊天同步) 共用可见轮次边界。列表摘要包含元数据修订，客户端按 ID 独立保存 `/sync` 首屏水位和增量 `nextAfterSeq`，不能用摘要序号推进轮次进度。
 
@@ -114,11 +116,11 @@ Workspace 可通过只读 Capture API 查看安全字段和后台分析状态。
 Web 与已配对 Android 的 `actions` 只包含用户可核对的日程、待办和偏好草稿。Bearer 鉴权确定移动设备身份，输入事件分别保存设备归属和所选会话范围。
 `chat_actions` 绑定不可变输入、成功的 Companion 回复、来源和设备。旧库原有记录迁移为 Web，原 Event 保持不变。
 提取与主回复并行，分别限时 15 秒和 30 秒。同一 Hermes 会话逐回合执行，预算从各回合开始调用模型时算起。
-提取失败只返回空动作，动作请求跳过两条自动 Memory 写入路径。普通聊天和 Telegram 保留原流程。
+提取失败只返回空动作。只有成功保存了有效记忆卡片的轮次才跳过重复自动分析，其他轮次保留分析。
 
 工作台使用 `POST /api/chat/actions/:actionId/confirm`，Android 使用 `POST /api/mobile/v1/chat/actions/:actionId/confirm`。
 两端也可用相应路径的 `/dismiss` 忽略卡片。同步接口展示完整状态，旧待确认列表和所有操作（含重放）均核对来源和设备。确认在同一事务中追加 Event、写入目标和保存结果。
-偏好仅生成待审提案，保留原输入来源，仍需另行人工审核。
+偏好默认生成待审提案。核对明确的稳定偏好后用户可选择 directApply，记录治理事件并立即写入画像。
 Mobile 的 `GET/POST /api/mobile/v1/todos` 与 `PATCH /api/mobile/v1/todos/:id` 复用工作台待办用例、筛选分页与原因校验。
 
 `GET /api/reviews/daily` 复用 Capture 来源、Daily Summary 日期边界和已有 Daily Note。
@@ -134,15 +136,9 @@ Mobile 的 `GET/POST /api/mobile/v1/todos` 与 `PATCH /api/mobile/v1/todos/:id` 
 
 ## 有序异步 Memory 提交
 
-每条消息在等待 Companion 前先保留一个 Memory 提交位次。Companion 返回后，
-Analysis 可与后续消息并发执行，而结果 patch 按保留顺序提交。失败的
-Analysis 与失败的 Companion 路径会释放位次，因此单个请求不会永久阻塞队列。
-队列是进程内的；持久化的来源溯源仍是每条写入 Memory 行的不可变 Event id。
+常规聊天在成功回复事务内按来源 Event 唯一入队 background_jobs，任务保留当轮历史 ID，工作进程按租约领取并恢复过期任务。Capture 在输入事务内创建 analysis_jobs，有序分析先保留提交位次，失败后释放位次再退避。重启时未完成的 analysis_jobs 标记 interrupted，支持手动恢复。已有任务保留原 ID、状态和已配置的上限。
 
-Analysis 执行状态本身持久化在 `analysis_jobs`。Workspace 可通过
-`GET /api/analysis-jobs` 检查，并通过有审计的 `POST /api/analysis-jobs/:id/retry`
-重试失败任务。API 只暴露状态、时间戳、计数器、来源 Event id 与受限错误码；
-私有来源或厂商内容不属于该读模型。
+新任务首次失败后依次等待 1、2、4 秒，最多重试三次。两路共用分析适配器和 [PERSONA_ANALYSIS 配置](../02-persona/prompt-pack.md#记忆预算与分析配置)。成功状态和 Memory patch 原子提交。旧来源不能覆盖已有的较新画像。Web 的 `GET /api/analysis-jobs` 合并两张表，queued 映射为 pending，只暴露受限错误码。通过 `POST /api/analysis-jobs/:id/retry` 追加重试 Event，按原队列恢复。健康面板仍分别统计两张队列表。
 
 ## 验证
 

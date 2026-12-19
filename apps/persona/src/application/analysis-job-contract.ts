@@ -46,12 +46,12 @@ try {
     callAnalysis: async () => { throw new Error(privateErrorMarker) },
   })
   assert(reply.companionReply === `reply:${contractTag}`, "Companion reply must survive Analysis failure")
-  const failedDrain = await drainBackgroundTasks(5_000)
+  const failedDrain = await drainBackgroundTasks(12_000)
   assert(failedDrain.completed, "failed Analysis task must settle")
 
   const failedJob = queryOne<AnalysisJobDbRow>("SELECT * FROM analysis_jobs WHERE source_event_id = ?", [sourceEvent.id])
   assert(failedJob?.status === "failed", "Analysis failure must persist failed status")
-  assert(failedJob.attempt_count === 1, "first Analysis attempt count mismatch")
+  assert(failedJob.attempt_count === 4, "first Analysis attempt count mismatch")
   assert(failedJob.error_code === "analysis_error", "Analysis error code mismatch")
   assert(!JSON.stringify(failedJob).includes(privateErrorMarker), "job state must not persist provider output")
 
@@ -62,9 +62,9 @@ try {
   const failedRetry = await postRetry(port, failedJob.id)
   retryEventIds.push(failedRetry.retryEventId)
   assert(failedRetry.job?.status === "running", "retry response must expose running job")
-  assert(failedRetry.job.attemptCount === 2, "retry must increment attempt count")
+  assert(failedRetry.job.attemptCount === 5, "retry must increment attempt count")
   const memoryFailed = await waitForJobStatus(failedJob.id, "failed")
-  assert(memoryFailed.attempt_count === 2, "Memory failure attempt count mismatch")
+  assert(memoryFailed.attempt_count === 8, "Memory failure attempt count mismatch")
   assert(memoryFailed.error_code === "memory_error", "Memory failure error code mismatch")
   verifyNoMemoryApplied()
   verifyNewerProfilePreserved()
@@ -73,11 +73,11 @@ try {
   const retried = await postRetry(port, failedJob.id)
   retryEventIds.push(retried.retryEventId)
   assert(retried.job?.status === "running", "retry response must expose running job")
-  assert(retried.job.attemptCount === 3, "second retry must increment attempt count")
+  assert(retried.job.attemptCount === 9, "second retry must increment attempt count")
   assert(retryEventIds.every((id) => typeof id === "string" && id.length > 0), "retry audit Event id missing")
 
   const succeeded = await waitForJobStatus(failedJob.id, "succeeded")
-  assert(succeeded.attempt_count === 3, "succeeded retry attempt count mismatch")
+  assert(succeeded.attempt_count === 9, "succeeded retry attempt count mismatch")
   assert(succeeded.error_code === "", "succeeded retry must clear error code")
   for (const eventId of retryEventIds) verifyRetryAuditEvent(eventId, failedJob.id)
   verifyMemoryAppliedOnce()
@@ -99,7 +99,7 @@ try {
 
   console.log("analysis job contract ok")
 } finally {
-  await drainBackgroundTasks(5_000)
+  await drainBackgroundTasks(12_000)
   await stopApiServer(server)
   removeCompletionFailureTrigger()
   cleanupContractRows()
@@ -159,7 +159,7 @@ async function postRetry(portNumber: number, jobId: string): Promise<{
 }
 
 async function waitForJobStatus(id: string, status: string): Promise<AnalysisJobDbRow> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  for (let attempt = 0; attempt < 240; attempt += 1) {
     const row = queryOne<AnalysisJobDbRow>("SELECT * FROM analysis_jobs WHERE id = ?", [id])
     if (row?.status === status) return row
     await new Promise((resolve) => setTimeout(resolve, 50))

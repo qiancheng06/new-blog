@@ -34,9 +34,7 @@ import {
   getMemoryStatusStats,
   getMemoryTimelineEvents,
   getMemoryTopics,
-  changeMemoryProfileState,
-  changeMemoryTopicState,
-  correctMemoryProfile,
+  memoryWriters,
   reviewMemoryProposal,
   MemoryConflictError,
   MemoryValidationError,
@@ -347,14 +345,17 @@ async function handleChatAction(req: IncomingMessage, res: ServerResponse, match
   const body = await readJsonObject(req, res)
   if (!body) return
   try {
-    if (Object.keys(body).length !== 1 || typeof body.requestId !== "string" || !body.requestId ||
+    if (Object.keys(body).some(key => key !== "requestId" && !(key === "directApply" && match[2] === "confirm")) ||
+        (body.directApply !== undefined && typeof body.directApply !== "boolean") ||
+        typeof body.requestId !== "string" || !body.requestId ||
         resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
-      return json(res, 400, { error: "only requestId is required" })
+      return json(res, 400, { error: "invalid action request" })
     }
     json(res, 200, resolveChatAction(match[2] === "dismiss" ? "dismiss" : "confirm",
-      match[1], scopedRequestId(body.requestId, deviceId)!, deviceId))
+      match[1], scopedRequestId(body.requestId, deviceId)!, deviceId, body.directApply))
   } catch (err) {
     if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
+    if (err instanceof MemoryValidationError || err instanceof MemoryNotFoundError || err instanceof MemoryConflictError) return handleMemoryWriteError(err, res)
     if (err instanceof ChatActionNotFoundError) return json(res, 404, { error: "chat action not found" })
     if (err instanceof ChatActionConflictError) return json(res, 409, { error: "chat action conflict" })
     throw err
@@ -771,6 +772,7 @@ function handleMemoryTimeline(url: URL, res: ServerResponse, device: boolean) {
   json(res, 200, getMemoryTimelineEvents({
     limit: readNumber(url, "limit"),
     offset: readNumber(url, "offset"),
+    state: parseMemoryListState(readText(url, "state")),
     type: isTimelineType(type) ? type : undefined,
     date: readText(url, "date"),
     sourceEventId: readText(url, "sourceEventId"),
@@ -993,6 +995,8 @@ function handleMemorySearch(url: URL, res: ServerResponse) {
   try {
     json(res, 200, getMemorySearch({
       query: readText(url, "q") ?? "",
+      offset: readNumber(url, "offset"),
+      state: parseMemoryListState(readText(url, "state")),
       limit: readNumber(url, "limit"),
     }))
   } catch (err) {
@@ -1000,55 +1004,12 @@ function handleMemorySearch(url: URL, res: ServerResponse) {
   }
 }
 
-async function handleMemoryProfileCorrection(req: IncomingMessage, res: ServerResponse) {
-  const parsed = await readJsonObject<{ key?: string; value?: unknown; reason?: string }>(req, res)
-  if (!parsed) return
-
+async function handleMemoryWrite(req: IncomingMessage, res: ServerResponse, route: keyof typeof memoryWriters) {
+  const body = await readJsonObject(req, res)
+  if (!body) return
   try {
-    const result = correctMemoryProfile({
-      key: parsed.key ?? "",
-      value: parsed.value,
-      reason: parsed.reason,
-    })
-    json(res, 200, {
-      eventId: result.event.id,
-      profile: result.profile,
-    })
-  } catch (err) {
-    if (err instanceof MemoryValidationError) {
-      return json(res, 400, { error: err.message })
-    }
-    throw err
-  }
-}
-
-async function handleMemoryProfileState(req: IncomingMessage, res: ServerResponse) {
-  const parsed = await readJsonObject<{ id?: string; state?: string; reason?: string }>(req, res)
-  if (!parsed) return
-
-  try {
-    const result = changeMemoryProfileState({
-      id: parsed.id ?? "",
-      state: parsed.state as never,
-      reason: parsed.reason ?? "",
-    })
-    json(res, 200, { eventId: result.event.id, profile: result.profile })
-  } catch (err) {
-    handleMemoryWriteError(err, res)
-  }
-}
-
-async function handleMemoryTopicState(req: IncomingMessage, res: ServerResponse) {
-  const parsed = await readJsonObject<{ id?: string; state?: string; reason?: string }>(req, res)
-  if (!parsed) return
-
-  try {
-    const result = changeMemoryTopicState({
-      id: parsed.id ?? "",
-      state: parsed.state as never,
-      reason: parsed.reason ?? "",
-    })
-    json(res, 200, { eventId: result.event.id, topic: result.topic })
+    const { event, ...projection } = memoryWriters[route](body)
+    json(res, 200, { eventId: event.id, ...projection })
   } catch (err) {
     handleMemoryWriteError(err, res)
   }
@@ -1404,18 +1365,6 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     if (analysisJobRetryMatch && req.method === "POST") {
       return await handleAnalysisJobRetry(req, analysisJobRetryMatch[1], res)
     }
-    if (url === "/api/memory/search" && req.method === "GET") {
-      return handleMemorySearch(requestUrl, res)
-    }
-    if (url === "/api/memory/profile/corrections" && req.method === "POST") {
-      return await handleMemoryProfileCorrection(req, res)
-    }
-    if (url === "/api/memory/profile/state" && req.method === "POST") {
-      return await handleMemoryProfileState(req, res)
-    }
-    if (url === "/api/memory/topics/state" && req.method === "POST") {
-      return await handleMemoryTopicState(req, res)
-    }
     if (url === "/api/archives/obsidian/snapshot" && req.method === "POST") {
       return await handlePersonaSnapshotArchive(req, res)
     }
@@ -1440,6 +1389,10 @@ async function handleSharedRoutes(
 ) {
   const method = req.method
   if (method === "GET") {
+    if (["/memory/topics", "/memory/profile", "/memory/timeline", "/memory/search"].includes(route) &&
+        url.searchParams.has("state") && !parseMemoryListState(url.searchParams.get("state")!)) {
+      return json(res, 400, { error: "invalid memory state" })
+    }
     switch (route) {
       case "/status": return handleStatus(apiListening, res, device)
       case "/orca/snapshot": return handleOrcaSnapshot(req, res)
@@ -1447,6 +1400,7 @@ async function handleSharedRoutes(
       case "/projects": return handleProjects(url, res)
       case "/todos": return handleTodos(url, res)
       case "/daily-summaries": return handleDailySummaries(url, res, device)
+      case "/memory/search": return handleMemorySearch(url, res)
       case "/memory": return handleMemoryOverview(url, res, device)
       case "/memory/sources": return handleMemorySources(url, res)
       case "/memory/topics": return handleMemoryTopics(url, res, device)
@@ -1462,6 +1416,7 @@ async function handleSharedRoutes(
     if (summary) return handleDailySummaryByDate(summary[1], res, device)
   }
   if (method === "POST") {
+    if (Object.hasOwn(memoryWriters, route)) return handleMemoryWrite(req, res, route as keyof typeof memoryWriters)
     switch (route) {
       case "/ai/test": return handleAiConnectionTest(req, res, device)
       case "/working-state": return handleWorkingStateChange(req, res)
@@ -1880,7 +1835,7 @@ function getSafeHealthCounters(): {
 async function handleMemoryProposalReview(
   req: IncomingMessage, id: string, res: ServerResponse, device: boolean, operation: string,
 ) {
-  const parsed = await readJsonObject<{ decision?: string; reason?: string }>(req, res)
+  const parsed = await readJsonObject<{ decision?: string; reason?: string; proposedValue?: unknown; key?: string }>(req, res)
   if (!parsed) return
 
   const decision = operation === "review" ? parsed.decision : operation === "approve" ? "accept" : "reject"
@@ -1889,7 +1844,7 @@ async function handleMemoryProposalReview(
     return json(res, 400, { error: "proposal decision is invalid" })
   }
   try {
-    const result = reviewMemoryProposal({ id, decision, reason: parsed.reason ?? "" }, device)
+    const result = reviewMemoryProposal({ id, decision, reason: parsed.reason, proposedValue: parsed.proposedValue, key: parsed.key }, device)
     json(res, 200, {
       eventId: result.event.id,
       proposal: result.proposal,

@@ -547,7 +547,7 @@ async function verifyMobileActions(session: Tokens, peer: Tokens) {
     assert.deepEqual(queryOne("SELECT origin, device_id FROM chat_actions WHERE id = ?", [action.actionId]),
       { origin: "android", device_id: session.deviceId })
     assert.deepEqual(await chat(token), { ...message, duplicate: true })
-    assert(!queryOne("SELECT 1 FROM background_jobs WHERE source_event_id = ?", [message.eventId]))
+    assert.equal(queryOne("SELECT count(*) AS n FROM background_jobs WHERE source_event_id = ?", [message.eventId]).n, 1)
     const peerChat = await chat(peer.accessToken)
     const web = await request<Chat>("/api/chat", { body: { text, requestId: "club" } })
     assert.equal(new Set([message.eventId, peerChat.eventId, web.eventId]).size, 3)
@@ -667,10 +667,12 @@ async function verifyDeviceAuth(token?: string) {
   const paths = {
     GET: ["health", "status", "orca/snapshot", "projects", "projects/id", "working-state", "calendar/tags",
       "reviews/daily", "daily-summaries", "daily-summaries/2027-01-01", "memory", "memory/sources", "memory/topics",
-      "memory/profile", "memory/timeline", "memory/proposals", "events/id", "profile/avatar", "profile/avatar?raw=1",
+      "memory/search", "memory/profile", "memory/timeline", "memory/proposals", "events/id", "profile/avatar", "profile/avatar?raw=1",
       "todos", "todos/id"],
     POST: ["ai/test", "projects", "projects/id/details", "projects/id/state", "working-state", "calendar/events/bulk",
       "calendar/tags", "daily-summaries", "daily-summaries/generate", "daily-summaries/2027-01-01/archive",
+      "memory/profile", "memory/topics", "memory/timeline", "memory/profile/pin", "memory/topics/pin",
+      "memory/profile/state", "memory/topics/state", "memory/timeline/state", "memory/profile/corrections",
       "memory/proposals/id/review", "memory/proposals/id/approve", "memory/proposals/id/reject",
       "todos", "todos/id/state", "todos/id/project"],
     PATCH: ["projects/id", "calendar/tags/id", "todos/id", "todos/id/project"],
@@ -697,8 +699,7 @@ async function verifyDeviceWorkspace(token: string, android: string) {
     ["/mobile/pairing-code", "POST"], ["/mobile/devices", "GET"], ["/devices/other", "DELETE"],
     ["/runtime/shutdown", "POST"], ["/blog", "POST"], ["/orca/snapshot", "POST"], ["/events", "GET"],
     ["/background-jobs", "GET"], ["/background-jobs/job/retry", "POST"], ["/analysis-jobs", "GET"],
-    ["/conversation-jobs/job/retry", "POST"], ["/archives/obsidian/snapshot", "POST"], ["/memory/search", "GET"],
-    ["/memory/profile/state", "POST"], ["/memory/profile/corrections", "POST"], ["/memory/topics/state", "POST"],
+    ["/conversation-jobs/job/retry", "POST"], ["/archives/obsidian/snapshot", "POST"], ["/analysis-jobs/job/retry", "POST"],
     ["/health", "POST"], ["/status", "PATCH"], ["/projects/id", "POST"], ["/working-state", "PATCH"],
     ["/calendar/tags", "DELETE"], ["/profile/avatar", "POST"], ["/todos/id", "DELETE"], ["/memory", "POST"],
   ]) await call(path, undefined, 404, method)
@@ -807,6 +808,8 @@ async function verifyDeviceWorkspace(token: string, android: string) {
   assert.equal(removed.movedEventCount, 2)
   await verifyDeviceAvatar(token)
   await verifyDeviceMemory(token)
+  const { verifyMemoryV2 } = await import("../../application/memory-v2-contract.js")
+  await verifyMemoryV2(Number(new URL(api).port), token)
 }
 
 async function verifyDeviceAvatar(token: string) {

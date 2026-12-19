@@ -360,6 +360,30 @@ async function verifyLegacyChatMigration() {
   try {
     legacy.exec(schema)
     legacy.exec(`
+      DROP TABLE topics;
+      CREATE TABLE topics (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, first_seen_at TEXT NOT NULL,
+        last_active_at TEXT NOT NULL, message_count INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL,
+        related_topics TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL, state_event_id TEXT,
+        state_reason TEXT NOT NULL DEFAULT '', state_updated_at TEXT
+      );
+      INSERT INTO topics (id,name,first_seen_at,last_active_at,message_count,summary,state)
+        VALUES ('legacy-topic','同名主题','2025-01-01','2026-01-02',9,'不可归因的旧摘要','archived');
+      DROP TRIGGER memory_search_timeline_update;
+      DROP TRIGGER memory_search_timeline_insert;
+      ALTER TABLE timeline_events DROP COLUMN state;
+      ALTER TABLE timeline_events DROP COLUMN state_event_id;
+      ALTER TABLE timeline_events DROP COLUMN state_reason;
+      ALTER TABLE timeline_events DROP COLUMN pinned;
+      ALTER TABLE profile DROP COLUMN pinned;
+      ALTER TABLE profile DROP COLUMN confidence;
+      ALTER TABLE profile DROP COLUMN memory_tier;
+      ALTER TABLE profile DROP COLUMN manual;
+      ALTER TABLE conversation_jobs DROP COLUMN injected_memories;
+      ALTER TABLE background_jobs DROP COLUMN retry_event_id;
+      ALTER TABLE memory_proposals DROP COLUMN previous_value;
+      INSERT INTO profile(id,key,value,state) VALUES ('old-profile','old-key','["原值"]','suppressed');
+      INSERT INTO timeline_events(id,date,type,summary) VALUES ('old-time','2026-01-02','shift','原始时间线');
       DROP TABLE chat_conversations;
       DROP TABLE chat_actions;
       DROP TRIGGER chat_sync_insert;
@@ -415,6 +439,19 @@ async function verifyLegacyChatMigration() {
   const seq = () => queryOne("SELECT sync_seq FROM chat_turn_sync WHERE job_id='job'").sync_seq
   const initial = seq()
   initializeDb()
+  deepStrictEqual(queryOne("SELECT confidence,pinned,memory_tier,state,value FROM profile WHERE id='old-profile'"),
+    { confidence: 0.7, pinned: 0, memory_tier: "profile", state: "suppressed", value: '["原值"]' })
+  deepStrictEqual(queryOne("SELECT visibility,summary,message_count,state,pinned FROM topics WHERE id='legacy-topic'"),
+    { visibility: "legacy", summary: "不可归因的旧摘要", message_count: 9, state: "archived", pinned: 0 })
+  deepStrictEqual(queryOne("SELECT state,state_event_id,state_reason,pinned,summary FROM timeline_events WHERE id='old-time'"),
+    { state: "active", state_event_id: null, state_reason: null, pinned: 0, summary: "原始时间线" })
+  run("INSERT INTO topics(id,name,source_event_id) VALUES ('new-topic','同名主题','input')")
+  run("UPDATE timeline_events SET state='suppressed' WHERE id='old-time'")
+  initializeDb()
+  assert(queryOne("SELECT count(*) AS n FROM topics WHERE name='同名主题'").n === 2, "separate historical topic")
+  assert(queryOne("SELECT state FROM memory_search WHERE entity_id='old-time'").state === "suppressed", "timeline FTS state")
+  assert(queryOne("SELECT source_event_id FROM memory_search WHERE entity_id='new-topic'").source_event_id === "input", "topic FTS origin")
+  assert(queryOne("SELECT injected_memories FROM conversation_jobs WHERE id='job'").injected_memories === null, "no invented references")
   assert(initial > 0 && seq() === initial, "migration should assign a stable initial sequence")
   deepStrictEqual(readPersonalTurns(main, 100), history)
   deepStrictEqual(queryOne("SELECT * FROM chat_conversations WHERE id = ?", [created.conversationId]), stored)
