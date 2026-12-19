@@ -24,7 +24,17 @@ import retrofit2.http.*
 @Serializable data class CalendarEventEnvelope(val event: CalendarEvent)
 @Serializable data class CalendarDeleteResponse(val deleted: Boolean = true, val id: String = "", val version: Int? = null)
 
-interface MobileApi : TodoApi {
+interface ChatApi {
+  @GET("api/mobile/v1/chat/sync")
+  suspend fun syncChat(@Query("afterSeq") afterSeq: Long? = null, @Query("before") before: String? = null): ChatPage
+  @POST("api/mobile/v1/chat") suspend fun chat(@Body value: ChatRequest): ChatResponse
+  @POST("api/mobile/v1/chat/actions/{actionId}/confirm")
+  suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
+  @POST("api/mobile/v1/chat/actions/{actionId}/dismiss")
+  suspend fun dismiss(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Dismissal
+}
+
+interface MobileApi : TodoApi, ChatApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit
@@ -33,9 +43,6 @@ interface MobileApi : TodoApi {
   @POST("api/mobile/v1/calendar/events") suspend fun createEvent(@Body value: CalendarWrite): CalendarEventEnvelope
   @PATCH("api/mobile/v1/calendar/events/{id}") suspend fun updateEvent(@Path("id") id: String, @Body value: CalendarCompletion): CalendarEventEnvelope
   @HTTP(method = "DELETE", path = "api/mobile/v1/calendar/events/{id}", hasBody = true) suspend fun deleteEvent(@Path("id") id: String, @Body value: Map<String, @JvmSuppressWildcards Any?>): CalendarDeleteResponse
-  @POST("api/mobile/v1/chat") suspend fun chat(@Body value: ChatRequest): ChatResponse
-  @POST("api/mobile/v1/chat/actions/{actionId}/confirm")
-  suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
   @GET("api/mobile/v1/captures") suspend fun captures(@Query("limit") limit: Int = 20, @Query("offset") offset: Int = 0): CapturePage
   @POST("api/mobile/v1/captures") suspend fun capture(@Body value: CaptureRequest): CaptureResponse
 }
