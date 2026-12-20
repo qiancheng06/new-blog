@@ -24,6 +24,7 @@ import {
   Search,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react"
 import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
 import { ChatDock } from "@/features/chat/ChatDock"
@@ -37,7 +38,7 @@ import {
   type AiSettingsConfig,
 } from "@/features/chat/aiSettings"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
-import { isDesktopBundleBuild } from "@/shared/desktop/desktopBridge"
+import { isDesktopBundleBuild, isLegacyRemoteDesktopShell } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { parseWorkspaceAppearance, WORKSPACE_APPEARANCE_KEY } from "./appearance"
 import { DesktopPairingGate, useDesktopSession } from "./DesktopPairingGate"
@@ -83,6 +84,7 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
 }
 
 const WIDTHS_STORAGE_KEY = "persona-panel-widths-v3"
+const LEGACY_DESKTOP_BANNER_DISMISSED_KEY = "persona.workspace.legacyDesktopBannerDismissed"
 const DEFAULT_LEFT_WIDTH = 180
 const DEFAULT_RIGHT_WIDTH = 324
 
@@ -106,6 +108,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
 
   const [dark, setDark] = useState(false)
   const [tauriDesktop, setTauriDesktop] = useState(() => isDesktopBundleBuild())
+  const [legacyRemoteDesktopBannerOpen, setLegacyRemoteDesktopBannerOpen] = useState(false)
   const [windowMaximized, setWindowMaximized] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [desktopAssistantOpen, setDesktopAssistantOpen] = useState(false)
@@ -127,6 +130,17 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   useEffect(() => {
     const detected = isTauriDesktop()
     setTauriDesktop(detected)
+    if (isLegacyRemoteDesktopShell()) {
+      let dismissed = false
+      try {
+        dismissed = window.sessionStorage.getItem(LEGACY_DESKTOP_BANNER_DISMISSED_KEY) === "1"
+      } catch {
+        dismissed = false
+      }
+      setLegacyRemoteDesktopBannerOpen(!dismissed)
+    } else {
+      setLegacyRemoteDesktopBannerOpen(false)
+    }
     if (!detected) {
       document.documentElement.removeAttribute("data-desktop-shell")
       return
@@ -140,6 +154,15 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       active = false
       unsubscribe()
       document.documentElement.removeAttribute("data-desktop-shell")
+    }
+  }, [])
+
+  const dismissLegacyRemoteDesktopBanner = useCallback(() => {
+    setLegacyRemoteDesktopBannerOpen(false)
+    try {
+      window.sessionStorage.setItem(LEGACY_DESKTOP_BANNER_DISMISSED_KEY, "1")
+    } catch {
+      /* Ignore sessionStorage write failures in restricted environments. */
     }
   }, [])
 
@@ -313,6 +336,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   }, [])
 
   const showDesktopDock = allowRightCompanionDock && desktopAssistantOpen
+  const showLegacyDesktopBanner = !isDesktop && legacyRemoteDesktopBannerOpen
 
   return (
     <WorkspaceShellControlsContext.Provider value={shellControls}>
@@ -325,7 +349,10 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         >
         <WorkspaceSidebar />
         {separator("left")}
-        <section className="workspace-content" aria-label="工作区内容">
+        <section
+          className={`workspace-content${showLegacyDesktopBanner ? " has-legacy-desktop-banner" : ""}`}
+          aria-label="工作区内容"
+        >
           <header
             className="topbar"
             onMouseDown={(event) => {
@@ -477,6 +504,41 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
               ) : null}
             </div>
           </header>
+
+          {showLegacyDesktopBanner ? (
+            <div
+              className="legacy-desktop-upgrade-banner"
+              role="status"
+              aria-label="旧版桌面客户端升级提示"
+            >
+              <span className="legacy-desktop-upgrade-text">
+                <Download size={12.5} strokeWidth={1.85} aria-hidden="true" />
+                <span>当前为旧版桌面客户端，请下载安装新版以启用本地无边框模式与自动更新</span>
+              </span>
+              <div className="legacy-desktop-upgrade-actions">
+                <Link
+                  href={CLIENT_DOWNLOADS_HREF}
+                  className="legacy-desktop-upgrade-link"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.dispatchEvent(new Event(CLIENT_DOWNLOADS_FOCUS_EVENT))
+                    }
+                  }}
+                >
+                  前往下载
+                </Link>
+                <button
+                  type="button"
+                  className="legacy-desktop-upgrade-close"
+                  aria-label="关闭旧版客户端提示"
+                  title="关闭"
+                  onClick={dismissLegacyRemoteDesktopBanner}
+                >
+                  <X size={13} strokeWidth={1.9} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           <div ref={stageRef} className={`workspace-stage ${showDesktopDock ? "has-desktop-assistant" : ""}`}>
             <div className="workspace-scroll" inert={assistantOpen ? true : undefined}>

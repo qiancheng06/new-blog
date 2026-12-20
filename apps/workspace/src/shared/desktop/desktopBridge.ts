@@ -85,7 +85,18 @@ export interface TauriEventLike<T = unknown> {
   payload?: T
 }
 
+export interface DesktopBundleLocationLike {
+  protocol?: string
+  hostname?: string
+}
+
+export interface DesktopBundleDetectOptions {
+  /** Optional override for `isDesktopBundleBuild()` in unit tests. */
+  buildFlag?: boolean
+}
+
 export interface TauriDesktopHostLike extends TauriWindowHostLike {
+  location?: DesktopBundleLocationLike | null
   __TAURI__?: NonNullable<TauriWindowHostLike["__TAURI__"]> & {
     core?: {
       invoke?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>
@@ -121,6 +132,30 @@ function getTauriInvoke(
   return typeof invoke === "function" ? invoke : null
 }
 
+function hasTauriRuntime(win?: TauriDesktopHostLike | null): boolean {
+  return isTauriDesktop(win) || getTauriInvoke(win) !== null
+}
+
+/**
+ * Checks whether `location` points to a Tauri local bundled asset origin
+ * (`tauri.localhost`, `*.tauri.localhost`, or `tauri:` scheme).
+ * Remote Web SSR origins (e.g. `https://workbench.knotcloud.me` or `http://127.0.0.1:5173`)
+ * always return `false`.
+ */
+export function isLocalDesktopOrigin(location?: DesktopBundleLocationLike | null): boolean {
+  if (!location) return false
+  const protocol = typeof location.protocol === "string" ? location.protocol.trim().toLowerCase() : ""
+  if (protocol === "tauri:") {
+    return true
+  }
+  const hostname = typeof location.hostname === "string" ? location.hostname.trim().toLowerCase() : ""
+  if (!hostname) return false
+  return (
+    hostname === "tauri.localhost"
+    || (hostname.length > ".tauri.localhost".length && hostname.endsWith(".tauri.localhost"))
+  )
+}
+
 /**
  * Compile-time flag injected by `export:desktop` (`NEXT_PUBLIC_DESKTOP_BUNDLE=1`).
  * Safe to use during SSR/static pre-render so desktop bundles never flash Web UI on hydration.
@@ -130,16 +165,42 @@ export function isDesktopBundleBuild(): boolean {
 }
 
 /**
- * Unified desktop bundle detection: build-time desktop bundle flag OR runtime Tauri shell.
+ * True ONLY for real locally bundled desktop apps (v1.2.0+):
+ * 1. Compile-time `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"`, OR
+ * 2. Running on a local Tauri bundle origin (`tauri.localhost` / `*.tauri.localhost` / `tauri:`)
+ *    with Tauri runtime IPC present.
+ *
+ * Returns `false` when an older remote Tauri shell (e.g. v1.0.12) loads the remote Web SSR site.
  */
-export function isDesktopBundle(win?: TauriDesktopHostLike | null): boolean {
-  if (isDesktopBundleBuild()) {
+export function isDesktopBundle(
+  win?: TauriDesktopHostLike | null,
+  options?: DesktopBundleDetectOptions,
+): boolean {
+  const buildFlag = options?.buildFlag !== undefined ? options.buildFlag : isDesktopBundleBuild()
+  if (buildFlag) {
     return true
   }
-  if (isTauriDesktop(win)) {
-    return true
+  const host = resolveHost(win)
+  if (!host || !hasTauriRuntime(host)) {
+    return false
   }
-  return getTauriInvoke(win) !== null
+  return isLocalDesktopOrigin(host.location)
+}
+
+/**
+ * Detects an older remote-URL Tauri desktop shell (e.g. v1.0.12) loading the Web SSR site:
+ * Tauri runtime is present, yet this is NOT a locally bundled desktop app.
+ * Must only be used after client mount (`useEffect`) to avoid React SSR hydration mismatch.
+ */
+export function isLegacyRemoteDesktopShell(
+  win?: TauriDesktopHostLike | null,
+  options?: DesktopBundleDetectOptions,
+): boolean {
+  const host = resolveHost(win)
+  if (!host) {
+    return false
+  }
+  return hasTauriRuntime(host) && !isDesktopBundle(host, options)
 }
 
 export function notifyDesktopAuthInvalidated(reason = "unauthorized"): void {

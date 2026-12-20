@@ -411,7 +411,9 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 ### 2. Tauri IPC 桥接层与统一 API 代理（JS 零接触明文 Token）
 
 - **`apps/workspace/src/shared/desktop/desktopBridge.ts`**：
-  - 导出 `isDesktopBundleBuild()` / `isDesktopBundle()`（结合构建期 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"` 与运行时 Tauri 壳探测），避免桌面包首帧闪现 Web 下载按钮，同时保障 Web SSR 零 hydration mismatch。
+  - 导出 `isDesktopBundleBuild()`、`isLocalDesktopOrigin()`、`isDesktopBundle(win?, options?)` 与 `isLegacyRemoteDesktopShell(win?, options?)`：
+    - `isDesktopBundle()` **仅在**编译期 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"`，或运行于本地 Tauri 打包源（`location.hostname === "tauri.localhost"` / `*.tauri.localhost` / `location.protocol === "tauri:"`）且存在 Tauri IPC 时才返回 `true`；远程域名 Web SSR（如 `https://workbench.knotcloud.me`、`http://127.0.0.1:5173`）即使被旧版 `v1.0.12` 远程 Tauri 壳加载（存在 `window.__TAURI__`）也严格返回 `false`。
+    - `isLegacyRemoteDesktopShell()` 定义为存在 Tauri 运行时且 `!isDesktopBundle()`，仅在客户端 `useEffect` 后激活展示，确保零 React hydration mismatch。
   - 严格对齐 7 个锁定 Rust IPC 命令与 `feat/desktop-local-bundle-shell`（`4a78c1f7`）接缝：所有 IPC 均传顶层 camelCase 参数（绝不套 `payload` / `input` 外层对象）——`desktop_get_app_info`、`desktop_session_status`、`desktop_pair({ apiBaseUrl, pairingCode, deviceName })`（白名单归一化返回，JS 永远不接触、不存储明文 Token）、`desktop_unpair`、`desktop_api_request({ method, path, query?, headers?, body? })`（强制 `/api/mobile/v1/...` 相对路径、剥离 JS `Authorization` 头，收到 `401` 自动触发失效事件回退配对页）、`desktop_check_update`、`desktop_download_and_install_update` 及 `listenDesktopUpdateProgress`（严格监听 `desktop-update-progress` 全部 5 态 `downloading` / `verifying` / `installing` / `error` / `cancelled`，SSR 与普通浏览器安全降级为空函数）；全桌面可达交互组件（含解除配对与日历标签删除）均禁用原生 `window.confirm` / `window.alert` / `window.prompt`。
 - **`apps/workspace/src/shared/api/personaApi.ts` & `orcaSnapshotApi.ts`**：
   - Web 模式 100% 保持既有 `personaUrl('/api/...') + fetch()` 不变；
@@ -437,6 +439,25 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 桌面包已配对首页 `/` | 顶栏下载图标 `0`，左栏无下载/扫码并展示 `v1.1.0` + `有更新`，三键 `38×42px` 齐平，经 `desktop_api_request` 完成数据拉取 | `0 / 0 / 0` | `0 / 0 / 0` |
 | 桌面包 `/system/#desktop-update` & `settings` | 显示 `#desktop-update`（无 `#client-downloads`）、`发现新版本 v1.2.0` 与流式进度条 `14.1 MB / 23.5 MB · 60%`；`cancelled` 提示与内联二次确认「解除本机配对」退回配对页均通过 | `overflowX = 0` | `0 / 0 / 0` |
 | Web SSR 回归（无 `__TAURI__`）`/` & `/system#client-downloads` | 无配对拦截、顶栏下载图标 `1`、窗口三键 `0`、左栏保留 `客户端下载` 与 `扫码配对`、`/system` 保留 `#client-downloads`（无 `#desktop-update`） | `0 / 0` | `0 / 0 / 0` |
+
+### 5. 旧版远程桌面壳兼容（`feat/workspace-legacy-desktop-compat`，基于 `53014ce`）
+
+为解决 `v1.2.0` 上线后，未覆盖安装新包的用户仍用旧版 `v1.0.12` 远程桌面壳打开线上 Web SSR 时被误判进入 `DesktopPairingGate` 的问题：
+
+- **判定边界（`desktopBridge.ts`）**：
+  - `isDesktopBundle(win?, options?)` 仅在 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"` 或本地打包源（`tauri.localhost` / `*.tauri.localhost` / `tauri:`）且存在 Tauri 运行时下返回 `true`，杜绝旧版远程 Tauri 壳误触发桌面本地包路径。
+  - `isLegacyRemoteDesktopShell(win?, options?)` 识别远程域名下的旧版 Tauri 壳（存在 Tauri 运行时且 `!isDesktopBundle()`）；`PwaRegister.tsx` 同步在任意 Tauri 壳下跳过 `sw.js` 注册以防 WebView2 缓存粘滞。
+- **旧壳体验与温润鼠尾草引导条（`ApplicationFrame.tsx` + `demo-workspace.css`）**：
+  - 旧壳访问线上 Web SSR 时**绝不进入 `DesktopPairingGate`**，零 `desktop_*` IPC 调用，完整按正常 Web SSR（Cloudflare Access Cookie + `/api/*`）工作，并保留顶栏/左栏 `/system#client-downloads` 下载入口与无边框窗口三键控制。
+  - 客户端 `useEffect` 检测到旧壳且本会话未关闭（`sessionStorage["persona.workspace.legacyDesktopBannerDismissed"] !== "1"`）时，在顶栏下方展示一条 `30px` 单行紧凑方案 B 温润鼠尾草升级引导条（含「前往下载」直达 `/system#client-downloads` 与「关闭」按钮，点击写入 `sessionStorage` 本会话不再弹出）；普通浏览器与真 `v1.2.0+` 本地桌面包均不渲染该引导条。
+- **纵深兜底（`desktopPairingHelpers.ts`）**：`formatDesktopPairError()` 对 Tauri 缺失命令或权限/ACL 拒绝类英文错误（`not found`、`unknown command`、`not allowed`、`permission`、`acl`，不区分大小写）明确映射为中文升级提示 `当前桌面客户端版本过旧，请前往工作台「客户端下载」安装新版`，并完整保留原有配对码失效（`401`）、限流（`429`）与网络错误映射。
+- **Headless Chrome 三态实测（`1440×900` & `1366×768`）**：
+
+| 状态 | 视口 | 关键实测指标 | 溢出指标（`overflowX / docY / scrollY`） | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- | --- |
+| 态 1 · 普通 Web SSR（无 `__TAURI__`） | `1440×900` / `1366×768` | `pairingGate=0`，`banner=0`，`topbarDownloadBtn=1`，`#client-downloads=1` | `0 / 0 / 0` | `0 / 0 / 0` |
+| 态 2 · 旧版远程 Tauri 壳（Web SSR 注入 `__TAURI__`） | `1440×900` / `1366×768` | `pairingGate=0`，`legacyIpcCalls=0`，单行引导条 `30px` 含 `/system#client-downloads` 与关闭按钮；关闭后 `sessionStorage=1` 且刷新保持关闭，`#client-downloads=1` | `0 / 0 / 0` | `0 / 0 / 0` |
+| 态 3 · 本地打包桌面端（`export:desktop` + mock `__TAURI__`） | `1440×900` / `1366×768` | 未配对进入 `DesktopPairingGate`（`连接工作台`），已配对进首页且隐藏下载；全程 `banner=0` | `0 / 0 / 0` | `0 / 0 / 0` |
 
 ## 多级记忆全生命周期治理与对话可解释性（Memory v2，`feat/memory-v2-workspace`）
 

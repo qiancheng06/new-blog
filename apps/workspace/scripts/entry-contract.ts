@@ -109,6 +109,8 @@ import {
   desktopSessionStatus,
   desktopUnpair,
   isDesktopBundle,
+  isLegacyRemoteDesktopShell,
+  isLocalDesktopOrigin,
   listenDesktopUpdateProgress,
   normalizeDesktopApiBaseInput,
   subscribeDesktopAuthInvalidated,
@@ -2769,6 +2771,10 @@ let mockProgressCallback: ((event: { payload: unknown }) => void) | null = null
 let mockProgressUnlistened = false
 
 const mockDesktopHost: TauriDesktopHostLike = {
+  location: {
+    protocol: "http:",
+    hostname: "tauri.localhost",
+  },
   __TAURI__: {
     window: {
       getCurrentWindow: () => ({
@@ -2835,7 +2841,66 @@ const mockDesktopHost: TauriDesktopHostLike = {
   },
 }
 
-assert(isDesktopBundle(mockDesktopHost) === true, "Mock Tauri desktop host must report isDesktopBundle() === true")
+assert(isDesktopBundle(mockDesktopHost) === true, "Mock local tauri.localhost desktop host must report isDesktopBundle() === true")
+
+// Legacy remote desktop shell vs true local desktop bundle detection matrix
+const mockRemoteProdTauriHost: TauriDesktopHostLike = {
+  location: { protocol: "https:", hostname: "workbench.knotcloud.me" },
+  __TAURI__: mockDesktopHost.__TAURI__,
+}
+const mockRemoteLocalDevTauriHost: TauriDesktopHostLike = {
+  location: { protocol: "http:", hostname: "127.0.0.1" },
+  __TAURI__: mockDesktopHost.__TAURI__,
+}
+const mockNoLocationTauriHost: TauriDesktopHostLike = {
+  __TAURI__: mockDesktopHost.__TAURI__,
+}
+const mockSubdomainLocalTauriHost: TauriDesktopHostLike = {
+  location: { protocol: "https:", hostname: "app.tauri.localhost" },
+  __TAURI__: mockDesktopHost.__TAURI__,
+}
+const mockSchemeLocalTauriHost: TauriDesktopHostLike = {
+  location: { protocol: "tauri:", hostname: "localhost" },
+  __TAURI__: mockDesktopHost.__TAURI__,
+}
+const mockFakeLocalOriginBrowserHost: TauriDesktopHostLike = {
+  location: { protocol: "http:", hostname: "tauri.localhost" },
+}
+assert(
+  isLocalDesktopOrigin({ protocol: "http:", hostname: "tauri.localhost" })
+    && isLocalDesktopOrigin({ protocol: "https:", hostname: "app.tauri.localhost" })
+    && isLocalDesktopOrigin({ protocol: "tauri:", hostname: "localhost" })
+    && !isLocalDesktopOrigin({ protocol: "https:", hostname: "workbench.knotcloud.me" })
+    && !isLocalDesktopOrigin({ protocol: "http:", hostname: "127.0.0.1" })
+    && !isLocalDesktopOrigin({ protocol: "https:", hostname: "evil-tauri.localhost" })
+    && !isLocalDesktopOrigin(null),
+  "isLocalDesktopOrigin must strictly accept only tauri.localhost, *.tauri.localhost, or tauri: protocol",
+)
+assert(
+  isDesktopBundle(mockRemoteProdTauriHost) === false
+    && isDesktopBundle(mockRemoteLocalDevTauriHost) === false
+    && isDesktopBundle(mockNoLocationTauriHost) === false
+    && isDesktopBundle(mockFakeLocalOriginBrowserHost) === false
+    && isDesktopBundle(mockDesktopHost) === true
+    && isDesktopBundle(mockSubdomainLocalTauriHost) === true
+    && isDesktopBundle(mockSchemeLocalTauriHost) === true
+    && isDesktopBundle(mockRemoteProdTauriHost, { buildFlag: true }) === true
+    && isDesktopBundle({}, { buildFlag: true }) === true,
+  "isDesktopBundle() must return false for remote Web SSR origins even with window.__TAURI__, and true only for local Tauri bundle origins or NEXT_PUBLIC_DESKTOP_BUNDLE=1",
+)
+assert(
+  isLegacyRemoteDesktopShell() === false
+    && isLegacyRemoteDesktopShell({}) === false
+    && isLegacyRemoteDesktopShell({ location: { protocol: "https:", hostname: "workbench.knotcloud.me" } }) === false
+    && isLegacyRemoteDesktopShell(mockRemoteProdTauriHost) === true
+    && isLegacyRemoteDesktopShell(mockRemoteLocalDevTauriHost) === true
+    && isLegacyRemoteDesktopShell(mockNoLocationTauriHost) === true
+    && isLegacyRemoteDesktopShell(mockDesktopHost) === false
+    && isLegacyRemoteDesktopShell(mockSubdomainLocalTauriHost) === false
+    && isLegacyRemoteDesktopShell(mockSchemeLocalTauriHost) === false
+    && isLegacyRemoteDesktopShell(mockRemoteProdTauriHost, { buildFlag: true }) === false,
+  "isLegacyRemoteDesktopShell() must return true ONLY for remote Tauri shells outside local bundle origin / build flag",
+)
 const appInfoRes = await desktopGetAppInfo(mockDesktopHost)
 assert(appInfoRes?.version === "1.1.0" && appInfoRes.versionCode === 10100 && appInfoRes.platform === "windows", "desktop_get_app_info must return normalized app info")
 const sessionStatusRes = await desktopSessionStatus(mockDesktopHost)
@@ -2957,8 +3022,17 @@ assert(
     && !manualCodeResult.parsedFromUri
     && manualCodeResult.pairingCode === "ABCD1234EFGH"
     && manualCodeResult.apiBaseUrl === DEFAULT_DESKTOP_API_BASE_URL
-    && formatDesktopPairError(new Error("pairing code is invalid or expired")).includes("无效或已过期"),
-  "DesktopPairingGate helper must parse today://pair?... URIs into code + apiBaseUrl and keep manual codes intact",
+    && formatDesktopPairError(new Error("pairing code is invalid or expired")).includes("无效或已过期")
+    && formatDesktopPairError(new Error("429 too many requests")).includes("尝试次数过多")
+    && formatDesktopPairError(new Error("Failed to fetch")).includes("无法连接服务端")
+    && formatDesktopPairError(new Error("Command desktop_pair not found")).includes("版本过旧")
+    && formatDesktopPairError(new Error("unknown command: desktop_pair")).includes("版本过旧")
+    && formatDesktopPairError(new Error("desktop_pair not allowed by ACL")).includes("版本过旧")
+    && formatDesktopPairError(new Error("permission denied for command desktop_pair")).includes("版本过旧")
+    && formatDesktopPairError(new Error("Denied by ACL")).includes("版本过旧")
+    && formatDesktopPairError(new Error("请输入 12 位配对码")) === "请输入 12 位配对码"
+    && formatDesktopPairError(new Error("unexpected server glitch")).includes("请检查配对码与服务端地址"),
+  "DesktopPairingGate helper must parse today://pair?... URIs into code + apiBaseUrl, map legacy missing-command/ACL errors to Chinese upgrade hints, and keep standard error mappings intact",
 )
 
 assert(
@@ -2975,8 +3049,16 @@ assert(
 assert(
   applicationFrame.includes("<DesktopPairingGate>")
     && applicationFrame.includes("{!isDesktop ? (")
+    && applicationFrame.includes("isLegacyRemoteDesktopShell()")
+    && applicationFrame.includes("LEGACY_DESKTOP_BANNER_DISMISSED_KEY")
+    && applicationFrame.includes("window.sessionStorage")
+    && applicationFrame.includes("legacy-desktop-upgrade-banner")
+    && applicationFrame.includes("legacy-desktop-upgrade-link")
+    && applicationFrame.includes("legacy-desktop-upgrade-close")
+    && compactStyles.includes(".workspace-content.has-legacy-desktop-banner")
+    && compactStyles.includes(".legacy-desktop-upgrade-banner")
     && aiShell.indexOf("<ApplicationFrame") < aiShell.indexOf("<AiConsoleProvider>"),
-  "DesktopPairingGate must guard ApplicationFrame & block AiConsoleProvider pre-pairing health probes, and topbar must hide download button in desktop mode",
+  "DesktopPairingGate must guard ApplicationFrame & block AiConsoleProvider pre-pairing health probes; ApplicationFrame must mount sessionStorage-dismissible legacy remote desktop upgrade banner pointing to /system#client-downloads",
 )
 assert(
   workspaceSidebar.includes("DESKTOP_UPDATE_HREF")
