@@ -76,11 +76,13 @@ class Todos(private val scope: CoroutineScope, private val apiProvider: () -> To
     ui.value = TodoState()
   }
 
-  fun refresh(focus: String? = null) {
+  fun refresh(focus: String? = null, fromChat: Boolean = false) {
     val api = apiProvider() ?: return
     readJob?.cancel()
     ui.value = ui.value.copy(loading = true, error = null)
     readJob = scope.launch {
+      // Coalesce bursts across conversations. Cancel the old read before waiting so it cannot publish.
+      if (fromChat) delay(150)
       // Read after an in-flight PATCH, so an older GET cannot undo the acknowledged state.
       writeJob?.join()
       val items = mutableListOf<Todo>()
