@@ -12,9 +12,17 @@ import {
   type ReactNode,
 } from "react"
 import { PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
+import { isDesktopBundle } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
+import { notifyRuntimeWorkChanged } from "../workspace/runtimeWorkApi"
 import { buildAiRequest, defaultAiSettings, getAiSettingsError, type AiSettingsConfig } from "./aiSettings"
-import { normalizeChatActions, type ChatActionResult, type ChatActionStatus } from "./chatActionsApi"
+import {
+  collectUnseenAutoAppliedTodoActionIds,
+  collectUnseenUndoneTodoActionIds,
+  normalizeChatActions,
+  type ChatActionResult,
+  type ChatActionStatus,
+} from "./chatActionsApi"
 import {
   applyDeltaSyncResult,
   applyInitialSyncPage,
@@ -95,7 +103,12 @@ export interface WorkspaceChatContextValue {
   syncNow: () => Promise<void>
   clearMessages: () => void
   send: (event: FormEvent, settingsOverride?: AiSettingsConfig) => Promise<void>
-  markActionStatus: (actionId: string, status: ChatActionStatus, result?: ChatActionResult) => void
+  markActionStatus: (
+    actionId: string,
+    status: ChatActionStatus,
+    result?: ChatActionResult,
+    meta?: { undone?: boolean; canUndo?: boolean },
+  ) => void
   // Multi-conversation management
   conversations: ChatConversationSummary[]
   defaultConversationId: string
@@ -219,6 +232,8 @@ export function WorkspaceChatProvider({
   const pendingResyncRef = useRef<Map<string, boolean>>(new Map())
   const activeSendControllersRef = useRef<Map<string, AbortController>>(new Map())
   const retryRequestMapRef = useRef<Map<string, WorkspaceChatRequest | null>>(new Map())
+  const seenAutoAppliedTodoIdsRef = useRef<Set<string>>(new Set())
+  const seenUndoneTodoIdsRef = useRef<Set<string>>(new Set())
   const channelRef = useRef<BroadcastChannel | null>(null)
   const tabIdRef = useRef<string>("")
   if (!tabIdRef.current) tabIdRef.current = createChatRequestId()
@@ -316,6 +331,10 @@ export function WorkspaceChatProvider({
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
+        for (const turn of page.turns) {
+          collectUnseenAutoAppliedTodoActionIds(turn.actions, seenAutoAppliedTodoIdsRef.current)
+          collectUnseenUndoneTodoActionIds(turn.actions, seenUndoneTodoIdsRef.current)
+        }
         updateSyncState(conversationId, (current) => applyInitialSyncPage(current, page))
         setOnline(true)
       } catch (error) {
@@ -362,8 +381,20 @@ export function WorkspaceChatProvider({
           conversationId,
           afterSeq,
         })
+        let shouldNotifyRuntime = false
+        for (const turn of result.turns) {
+          if (collectUnseenAutoAppliedTodoActionIds(turn.actions, seenAutoAppliedTodoIdsRef.current).length > 0) {
+            shouldNotifyRuntime = true
+          }
+          if (collectUnseenUndoneTodoActionIds(turn.actions, seenUndoneTodoIdsRef.current).length > 0) {
+            shouldNotifyRuntime = true
+          }
+        }
         // Advance latestSyncSeq ONLY after all delta pages are exhausted (`hasMoreAfter=false`).
         updateSyncState(conversationId, (current) => applyDeltaSyncResult(current, result))
+        if (shouldNotifyRuntime) {
+          notifyRuntimeWorkChanged()
+        }
         setOnline(true)
       } catch (error) {
         if (isConversationNotFoundError(error) && conversationId !== defaultConversationIdRef.current) {
@@ -405,6 +436,10 @@ export function WorkspaceChatProvider({
         limit: DEFAULT_CHAT_SYNC_LIMIT,
         before: cursor,
       })
+      for (const turn of page.turns) {
+        collectUnseenAutoAppliedTodoActionIds(turn.actions, seenAutoAppliedTodoIdsRef.current)
+        collectUnseenUndoneTodoActionIds(turn.actions, seenUndoneTodoIdsRef.current)
+      }
       // Strictly preserve latestSyncSeq — NEVER advance watermark from `before` pagination.
       updateSyncState(conversationId, (current) => applyOlderSyncPage(current, page))
       return page.turns.length > 0
@@ -642,6 +677,9 @@ export function WorkspaceChatProvider({
     const handlePeerBroadcast = (payload?: Partial<ChatSyncBroadcastPayload> | null) => {
       if (payload?.sender && payload.sender === tabIdRef.current) return
       void refreshConversations()
+      if (payload?.type === "action_updated") {
+        notifyRuntimeWorkChanged()
+      }
       const currentId = activeConversationIdRef.current
       if (
         (payload?.type === "conversation_archived" || payload?.type === "conversation_restored")
@@ -717,11 +755,19 @@ export function WorkspaceChatProvider({
   }, [cacheConversationMeta, loadInitialForConversation, refreshConversations, syncDeltaForConversation])
 
   const markActionStatus = useCallback(
-    (actionId: string, status: ChatActionStatus, result?: ChatActionResult) => {
+    (
+      actionId: string,
+      status: ChatActionStatus,
+      result?: ChatActionResult,
+      meta?: { undone?: boolean; canUndo?: boolean },
+    ) => {
       const currentId = activeConversationIdRef.current
+      if (meta?.undone === true) {
+        seenUndoneTodoIdsRef.current.add(actionId)
+      }
       updateSyncState(currentId, (current) => ({
         ...current,
-        turns: patchTurnActionStatus(current.turns, actionId, status, result),
+        turns: patchTurnActionStatus(current.turns, actionId, status, result, meta),
       }))
       broadcastSyncPing("action_updated", currentId)
       void syncDeltaForConversation(currentId)
@@ -804,6 +850,9 @@ export function WorkspaceChatProvider({
       )
       const optimisticJobId = `optimistic:${request.requestId}`
       const nowIso = new Date().toISOString()
+      const localOrigin = isDesktopBundle()
+        ? { channel: "mobile", label: "Windows" }
+        : { channel: "web", label: "Workspace" }
       const optimisticTurn: SyncedChatTurn = {
         jobId: optimisticJobId,
         sourceEventId: optimisticJobId,
@@ -814,7 +863,7 @@ export function WorkspaceChatProvider({
         updatedAt: nowIso,
         conversationId: targetConversationId,
         status: "queued",
-        origin: { channel: "web", label: "Workspace" },
+        origin: localOrigin,
         userText: text,
         replyText: null,
         errorMessage: null,
@@ -880,7 +929,7 @@ export function WorkspaceChatProvider({
           updatedAt: new Date().toISOString(),
           conversationId: targetConversationId,
           status: "succeeded",
-          origin: { channel: "web", label: "Workspace" },
+          origin: localOrigin,
           userText: text,
           replyText: reply,
           errorMessage: null,
@@ -888,11 +937,17 @@ export function WorkspaceChatProvider({
           ...(injectedMemories.length > 0 ? { injectedMemories } : {}),
         }
 
+        const hasNewAutoAppliedTodo =
+          collectUnseenAutoAppliedTodoActionIds(actions, seenAutoAppliedTodoIdsRef.current).length > 0
+
         retryRequestMapRef.current.set(targetConversationId, null)
         setOnline(true)
         // Do NOT advance latestSyncSeq from POST /api/chat — reconcile turn locally,
         // then run incremental delta sync AND refresh conversation list (for auto title).
         updateSyncState(targetConversationId, (current) => applyLocalSendReceipt(current, resolvedTurn))
+        if (hasNewAutoAppliedTodo) {
+          notifyRuntimeWorkChanged()
+        }
         broadcastSyncPing("chat_updated", targetConversationId)
         void syncDeltaForConversation(targetConversationId)
         void refreshConversations()
