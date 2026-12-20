@@ -61,11 +61,17 @@ import {
   buildConfirmChatActionPayload,
   classifyChatActionConfirmError,
   classifyChatActionError,
+  collectUnseenAutoAppliedTodoActionIds,
+  collectUnseenUndoneTodoActionIds,
   confirmChatAction,
   getOrCreateActionConfirmRequestId,
   getOrCreateActionRequestId,
+  getSharedChatActionState,
   normalizeChatActions,
+  resolveChatActionDisplayState,
+  setSharedChatActionState,
   summarizeChatAction,
+  undoChatAction,
 } from "../src/features/chat/chatActionsApi.js"
 import {
   changeMemoryState,
@@ -3718,6 +3724,366 @@ assert(
     && /desktop\s+\?\s+Promise\.resolve<\{ items\?: FailedAnalysisJob\[\] \}>\(\{ items: \[\] \}\)/.test(systemPage)
     && systemPage.includes("!isDesktop && (snapshot.failedAnalysisJobs.length > 0 || analysisRetryError)"),
   "SystemWorkspacePage must fetch & retry /api/analysis-jobs in Web mode and skip/hide in desktop mode",
+)
+
+// ===== Item 79: Auto-Applied Chat Todos, One-Click Undo & Desktop Origin Badge =====
+
+// 1. Normalization of autoApplied / canUndo / undone / result.autoApplied
+const normalizedAutoTodoActions = normalizeChatActions([
+  {
+    actionId: "act-auto-1",
+    sourceEventId: "ev-auto-1",
+    kind: "todo",
+    draft: { title: "明天提交周报", dueDate: "2026-12-21" },
+    status: "confirmed",
+    autoApplied: true,
+    canUndo: true,
+    canConfirm: false,
+    canDismiss: false,
+    confirmedAt: "2026-12-20T09:00:00.000Z",
+    result: { kind: "todo", targetId: "todo-auto-1", autoApplied: true },
+  },
+  {
+    actionId: "act-auto-other-device",
+    sourceEventId: "ev-auto-2",
+    kind: "todo",
+    draft: { title: "手机端自动加的待办" },
+    status: "confirmed",
+    autoApplied: true,
+    canUndo: false,
+    canConfirm: false,
+    canDismiss: false,
+    confirmedAt: "2026-12-20T09:01:00.000Z",
+    result: { kind: "todo", targetId: "todo-auto-2", autoApplied: true },
+  },
+  {
+    actionId: "act-manual-confirmed",
+    sourceEventId: "ev-manual-1",
+    kind: "todo",
+    draft: { title: "手动确认的待办" },
+    status: "confirmed",
+    canUndo: true,
+    canConfirm: false,
+    canDismiss: false,
+    confirmedAt: "2026-12-20T09:02:00.000Z",
+    result: { kind: "todo", targetId: "todo-manual-1" },
+  },
+  {
+    actionId: "act-undone-1",
+    sourceEventId: "ev-auto-3",
+    kind: "todo",
+    draft: { title: "已撤销的待办" },
+    status: "dismissed",
+    undone: true,
+    autoApplied: true,
+    canUndo: false,
+    canConfirm: false,
+    canDismiss: false,
+    dismissedAt: "2026-12-20T09:03:00.000Z",
+  },
+  {
+    actionId: "act-dismissed-normal",
+    sourceEventId: "ev-dismiss-1",
+    kind: "todo",
+    draft: { title: "普通忽略的待办" },
+    status: "dismissed",
+    canConfirm: false,
+    canDismiss: false,
+    dismissedAt: "2026-12-20T09:04:00.000Z",
+  },
+  {
+    actionId: "act-expired-1",
+    sourceEventId: "ev-exp-1",
+    kind: "todo",
+    draft: { title: "已过期的待办" },
+    status: "expired",
+    canConfirm: false,
+    canDismiss: false,
+  },
+  {
+    actionId: "act-pending-owner",
+    sourceEventId: "ev-pend-1",
+    kind: "todo",
+    draft: { title: "待确认待办" },
+    status: "pending",
+    canConfirm: true,
+    canDismiss: true,
+  },
+  {
+    actionId: "act-pending-readonly",
+    sourceEventId: "ev-pend-2",
+    kind: "todo",
+    draft: { title: "他端待确认待办" },
+    status: "pending",
+    canConfirm: false,
+    canDismiss: false,
+  },
+])
+assert(
+  normalizedAutoTodoActions.length === 8
+    && normalizedAutoTodoActions[0]?.autoApplied === true
+    && normalizedAutoTodoActions[0]?.canUndo === true
+    && normalizedAutoTodoActions[0]?.result?.autoApplied === true
+    && normalizedAutoTodoActions[1]?.canUndo === false
+    && normalizedAutoTodoActions[2]?.autoApplied === undefined
+    && normalizedAutoTodoActions[2]?.canUndo === true
+    && normalizedAutoTodoActions[3]?.status === "dismissed"
+    && normalizedAutoTodoActions[3]?.undone === true
+    && normalizedAutoTodoActions[3]?.canUndo === false
+    && normalizedAutoTodoActions[4]?.undone === undefined,
+  "normalizeChatActions must preserve autoApplied, canUndo, undone, and result.autoApplied accurately",
+)
+
+// 2. Strict display state priority for todo vs unchanged calendar/memoryProposal
+const displayAutoOwner = resolveChatActionDisplayState(normalizedAutoTodoActions[0]!)
+const displayAutoOther = resolveChatActionDisplayState(normalizedAutoTodoActions[1]!)
+const displayManualUndoable = resolveChatActionDisplayState(normalizedAutoTodoActions[2]!)
+const displayUndone = resolveChatActionDisplayState(normalizedAutoTodoActions[3]!)
+const displayLocalUndoneTransient = resolveChatActionDisplayState(normalizedAutoTodoActions[0]!, {
+  status: "undone",
+  operation: "undo",
+})
+const displayDismissedNormal = resolveChatActionDisplayState(normalizedAutoTodoActions[4]!)
+const displayExpired = resolveChatActionDisplayState(normalizedAutoTodoActions[5]!)
+const displayPendingOwner = resolveChatActionDisplayState(normalizedAutoTodoActions[6]!)
+const displayPendingReadonly = resolveChatActionDisplayState(normalizedAutoTodoActions[7]!)
+
+assert(
+  displayUndone.mode === "undone"
+    && displayUndone.statusLabel === "已撤销"
+    && !displayUndone.showUndoButton
+    && displayLocalUndoneTransient.mode === "undone"
+    && displayLocalUndoneTransient.statusLabel === "已撤销"
+    && !displayLocalUndoneTransient.showUndoButton,
+  "Priority 1: undone === true or local undone transient must render 已撤销 with no undo button",
+)
+assert(
+  displayAutoOwner.mode === "auto_applied"
+    && displayAutoOwner.statusLabel === "已加入待办"
+    && displayAutoOwner.showUndoButton === true
+    && displayAutoOther.mode === "auto_applied"
+    && displayAutoOther.statusLabel === "已加入待办"
+    && displayAutoOther.showUndoButton === false,
+  "Priority 2: autoApplied confirmed todo must render 已加入待办 and expose 撤销 only when canUndo === true",
+)
+assert(
+  displayManualUndoable.mode === "confirmed"
+    && displayManualUndoable.statusLabel === "已添加"
+    && displayManualUndoable.showUndoButton === true,
+  "Priority 3: manually confirmed todo must render 已添加 and expose 撤销 when canUndo === true",
+)
+assert(
+  displayPendingOwner.mode === "pending"
+    && displayPendingOwner.statusLabel === null
+    && displayPendingReadonly.mode === "readonly_pending"
+    && displayPendingReadonly.statusLabel === "待原设备确认",
+  "Priority 4: pending todo must keep confirm/dismiss or readonly 待原设备确认",
+)
+assert(
+  displayDismissedNormal.mode === "dismissed"
+    && displayDismissedNormal.statusLabel === "已忽略"
+    && displayExpired.mode === "expired"
+    && displayExpired.statusLabel === "已过期",
+  "Priority 5: normal dismissed todo (undone !== true) must render 已忽略 and expired must render 已过期",
+)
+
+const calendarConfirmedDisplay = resolveChatActionDisplayState({
+  ...normalizedActions[1]!,
+  status: "confirmed",
+  canConfirm: false,
+  canDismiss: false,
+  canUndo: true,
+  autoApplied: true,
+  undone: true,
+})
+const memoryConfirmedDirectDisplay = resolveChatActionDisplayState({
+  ...normalizedActions[3]!,
+  status: "confirmed",
+  canConfirm: false,
+  canDismiss: false,
+  canUndo: true,
+  result: { kind: "memoryProposal", targetId: "m-1", directApply: true },
+})
+assert(
+  calendarConfirmedDisplay.mode === "confirmed"
+    && calendarConfirmedDisplay.statusLabel === "已添加"
+    && !calendarConfirmedDisplay.showUndoButton
+    && memoryConfirmedDirectDisplay.mode === "confirmed"
+    && memoryConfirmedDirectDisplay.statusLabel === "已记住"
+    && !memoryConfirmedDirectDisplay.showUndoButton,
+  "calendar and memoryProposal cards must keep existing rendering without auto-todo/undo overrides",
+)
+
+// 3. undoChatAction path, strict { requestId } body, desktop 1:1 mapping, requestId retry reuse & 409 handling
+let capturedUndoPath = ""
+let capturedUndoBody: Record<string, unknown> | null = null
+const undoRes = await undoChatAction("act-auto/1", "req-undo-1", {
+  mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+    capturedUndoPath = path
+    capturedUndoBody = body as Record<string, unknown>
+    return {
+      eventId: "ev-undo-1",
+      kind: "todo",
+      targetId: "todo-auto-1",
+      duplicate: false,
+      undone: true,
+    } as T
+  },
+})
+assert(
+  capturedUndoPath === "/api/chat/actions/act-auto%2F1/undo"
+    && JSON.stringify(capturedUndoBody) === JSON.stringify({ requestId: "req-undo-1" })
+    && undoRes.eventId === "ev-undo-1"
+    && undoRes.kind === "todo"
+    && undoRes.targetId === "todo-auto-1"
+    && undoRes.duplicate === false
+    && undoRes.undone === true,
+  "undoChatAction must POST strictly { requestId } to /api/chat/actions/:actionId/undo and parse response",
+)
+
+const mappedUndoDesktopReq = mapWorkspacePathToDesktopMobilePath(
+  "POST",
+  "/api/chat/actions/act-auto-1/undo",
+  { requestId: "req-undo-desktop-1" },
+)
+assert(
+  mappedUndoDesktopReq.method === "POST"
+    && mappedUndoDesktopReq.path === "/api/mobile/v1/chat/actions/act-auto-1/undo"
+    && JSON.stringify(mappedUndoDesktopReq.body) === JSON.stringify({ requestId: "req-undo-desktop-1" })
+    && !isWebOnlyDesktopApiPath("/api/chat/actions/act-auto-1/undo"),
+  "Desktop API proxy must map POST /api/chat/actions/:actionId/undo 1:1 to /api/mobile/v1/chat/actions/:actionId/undo",
+)
+
+const undoReqIdStore = new Map<string, string>()
+const undoReqId1 = getOrCreateActionRequestId("act-auto-1", "undo", undoReqIdStore)
+const undoReqIdRetry = getOrCreateActionRequestId("act-auto-1", "undo", undoReqIdStore)
+const confirmReqIdSameAction = getOrCreateActionRequestId("act-auto-1", "confirm", undoReqIdStore)
+assert(
+  undoReqId1 === undoReqIdRetry && undoReqId1 !== confirmReqIdSameAction,
+  "Undo retry must reuse the exact same requestId independently of confirm requestId",
+)
+
+const undoConflictErr = classifyChatActionError(new PersonaApiError("chat action conflict", 409), "undo")
+const undoServerErr = classifyChatActionError(new PersonaApiError("unavailable", 503), "undo")
+assert(
+  undoConflictErr.status === "conflict"
+    && undoConflictErr.message.includes("409")
+    && undoConflictErr.message.includes("撤销")
+    && undoServerErr.status === "error"
+    && undoServerErr.message.includes("撤销"),
+  "Undo 409 conflict and 5xx errors must return clear Chinese conflict/retry messages",
+)
+
+// sharedActionStateMap supports undoing & undone transient states across panels
+setSharedChatActionState("act-shared-undo", { status: "undoing", operation: "undo", requestId: "req-u" })
+assert(getSharedChatActionState("act-shared-undo")?.status === "undoing", "sharedActionStateMap must store undoing state")
+setSharedChatActionState("act-shared-undo", { status: "undone", operation: "undo" })
+assert(getSharedChatActionState("act-shared-undo")?.status === "undone", "sharedActionStateMap must store undone state")
+setSharedChatActionState("act-shared-undo", null)
+
+// Auto-applied todo unseen detector triggers once per new autoApplied todo and ignores undone/seen items
+const seenAutoTodos = new Set<string>()
+const firstAutoBatch = collectUnseenAutoAppliedTodoActionIds(normalizedAutoTodoActions, seenAutoTodos)
+const repeatAutoBatch = collectUnseenAutoAppliedTodoActionIds(normalizedAutoTodoActions, seenAutoTodos)
+assert(
+  firstAutoBatch.length === 2
+    && firstAutoBatch.includes("act-auto-1")
+    && firstAutoBatch.includes("act-auto-other-device")
+    && !firstAutoBatch.includes("act-undone-1")
+    && repeatAutoBatch.length === 0,
+  "collectUnseenAutoAppliedTodoActionIds must emit each unseen active auto-applied todo once and skip undone/repeated items",
+)
+const seenUndoneTodos = new Set<string>()
+const firstUndoneBatch = collectUnseenUndoneTodoActionIds(normalizedAutoTodoActions, seenUndoneTodos)
+const repeatUndoneBatch = collectUnseenUndoneTodoActionIds(normalizedAutoTodoActions, seenUndoneTodos)
+assert(
+  firstUndoneBatch.length === 1 && firstUndoneBatch[0] === "act-undone-1" && repeatUndoneBatch.length === 0,
+  "collectUnseenUndoneTodoActionIds must detect newly undone todos once",
+)
+
+const patchedUndoneTurns = patchTurnActionStatus(
+  [
+    {
+      ...initialPage.turns[0]!,
+      actions: [normalizedAutoTodoActions[0]!],
+    },
+  ],
+  "act-auto-1",
+  "dismissed",
+  undefined,
+  { undone: true, canUndo: false },
+)
+assert(
+  patchedUndoneTurns[0]?.actions[0]?.status === "dismissed"
+    && patchedUndoneTurns[0]?.actions[0]?.undone === true
+    && patchedUndoneTurns[0]?.actions[0]?.canUndo === false,
+  "patchTurnActionStatus must support marking an action undone and disabling canUndo",
+)
+
+// 4. Origin badge fix: Windows desktop -> 桌面, Android -> 手机, Web -> null, Telegram -> Telegram
+assert(
+  formatOriginBadge({ channel: "mobile", label: "Windows" }) === "桌面"
+    && formatOriginBadge({ channel: "mobile", label: "windows" }) === "桌面"
+    && formatOriginBadge({ channel: "mobile", label: "Windows Desktop" }) === "桌面"
+    && formatOriginBadge({ channel: "mobile", label: "desktop" }) === "桌面"
+    && formatOriginBadge({ channel: "mobile", label: "Android" }) === "手机"
+    && formatOriginBadge({ channel: "mobile", label: "android" }) === "手机"
+    && formatOriginBadge({ channel: "web", label: "Workspace" }) === null
+    && formatOriginBadge({ channel: "telegram", label: "Telegram" }) === "Telegram",
+  "formatOriginBadge must distinguish Windows/desktop (桌面) from Android (手机) under channel=mobile while preserving Web/Telegram",
+)
+const desktopOriginTurn = normalizeSyncedTurn({
+  jobId: "job-win-1",
+  sourceEventId: "ev-win-1",
+  replyEventId: "rep-win-1",
+  syncSeq: 50,
+  createdAt: "2026-12-20T09:00:00.000Z",
+  updatedAt: "2026-12-20T09:00:01.000Z",
+  conversationId: "personal:main",
+  status: "succeeded",
+  origin: { channel: "mobile", label: "Windows", deviceId: "dev-win-1" },
+  userText: "帮我加个待办：提交周报",
+  replyText: "已为你加入待办。",
+  actions: [
+    {
+      actionId: "act-win-1",
+      kind: "todo",
+      draft: { title: "提交周报" },
+      status: "confirmed",
+      autoApplied: true,
+      canUndo: true,
+      canConfirm: false,
+      canDismiss: false,
+      result: { kind: "todo", targetId: "todo-win-1", autoApplied: true },
+    },
+  ],
+})
+const desktopOriginMsgs = turnsToChatMessages(desktopOriginTurn ? [desktopOriginTurn] : [])
+assert(
+  desktopOriginMsgs.length === 2
+    && desktopOriginMsgs[0]?.originBadge === "桌面"
+    && desktopOriginMsgs[1]?.originBadge === "桌面"
+    && desktopOriginMsgs[1]?.actions?.[0]?.autoApplied === true
+    && desktopOriginMsgs[1]?.actions?.[0]?.canUndo === true,
+  "turnsToChatMessages must render 桌面 origin badge and preserve autoApplied/canUndo action fields for Windows turns",
+)
+
+// 5. Source wiring & zero native modal dialogs (window.confirm / alert / prompt)
+assert(
+  chatActionsApiSource.includes("/api/chat/actions/${encodeURIComponent(actionId)}/undo")
+    && chatActionCardsSource.includes("undoChatAction")
+    && chatActionCardsSource.includes("已加入待办")
+    && chatActionCardsSource.includes("已撤销")
+    && chatActionCardsSource.includes("撤销")
+    && workspaceChatProvider.includes("collectUnseenAutoAppliedTodoActionIds")
+    && workspaceChatProvider.includes("notifyRuntimeWorkChanged()"),
+  "ChatActionCards, chatActionsApi, and WorkspaceChatProvider must wire auto-todo refresh and one-click undo",
+)
+assert(
+  !/window\.(?:confirm|alert|prompt)\s*\(/.test(chatActionCardsSource)
+    && !/window\.(?:confirm|alert|prompt)\s*\(/.test(chatActionsApiSource)
+    && !/window\.(?:confirm|alert|prompt)\s*\(/.test(workspaceChatProvider),
+  "Auto-todo and undo flows must never invoke window.confirm, window.alert, or window.prompt",
 )
 
 function assert(condition: unknown, message: string): asserts condition {

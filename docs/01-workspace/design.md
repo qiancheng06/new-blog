@@ -64,10 +64,10 @@ apps/workspace/
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
                                六标签全生命周期记忆治理页 AiMemoryPage（画像/主题/时间线/待审核/已审历史/短期专注 + 服务端防抖搜索 + 状态筛选 + 置顶/编辑/软治理/分页 + 审前修订与快捷原因胶囊）、一屏三列晚间复盘 AiReviewPage（真实 confidence/sourceText + 快捷原因胶囊与可选 reason）、模型连接与设置页、
                                移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
-    chat/                      多会话全局状态 WorkspaceChatProvider（按 conversationId 独立隔离 syncStateMap 水位线 + 跨标签页广播 + 409 已归档保护）、
-                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉含 injectedMemories 归一化 + 水位线隔离纯函数）、
+    chat/                      多会话全局状态 WorkspaceChatProvider（按 conversationId 独立隔离 syncStateMap 水位线 + 跨标签页广播 + 409 已归档保护 + 新增/增量同步自动待办自动触发 notifyRuntimeWorkChanged）、
+                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉含 injectedMemories 归一化 + 水位线隔离纯函数 + formatOriginBadge 精准区分 Windows 桌面端「桌面」与 Android「手机」）、
                                引用记忆轻折叠标签 InjectedMemoriesBadge.tsx（TodayAgentCanvas / AiChatPage / ChatDock 共用，无引用零占位）、
-                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略 API chatActionsApi.ts（memoryProposal 专属 directApply 一步生效/入待审）、四态确认卡片 ChatActionCards.tsx
+                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略/一键撤销 API chatActionsApi.ts（todo 自动生效 autoApplied / canUndo / undone 与 POST /api/chat/actions/:actionId/undo、memoryProposal 专属 directApply 一步生效/入待审）、多态确认与撤销卡片 ChatActionCards.tsx
     daily-summary/             每日总结与 Obsidian 归档面板 DailySummaryPanel
     projects/                  RuntimeProjectsPanel（+ 保留冻结的 ProjectsPanel）
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
@@ -107,8 +107,8 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- WorkspaceDataProvider (监听 RUNTIME_WORK_CHANGED_EVENT + focus/visibilitychange)
   +-- runtimeWorkApi.ts (fetchAllRuntimePages 全量分页 + 500 字安全审计原因)
   +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures 幂等重试 + CAPTURES_CHANGED_EVENT、GET /api/memory/proposals?status=pending + MEMORY_PROPOSALS_CHANGED_EVENT)
-  +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、按 conversationId 独立隔离的 syncStateMap、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、409 已归档只读保护、BroadcastChannel 跨标签同步)
-  +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化、POST /api/chat/actions/:actionId/confirm & /dismiss 幂等四态持久化)
+  +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、按 conversationId 独立隔离的 syncStateMap、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、409 已归档只读保护、新增/增量自动待办去重触发 notifyRuntimeWorkChanged、formatOriginBadge 区分「桌面 / 手机 / Telegram」、BroadcastChannel 跨标签同步)
+  +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化含 autoApplied/canUndo/undone、POST /api/chat/actions/:actionId/confirm & /dismiss & /undo 幂等重试与桌面态 1:1 映射 /api/mobile/v1/chat/actions/:actionId/undo)
   +-- memoryApi.ts (/api/memory/profile|topics|timeline|search|proposals 分页/服务端搜索/增改/置顶/软治理/审前编辑审核)
   +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 真实 confidence/sourceText 解析与 404 并行降级拼装)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)

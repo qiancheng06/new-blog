@@ -494,6 +494,31 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `/ai/review` 晚间复盘 | 浅色 | 真实置信度 `64%`、来源原文与快捷原因胶囊展示正常，空 `reason` 接受通过 | `0` | `0 / 0` |
 | `/system` Web 态 & 桌面态 | 浅色 | Web 态加载 2 条失败 `analysis_jobs` 并 `202` 重试成功（余 `1` 条）；桌面态 `analysis-jobs` 请求数 `0` 且区块隐藏 | `0` | `0 / 0` |
 
+## 对话自动加待办卡片、一键撤销与桌面来源徽标修正（`feat/chat-auto-todo-workspace`）
+
+基于核心后端 `feat/chat-auto-todo-fix`（`e4058d2e`），完成工作台 Web 与 Windows 桌面端自动生效待办卡片、一键撤销及消息来源徽标精准区分：
+
+### 1. 自动加待办状态优先级与一键撤销（`chatActionsApi.ts`、`ChatActionCards.tsx`、`WorkspaceChatProvider.tsx`）
+- **新增字段归一化**：`normalizeChatActions` 保留并白名单归一化 `autoApplied?: boolean`、`canUndo?: boolean`、`undone?: boolean` 及 `result.autoApplied?: boolean`。
+- **严格渲染优先级（仅作用于 `kind === "todo"`；`calendar` 与 `memoryProposal` 保持既有交互 100% 不变）**：
+  1. `undone === true`（或本地撤销成功瞬态 `transient.status === "undone"`）→ 展示 **「已撤销」**（无按钮）；
+  2. `status === "confirmed"` 且 `autoApplied === true` → 展示 **「已加入待办」**；当 `canUndo === true` 时显示轻巧 **「撤销」** 按钮（零 `window.confirm`/`alert`/`prompt`，一键撤销并防重入）；
+  3. 手动 `confirmed` 待办（`!autoApplied`）→ 展示 **「已添加」**；当 `canUndo === true` 时同样显示 **「撤销」** 按钮；
+  4. `status === "pending"` → 保持 **「确认 / 忽略」**（非原设备 `!canConfirm && !canDismiss` 保持 **「待原设备确认」**）；
+  5. 普通 `dismissed`（`undone !== true`）保持 **「已忽略」**，`expired` 保持 **「已过期」**。
+- **一键撤销接口与幂等重试**：`undoChatAction(actionId, requestId)` 严格向 `POST /api/chat/actions/:actionId/undo` 仅发送 `{ requestId }`（桌面打包态由 `personaApi.ts` 自动 1:1 映射至 `/api/mobile/v1/chat/actions/:actionId/undo`）；网络/5xx 失败重试经 `getOrCreateActionRequestId(actionId, "undo", store)` 复用同一 `requestId`；`sharedActionStateMap` 同步支持 `undoing` / `undone` 跨面板瞬态同步（`TodayAgentCanvas`、`/ai`、`ChatDock`）；收到 `409` 时展示简短中文冲突提示并触发会话增量同步与待办刷新。
+- **右侧「今日待办」实时联动**：`WorkspaceChatProvider` 通过 `collectUnseenAutoAppliedTodoActionIds` / `collectUnseenUndoneTodoActionIds` 对 `POST /api/chat` 回执及 `GET /api/chat/sync` 增量同步到的新增自动待办（未撤销）与他端撤销事件去重触发一次 `notifyRuntimeWorkChanged()`（初始化与翻页历史仅记入已见集合、不重复触发），撤销成功后即时切换为「已撤销」、调用 `notifyRuntimeWorkChanged()` 并广播跨标签同步。
+
+### 2. 消息来源徽标修正（`chatSyncApi.ts`）
+- `formatOriginBadge` 在 `origin.channel === "mobile"` 时按 `origin.label` 精准区分：`Windows`（兼容大小写与 `desktop`）显示 **「桌面」**，`Android`（及其他手机端）显示 **「手机」**；`Web`（`null`）与 `Telegram`（`Telegram`）保持原逻辑不变，覆盖 `TodayAgentCanvas`、`AiChatPage`、`ChatDock` 与 `ConversationHistoryModal`（`lastOrigin`）。
+
+### 3. Headless Chrome 实测结果（`1440×900`）
+| 场景 | 关键实测验证 | 溢出（`overflowX / docOverflowY`） | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- |
+| 消息来源徽标 & 历史卡片 | `origin: { channel: "mobile", label: "Windows" }` 渲染 `桌面`、`Android` 渲染 `手机`；`undone: true` 渲染 `已撤销`（`0` 按钮），普通 `dismissed` 渲染 `已忽略` | `0 / 0` | `0 / 0 / 0` |
+| 自动加待办 & 一键撤销 | 发送消息返回 `autoApplied: true, canUndo: true` 卡片显示 `已加入待办` + `撤销` 且右侧 `今日待办` 即时刷新出现新待办（`1 → 2`）；点击 `撤销` 发出 `POST /api/chat/actions/:id/undo` 仅带 `{ requestId }`，卡片切为 `已撤销`（`0` 按钮）且右侧 `今日待办` 即时移除（`2 → 1`） | `0 / 0` | `0 / 0 / 0` |
+| `409` 冲突撤销 | 模拟 `409` 返回，卡片展示中文提示 `该待办已撤销或已完成，无法撤销（409）。` 并自动触发 `/api/chat/sync` 刷新收起已失效的 `撤销` 按钮 | `0 / 0` | `0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
