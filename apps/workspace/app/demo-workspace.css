@@ -4140,6 +4140,7 @@ body {
   line-height: 1;
 }
 .demo-shell .chat-action-card.status-dismissed,
+.demo-shell .chat-action-card.status-undone,
 .demo-shell .chat-action-card.status-expired {
   opacity: .76;
   background: var(--surface-2);
@@ -6086,7 +6087,7 @@ body {
   gap: 10px;
 }
 
-/* ChatActionCards secondary button ("加入待审") */
+/* ChatActionCards secondary button ("加入待审") & lightweight undo button ("撤销") */
 .demo-shell .chat-action-btn.secondary {
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
   background: var(--accent-soft);
@@ -6094,6 +6095,25 @@ body {
 }
 .demo-shell .chat-action-btn.secondary:hover:not(:disabled) {
   border-color: var(--accent);
+}
+.demo-shell .chat-action-btn.undo {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.demo-shell .chat-action-btn.undo:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+.demo-shell .chat-action-btn.undo:disabled {
+  opacity: .55;
+  cursor: wait;
 }
 
 /* Injected Memories collapsible badge */
