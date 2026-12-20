@@ -111,13 +111,18 @@ export function jobSyncSequence(jobId: string): number {
   return queryOne<{ sync_seq: number }>("SELECT sync_seq FROM chat_turn_sync WHERE job_id = ?", [jobId])!.sync_seq
 }
 
-// Called inside the input/reply transaction, never on replay. Reuse the
+// Called inside the input/reply/action transaction, never on replay. Reuse the
 // job's revision and visibility rules, including ownership of the reply.
-export function recordChatActivity(jobId: string, kind: "input" | "reply") {
+export function recordChatActivity(jobId: string, kind: "input" | "reply" | "action") {
+  // Undo and changes to canUndo leave the original confirmed status intact,
+  // so they do not fire chat_sync_action_status.
+  if (kind === "action") {
+    run("UPDATE chat_turn_sync SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job_id = ?", [jobId])
+  }
   const turn = queryOne<{ id: string; text: string; seq: number; time: string }>(`
     SELECT ${scope} AS id, json_extract(input.payload, '$.text') AS text,
            sync.sync_seq AS seq, sync.updated_at AS time
-    ${byInput} ${personalTurns} AND job.id = ? ${kind === "reply" ? "AND reply.id IS NOT NULL" : ""}`, [jobId])
+    ${byInput} ${personalTurns} AND job.id = ? ${kind !== "input" ? "AND reply.id IS NOT NULL" : ""}`, [jobId])
   if (!turn) return
   const title = kind === "input" && turn.id !== PERSONAL_CHAT
     ? [...turn.text.trim().replace(/\s+/gu, space => /[\r\n\u2028\u2029]/u.test(space) ? " " : space)].slice(0, 24).join("")

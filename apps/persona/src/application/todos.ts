@@ -1,4 +1,5 @@
 import { config } from "../infra/config/index.js"
+import { recordChatActivity } from "../domain/conversation-job/personal.js"
 import { query, withTransaction } from "../infra/db/pool.js"
 import { insertEvent, type EventRow } from "../domain/event/store.js"
 import {
@@ -178,6 +179,12 @@ export function changeTodoStatus(input: {
       reason,
     })
     if (!todo) throw new TodoConflictError("todo status changed concurrently")
+    if (status === "done" || current.status === "done") {
+      const jobs = query<{ id: string }>(`SELECT j.id FROM chat_actions a JOIN conversation_jobs j
+        ON j.source_event_id = a.source_event_id AND j.reply_event_id = a.reply_event_id
+        WHERE a.kind = 'todo' AND a.status = 'confirmed' AND a.undo_event_id IS NULL AND a.target_id = ?`, [id])
+      for (const job of jobs) recordChatActivity(job.id, "action")
+    }
     return { event, todo }
   })
 }

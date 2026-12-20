@@ -350,6 +350,16 @@ function verifyChatActions(database: Database.Database): void {
   assertConstraintRejects(() => database.exec("UPDATE chat_actions SET target_id='forged' WHERE id='a2'"), "dismissal has no target")
   assertConstraintRejects(() => database.exec("UPDATE chat_actions SET status='expired', request_id=NULL, dismissal_event_id=NULL, dismissed_at=NULL WHERE id='a2'"),
     "dismissed must stay terminal")
+  database.exec("INSERT INTO events(id,source,type,payload,timestamp) VALUES ('undo','web','chat_action_undone','{}',datetime('now'))")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET undo_event_id='undo' WHERE id='a1'"), "undo needs a request")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET undo_event_id='undo',undo_request_id='req' WHERE id='a1'"),
+    "undo must not reuse the confirmation key")
+  assertConstraintRejects(() => database.exec("UPDATE chat_actions SET undo_event_id='undo',undo_request_id='u' WHERE id='a2'"),
+    "only confirmed todos support undo")
+  database.exec("UPDATE chat_actions SET undo_event_id='undo',undo_request_id='u' WHERE id='a1'")
+  database.exec(schema)
+  assert(database.prepare("SELECT 1 FROM chat_actions WHERE id='a1' AND confirmation_event_id='action-confirm' AND undo_event_id='undo'").get(),
+    "undo must retain confirmation")
 }
 
 async function verifyLegacyChatMigration() {
@@ -503,6 +513,28 @@ async function verifyLegacyChatMigration() {
     db.exec("UPDATE chat_actions SET origin='windows', device_id='win' WHERE id='waiting'")
     db.exec("UPDATE chat_actions SET status='expired' WHERE id='waiting'")
     assert(seq() > advanced, "restored status trigger must advance the turn")
+    // The last release already allowed Windows but had no undo columns.
+    const noUndo = schema.replace(/  -- Undo is a second[\s\S]*?AND undo_request_id <> request_id\)\),\r?\n/, "")
+    const columns = Object.keys(rows[0] as object).filter(k => !k.startsWith("undo_")).join(",")
+    const previous = cards()
+    const revisions = watermarks()
+    db.exec("ALTER TABLE chat_actions RENAME TO prior_actions")
+    db.exec(noUndo)
+    db.exec(`INSERT INTO chat_actions (${columns}) SELECT ${columns} FROM prior_actions;
+      DROP TABLE prior_actions;
+      CREATE INDEX custom_action_index ON chat_actions(kind);
+      CREATE TRIGGER custom_action_trigger BEFORE DELETE ON chat_actions BEGIN SELECT 1; END;`)
+    db.exec(noUndo)
+    assert(!queryOne("SELECT 1 FROM pragma_table_info('chat_actions') WHERE name='undo_event_id'"), "fixture predates undo")
+    for (let pass = 0; pass < 2; pass++) {
+      initializeDb()
+      deepStrictEqual(cards(), previous)
+      deepStrictEqual(watermarks(), revisions)
+      for (const name of ["chat_action_terminal", "chat_sync_action_status", "custom_action_trigger", "custom_action_index", "idx_chat_todo_target"]) {
+        assert(queryOne("SELECT 1 FROM sqlite_master WHERE name=? AND tbl_name='chat_actions'", [name]), name)
+      }
+      assert(!queryOne("PRAGMA foreign_key_check"), "undo upgrade foreign keys")
+    }
   } finally {
     db.close()
   }

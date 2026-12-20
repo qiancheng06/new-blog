@@ -46,9 +46,9 @@
 }
 ```
 
-客户端可忽略 `actions`。聊天响应每项仅返回上例四个字段，`sourceEventId` 指向原输入。服务端保存建议，绑定原输入和本次成功的 `system/companion_reply`。同键同内容重放聊天时沿用原回复和仍可确认的动作 ID。用户选择忽略时，向 `POST /api/chat/actions/:actionId/dismiss` 提交 `{"requestId":"skip-01"}`，不写入业务目标。新增轮次标识、同步完整状态和权限见 [个人聊天同步](api-smoke-test.md#个人聊天同步)。
+客户端可忽略 `actions`。待确认草稿返回上例四个字段，`sourceEventId` 指向原输入。服务端保存建议，绑定原输入和本次成功的 `system/companion_reply`。同键同内容重放聊天时沿用原回复和动作 ID，并返回已创建待办的当前卡片状态。用户选择忽略时，向 `POST /api/chat/actions/:actionId/dismiss` 提交 `{"requestId":"skip-01"}`，不写入业务目标。新增轮次标识、同步完整状态和权限见 [个人聊天同步](api-smoke-test.md#个人聊天同步)。
 
-- `todo` 要求 `title`，可选 `dueDate`（真实日期）和 `projectId`（输入中明确给出且项目仍接受待办）。确认后创建开放 Todo。
+- `todo` 要求 `title`，可选 `dueDate`（真实日期）和 `projectId`（输入中明确给出且项目仍接受待办）。表中第一条自动创建开放待办。改为「记一下：提交周报 @2027-03-01」可测试待确认草稿。两种方式创建后都可由原端[一键撤销](mobile-api-v1.md#自动待办与撤销)。
 - `calendar` 要求 `title`、有效 `tagId` 和 `schedule`。全天的 `endDate` 不含在内。定时示例为 `{"kind":"timed","startsAt":"2027-03-02T09:00:00+08:00","endsAt":"2027-03-02T10:00:00+08:00","timeZone":"Asia/Shanghai"}`。Mock 可用「明天下午3点开组会」或「帮我记录下周一晚上有社团大会」生成定时日程。仅安排日期时生成全天日程，省略日期时取输入当天，优先使用 `personal`，不存在时选首个可用标签。
 - `memoryProposal` 要求 `key` 和非空文本 `proposedValue`。Mock 默认键为 `preference`，也可输入 `记住偏好：communication_style=先说结论`。确认默认创建 pending 提案。
 
@@ -74,9 +74,9 @@
 ```
 
 - `requestId` 为 1–128 位，以 ASCII 字母或数字开头，后续允许字母、数字、点、下划线、冒号和短横线。`Idempotency-Key` 不能替代请求体，提供时须一致。多传草稿、来源、版本、目标等字段或键不合法返回 `400`。
-- 待确认建议的版本为 1，从回复时间起有效 24 小时。工作台只能确认 Web 动作。已认证 Android 设备通过 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 确认本机动作，确认键按设备隔离。私密输入与 Telegram 不生成建议。未知或范围外返回 `404`，重复确认也检查归属。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
+- 待确认建议的版本为 1，从回复时间起有效 24 小时。工作台只能确认 Web 动作。已认证 Android 或 Windows 设备通过 `POST /api/mobile/v1/chat/actions/:actionId/confirm` 确认本机动作，确认键按设备隔离。私密输入与 Telegram 不生成建议。未知或范围外返回 `404`，重复确认也检查归属。过期、版本不支持、回复绑定异常、项目状态或日历标签失效等冲突返回 `409`。
 - 确认使用 SQLite 立即事务串行核对并写入 Event、目标及结果，任一步失败全部回滚。复用 Todo 创建用例时还会产生其原有的 Todo Event。网络中断或服务失败后使用原键重试。
-- 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做。仅首次成功的键占用本端确认与忽略共用的动作键空间，已被其他动作占用的键返回 `409`。
+- 每条建议最多成功一次。并发请求中首个提交者得到 `duplicate:false`。同动作同键或换未占用键重试返回原 `eventId`、`kind`、`targetId` 和 `duplicate:true`，已成功的结果不因随后过期而重做，撤销后重试确认或忽略返回 `409`。仅首次成功的键占用本端确认、忽略与撤销共用的动作键空间，已被其他动作占用的键返回 `409`。
 - 默认记忆提案的 source_event_id 指向原输入。接受时可以修订 key 和 proposedValue。接受和拒绝的 reason 省略时记录「用户手动确认」。稳定偏好可在用户核对后用 directApply=true 一步生效，targetId 此时指向画像。具体权限和示例见[多级记忆接口](memory-v2.md)。
 
 ## 晚间复盘

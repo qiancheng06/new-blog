@@ -246,7 +246,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, device?: Au
 
   const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
-  if (!mobileDeviceId && (parsed.page === "android" || parsed.page === "windows" || "platform" in parsed || "deviceId" in parsed)) {
+  if (!mobileDeviceId && (parsed.page === "android" || parsed.page === "windows" || "platform" in parsed ||
+      "deviceId" in parsed || "mobileDeviceId" in parsed || "metadata" in parsed)) {
     return json(res, 400, { error: "mobile identity requires the mobile chat endpoint" })
   }
   const chatScope = parseChatScope(parsed.conversationId, Boolean(mobileDeviceId))
@@ -351,7 +352,8 @@ async function handleChatAction(req: IncomingMessage, res: ServerResponse, match
         resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
       return json(res, 400, { error: "invalid action request" })
     }
-    json(res, 200, resolveChatAction(match[2] === "dismiss" ? "dismiss" : "confirm",
+    const operation = match[2] === "undo" || match[2] === "dismiss" ? match[2] : "confirm"
+    json(res, 200, resolveChatAction(operation,
       match[1], scopedRequestId(body.requestId, deviceId)!, deviceId, body.directApply))
   } catch (err) {
     if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
@@ -1159,7 +1161,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
     if (route === "/chat" && method === "POST") return await handleChat(req, res, device)
     if (route === "/chat/sync" && method === "GET") return handleChatSync(url, res, deviceId)
-    const action = /^\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(route)
+    const action = /^\/chat\/actions\/([^/]+)\/(confirm|dismiss|undo)$/.exec(route)
     if (action && method === "POST") return await handleChatAction(req, res, action, deviceId)
     if (route === "/health" && method === "GET") return json(res, 200, { ok: true, timeZone: config.timeZone, serverVersion })
     if (route === "/profile/avatar" && (method === "GET" || method === "PUT" || method === "DELETE")) {
@@ -1292,7 +1294,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "workspace access required" })
     }
-    const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(url)
+    const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss|undo)$/.exec(url)
     const chatSync = url === "/api/chat/sync" && req.method === "GET"
     const conversations = url.startsWith("/api/") && conversationRoute.exec(url.slice("/api".length))
     const dailyReview = url === "/api/reviews/daily" && req.method === "GET"

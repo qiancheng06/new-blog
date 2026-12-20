@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS chat_actions (
   target_id TEXT,
   dismissal_event_id TEXT UNIQUE REFERENCES events(id),
   dismissed_at TEXT,
+  -- Undo is a second, audited operation. Keep the original confirmation intact.
+  undo_request_id TEXT UNIQUE,
+  undo_event_id TEXT UNIQUE REFERENCES events(id),
+  CHECK ((undo_request_id IS NULL AND undo_event_id IS NULL) OR
+    (kind = 'todo' AND status = 'confirmed' AND undo_request_id IS NOT NULL AND undo_event_id IS NOT NULL
+     AND undo_request_id <> request_id)),
   UNIQUE (reply_event_id, kind, draft_json),
   CHECK (
     (status IN ('pending', 'expired') AND request_id IS NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
@@ -73,6 +79,7 @@ CREATE TABLE IF NOT EXISTS chat_actions (
   )
 );
 CREATE INDEX IF NOT EXISTS idx_chat_pending_expiry ON chat_actions(expires_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_chat_todo_target ON chat_actions(target_id) WHERE kind = 'todo' AND status = 'confirmed';
 CREATE TRIGGER IF NOT EXISTS chat_action_terminal BEFORE UPDATE OF status ON chat_actions
 WHEN OLD.status <> 'pending' AND NEW.status <> OLD.status
 BEGIN

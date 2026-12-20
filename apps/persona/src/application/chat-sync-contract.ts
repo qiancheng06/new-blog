@@ -159,7 +159,7 @@ export async function verifyChatSync(port: number, provider: number, requests: P
     Object.assign(config, saved)
   }
 
-  const draft = { text: "加待办：同步测试", requestId: randomUUID() }
+  const draft = { text: "记一下：同步测试", requestId: randomUUID() }
   const pending = await post("chat", draft)
   const action = "chat/actions/" + pending.actions[0].actionId
   await post(action + "/dismiss", {}, 400)

@@ -195,13 +195,17 @@ export function createCompanionReplyEvent(
   }
 }
 
-export function createChatActionEvent(type: "chat_action_confirmed" | "chat_action_dismissed", payload: {
+export function createChatActionEvent(type: "chat_action_confirmed" | "chat_action_dismissed" | "chat_action_undone", payload: {
   action_id: string
   source_event_id: string
   reply_event_id: string
   kind: "todo" | "calendar" | "memoryProposal"
   version: number
   direct_apply?: boolean
+  auto_applied?: boolean
+  target_id?: string
+  confirmation_event_id?: string
+  reason?: string
 }): Event {
   return {
     source: "web",
