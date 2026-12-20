@@ -33,7 +33,7 @@ Application 处理 Event、版本校验和持久化。
 | --- | --- | --- |
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 扫码快速配对或输入配对码连接，也可用系统相机打开链接 |
 | 对话管理 | `GET/POST /chat/conversations`、`PATCH/DELETE /chat/conversations/{conversationId}` | Chat 历史、搜索、新建、重命名、归档和恢复 |
-| 聊天与历史 | `GET /chat/sync`、`POST /chat`、`POST /chat/actions/{actionId}/confirm` 和 `/dismiss` | Chat 多端历史、回复及日程、待办和记忆提案卡片 |
+| 聊天与历史 | `GET /chat/sync`、`POST /chat`、`POST /chat/actions/{actionId}/confirm`、`/dismiss` 和 `/undo` | Chat 多端历史、回复及日程、待办和记忆提案卡片，支持撤销对话创建的待办 |
 | 记忆与偏好 | `GET /memory/proposals?status=pending`、`POST /memory/proposals/{id}/review`、`GET /memory/profile?state=active`、`POST /memory/profile` 和 `/memory/profile/pin` | 已配对的 Settings → 记忆与偏好 |
 | 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Today 全局清单、中央 `＋` → 待办 |
@@ -70,14 +70,18 @@ Today 右上角可手动刷新日历与待办。下方「待办」是全局清�
 Chat 与工作台和 Windows 同步个人对话。点顶栏历史图标或标题打开列表，点右上角新建图标或列表中的「新建对话」直接进入空白对话。未配对只在内存中演示。使用系统输入法输入或口述，不申请录音权限。
 
 - 列表按服务端顺序显示标题、预览、来源和最近更新时间。打开列表时刷新最近 50 条（含归档），默认隐藏已归档项。搜索停顿 300 毫秒后联网查询标题和可见消息全文，清空即回到基础列表。搜索结果不替换离线列表。
+- 他端消息和对话列表按 `origin.label`、`lastOrigin.label` 显示来源。Windows 为「桌面」，Android 为「手机」，Workspace 为「网页」。旧数据没有标签时按 mobile / web 回退。徽标只用于显示，权限仍由设备 ID 和卡片标志决定。
 - 点「⋯」可重命名（去首尾空白后 1–60 个 Unicode 码点）或归档。主对话只能改名。首次发送后刷新服务端标题，手动命名由服务端保留。打开「显示已归档」可查看和恢复对话。已归档时仅可阅读，发送遇到 `409 conversation_archived` 也会切换为只读并刷新。
 - 新对话由服务端分配 `personal:<UUID>`，发送、重试、历史和增量同步均携带同一 `conversationId`，重试复用原 `requestId`。主对话沿用缺省的 `personal:main`。旧服务列表接口返回 404 时隐藏管理入口，无历史同步接口时保留主对话收发和重试。单条 `conversation_not_found` 不触发降级或转发。
 - 进入 Chat、切换对话、回到前台或手动刷新时，先显示本机缓存并同步，重叠的轮次读取合并。断网重启仍可打开已缓存的列表和各自消息。
 
 - 首屏默认 30 轮。点顶部「加载更早记录」用 `before` 翻页，保留阅读位置。列表按输入时间和 `jobId` 排序，迟到回复和卡片更新仍在原轮次显示。按 `jobId` 合并，优先较高的 `syncSeq`，仅用本机来源的 `clientRequestId` 对齐乐观消息。
 - 应用私有的 `noBackupFilesDir` 缓存按规范化服务基址（含完整路径）和设备 ID 隔离。`conversations/index.json` 保存列表和当前选择，每个会话独立原子保存轮次、卡片、历史游标和水位，主对话沿用 `chat.json`，其他对话使用 `conversations/<UUID>.json`。输入草稿仅在各自会话内存中保留。断开或成功换绑会清理旧数据，换绑失败保留原连接。缓存仅供客户端使用。
-- 每个会话的 `/chat/sync` 首屏保存同页 `latestSyncSeq`，包括 0。之后从已保存的水位请求 `afterSeq`，按 `nextAfterSeq` 连续取页，明确取尽才提交新水位。中断后从原水位重拉。列表摘要的 `latestSyncSeq` 可包含元数据变更。列表、历史翻页、发送、确认和忽略的回执均不推进水位。
+- 每个会话的 `/chat/sync` 首屏保存同页 `latestSyncSeq`，包括 0。之后从已保存的水位请求 `afterSeq`，按 `nextAfterSeq` 连续取页，明确取尽才提交新水位。中断后从原水位重拉。列表摘要的 `latestSyncSeq` 可包含元数据变更。列表、历史翻页、发送、确认、忽略和撤销的回执均不推进水位。
 - 仅原设备可根据 `canConfirm` 和 `canDismiss` 操作未归档会话中的待处理卡片。日程、待办确认及所有忽略只传 `{requestId}`。确认日程跳到对应日期并重新读取，确认待办刷新全局清单。忽略不创建目标，过期状态由服务端同步。
+- 首发、重试和历史同步均读取 `actions[]`。服务端自动创建的待办带 `status=confirmed`、`autoApplied=true`、`confirmedAt` 和 `result.targetId`，显示「已加入待办」。客户端不再调用待办创建接口。自动或手动确认的待办仅在原设备、未归档、`canUndo=true` 且未撤销时提供「撤销」。旧服务和旧缓存缺少撤销权限时只读。
+- 点「撤销」通过设备 Bearer 向 `POST /chat/actions/{actionId}/undo` 仅传 `{requestId}`，网络重试沿用同一独立 UUID。首次或重放成功均保留原目标，显示「已撤销」，同步补齐 `dismissedAt`。`undone=true` 优先于其他状态，普通 `dismissed` 仍显示「已忽略」。404 或 409 会提示原因并同步，以服务端状态为准。
+- 收到新增或变更的自动待办、撤销回执或同步得知撤销后，Today 自动重读全局待办。相同卡片回显不重复读取，短时间内的多项变化合并刷新。较旧的历史页或列表回包不能恢复已撤销的待办。
 - 仅 `memoryProposal` 卡片提供「直接记住」和「加入待审」。核对名称和内容后，两者向同一确认接口分别发送 `{requestId,directApply:true}`、`{requestId,directApply:false}`。同一卡片同一操作的重试复用原键。仅确认回执的 `directApply` 或同步卡片的 `result.directApply` 为 true 时显示「已直接记住」。旧服务忽略参数或重放首次待审结果时显示「已提交待审」。遇到 409 会重新同步，仍可审核的卡片需要用户自行选择加入待审。
 - 有引用的回复下方可点「引用记忆 N」查看标题。当前服务在 `GET /chat/sync` 的轮次中返回 `injectedMemories`，即时 `POST /chat` 未附带，回复后自动同步补齐。兼容即时回执带相同字段的服务。仅保留 profile、topic、timeline 中 ID 和标题非空的引用，按层级和 ID 去重。空列表和旧轮次不占位。
 

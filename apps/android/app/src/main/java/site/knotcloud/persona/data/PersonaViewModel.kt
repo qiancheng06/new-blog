@@ -64,7 +64,7 @@ class PersonaViewModel internal constructor(
     val device = if (paired) session.deviceId() else null
     val owner = if (paired) session.calendarKey() else null
     val api = if (paired) apiProvider() else null
-    conversations = Conversations(viewModelScope, device, owner, api, chatFile)
+    conversations = Conversations(viewModelScope, device, owner, api, chatFile) { todos.refresh(fromChat = true) }
     memories = Memories(viewModelScope, api)
     _state.value = PersonaUiState(
       paired = paired,

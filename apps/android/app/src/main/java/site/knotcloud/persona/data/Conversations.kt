@@ -58,6 +58,7 @@ internal data class ConversationState(
 internal class Conversations(
   private val scope: CoroutineScope, private val device: String?, private val owner: String?,
   private val api: MobileApi?, private val mainFile: File,
+  private val onTodosChanged: () -> Unit = {},
 ) {
   private val directory = File(mainFile.parentFile, "conversations")
   private val indexFile = File(directory, "index.json")
@@ -93,7 +94,8 @@ internal class Conversations(
     val id = index.selected
     val history = histories.getOrPut(id) {
       val file = if (id == PERSONAL) mainFile else File(directory, id.removePrefix("personal:") + ".json")
-      ChatHistory(scope, device, owner, api, file, id, canWrite = { id == PERSONAL || supportsConversations }) { archived ->
+      ChatHistory(scope, device, owner, api, file, id, canWrite = { id == PERSONAL || supportsConversations },
+        onTodosChanged = onTodosChanged) { archived ->
         if (!closed) {
           if (archived) markArchived(id, Instant.now().toString())
           reload()

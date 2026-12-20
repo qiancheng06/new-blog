@@ -76,6 +76,59 @@ class ConversationsTest {
     assertNull(conversationTitle("🌱".repeat(61)))
   }
 
+  @Test fun chatPostSyncAndUndoDriveTodayThroughCollectionReadsOnly() = runBlocking {
+    MockWebServer().use { server ->
+      val session = session(server)
+      val api = session.client().api
+      val todos = Todos(this) { api }
+      val chats = Conversations(this, "a", session.calendarKey(), api, file) { todos.refresh(fromChat = true) }
+      val writes = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val reads = AtomicInteger()
+      val card = """{"kind":"todo","actionId":"c","sourceEventId":"e","draft":{"title":"交周报"},
+        "status":"confirmed","autoApplied":true,"canConfirm":false,"canDismiss":false,"canUndo":true,
+        "confirmedAt":"$time","result":{"kind":"todo","targetId":"t","autoApplied":true}}"""
+      server.respond { request ->
+        val path = request.requestUrl!!.encodedPath.substringAfter("/api/mobile/v1/")
+        if (request.method != "GET") writes += path
+        val cancelled = "chat/actions/c/undo" in writes
+        val seq = if (cancelled) 2 else 1
+        when ("${request.method} $path") {
+          "GET chat/conversations" -> list()
+          "POST chat" -> MockResponse().setBody("""{"eventId":"e","jobId":"j","syncSeq":1,"reply":"ok","actions":[$card]}""")
+          "POST chat/actions/c/undo" -> MockResponse().setBody(
+            """{"eventId":"u","kind":"todo","targetId":"t","duplicate":false,"undone":true}""")
+          "GET chat/sync" -> {
+            val action = json.decodeFromString<ChatAction>(card).let {
+              if (cancelled) it.copy(status = "dismissed", undone = true, dismissedAt = time, canUndo = false) else it
+            }
+            val turn = ChatTurn("j", "e", syncSeq = seq.toLong(), createdAt = time, status = "succeeded",
+              userText = "提醒我交周报", origin = ChatOrigin("mobile", "a", "Android"), actions = listOf(action))
+            val page = if (cancelled) ChatPage(listOf(turn), 2, hasMoreAfter = false, nextAfterSeq = 2)
+              else ChatPage(listOf(turn), 1, hasMoreBefore = false)
+            MockResponse().setBody(json.encodeToString(page))
+          }
+          "GET todos" -> {
+            reads.incrementAndGet()
+            val todo = Todo("t", "交周报", if (cancelled) "cancelled" else "open")
+            MockResponse().setBody(json.encodeToString(TodoPage(listOf(todo), 1, 20, 0)))
+          }
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+      idle()
+      chats.history.send("提醒我交周报")
+      idle()
+      assertEquals("交周报", todos.state.value.items.single().title)
+      assertEquals(1, reads.get())
+      chats.history.undo(chats.snapshot.turns.single().actions.single())
+      idle()
+      assertTrue(todos.state.value.items.isEmpty())
+      assertEquals(2, reads.get())
+      assertEquals(listOf("chat", "chat/actions/c/undo"), writes)
+      assertEquals(time, chats.snapshot.turns.single().actions.single().dismissedAt)
+    }
+  }
+
   @Test fun prefixAuthEncodedSearchAndMutationEnvelopes() = runBlocking {
     MockWebServer().use { server ->
       val api = session(server).client().api

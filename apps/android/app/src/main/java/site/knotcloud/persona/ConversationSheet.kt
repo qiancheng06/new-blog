@@ -132,7 +132,7 @@ private fun ConversationRow(
           Text(relativeTime(item.updatedAt), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-          val source = item.lastOrigin?.let { if (it.channel == "web") "工作台" else it.label }
+          val source = item.lastOrigin?.badge
           listOfNotNull(if (item.archivedAt != null) "已归档" else null, source).forEach { label ->
             Text(label, Modifier.padding(end = 6.dp).widthIn(max = 60.dp), maxLines = 1,
               overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.primary)

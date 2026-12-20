@@ -35,6 +35,8 @@ interface ChatApi {
   suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
   @POST("api/mobile/v1/chat/actions/{actionId}/dismiss")
   suspend fun dismiss(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Dismissal
+  @POST("api/mobile/v1/chat/actions/{actionId}/undo")
+  suspend fun undo(@Path("actionId") actionId: String, @Body value: UndoRequest): UndoReceipt
 }
 
 interface ConversationApi {

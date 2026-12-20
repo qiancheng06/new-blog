@@ -17,13 +17,25 @@ import java.util.UUID
 private const val MAX_SEQ = 9007199254740991L
 
 @Serializable
-data class ChatOrigin(val channel: String, val deviceId: String? = null, val label: String)
+data class ChatOrigin(val channel: String = "", val deviceId: String? = null, val label: String? = null) {
+  val badge get() = when (val name = label?.trim()) {
+    "Windows" -> "桌面"
+    "Android" -> "手机"
+    "Workspace" -> "网页"
+    null, "" -> when (channel) {
+      "web" -> "网页"
+      "mobile" -> "手机"
+      else -> null
+    }
+    else -> name
+  }
+}
 
 @Serializable
 data class ChatTurn(
   val jobId: String? = null, val sourceEventId: String? = null, val replyEventId: String? = null,
   val clientRequestId: String? = null, val conversationId: String = PERSONAL, val syncSeq: Long? = null,
-  val createdAt: String, val updatedAt: String? = null, val status: String, val origin: ChatOrigin,
+  val createdAt: String, val updatedAt: String? = null, val status: String, val origin: ChatOrigin = ChatOrigin(),
   val userText: String, val replyText: String? = null, val errorMessage: String? = null,
   val actions: List<ChatAction> = emptyList(),
   @Serializable(with = MemoryReferences::class)
@@ -96,22 +108,22 @@ internal data class ChatSnapshot(
         val seq = turn.syncSeq ?: -1
         val known = old.syncSeq ?: -1
         if (seq < known || (receipt && seq == known && old.status == "succeeded")) continue
-        // Acknowledgements omit resolved cards. A sync page captured before a local
-        // confirmation may still carry pending cards at the same revision.
-        val resolved = old.actions.filter { it.status != "pending" }
+        // A page captured before a local confirmation or undo can arrive after the receipt.
+        val resolved = old.actions.filterNot { it.pending }
         if (resolved.isNotEmpty()) {
           val actions = turn.actions.map { card ->
             val previous = resolved.find { it.actionId == card.actionId }
             when {
               previous == null -> card
-              card.status == "pending" -> previous
+              previous.todoUndone && !card.todoUndone -> previous
+              card.pending -> previous
               // An older sync projection may omit the optional bit on an already confirmed target.
               card.kind == "memoryProposal" && card.status == "confirmed" && previous.result?.directApply == true &&
                 card.result?.directApply == null && (card.result == null || card.result.targetId == previous.result.targetId) ->
                 card.copy(result = previous.result)
               else -> card
             }
-          } + resolved.filter { card -> receipt && turn.actions.none { it.actionId == card.actionId } }
+          } + resolved.filter { card -> (receipt || card.todoUndone) && turn.actions.none { it.actionId == card.actionId } }
           byId[turn.key] = turn.copy(actions = actions)
           continue
         }
@@ -155,6 +167,7 @@ internal class ChatHistory(
   val conversationId: String = PERSONAL,
   // A cold cache may point at a server which now ignores conversationId.
   private val canWrite: () -> Boolean = { true },
+  private val onTodosChanged: () -> Unit = {},
   private val onMetadataChanged: (archived: Boolean) -> Unit = {},
 ) {
   // Omission is the v1 main conversation, including on pre-conversation servers.
@@ -206,6 +219,23 @@ internal class ChatHistory(
       if (closed) return@withLock
     }
     ui.value = ui.value.copy(snapshot = next)
+    handleTodoChanges(current, next)
+  }
+
+  // Compare accepted cards, not incoming pages. A POST followed by the same sync projection
+  // is one change, as is a local undo followed by its server-supplied dismissedAt.
+  private fun handleTodoChanges(previous: ChatSnapshot, next: ChatSnapshot) {
+    val known = previous.turns.asSequence().flatMap { it.actions }.filter { it.kind == "todo" }.associateBy { it.actionId }
+    var refresh = false
+    for (turn in next.turns) for (card in turn.actions) {
+      if (card.kind != "todo") continue
+      val old = known[card.actionId]
+      if (card == old) continue
+      if (card.undoable && old?.undoable == false) cards.undoAvailableAgain(card.actionId)
+      if (card.todoUndone && old?.todoUndone != true ||
+        card.todoConfirmed && (card.autoApplied || card.result?.autoApplied == true)) refresh = true
+    }
+    if (refresh) onTodosChanged()
   }
 
   fun refresh() {
@@ -363,30 +393,53 @@ internal class ChatHistory(
   }
 
   fun resolve(action: ChatAction, confirm: Boolean, directApply: Boolean = false, onSaved: (Confirmation) -> Unit = {}) {
-    if (closed || ui.value.archived || !canWrite() || api == null || ui.value.snapshot.turns.none { it.mine(device) && action in it.actions }) return
-    scope.launch {
-      try {
-        if (confirm) cards.confirm(action, api::confirm, directApply) { result ->
-          onSaved(result)
-          resolved(action.copy(status = "confirmed", result = ActionResult(result.kind, result.targetId, result.directApply)))
-        } else cards.dismiss(action, api::dismiss) { result ->
-          resolved(action.copy(status = "dismissed", dismissedAt = result.dismissedAt))
-        }
-      } catch (e: Exception) {
-        if (!closed) ui.value = ui.value.copy(notice = e.apiMessage())
+    perform(action) { client ->
+      if (confirm) cards.confirm(action, client::confirm, directApply) { result ->
+        onSaved(result)
+        resolved(action.copy(status = "confirmed", result = ActionResult(result.kind, result.targetId, result.directApply)))
+      } else cards.dismiss(action, client::dismiss) { result ->
+        resolved(action.copy(status = "dismissed", dismissedAt = result.dismissedAt))
       }
-      val status = cards.state.value[action.actionId]
-      if (status?.blocked == true || status?.directBlocked == true || status?.result != null || status?.dismissed != null) afterWrite()
     }
   }
 
-  private suspend fun resolved(saved: ChatAction) = commit { snapshot ->
+  fun undo(action: ChatAction) {
+    if (!action.undoable) return
+    perform(action) { client ->
+      cards.undo(action, client::undo) { receipt ->
+        updateCard(action.actionId) { current ->
+          if (current.todoUndone) current else current.copy(
+            status = "dismissed", undone = true, canUndo = false, canConfirm = false, canDismiss = false,
+            result = current.result ?: ActionResult(receipt.kind, receipt.targetId, autoApplied = current.autoApplied),
+          )
+        }
+      }
+    }
+  }
+
+  private fun perform(action: ChatAction, operation: suspend (ChatApi) -> Unit) {
+    if (closed || api == null || device == null) return
+    scope.launch {
+      if (closed || ui.value.archived || !canWrite() || ui.value.snapshot.turns.none { it.mine(device) && action in it.actions }) return@launch
+      val before = cards.state.value[action.actionId]
+      try {
+        operation(api)
+      } catch (e: Exception) {
+        if (!closed) ui.value = ui.value.copy(notice = e.apiMessage())
+      }
+      val status = cards.state.value[action.actionId] ?: return@launch
+      if (status !== before && (status.blocked || status.directBlocked || status.result != null ||
+          status.dismissed != null || status.undo != null)) afterWrite()
+    }
+  }
+
+  private suspend fun resolved(saved: ChatAction) = updateCard(saved.actionId) { current ->
+    if (current.pending) saved.copy(canConfirm = false, canDismiss = false) else current
+  }
+
+  private suspend fun updateCard(id: String, change: (ChatAction) -> ChatAction) = commit { snapshot ->
     snapshot.copy(turns = snapshot.turns.map { turn ->
-      turn.copy(actions = turn.actions.map { action ->
-        if (action.actionId == saved.actionId && action.status == "pending")
-          saved.copy(canConfirm = false, canDismiss = false)
-        else action
-      })
+      turn.copy(actions = turn.actions.map { if (it.actionId == id) change(it) else it })
     })
   }
 }
