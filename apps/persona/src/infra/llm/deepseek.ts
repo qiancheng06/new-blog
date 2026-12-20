@@ -333,7 +333,7 @@ export async function callChatActions(
     maxTokens: 800,
     actionSignal: signal,
   })
-  return JSON.parse(content)
+  return JSON.parse(content.trim().replace(/^```(?:json)?([\s\S]*)```$/i, "$1"))
 }
 
 export async function callAnalysis(

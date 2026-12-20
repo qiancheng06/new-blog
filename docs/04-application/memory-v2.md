@@ -41,7 +41,8 @@ key 最多 255 字符，以字母、数字或下划线开头，后续也可含�
 
 ## 对话确认和审核
 
-- `POST /chat/actions/:actionId/confirm` 保留 [requestId 与归属约束](mobile-api-v1.md#对话与确认)。默认请求 `{"requestId":"pref-1"}` 或附加 `"directApply":false`，memoryProposal 返回 `{"eventId":"c1","kind":"memoryProposal","targetId":"p1","duplicate":false}`，p1 为待审提案。todo、calendar 和 dismiss 不接收 directApply。
+- `POST /chat/actions/:actionId/confirm` 保留 [requestId 与归属约束](mobile-api-v1.md#对话与确认)。默认请求 `{"requestId":"pref-1"}` 或附加 `"directApply":false`，memoryProposal 返回 `{"eventId":"c1","kind":"memoryProposal","targetId":"p1","duplicate":false}`，p1 为待审提案。todo、calendar、dismiss 和 undo 不接收 directApply。
+- [自动待办与撤销](mobile-api-v1.md#自动待办与撤销) 不会写入画像。只有同轮实际保存了通过校验的 `memoryProposal` 卡片才跳过自动分析。仅加入待办、记忆候选无效或保存事务失败时仍按原配置分析。
 - 用户明确要求记住稳定偏好并核对卡片后，可发 `{"requestId":"pref-2","directApply":true}`，返回 `{"eventId":"c2","kind":"memoryProposal","targetId":"f1","duplicate":false,"directApply":true}`。f1 为 active 画像 ID，另附内部画像修正 Event，不再生成 pending。意图不明、情绪或不确定陈述、目标被隐藏或卡片过期时拒绝一步生效。确认前有效期 24 小时，仅原 Web 或原设备可操作。重放始终复用首次结果并标 duplicate=true，更换模式不能二次生效。
 - `POST /memory/proposals/:id/review` 接收 `{"decision":"accept","key":"work_style","proposedValue":["周报先写结论"]}`。两个修订字段独立可选，校验同画像，省略沿用原提案。拒绝用 `{"decision":"reject"}`，忽略修订。两者 reason 都可省略，默认「用户手动确认」，显式空值返回 400。设备也可用同路径末尾 `/approve` 或 `/reject` 代替 `/review`，body 可为 `{}`，若带 decision 须一致。
 - 返回 `{eventId,proposal,profile}`。proposal 保留原始 key 和值，status 切为 accepted 或 rejected。接受后从 profile 读取实际生效值，审核 Event 记录 applied_key、applied_value。拒绝时 profile 为 null。仅 pending 可处理一次。

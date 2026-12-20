@@ -203,8 +203,12 @@ export async function verifyAnalysisV2(port: number, providerPort: number, reque
     const start = requests.length
     const note = await request("/captures", { type: "journal", text: "契约日记" }, 202)
     const message = await chat("提醒我明天交周报")
+    assert.equal(message.actions[0].autoApplied, true)
     const memory = await chat("记住我以后周报习惯先写结论，提醒我交周报")
     assert.deepEqual(memory.actions.map((a: any) => a.kind).sort(), ["memoryProposal", "todo"])
+    assert.equal(memory.actions.find((a: any) => a.kind === "todo").autoApplied, true)
+    assert.deepEqual(queryOne("SELECT status, target_id FROM chat_actions WHERE id=?",
+      [memory.actions.find((a: any) => a.kind === "memoryProposal").actionId]), { status: "pending", target_id: null })
     assert(!queryOne("SELECT 1 FROM background_jobs WHERE source_event_id=?", [memory.eventId]))
     assert.deepEqual(ANALYSIS_RETRY_SECONDS, [1, 2, 4])
     await waitUntil(() => !getPendingBackgroundTaskCount())

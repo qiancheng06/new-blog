@@ -61,7 +61,7 @@ export function initializeDb(): void {
     ensureColumn("background_jobs", "retry_event_id", "TEXT")
     ensureColumn("mobile_devices", "platform", "TEXT NOT NULL DEFAULT 'android' CHECK (platform IN ('android', 'windows'))")
     const previous = queryOne<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='chat_actions'")
-    if (!previous?.sql.includes("'windows'")) migrateChatActions(sql)
+    if (!previous?.sql.includes("'windows'") || !previous.sql.includes("undo_event_id")) migrateChatActions(sql)
   })
   migrateWorkspaceHistory()
   migrateProjectTodoSchema(_db)

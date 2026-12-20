@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { mock } from "node:test"
 import { verifyClientReleases } from "./client-releases-contract.js"
 import type { TodoRow } from "../../domain/todo/store.js"
-import type { ChatAction } from "../../application/chat-actions.js"
+import type { ChatAction, SyncedAction } from "../../application/chat-actions.js"
 import type { syncChat } from "../../application/chat-sync.js"
 import type { listChatConversations } from "../../application/chat-conversations.js"
 
@@ -166,6 +166,8 @@ try {
   assert.equal(renewed.deviceId, desktop.deviceId)
   await request("/v1/health", { token: desktop.accessToken, expected: 401 })
   await verifyWindowsOwnership(renewed, laptop, session, peer)
+  await verifyAutomaticTodos(renewed, laptop, session, peer)
+  await verifyLegacyOwnership(session, renewed)
   await verifyDeviceWorkspace(renewed.accessToken, token)
   await verifyDeviceAuth(undefined)
   await verifyDeviceAuth("invalid")
@@ -265,14 +267,14 @@ async function verifyMobileConversations(session: Tokens, peer: Tokens) {
   assert.deepEqual(await request("/v1/chat/sync?conversationId=" + unknown, { token, expected: 404 }),
     { error: "conversation_not_found" })
   assert.equal(jobs(), before)
-  const body = { conversationId: id, text: "  提醒我\r\n  明天交周报  ", requestId: "same-key" }
+  const body = { conversationId: id, text: "  记一下\r\n  明天交周报  ", requestId: "same-key" }
   const send = (conversationId: string) => request<Chat>("/v1/chat", { token, body: { ...body, conversationId } })
   const first = await send(id)
   const other = await send(b.conversationId)
   assert.notEqual(first.eventId, other.eventId)
   assert.deepEqual(await send(id), { ...first, duplicate: true })
   const summaries = await list("?q=" + encodeURIComponent(body.text.trim()))
-  assert.deepEqual(summaries.items.map(c => c.title), ["固定标题", "提醒我 明天交周报"])
+  assert.deepEqual(summaries.items.map(c => c.title), ["固定标题", "记一下 明天交周报"])
   assert.deepEqual(summaries.items[1].lastOrigin, { channel: "mobile", label: "Android" })
   assert.equal(summaries.items[1].lastMessagePreview, first.reply)
   assert(!JSON.stringify(summaries).includes(session.deviceId))
@@ -334,7 +336,7 @@ async function verifyMobileSync(session: Tokens, peer: Tokens) {
   await request(web, { origin: "https://untrusted.example", expected: 403 })
 
   const baseline = (await sync(0, token)).latestSyncSeq
-  const body = { text: "提醒我明天交周报", requestId: "shared-chat-key" }
+  const body = { text: "记一下明天交周报", requestId: "shared-chat-key" }
   type Receipt = Chat & { jobId: string; conversationId: string; sourceEventId: string; syncSeq: number }
   const desktop = await request<Receipt>("/api/chat", { body: { ...body, conversationId: "personal:main" } })
   assert.deepEqual(await request("/api/chat", { body }), { ...desktop, duplicate: true })
@@ -590,7 +592,7 @@ async function verifyMobileActions(session: Tokens, peer: Tokens) {
     assert.equal((await webConfirm(web.actions[0].actionId)).duplicate, false)
     await confirm(web.actions[0].actionId, token, 404)
     assert.equal((await confirm(peerChat.actions[0].actionId, peer.accessToken)).duplicate, false)
-    const pending = await request<Chat>("/v1/chat", { token, body: { text: "提醒我明天交周报" } })
+    const pending = await request<Chat>("/v1/chat", { token, body: { text: "记一下明天交周报" } })
     await confirm(pending.actions[0].actionId, token, 409)
     mock.timers.tick(86_400_000)
     await confirm(pending.actions[0].actionId, token, 409, { requestId: "expired" })
@@ -616,7 +618,7 @@ async function verifyWindowsOwnership(win: Tokens, laptop: Tokens, phone: Tokens
     ] as const) {
       const send = () => request<Chat>(prefix(owner) + "/chat", {
         token: owner?.accessToken, body: {
-          text: "提醒我明天交周报", requestId: "ownership", conversationId,
+          text: "记一下明天交周报", requestId: "ownership", conversationId,
           ...(owner && { page: "web", platform: owner === win ? "android" : "windows", deviceId: laptop.deviceId }),
         },
       })
@@ -663,13 +665,111 @@ async function verifyWindowsOwnership(win: Tokens, laptop: Tokens, phone: Tokens
   }
 }
 
+async function verifyAutomaticTodos(win: Tokens, laptop: Tokens, phone: Tokens, tablet: Tokens) {
+  const { conversation } = await request<{ conversation: { conversationId: string } }>("/api/chat/conversations", {
+    body: { title: "自动待办" }, expected: 201,
+  })
+  const prefix = (actor?: Tokens) => actor ? "/v1" : "/api"
+  type Receipt = Chat & { syncSeq: number; sourceEventId: string; actions: SyncedAction[] }
+  for (const conversationId of ["personal:main", conversation.conversationId]) {
+    const sync = (after: number, actor?: Tokens) => request<ReturnType<typeof syncChat>>(
+      prefix(actor) + "/chat/sync?conversationId=" + conversationId + "&afterSeq=" + after, { token: actor?.accessToken })
+    for (const [owner, label] of [[win, "Windows"], [phone, "Android"], [undefined, "Workspace"]] as const) {
+      const token = owner?.accessToken
+      const send = () => request<Receipt>(prefix(owner) + "/chat", { token, body: {
+        conversationId, text: "提醒我交周报", requestId: "auto-report",
+        ...(owner && { platform: "web", page: "web", deviceId: tablet.deviceId, metadata: { conversation_id: "personal:main" } }),
+      } })
+      const count = () => queryOne("SELECT count(*) n FROM todos").n
+      const n = count()
+      const receipt = await send()
+      assert.deepEqual(await send(), { ...receipt, duplicate: true })
+      assert.equal(count(), n + 1)
+      const card: SyncedAction = receipt.actions[0]
+      const targetId = card.result!.targetId
+      assert.equal(card.sourceEventId, receipt.eventId)
+      assert.equal(card.autoApplied, true)
+      assert.equal(card.status, "confirmed")
+      assert.equal(card.canUndo, true)
+      assert.deepEqual(card.result, { kind: "todo", targetId, autoApplied: true })
+      assert.deepEqual(queryOne("SELECT origin, device_id FROM chat_actions WHERE id=?", [card.actionId]),
+        { origin: owner ? label.toLowerCase() : "web", device_id: owner?.deviceId ?? null })
+      const path = "/chat/actions/" + card.actionId + "/"
+      const body = { requestId: "undo-report-" + (conversationId === "personal:main" ? "main" : "second") }
+      const act = (actor: Tokens | undefined, op: string, expected = 200) =>
+        request<Confirmation & { undone: true }>(prefix(actor) + path + op, { token: actor?.accessToken, body, expected })
+      const check = async (afterSeq: number, expected: SyncedAction) => {
+        for (const actor of [win, laptop, phone, tablet, undefined]) {
+          const { turns } = await sync(afterSeq, actor)
+          assert.equal(turns.length, 1)
+          assert.deepEqual(turns[0].origin, { channel: owner ? "mobile" : "web", label, ...(owner && { deviceId: owner.deviceId }) })
+          assert.deepEqual(turns[0].actions, [{ ...expected, canUndo: actor === owner && !expected.undone }])
+          if (actor !== owner) for (const op of ["confirm", "dismiss", "undo"]) await act(actor, op, 404)
+        }
+      }
+      await check(receipt.syncSeq - 1, card)
+      if (owner) {
+        await request("/v1" + path + "undo", { token, body: { ...body, deviceId: owner.deviceId }, expected: 400 })
+        await request("/v1/chat/actions/unknown/undo", { token, body, expected: 404 })
+      }
+      const [first, replay] = await Promise.all([act(owner, "undo"), act(owner, "undo")])
+        .then(results => results.sort((a, b) => Number(a.duplicate) - Number(b.duplicate)))
+      assert.deepEqual(first, { eventId: first.eventId, kind: "todo", targetId, duplicate: false, undone: true })
+      assert.deepEqual(replay, { ...first, duplicate: true })
+      const change = await sync(receipt.syncSeq, owner)
+      const after = change.turns[0].actions[0]
+      assert.deepEqual(after, { ...card, status: "dismissed", undone: true, canUndo: false, dismissedAt: after.dismissedAt })
+      assert(change.latestSyncSeq > receipt.syncSeq)
+      assert.equal(queryOne("SELECT sync_seq FROM chat_conversations WHERE id=?", [conversationId]).sync_seq, change.latestSyncSeq)
+      await check(receipt.syncSeq, after)
+      assert.equal(queryOne("SELECT status FROM todos WHERE id=?", [targetId]).status, "cancelled")
+      assert.deepEqual((await send()).actions, [after])
+      await request(prefix(owner) + path + "undo", { token, body: { requestId: "other" }, expected: 409 })
+      for (const op of ["confirm", "dismiss"]) await act(owner, op, 409)
+      assert.deepEqual((await sync(change.latestSyncSeq, owner)).turns, [])
+      assert.equal(count(), n + 1)
+    }
+  }
+}
+
+async function verifyLegacyOwnership(phone: Tokens, win: Tokens) {
+  const { handleConversationEvent } = await import("../../application/conversation.js")
+  const { createWorkspaceEvent } = await import("../../domain/event/types.js")
+  const { listChatActions } = await import("../../application/chat-actions.js")
+  const text = "提醒我修理单车"
+  const event = createWorkspaceEvent({ text, page: "android" }, { mobileDeviceId: phone.deviceId })
+  const legacy = await handleConversationEvent(event)
+  const [card] = listChatActions(legacy.replyEvent!.id, phone.deviceId)
+  assert.equal(card.kind, "todo")
+  assert.deepEqual(listChatActions(legacy.replyEvent!.id), [])
+  const undo = "/v1/chat/actions/" + card.actionId + "/undo"
+  const body = { requestId: "undo-legacy" }
+  await request(undo, { token: win.accessToken, body, expected: 404 })
+  await request(undo, { token: phone.accessToken, body })
+  for (const source of [
+    createWorkspaceEvent({ text, page: "windows" }, { chatScope: "personal:main" }),
+    createWorkspaceEvent({ text, page: "windows" }, { mobileDeviceId: phone.deviceId }),
+    createWorkspaceEvent({ text, page: "web" }, { mobileDeviceId: win.deviceId }),
+    { ...event, metadata: { ...event.metadata, chat_scope: "telegram:123" } },
+    { ...event, payload: { text }, metadata: { conversation_id: "personal:main", device_id: phone.deviceId } },
+  ]) {
+    const result = await handleConversationEvent(source)
+    assert(!queryOne("SELECT 1 FROM chat_actions WHERE source_event_id=?", [result.event.id]))
+  }
+  await request("/api/chat", { body: { text, metadata: { conversation_id: "mobile:" + win.deviceId } }, expected: 400 })
+  await request("/api/chat", { body: { text, mobileDeviceId: win.deviceId }, expected: 400 })
+  const web = await request<Chat>("/api/chat", { body: { text: "待办：核查 mobile:" + win.deviceId } })
+  assert.deepEqual(queryOne("SELECT origin,device_id FROM chat_actions WHERE id=?", [web.actions[0].actionId]),
+    { origin: "web", device_id: null })
+}
+
 async function verifyDeviceAuth(token?: string) {
   const paths = {
     GET: ["health", "status", "orca/snapshot", "projects", "projects/id", "working-state", "calendar/tags",
       "reviews/daily", "daily-summaries", "daily-summaries/2027-01-01", "memory", "memory/sources", "memory/topics",
       "memory/search", "memory/profile", "memory/timeline", "memory/proposals", "events/id", "profile/avatar", "profile/avatar?raw=1",
       "todos", "todos/id"],
-    POST: ["ai/test", "projects", "projects/id/details", "projects/id/state", "working-state", "calendar/events/bulk",
+    POST: ["chat/actions/id/undo", "ai/test", "projects", "projects/id/details", "projects/id/state", "working-state", "calendar/events/bulk",
       "calendar/tags", "daily-summaries", "daily-summaries/generate", "daily-summaries/2027-01-01/archive",
       "memory/profile", "memory/topics", "memory/timeline", "memory/profile/pin", "memory/topics/pin",
       "memory/profile/state", "memory/topics/state", "memory/timeline/state", "memory/profile/corrections",
