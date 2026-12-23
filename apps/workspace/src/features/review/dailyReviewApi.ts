@@ -32,12 +32,32 @@ export interface DailyReviewPage<T> {
   offset: number
 }
 
+export interface DailyReviewStudySubjectSummary {
+  subjectId: string
+  name: string
+  scheduledBlocks: number
+  doneBlocks: number
+  scheduledMinutes: number
+  doneMinutes: number
+}
+
+export interface DailyReviewStudySummary {
+  daysUntilExam: number
+  stage: "foundation" | "reinforcement" | "sprint"
+  scheduledBlocks: number
+  doneBlocks: number
+  doneMinutes: number
+  targetMinutes: number
+  bySubject: DailyReviewStudySubjectSummary[]
+}
+
 export interface DailyReviewData {
   date: string
   timeZone: string
   captures: DailyReviewPage<CaptureRecord>
   dailySummary: DailySummaryNote | null
   pendingProposals: DailyReviewPage<PendingMemoryProposal>
+  studySummary: DailyReviewStudySummary | null
   degraded: boolean
 }
 
@@ -77,6 +97,53 @@ function readNonNegativeInt(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.floor(value)
     : fallback
+}
+
+function readSignedInt(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.trunc(value)
+    : fallback
+}
+
+export function normalizeDailyReviewStudySummary(raw: unknown): DailyReviewStudySummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const hasCoreMetric =
+    typeof row.daysUntilExam === "number"
+    || typeof row.scheduledBlocks === "number"
+    || typeof row.doneBlocks === "number"
+    || typeof row.doneMinutes === "number"
+    || typeof row.targetMinutes === "number"
+  if (!hasCoreMetric) return null
+
+  const stage = row.stage === "reinforcement" || row.stage === "sprint" ? row.stage : "foundation"
+  const rawSubjects = Array.isArray(row.bySubject) ? row.bySubject : []
+  const bySubject: DailyReviewStudySubjectSummary[] = []
+  for (const item of rawSubjects) {
+    if (!item || typeof item !== "object") continue
+    const sub = item as Record<string, unknown>
+    const subjectId = readString(sub.subjectId)
+    const name = readString(sub.name)
+    if (!subjectId || !name) continue
+    bySubject.push({
+      subjectId,
+      name,
+      scheduledBlocks: readNonNegativeInt(sub.scheduledBlocks, 0),
+      doneBlocks: readNonNegativeInt(sub.doneBlocks, 0),
+      scheduledMinutes: readNonNegativeInt(sub.scheduledMinutes, 0),
+      doneMinutes: readNonNegativeInt(sub.doneMinutes, 0),
+    })
+  }
+
+  return {
+    daysUntilExam: readSignedInt(row.daysUntilExam, 0),
+    stage,
+    scheduledBlocks: readNonNegativeInt(row.scheduledBlocks, 0),
+    doneBlocks: readNonNegativeInt(row.doneBlocks, 0),
+    doneMinutes: readNonNegativeInt(row.doneMinutes, 0),
+    targetMinutes: readNonNegativeInt(row.targetMinutes, 0),
+    bySubject,
+  }
 }
 
 export function normalizeDailySummaryNote(raw: unknown): DailySummaryNote | null {
@@ -210,12 +277,15 @@ export function normalizeDailyReviewResponse(raw: unknown, fallbackDate: string)
     offset: readNonNegativeInt(rawProposals.offset, 0),
   }
 
+  const studySummary = normalizeDailyReviewStudySummary(obj.studySummary)
+
   return {
     date,
     timeZone,
     captures,
     dailySummary,
     pendingProposals,
+    studySummary,
     degraded: false,
   }
 }
@@ -272,6 +342,7 @@ export function assembleFallbackDailyReview(
       limit,
       offset: 0,
     },
+    studySummary: null,
     degraded: true,
   }
 }

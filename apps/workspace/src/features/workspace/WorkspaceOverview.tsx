@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import Link from "next/link"
-import { Check, ChevronLeft, ChevronRight, PanelRightClose, Plus } from "lucide-react"
+import { Check, ChevronDown, ChevronLeft, ChevronRight, PanelRightClose, Plus } from "lucide-react"
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import {
@@ -11,6 +11,14 @@ import {
   type OrcaSnapshotResponse,
 } from "@/features/orca/orcaSnapshotApi"
 import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
+import {
+  fetchStudyOverview,
+  formatIsoTimeHm,
+  patchStudyBlock,
+  STUDY_DATA_CHANGED_EVENT,
+  type StudyBlock,
+  type StudyOverviewResponse,
+} from "@/features/study/studyApi"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
 import {
   compareCalendarApiEvents,
@@ -52,6 +60,7 @@ export function WorkspaceOverview() {
   const [feedbackError, setFeedbackError] = useState("")
   const [refreshTick, setRefreshTick] = useState(0)
   const [orcaSnapshot, setOrcaSnapshot] = useState<OrcaSnapshotResponse | null>(null)
+  const [studyCollapsed, setStudyCollapsed] = useState(false)
   const [summaryCollapsed, setSummaryCollapsed] = useState(false)
   const [followUpCollapsed, setFollowUpCollapsed] = useState(false)
 
@@ -218,6 +227,13 @@ export function WorkspaceOverview() {
 
             <OverviewCalendar now={now} refreshTick={refreshTick} />
 
+            <OverviewStudyStrip
+              todayKey={todayKey}
+              refreshTick={refreshTick}
+              collapsed={studyCollapsed}
+              onToggleCollapse={() => setStudyCollapsed((current) => !current)}
+            />
+
             <section id="daily-note" className="today-rail-bottom" aria-label="总结与待跟进">
               <DailySummaryPanel
                 compact
@@ -380,6 +396,145 @@ function OverviewCalendar({ now, refreshTick }: { now: Date | null; refreshTick:
           <p className="today-empty">{unavailable ? "API 未连接" : "近期无日程"}</p>
         )}
       </div>
+    </section>
+  )
+}
+
+function OverviewStudyStrip({
+  todayKey,
+  refreshTick,
+  collapsed,
+  onToggleCollapse,
+}: {
+  todayKey: string
+  refreshTick: number
+  collapsed: boolean
+  onToggleCollapse: () => void
+}) {
+  const [overview, setOverview] = useState<StudyOverviewResponse | null>(null)
+  const [unavailable, setUnavailable] = useState(false)
+  const [studyTick, setStudyTick] = useState(0)
+  const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onStudyChanged = () => setStudyTick((current) => current + 1)
+    window.addEventListener(STUDY_DATA_CHANGED_EVENT, onStudyChanged)
+    return () => window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onStudyChanged)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void fetchStudyOverview(todayKey ? { date: todayKey } : {})
+      .then((next) => {
+        if (!active) return
+        setOverview(next)
+        setUnavailable(false)
+      })
+      .catch(() => {
+        if (!active) return
+        setOverview(null)
+        setUnavailable(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [todayKey, refreshTick, studyTick])
+
+  const subjectColors = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const sub of overview?.subjects ?? []) {
+      map[sub.id] = sub.color
+    }
+    return map
+  }, [overview?.subjects])
+
+  const todayBlocks = overview?.todayBlocks ?? []
+  const todayCoursesCount = overview?.todayCourses.length ?? 0
+  const doneCount = todayBlocks.filter((block) => block.status === "done").length
+  const activeCount = todayBlocks.filter((block) => block.status !== "skipped").length
+
+  async function handleToggleComplete(block: StudyBlock) {
+    if (busyBlockId || block.status === "done") return
+    setBusyBlockId(block.id)
+    try {
+      await patchStudyBlock(block.id, { status: "done" })
+    } catch {
+      /* Keep home rail quiet when backend is unreachable. */
+    } finally {
+      setBusyBlockId(null)
+    }
+  }
+
+  const titleText = overview
+    ? overview.daysUntilExam >= 0
+      ? `28 考研 · 距初试 ${overview.daysUntilExam} 天`
+      : `28 考研 · 已过初试 ${Math.abs(overview.daysUntilExam)} 天`
+    : "28 考研"
+
+  return (
+    <section
+      className={`today-rail-section today-rail-study${collapsed ? " is-collapsed" : ""}`}
+      aria-label="28 考研今日条"
+    >
+      <header className="today-rail-sec-head">
+        <div className="today-card-title today-study-head-left">
+          <button
+            type="button"
+            className="today-collapse-trigger"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "展开 28 考研条" : "收起 28 考研条"}
+            onClick={onToggleCollapse}
+          >
+            {collapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+          </button>
+          <Link href="/study" className="today-study-title-link tabular-nums" title="进入 28 考研时间盒">
+            {titleText}
+          </Link>
+        </div>
+        <div className="today-study-head-pills tabular-nums">
+          {overview ? (
+            <>
+              <span className="today-count-pill">课 {todayCoursesCount}</span>
+              <span className="today-count-pill">成 {doneCount}/{activeCount}</span>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      {!collapsed ? (
+        <div className="today-rail-scroll today-study-scroll">
+          {todayBlocks.length > 0 ? (
+            <ul className="today-study-block-list">
+              {todayBlocks.slice(0, 8).map((block) => {
+                const isDone = block.status === "done"
+                const isSkipped = block.status === "skipped"
+                return (
+                  <li key={block.id} className={`today-study-block-row status-${block.status}`}>
+                    <button
+                      type="button"
+                      className={`check today-inline-check${isDone ? " checked" : ""}`}
+                      aria-label={isDone ? `已完成：${block.title}` : `勾选完成：${block.title}`}
+                      disabled={busyBlockId === block.id || isDone || isSkipped}
+                      onClick={() => void handleToggleComplete(block)}
+                    >
+                      <Check size={8.5} aria-hidden="true" />
+                    </button>
+                    <span
+                      className="study-color-dot"
+                      style={{ backgroundColor: subjectColors[block.subjectId] ?? "#4A6349" }}
+                      aria-hidden="true"
+                    />
+                    <time className="tabular-nums">{formatIsoTimeHm(block.startsAt)}</time>
+                    <Link href="/study" title={block.title}>{block.title}</Link>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="today-empty">{unavailable ? "API 未连接" : "今日暂无学习块"}</p>
+          )}
+        </div>
+      ) : null}
     </section>
   )
 }
