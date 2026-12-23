@@ -12,6 +12,7 @@ const db = new Database(databasePath)
 try {
   db.pragma("foreign_keys = ON")
   db.exec(schema)
+  verifyStudySchema(db)
   verifyChatConversations(db)
   verifyOrcaSnapshotSchema(db)
   verifyAvatarSchema(db)
@@ -362,6 +363,33 @@ function verifyChatActions(database: Database.Database): void {
     "undo must retain confirmation")
 }
 
+function verifyStudySchema(database: Database.Database) {
+  const fields = {
+    study_plans: "id title exam_year exam_date target_school target_major stage daily_target_minutes created_at updated_at",
+    study_subjects: "id plan_id key name color weekly_target_minutes preferred_slot unit_label total_units completed_units current_focus sort_order archived updated_at",
+    study_blocks: "id plan_id subject_id title date starts_at ends_at duration_minutes status notes source completed_at credited_units created_at updated_at",
+    semesters: "id name start_date total_weeks period_times_json is_active created_at updated_at",
+    timetable_courses: "id semester_id name teacher location day_of_week start_period end_period start_time end_time start_week end_week week_parity weeks_json color",
+    timetable_overrides: "id course_id date action new_date new_start_time new_end_time new_location reason",
+  }
+  for (const [table, columns] of Object.entries(fields)) {
+    deepStrictEqual(database.prepare("SELECT name FROM pragma_table_info(?)").pluck().all(table), columns.split(" "))
+    assert(!database.prepare(`SELECT 1 FROM ${table}`).get(), "schema must not seed study data")
+  }
+  database.exec("INSERT INTO study_plans(id) VALUES ('p'),('q')")
+  deepStrictEqual(database.prepare("SELECT title,exam_year,exam_date,stage,daily_target_minutes,target_school,target_major FROM study_plans LIMIT 1").get(),
+    { title: "2028 考研", exam_year: 2028, exam_date: "2027-12-18", stage: "foundation", daily_target_minutes: 360, target_school: null, target_major: null })
+  database.exec(`INSERT INTO study_subjects(id,plan_id,key,name,color,weekly_target_minutes,preferred_slot,unit_label,total_units)
+    VALUES('s','p','s','test','#ffffff',60,'evening','章',10)`)
+  assertConstraintRejects(() => database.exec(`INSERT INTO study_blocks
+    (id,plan_id,subject_id,title,date,starts_at,ends_at,duration_minutes,source)
+    VALUES ('b','q','s','test','2027-01-01','2027-01-01T08:00:00Z','2027-01-01T09:00:00Z',60,'manual')`),
+  "study subject belongs to a different plan")
+  assertConstraintRejects(() => database.exec("UPDATE study_subjects SET completed_units=11"), "invalid unit count")
+  assertConstraintRejects(() => database.exec("INSERT INTO semesters(id,name,start_date) VALUES ('1','a','2027-03-01'),('2','b','2027-03-01')"),
+    "only one semester may be active")
+}
+
 async function verifyLegacyChatMigration() {
   const dir = process.env.PERSONA_DATA_DIR
   assert(dir && !existsSync(join(dir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock", "use contract:db-schema")
@@ -370,6 +398,12 @@ async function verifyLegacyChatMigration() {
   try {
     legacy.exec(schema)
     legacy.exec(`
+      DROP TABLE timetable_overrides;
+      DROP TABLE timetable_courses;
+      DROP TABLE semesters;
+      DROP TABLE study_blocks;
+      DROP TABLE study_subjects;
+      DROP TABLE study_plans;
       DROP TABLE topics;
       CREATE TABLE topics (
         id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, first_seen_at TEXT NOT NULL,
@@ -427,6 +461,10 @@ async function verifyLegacyChatMigration() {
   }
   const { initializeDb, queryOne, run } = await import("./pool.js")
   initializeDb()
+  for (const table of ["study_plans","study_subjects","study_blocks","semesters","timetable_courses","timetable_overrides"]) {
+    assert(!queryOne(`SELECT * FROM ${table}`), "migration must create empty study tables")
+  }
+  run("INSERT INTO study_plans (id,target_school) VALUES ('retained','custom')")
   const { readPersonalTurns } = await import("../../domain/conversation-job/personal.js")
   const { changeChatConversation, createChatConversation } = await import("../../application/chat-conversations.js")
   const main = "personal:main"
@@ -463,6 +501,7 @@ async function verifyLegacyChatMigration() {
   assert(queryOne("SELECT source_event_id FROM memory_search WHERE entity_id='new-topic'").source_event_id === "input", "topic FTS origin")
   assert(queryOne("SELECT injected_memories FROM conversation_jobs WHERE id='job'").injected_memories === null, "no invented references")
   assert(initial > 0 && seq() === initial, "migration should assign a stable initial sequence")
+  deepStrictEqual(queryOne("SELECT id,target_school FROM study_plans"), { id: "retained", target_school: "custom" })
   deepStrictEqual(readPersonalTurns(main, 100), history)
   deepStrictEqual(queryOne("SELECT * FROM chat_conversations WHERE id = ?", [created.conversationId]), stored)
   assert(queryOne("SELECT metadata FROM events WHERE id='desktop'").metadata ===

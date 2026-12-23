@@ -24,6 +24,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 ## 常读文档
 
 - [多级记忆接口](memory-v2.md) 汇总 Web 与设备的读写、分页、确认、审核与引用。
+- [2028 考研计划与学期课表](study-plan.md) 覆盖双端时间盒、空档和冲突、周排程预览与提交、打卡、只读复盘及 Web 管理导入。
 
 - [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
 - [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
@@ -42,6 +43,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 - `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与自动待办、幂等确认与撤销）
 - `apps/persona/src/application/profile-avatar.ts`（工作台头像校验与存取）
 - `apps/persona/src/application/daily-review.ts`（本地自然日只读聚合）
+- `apps/persona/src/application/study.ts` 统一学习写事务和私有 Event，`apps/persona/src/domain/study/` 负责课表投影、排程与统计。
 - `apps/persona/src/interface/api/server.ts`（HTTP API）
 - `apps/persona/src/interface/telegram/bot.ts`（Telegram 适配）
 - `apps/persona/src/ai-runtime/operators/process-message.ts`（消息处理）

@@ -30,6 +30,8 @@ Workspace 的设备管理和 Android、Windows 配对设备数据同步使用两
 
 ## 工作台与设备路由对照表
 
+[学习计划与课表契约](study-plan.md) 提供双端完整 JSON、时区与空档规则、打卡去重和管理写入样例。学习接口与每日复盘校验设备令牌时不更新最近访问时间，预览和复盘不写库。
+
 W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标注根路径的除外。代理在转给 Persona 前剥离外部前缀 `/persona-api`。例如外部 `GET /persona-api/api/mobile/v1/health` 对应后端 `GET /api/mobile/v1/health`。W 沿用工作台网关与各路由的来源限制。除配对、刷新和 CORS 预检外，M 先验设备访问令牌，缺失、错误、过期、已撤销均为 `401`，有效令牌带不受信任的 Origin 为 `403`。Web 管理面拒绝设备凭据，M 未列出的方法或路由为 `404`。设备种类不改变权限。
 
 | W 方法与路径 | M 方法与路径 | 参数、结果及边界 |
@@ -54,7 +56,13 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
-| GET /reviews/daily | GET /reviews/daily | date、limit、captureOffset、proposalOffset → 当地自然日的 captures、pendingProposals、dailySummary，不触发生成 |
+| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。计划修改返回 {plan} |
+| POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
+| GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | 区间返回 {blocks,courses,freeSlots}。新增 201、变更 200 返回 {block}。冲突 409。删除返回 {id,deleted} |
+| POST /study/schedule/generate | POST /study/schedule/generate | 默认 dryRun=true，replaceAuto=false。预览的块 ID 和创建、更新时间为 null |
+| GET /study/timetable | GET /study/timetable | {activeSemester,courses,overrides}，课程为规则。日历显示使用 /study/blocks 的实例 |
+| PUT /study/timetable · POST /study/timetable/overrides | — | 仅 Web 管理。有效设备令牌在 M 请求这两种写入也明确返回 403 |
+| GET /reviews/daily | GET /reviews/daily | date、limit、captureOffset、proposalOffset → 当地自然日的 captures、pendingProposals、dailySummary 和可选 studySummary，不触发生成 |
 | GET、POST /daily-summaries | GET、POST /daily-summaries · POST /daily-summaries/generate | GET limit、offset → {items}。两个 M POST 均传 {date?} → {note,summaryEventId,eventCount}，日期 YYYY-MM-DD |
 | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | 详情 {note}，归档传 {} → {note,archiveEventId,status}，M 隐去 relativePath 和 archivePath，来源不可见为 404，未配置 Vault 为 503 |
 | GET /memory · GET /memory/sources | GET /memory · GET /memory/sources | topicLimit、profileLimit、timelineLimit → stats、topics、profile、timelineEvents。sources 仅来源计数 |

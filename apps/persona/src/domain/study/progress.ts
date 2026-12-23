@@ -1,0 +1,99 @@
+import { z } from "zod"
+import { query } from "../../infra/db/pool.js"
+import { isReviewableText } from "../event/visibility.js"
+import { type Block, findPlan, listBlocks, requirePlan, subjects } from "./plan.js"
+import { projectTimetableRange, readTimetable } from "./timetable.js"
+import { addDays, dateField, daysBetween, monday, StudyError, today } from "./time.js"
+
+function summarize(blocks: Block[]) {
+  const counts = { scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 }
+  for (const b of blocks) {
+    if (b.status === "skipped") continue
+    counts.scheduledBlocks++
+    counts.scheduledMinutes += b.durationMinutes
+    if (b.status === "done") {
+      counts.doneBlocks++
+      counts.doneMinutes += b.durationMinutes
+    }
+  }
+  return counts
+}
+
+function progress(planId: string, date: string, weekStart: string) {
+  const weekEnd = addDays(weekStart, 6)
+  const week = listBlocks(planId, weekStart, weekEnd)
+  const day = date >= weekStart && date <= weekEnd ? week.filter(b => b.date === date) : listBlocks(planId, date, date)
+  const bySubject = subjects(planId).map(subject => ({
+    subject,
+    week: summarize(week.filter(b => b.subjectId === subject.id)),
+  }))
+  return { day, bySubject, weekSummary: { weekStart, weekEnd, ...summarize(week) } }
+}
+
+const overviewInput = z.strictObject({ date: dateField.optional(), weekStart: dateField.optional() })
+
+export function overviewDates(input: unknown) {
+  const { date = today(), weekStart = monday(date) } = overviewInput.parse(input)
+  if (monday(weekStart) !== weekStart) throw new StudyError("weekStart must be a Monday")
+  return { date, weekStart }
+}
+
+export function overview({ date, weekStart }: ReturnType<typeof overviewDates>) {
+  const plan = requirePlan()
+  const { day, bySubject, weekSummary } = progress(plan.id, date, weekStart)
+  const totals = query<{ subjectId: string; minutes: number }>(`SELECT subject_id AS subjectId,
+    sum(duration_minutes) AS minutes FROM study_blocks WHERE plan_id=? AND status='done' GROUP BY subject_id`, [plan.id])
+  const dates = query<{ date: string }>(`SELECT DISTINCT date FROM study_blocks
+    WHERE plan_id=? AND status='done' AND date<=? ORDER BY date DESC`, [plan.id, date])
+  let streakDays = 0
+  for (const row of dates) {
+    if (row.date !== addDays(date, -streakDays)) break
+    streakDays++
+  }
+  const table = readTimetable()
+  return {
+    plan, daysUntilExam: daysBetween(date, plan.examDate),
+    subjects: bySubject.map(({ subject, week }) => ({
+      ...subject, weekScheduledMinutes: week.scheduledMinutes, weekDoneMinutes: week.doneMinutes,
+      totalDoneMinutes: totals.find(row => row.subjectId === subject.id)?.minutes ?? 0,
+    })),
+    activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(date, date, table),
+    weekSummary, streakDays,
+  }
+}
+
+export function studySummary(date: string, safe: (name: string) => boolean) {
+  const plan = findPlan()
+  if (!plan) return undefined
+  const day = listBlocks(plan.id, date, date)
+  const { scheduledBlocks, doneBlocks, doneMinutes } = summarize(day)
+  return {
+    daysUntilExam: daysBetween(date, plan.examDate), stage: plan.stage, scheduledBlocks, doneBlocks, doneMinutes,
+    targetMinutes: plan.dailyTargetMinutes,
+    bySubject: subjects(plan.id).flatMap(s => {
+      const counts = summarize(day.filter(b => b.subjectId === s.id))
+      return counts.scheduledBlocks ? [{ subjectId: s.id, name: safe(s.name) ? s.name : "科目", ...counts }] : []
+    }),
+  }
+}
+
+export function studyContext() {
+  const plan = findPlan()
+  if (!plan) return ""
+  const date = today()
+  const { day, bySubject } = progress(plan.id, date, monday(date))
+  const { scheduledBlocks, doneBlocks, doneMinutes } = summarize(day)
+  const recent = new Set(listBlocks(plan.id, addDays(date, -2), date).filter(b => b.status === "done").map(b => b.subjectId))
+  const stage = { foundation: "基础", reinforcement: "强化", sprint: "冲刺" }[plan.stage]
+  let text = `28 考研进度（只读） 距初试${daysBetween(date, plan.examDate)}天，${stage}阶段。` +
+    `今日时间盒${doneBlocks}/${scheduledBlocks}，${doneMinutes}/${plan.dailyTargetMinutes}分钟。本周已完成（* 连续3日未推进）`
+  for (const { subject, week } of bySubject) {
+    if (subject.archived) continue
+    const label = isReviewableText(subject.name) && /^[\p{L}\p{N} _-]+$/u.test(subject.name)
+      ? subject.name.slice(0, 12) : "科目"
+    const item = ` ${label}${week.doneMinutes}分${recent.has(subject.id) ? "" : "*"}`
+    if (text.length + item.length >= 300) return text + "…"
+    text += item
+  }
+  return text
+}
