@@ -96,7 +96,22 @@ import {
 import {
   fetchDailyReview,
   normalizeDailyReviewResponse,
+  normalizeDailyReviewStudySummary,
 } from "../src/features/review/dailyReviewApi.js"
+import {
+  buildLocalRfc3339,
+  describeStudyConflict,
+  extractStudyBlockConflicts,
+  formatIsoTimeHm,
+  formatStudyMinutes,
+  generateStudySchedule,
+  getWeekEndSunday,
+  getWeekStartMonday,
+  normalizeStudyBlocksResponse,
+  normalizeStudyOverview,
+  normalizeStudyScheduleGenerateResponse,
+  STUDY_DATA_CHANGED_EVENT,
+} from "../src/features/study/studyApi.js"
 import {
   isWebOnlyDesktopApiPath,
   mapWorkspacePathToDesktopMobilePath,
@@ -4084,6 +4099,298 @@ assert(
     && !/window\.(?:confirm|alert|prompt)\s*\(/.test(chatActionsApiSource)
     && !/window\.(?:confirm|alert|prompt)\s*\(/.test(workspaceChatProvider),
   "Auto-todo and undo flows must never invoke window.confirm, window.alert, or window.prompt",
+)
+
+// ===== Item 87: 2028 Study Plan Time-Boxed View, Calendar/Home Overlay & Review Integration =====
+
+// 1. Route, desktop static export & pathname normalization
+assert(
+  existsSync(join(workspaceRoot, "app", "(modules)", "study", "page.tsx")),
+  "Workspace must expose /study route under app/(modules)/study/page.tsx",
+)
+const exportDesktopScript = readFileSync(join(workspaceRoot, "scripts", "export-desktop-static.mjs"), "utf-8")
+assert(
+  exportDesktopScript.includes('join("study", "index.html")'),
+  "export-desktop-static.mjs must verify study/index.html in REQUIRED_OUTPUT_FILES",
+)
+assert(
+  normalizeWorkspacePathname("/study/") === "/study" && normalizeWorkspacePathname("/study") === "/study",
+  "normalizeWorkspacePathname must normalize /study/ to /study",
+)
+
+// Sidebar placement: 考研 right below 日历
+const calendarNavIdx = workspaceSidebar.indexOf('href: "/calendar"')
+const studyNavIdx = workspaceSidebar.indexOf('href: "/study"')
+const reviewNavIdx = workspaceSidebar.indexOf('href: "/ai/review"')
+assert(
+  calendarNavIdx > 0
+    && studyNavIdx > calendarNavIdx
+    && reviewNavIdx > studyNavIdx
+    && workspaceSidebar.includes('label: "考研"'),
+  "WorkspaceSidebar must expose 考研 (/study) immediately below 日历 (/calendar)",
+)
+
+// 2. Hard constraint: zero timetable import/create/edit/delete course UI & zero native dialogs
+const studyApiSource = readFileSync(join(workspaceRoot, "src", "features", "study", "studyApi.ts"), "utf-8")
+const studyPageSource = readFileSync(join(workspaceRoot, "src", "features", "study", "StudyWorkspacePage.tsx"), "utf-8")
+const aiReviewStudySource = readFileSync(join(workspaceRoot, "src", "features", "ai-console", "AiReviewPage.tsx"), "utf-8")
+
+const forbiddenTimetableImportPatterns = [
+  "导入课表",
+  "上传课表",
+  "粘贴课表",
+  "新建课程",
+  "添加课程",
+  "编辑课程",
+  "删除课程",
+  "/api/study/timetable",
+]
+for (const pattern of forbiddenTimetableImportPatterns) {
+  assert(!studyPageSource.includes(pattern), `StudyWorkspacePage must NOT include timetable import/edit UI: ${pattern}`)
+  assert(!studyApiSource.includes(pattern), `studyApi must NOT call or expose timetable import API: ${pattern}`)
+  assert(!calendarWorkspace.includes(pattern), `CalendarWorkspace must NOT include timetable import/edit UI: ${pattern}`)
+  assert(!overview.includes(pattern), `WorkspaceOverview must NOT include timetable import/edit UI: ${pattern}`)
+}
+assert(
+  studyPageSource.includes("课表待写入") && studyPageSource.includes("课程"),
+  "StudyWorkspacePage must display read-only 课程 badge and 课表待写入 empty hint",
+)
+for (const [label, src] of [
+  ["StudyWorkspacePage.tsx", studyPageSource],
+  ["studyApi.ts", studyApiSource],
+  ["CalendarWorkspace.tsx", calendarWorkspace],
+  ["WorkspaceOverview.tsx", overview],
+  ["AiReviewPage.tsx", aiReviewStudySource],
+] as const) {
+  assert(
+    !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+    `${label} must never invoke window.confirm, window.alert, or window.prompt`,
+  )
+}
+
+// 3. Desktop 1:1 mapping for all /api/study/* routes via personaApi.ts
+const studyDesktopRoutes: Array<[string, string, string]> = [
+  ["GET", "/api/study/overview?date=2027-03-01&weekStart=2027-03-01", "/api/mobile/v1/study/overview"],
+  ["PATCH", "/api/study/plan", "/api/mobile/v1/study/plan"],
+  ["PATCH", "/api/study/subjects/s1", "/api/mobile/v1/study/subjects/s1"],
+  ["GET", "/api/study/blocks?startDate=2027-03-01&endDate=2027-03-07", "/api/mobile/v1/study/blocks"],
+  ["POST", "/api/study/blocks", "/api/mobile/v1/study/blocks"],
+  ["PATCH", "/api/study/blocks/b1", "/api/mobile/v1/study/blocks/b1"],
+  ["DELETE", "/api/study/blocks/b1", "/api/mobile/v1/study/blocks/b1"],
+  ["POST", "/api/study/schedule/generate", "/api/mobile/v1/study/schedule/generate"],
+]
+for (const [method, webPath, expectedMobilePath] of studyDesktopRoutes) {
+  const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath)
+  assert(
+    mapped.method === method && mapped.path === expectedMobilePath && !isWebOnlyDesktopApiPath(webPath),
+    `Desktop proxy must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+  )
+}
+
+// 4. Overview, blocks, dryRun preview & 409 conflict parsing
+const normalizedOverview = normalizeStudyOverview({
+  plan: {
+    id: "p",
+    title: "2028 考研",
+    examYear: 2028,
+    examDate: "2027-12-18",
+    targetSchool: null,
+    targetMajor: null,
+    stage: "foundation",
+    dailyTargetMinutes: 360,
+    createdAt: "2027-03-01T00:00:00.000Z",
+    updatedAt: "2027-03-01T00:00:00.000Z",
+  },
+  daysUntilExam: 292,
+  subjects: [
+    { id: "s1", planId: "p", key: "math1", name: "数学一", color: "#4A6349", weeklyTargetMinutes: 900, preferredSlot: "morning", unitLabel: "讲", totalUnits: 36, completedUnits: 2, currentFocus: "", sortOrder: 0, archived: false, updatedAt: "", weekScheduledMinutes: 120, weekDoneMinutes: 60, totalDoneMinutes: 180 },
+    { id: "s2", planId: "p", key: "english1", name: "英语一", color: "#3F6F8C", weeklyTargetMinutes: 420, preferredSlot: "afternoon", unitLabel: "单元", totalUnits: 30, completedUnits: 1, currentFocus: "", sortOrder: 1, archived: false, updatedAt: "", weekScheduledMinutes: 60, weekDoneMinutes: 60, totalDoneMinutes: 60 },
+    { id: "s3", planId: "p", key: "politics", name: "政治", color: "#A25E44", weeklyTargetMinutes: 240, preferredSlot: "evening", unitLabel: "章", totalUnits: 20, completedUnits: 0, currentFocus: "", sortOrder: 2, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+    { id: "s4", planId: "p", key: "control_eng", name: "控制工程", color: "#6F5B8E", weeklyTargetMinutes: 720, preferredSlot: "afternoon", unitLabel: "章", totalUnits: 12, completedUnits: 0, currentFocus: "", sortOrder: 3, archived: false, updatedAt: "", weekScheduledMinutes: 90, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+  ],
+  activeSemester: null,
+  todayBlocks: [],
+  todayCourses: [],
+  weekSummary: { weekStart: "2027-03-01", weekEnd: "2027-03-07", scheduledBlocks: 3, doneBlocks: 2, scheduledMinutes: 270, doneMinutes: 120 },
+  streakDays: 4,
+})
+assert(
+  normalizedOverview !== null
+    && normalizedOverview.daysUntilExam === 292
+    && normalizedOverview.subjects.length === 4
+    && normalizedOverview.plan.targetSchool === null
+    && normalizedOverview.streakDays === 4
+    && normalizedOverview.weekSummary.doneMinutes === 120,
+  "normalizeStudyOverview must parse 2028 study plan overview cleanly",
+)
+
+const normalizedBlocksRange = normalizeStudyBlocksResponse({
+  blocks: [
+    { id: "b1", planId: "p", subjectId: "s1", title: "数学一", date: "2027-03-01", startsAt: "2027-03-01T08:00:00+08:00", endsAt: "2027-03-01T09:00:00+08:00", durationMinutes: 60, status: "scheduled", notes: "", source: "manual", completedAt: null, createdAt: "", updatedAt: "" },
+  ],
+  courses: [
+    { occurrenceId: "demo:2027-03-01", courseId: "demo", name: "自动控制原理", teacher: "", location: "一教203", date: "2027-03-01", startsAt: "2027-03-01T10:00:00+08:00", endsAt: "2027-03-01T11:40:00+08:00", weekNumber: 1, overridden: false, color: "#4A6349" },
+  ],
+  freeSlots: [
+    { date: "2027-03-01", startsAt: "2027-03-01T09:15:00+08:00", endsAt: "2027-03-01T10:00:00+08:00", durationMinutes: 45 },
+  ],
+})
+assert(
+  normalizedBlocksRange.blocks.length === 1
+    && normalizedBlocksRange.courses.length === 1
+    && normalizedBlocksRange.freeSlots.length === 1
+    && normalizedBlocksRange.courses[0]?.occurrenceId === "demo:2027-03-01",
+  "normalizeStudyBlocksResponse must parse blocks, read-only courses, and freeSlots",
+)
+
+let capturedGenerateBody: unknown = null
+const dryRunRes = await generateStudySchedule(
+  { startDate: "2027-03-01", endDate: "2027-03-01", dryRun: true, replaceAuto: true },
+  {
+    mutator: async <T,>(_path: string, body: unknown): Promise<T> => {
+      capturedGenerateBody = body
+      return {
+        dryRun: true,
+        replaceAuto: true,
+        startDate: "2027-03-01",
+        endDate: "2027-03-01",
+        dayStart: "08:00",
+        dayEnd: "22:30",
+        replacedIds: ["b-old-auto"],
+        blocks: [
+          { id: null, planId: "p", subjectId: "s1", title: "数学一", date: "2027-03-01", startsAt: "2027-03-01T08:00:00+08:00", endsAt: "2027-03-01T09:30:00+08:00", durationMinutes: 90, status: "scheduled", notes: "", source: "auto", completedAt: null, createdAt: null, updatedAt: null },
+        ],
+        generatedMinutes: 90,
+        weeks: [{ weekStart: "2027-03-01", bySubject: [{ subjectId: "s1", remainingMinutes: 810 }] }],
+      } as T
+    },
+  },
+)
+assert(
+  (capturedGenerateBody as { dryRun?: boolean; replaceAuto?: boolean })?.dryRun === true
+    && (capturedGenerateBody as { replaceAuto?: boolean })?.replaceAuto === true
+    && dryRunRes.dryRun === true
+    && dryRunRes.replacedIds.length === 1
+    && dryRunRes.blocks.length === 1
+    && dryRunRes.blocks[0]?.id === null
+    && dryRunRes.generatedMinutes === 90
+    && normalizeStudyScheduleGenerateResponse(null).blocks.length === 0,
+  "generateStudySchedule must preserve dryRun preview fields, replacedIds, and weekly remaining gaps",
+)
+
+const conflictError409 = new PersonaApiError("study block overlaps existing time", 409, {
+  error: "study block overlaps existing time",
+  conflicts: [
+    { type: "course", id: "demo:2027-03-01", startsAt: "2027-03-01T10:00:00+08:00", endsAt: "2027-03-01T11:40:00+08:00" },
+    { type: "calendar", id: "cal-1", startsAt: "2027-03-01T14:00:00+08:00", endsAt: "2027-03-01T15:00:00+08:00" },
+    { type: "block", id: "b1", startsAt: "2027-03-01T08:00:00+08:00", endsAt: "2027-03-01T09:00:00+08:00" },
+  ],
+})
+const extractedConflicts = extractStudyBlockConflicts(conflictError409)
+const describedCourseConflict = describeStudyConflict(extractedConflicts[0]!, {
+  courses: normalizedBlocksRange.courses,
+  blocks: normalizedBlocksRange.blocks,
+})
+const describedBlockConflict = describeStudyConflict(extractedConflicts[2]!, {
+  courses: normalizedBlocksRange.courses,
+  blocks: normalizedBlocksRange.blocks,
+})
+assert(
+  extractedConflicts.length === 3
+    && describedCourseConflict.typeLabel === "课程"
+    && describedCourseConflict.name === "自动控制原理"
+    && describedBlockConflict.typeLabel === "学习块"
+    && describedBlockConflict.name === "数学一"
+    && extractStudyBlockConflicts(new PersonaApiError("not conflict", 400)).length === 0,
+  "409 study block conflict extraction and contextual resolution must handle course/calendar/block accurately",
+)
+assert(
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00[+-]\d{2}:\d{2}$/.test(buildLocalRfc3339("2027-03-01", "08:30"))
+    && getWeekStartMonday("2027-03-03") === "2027-03-01"
+    && getWeekEndSunday("2027-03-03") === "2027-03-07"
+    && formatStudyMinutes(90) === "1h30m"
+    && formatIsoTimeHm("2027-03-01T08:30:00+08:00").length === 5,
+  "Study date/time helpers must produce valid offset RFC3339 timestamps and Monday-Sunday week bounds",
+)
+assert(
+  studyPageSource.includes("dryRun: true")
+    && studyPageSource.includes("dryRun: false")
+    && studyPageSource.includes("allowOverlap: true")
+    && studyPageSource.includes("仍强制重叠写入")
+    && studyPageSource.includes("确认排入"),
+  "StudyWorkspacePage must wire dryRun preview -> confirm and 409 allowOverlap override",
+)
+
+// 5. Calendar overlay & Home right rail study strip wiring
+assert(
+  calendarWorkspace.includes("fetchStudyBlocks")
+    && calendarWorkspace.includes("STUDY_DATA_CHANGED_EVENT")
+    && calendarWorkspace.includes("agenda-study-course")
+    && calendarWorkspace.includes("agenda-study-block")
+    && calendarWorkspace.includes("patchStudyBlock")
+    && calendarWorkspace.includes("deleteStudyBlock")
+    && !calendarWorkspace.includes("createServerCalendarEvent(block"),
+  "CalendarWorkspace must overlay read-only courses and interactive study blocks without duplicating into calendar_events",
+)
+assert(
+  overview.includes("OverviewStudyStrip")
+    && overview.includes('href="/study"')
+    && overview.includes("STUDY_DATA_CHANGED_EVENT")
+    && overview.includes("todayBlocks")
+    && STUDY_DATA_CHANGED_EVENT === "persona-study-data-changed",
+  "WorkspaceOverview must render compact collapsible 28 考研 strip linked to /study",
+)
+
+// 6. dailyReviewApi studySummary normalization & graceful degradation
+const reviewWithStudy = normalizeDailyReviewResponse(
+  {
+    date: "2027-03-01",
+    timeZone: "Asia/Shanghai",
+    captures: { items: [], total: 0, limit: 20, offset: 0 },
+    dailySummary: null,
+    pendingProposals: { items: [], total: 0, limit: 20, offset: 0 },
+    studySummary: {
+      daysUntilExam: 292,
+      stage: "reinforcement",
+      scheduledBlocks: 3,
+      doneBlocks: 2,
+      doneMinutes: 150,
+      targetMinutes: 360,
+      bySubject: [
+        { subjectId: "s1", name: "数学一", scheduledBlocks: 2, doneBlocks: 2, scheduledMinutes: 150, doneMinutes: 150 },
+        { subjectId: "s2", name: "英语一", scheduledBlocks: 1, doneBlocks: 0, scheduledMinutes: 60, doneMinutes: 0 },
+      ],
+    },
+  },
+  "2027-03-01",
+)
+const reviewWithoutStudy = normalizeDailyReviewResponse(
+  {
+    date: "2027-03-01",
+    timeZone: "Asia/Shanghai",
+    captures: { items: [], total: 0, limit: 20, offset: 0 },
+    dailySummary: null,
+    pendingProposals: { items: [], total: 0, limit: 20, offset: 0 },
+  },
+  "2027-03-01",
+)
+assert(
+  reviewWithStudy.studySummary !== null
+    && reviewWithStudy.studySummary.daysUntilExam === 292
+    && reviewWithStudy.studySummary.stage === "reinforcement"
+    && reviewWithStudy.studySummary.doneBlocks === 2
+    && reviewWithStudy.studySummary.doneMinutes === 150
+    && reviewWithStudy.studySummary.bySubject.length === 2
+    && reviewWithoutStudy.studySummary === null
+    && normalizeDailyReviewStudySummary(null) === null
+    && normalizeDailyReviewStudySummary({}) === null,
+  "dailyReviewApi must normalize studySummary when present and degrade cleanly to null when omitted or empty",
+)
+assert(
+  aiReviewStudySource.includes("review-study-strip")
+    && aiReviewStudySource.includes("showStudySummary")
+    && aiReviewStudySource.includes("STUDY_DATA_CHANGED_EVENT"),
+  "AiReviewPage must render compact studySummary strip when present and hide cleanly when absent",
 )
 
 function assert(condition: unknown, message: string): asserts condition {
