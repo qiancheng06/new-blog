@@ -519,6 +519,32 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 自动加待办 & 一键撤销 | 发送消息返回 `autoApplied: true, canUndo: true` 卡片显示 `已加入待办` + `撤销` 且右侧 `今日待办` 即时刷新出现新待办（`1 → 2`）；点击 `撤销` 发出 `POST /api/chat/actions/:id/undo` 仅带 `{ requestId }`，卡片切为 `已撤销`（`0` 按钮）且右侧 `今日待办` 即时移除（`2 → 1`） | `0 / 0` | `0 / 0 / 0` |
 | `409` 冲突撤销 | 模拟 `409` 返回，卡片展示中文提示 `该待办已撤销或已完成，无法撤销（409）。` 并自动触发 `/api/chat/sync` 刷新收起已失效的 `撤销` 按钮 | `0 / 0` | `0 / 0 / 0` |
 
+## 2028 考研强时间盒视图、课表/日历叠加与复盘联动（`feat/study-plan-timetable-workspace`）
+
+基于核心后端 `feat/study-plan-timetable-backend`（`9a73e256`）及权威契约 [study-plan.md](../04-application/study-plan.md)，延续方案 B 温润鼠尾草审美（浅 `#F2EDE4` / `#FCFAF6` / `#4A6349`，深 `#191816` / `#21201D` / `#7DA17B`），零 `window.confirm` / `alert` / `prompt`，严格禁止任何课表导入/课程新建/编辑/删除 UI：
+
+### 1. `/study` 28 考研强时间盒主视图（`StudyWorkspacePage.tsx` + `studyApi.ts`）
+- **侧栏与导出对齐**：桌面左栏（`WorkspaceSidebar.tsx`）与移动端抽屉（`MobileWorkspaceNav`）在「日历」正下方新增紧凑入口 **`考研`**（`/study`）；`export-desktop-static.mjs` 纳入 `study/index.html` 产物校验；`personaApi.ts` 保留 `PersonaApiError.payload` 并对 `/api/study/*` 自动 1:1 透传桌面态 `/api/mobile/v1/study/*`。
+- **顶部紧凑总览条**：展示 `2028 考研` + `距初试 XXX 天`、三段备考阶段胶囊（`基础` / `强化` / `冲刺`，点击直调 `PATCH /api/study/plan`）、目标院校（默认 `择校中`）/ 初试日期 / 每日目标分钟轻量内联编辑，以及 `tabular-nums` 本周完成/已排时长与连续天数 `streakDays`。
+- **4 科进度卡**（`数学一 / 英语一 / 政治 / 控制工程`）：4 列并排（窄屏自适应 2/1 列），含左侧柔和科目色条、偏好时段短标签（`上午 / 下午 / 晚间`）、本周分钟进度条、单元进度 `completedUnits / totalUnits`、`+1` 快捷步进与内联编辑（调 `PATCH /api/study/subjects/:id`）。
+- **强时间盒日程与排程**：
+  - `一键排今日` / `一键排本周` 配合 `replaceAuto`（「替换未完成自动块」）开关，先请求 `POST /api/study/schedule/generate`（`dryRun: true`）展开页内轻量预览条展示拟生成块数、时长、替换数与本周剩余缺口，点击 **`确认排入`** 才以 `dryRun: false` 落库；
+  - `+ 新增时间块`（调 `POST /api/study/blocks`，亦支持点选 `freeSlots` 空档自动填表）：收到 `409` 时原地列出冲突的课程/日程/学习块（类型、名称、时段），支持修改时段或点击 **`仍强制重叠写入`**（`allowOverlap: true`）；
+  - 日 / 周混排时间轴：后端投影课次 `courses[]` 标以柔和 **`课程`** 徽标且严格只读（无课表时仅显示 **`课表待写入`**）；学习块 `blocks[]` 支持页内 **`完成`** / **`+1`** / **`跳过`** / **`重开`** / **`删除`**，并派发 `STUDY_DATA_CHANGED_EVENT` 联动全站。
+
+### 2. 日历 `/calendar`、首页右侧栏与 `/ai/review` 复盘联动
+- **`/calendar`（`CalendarWorkspace.tsx`）**：监听 `STUDY_DATA_CHANGED_EVENT` 拉取 `GET /api/study/blocks?startDate=...&endDate=...`，在月 / 周 / 日视图及右侧议程按时间自然叠加只读课次（带 `课程` 徽标、无编辑/删除按钮）与交互式学习块（带科目色点，支持直接完成 / 跳过 / 重开 / 删除），绝不向 `calendar_events` 重复写入，兼容离线/空态静默降级。
+- **首页 `/` 右侧今日上下文栏（`WorkspaceOverview.tsx`）**：新增极简可折叠条 **`28 考研 · 距初试 X 天`**（标题点击直达 `/study`，右侧展示今日课程数 `课 N` 与今日完成比 `成 X/Y`），列出 `todayBlocks` 支持页内一键勾选完成并触发 `STUDY_DATA_CHANGED_EVENT`；精细重平衡右侧栏五段比例，确保 `1440×900` 下 **今日待办 + 日程 + 28 考研条 + 每日总结 + 待跟进（含 Orca 行与底部提示）** 全部清晰可见、零底沿裁切、零外层滚动。
+- **每日复盘 `/ai/review`（`dailyReviewApi.ts` + `AiReviewPage.tsx`）**：归一化 `GET /api/reviews/daily` 可选字段 `studySummary`，有考研数据时在三列卡片上方渲染单行紧凑 `review-study-strip`（展示阶段、倒计时、完成块数、投入/目标分钟及各科完成明细）；旧后端或无考研数据时完全隐藏不占位，不破坏一屏三列紧凑布局。
+
+### 3. Headless Chrome 实测结果（`1440×900`，浅色 & 深色）
+| 页面 / 场景 | 主题 | 关键实测验证 | 布局与溢出指标 | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- | --- |
+| `/study` 主视图与交互 | 浅色 & 深色 | 浅 `rgb(242, 237, 228)` / `rgb(252, 250, 246)`，深 `rgb(25, 24, 22)` / `rgb(33, 32, 29)`；4 科卡片完整、课程按钮数 `0`、无任何课表导入文案；`一键排今日` dryRun 预览→确认排入（`3 → 4` 块）、`409` 冲突提示含 `自动控制原理`→`仍强制重叠写入`（`4 → 5` 块）、打卡完成（`doneBlocks: 2`）全通过 | `overflowX = 0` | `0 / 0 / 0` |
+| 首页 `/` 右侧上下文栏 | 浅色 | 全部 5 区块完整落于视口：`rail 42→892 (850px)`、`todos 110→210`、`calendar 210→388`、`study 388→486 (98px)`、`summary 492→625 (133px)`、`followup 630→885 (255px)`、`orcaRow 802→822`、`orcaHint 844→856`（距底沿留白 `29px`，`followupScrollOverflow = 0`、`orcaBottomClipped = false`） | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
+| `/calendar` 月/周视图叠加 | 浅色 | 议程与周视图同时展示只读课次（`agendaCourses = 2`、`agendaCourseButtons = 0`、`timeCourses = 2`）与学习块（`agendaBlocks = 5`、`timeBlocks = 5`） | `overflowX = 0` | `0 / 0 / 0` |
+| `/ai/review` `studySummary` 联动 | 浅色 | 有 `studySummary` 时展示单行紧凑摘要条与 4 科明细；省略 `studySummary` 时 `stripPresent = false` 零占位 | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

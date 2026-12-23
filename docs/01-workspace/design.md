@@ -33,7 +33,7 @@ Next.js Workspace 主应用 (:5173)  ── 5 入口：今日 / 计划 / 日历 
 - **运行态唯一事实源为 SQLite（经 Persona API）**：首页 `/`、侧栏计数、`计划`、`日历`、`复盘与记忆`、`系统` 全部经 `:3001` Application API 读写，不再读取 `todos.json` / `projects.json`。
 - **Obsidian 隔离**：React 页面不直接读写 Obsidian Vault；Daily Note / Snapshot 归档由 Persona 后端受管导出；博客本机管理页保留 loopback-only Node route（冻结）。
 - **契约优雅降级**：`systemStatus.ts` 同时兼容旧版 `/health`、`/ready`、`/api/status` 与 Sprint 1 扩展字段（`runtime`、`llm`、`telegram`、`schedulers`、`queues`），字段缺失时展示「未上报 / 等待后端扩展」；`orcaSnapshotApi.ts` 已收口至 `personaApi.ts`（Web 走 `personaUrl("/api/orca/snapshot")`、桌面端走 Tauri IPC Bearer 代理），对 `GET /api/orca/snapshot` 执行防御性归一化并在 `404`、离线、非 JSON、`configured: false`、`snapshot: null` 或脏数据下静默降级，首页完全隐藏不占位、`/system` 显示「未启用」，且绝不展示任何密钥、token 或内网路径；`dailyReviewApi.ts` 在 `GET /api/reviews/daily` 返回 `404` 时自动并行聚合 `/api/captures` + `/api/daily-summaries` + `/api/memory/proposals?status=pending`，保障晚间复盘页在后端未合入前仍完整可用；`chatActionsApi.ts` 对 `POST /api/chat` 可选 `actions[]` 执行白名单归一化，无动作时完全不占位；`releasesApi.ts` 对 `GET /api/releases/latest` 执行防御性归一化与站内安全相对路径校验（拒绝 `javascript:`、`//` 等非法协议与路径穿越），在 `404`、离线、非 JSON 或字段缺失/非法时安全降级为双端未上架态（`available: false`）；`desktopWindowControls.ts` 安全探测 Tauri v2 全局窗口对象（仅调用 5 个授权无参方法 `isMaximized / minimize / toggleMaximize / close / startDragging` + 原生 `resize`），普通浏览器与 SSR 零渲染、零报错；`desktopBridge.ts` 统一封装与桌面端锁定的 7 个 Tauri IPC 命令及 `desktop-update-progress` 流式事件监听（JS 零接触、零存储明文 Token，普通浏览器与 SSR 安全返回 `null`/空取消函数），并严格区分 `isDesktopBundle()`（仅在编译期 `NEXT_PUBLIC_DESKTOP_BUNDLE=1` 或运行于本地打包源 `tauri.localhost` / `*.tauri.localhost` / `tauri:` 且存在 Tauri IPC 时为 `true`）与 `isLegacyRemoteDesktopShell()`（远程域名 Web SSR 被旧版 Tauri 壳如 `v1.0.12` 加载时为 `true`，绝不误入 `DesktopPairingGate`，保留正常 Web SSR Cookie 路径并在 `ApplicationFrame` 客户端 `useEffect` 后展示单行可关闭温润鼠尾草升级提示条直达 `/system#client-downloads`）；`profileAvatarApi.ts` 对接 `GET/PUT/DELETE /api/profile/avatar` 并在 `404`/离线/非 JSON 时平滑降级读写 `localStorage["persona.workspace.avatar"]`，绝不报错白屏。
-- **条件静态导出（Web SSR 零变更 + 桌面端本地静态包）**：`apps/workspace/next.config.mjs` 仅在 `NEXT_EXPORT=1` 时启用 `output: "export"`、`trailingSlash: true`、`images: { unoptimized: true }` 并省略 `rewrites()` / `headers()`；未设 `NEXT_EXPORT=1` 时保持原有 Web SSR 配置 100% 不变。`apps/workspace/scripts/export-desktop-static.mjs`（暴露为 `apps/workspace/package.json` 的 `export:desktop`）在临时 staging 目录安全排除 `app/api`、通过 Windows junction 复用 monorepo `node_modules` 并注入 `NEXT_EXPORT=1`、`NEXT_PUBLIC_DESKTOP_BUNDLE=1`、`NEXT_PUBLIC_PERSONA_RUNTIME_MODE=external` 产出纯静态目录且自动校验核心路由 HTML 与零 `api/` 残留；`src/shared/navigation/pathname.ts` 提供 `normalizeWorkspacePathname` 统一归一化 `trailingSlash` 路由，`PwaRegister.tsx` 在桌面模式跳过 `sw.js` 注册以防缓存粘滞。
+- **条件静态导出（Web SSR 零变更 + 桌面端本地静态包）**：`apps/workspace/next.config.mjs` 仅在 `NEXT_EXPORT=1` 时启用 `output: "export"`、`trailingSlash: true`、`images: { unoptimized: true }` 并省略 `rewrites()` / `headers()`；未设 `NEXT_EXPORT=1` 时保持原有 Web SSR 配置 100% 不变。`apps/workspace/scripts/export-desktop-static.mjs`（暴露为 `apps/workspace/package.json` 的 `export:desktop`）在临时 staging 目录安全排除 `app/api`、通过 Windows junction 复用 monorepo `node_modules` 并注入 `NEXT_EXPORT=1`、`NEXT_PUBLIC_DESKTOP_BUNDLE=1`、`NEXT_PUBLIC_PERSONA_RUNTIME_MODE=external` 产出纯静态目录且自动校验核心路由 HTML（含 `study/index.html`）与零 `api/` 残留；`src/shared/navigation/pathname.ts` 提供 `normalizeWorkspacePathname` 统一归一化 `trailingSlash` 路由（含 `/study/` → `/study`），`PwaRegister.tsx` 在桌面模式跳过 `sw.js` 注册以防缓存粘滞。
 
 ## 目录地图
 
@@ -41,7 +41,7 @@ Next.js Workspace 主应用 (:5173)  ── 5 入口：今日 / 计划 / 日历 
 apps/workspace/
   app/                         Next.js App Router 路由外壳
     (workspace)/               首页 /（今日）与 /offline
-    (modules)/                 /plan、/calendar、/system + 兼容旧路由 /projects /actions /waiting /archive /tools + 冻结路由 /knowledge /blog /inbox /tags /focus
+    (modules)/                 /plan、/calendar、/study、/system + 兼容旧路由 /projects /actions /waiting /archive /tools + 冻结路由 /knowledge /blog /inbox /tags /focus
     (ai)/                      /ai、/ai/memory、/ai/review、/review + 系统兼容路由 /ai/models /ai/settings
     api/                       loopback-only /api/blog 与本地运行时控制 /api/persona/runtime
   src/features/
@@ -60,7 +60,8 @@ apps/workspace/
     releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化）、Web 态 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx 与桌面态 /system#desktop-update 版本/流式进度更新区块 DesktopUpdateSection.tsx
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab，支持 ?project=<id> 项目筛选与 ?tab=projects&new=1 快捷新建）
     system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动、多端口拓扑与 Web-only 失败 background-jobs / analysis-jobs 重试）与状态归一化 systemStatus.ts
-    calendar/                  纯 SQLite 日历 CalendarWorkspace 与 calendarApi.ts
+    calendar/                  纯 SQLite 日历 CalendarWorkspace（只读叠加后端投影课次 `courses[]` 与交互式考研时间块 `blocks[]`，绝不向 `calendar_events` 重复写入）与 calendarApi.ts
+    study/                     2028 考研强时间盒工作区 StudyWorkspacePage（顶部目标/阶段总览条、4 科进度卡、`dryRun` 排程预览与确认、`409` 冲突列表与 `allowOverlap` 强制重叠、只读课次投影与无课表「课表待写入」提示，严禁任何课表导入/课程增删改 UI）与 studyApi.ts（统一走 personaApi.ts 并派发 STUDY_DATA_CHANGED_EVENT）
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
                                六标签全生命周期记忆治理页 AiMemoryPage（画像/主题/时间线/待审核/已审历史/短期专注 + 服务端防抖搜索 + 状态筛选 + 置顶/编辑/软治理/分页 + 审前修订与快捷原因胶囊）、一屏三列晚间复盘 AiReviewPage（真实 confidence/sourceText + 快捷原因胶囊与可选 reason）、模型连接与设置页、
                                移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
@@ -110,7 +111,8 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、按 conversationId 独立隔离的 syncStateMap、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、409 已归档只读保护、新增/增量自动待办去重触发 notifyRuntimeWorkChanged、formatOriginBadge 区分「桌面 / 手机 / Telegram」、BroadcastChannel 跨标签同步)
   +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化含 autoApplied/canUndo/undone、POST /api/chat/actions/:actionId/confirm & /dismiss & /undo 幂等重试与桌面态 1:1 映射 /api/mobile/v1/chat/actions/:actionId/undo)
   +-- memoryApi.ts (/api/memory/profile|topics|timeline|search|proposals 分页/服务端搜索/增改/置顶/软治理/审前编辑审核)
-  +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 真实 confidence/sourceText 解析与 404 并行降级拼装)
+  +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 真实 confidence/sourceText 与可选 studySummary 归一化、404 并行降级拼装)
+  +-- studyApi.ts (GET /api/study/overview、PATCH /api/study/plan|subjects/:id、GET/POST/PATCH/DELETE /api/study/blocks、POST /api/study/schedule/generate dryRun 预览与落库、409 conflicts 解析与 STUDY_DATA_CHANGED_EVENT 联动，桌面态 1:1 透传 /api/mobile/v1/study/*)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- releasesApi.ts (GET /api/releases/latest 双端发布元数据防御性归一化、安全下载路径校验与 404/离线降级)
   +-- desktopWindowControls.ts (Tauri v2 桌面壳探测、仅 5 个授权无参方法 isMaximized/minimize/toggleMaximize/close/startDragging、mousedown detail=1/2 分发与交互目标隔离)

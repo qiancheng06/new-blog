@@ -27,6 +27,11 @@ import {
   reviewDailyMemoryProposal,
   type DailyReviewData,
 } from "@/features/review/dailyReviewApi"
+import {
+  formatStudyMinutes,
+  STUDY_DATA_CHANGED_EVENT,
+  studyStageLabel,
+} from "@/features/study/studyApi"
 import { shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "@/features/workspace/followUpApi"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
@@ -93,9 +98,11 @@ export function AiReviewPage() {
     }
     window.addEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
     window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
+    window.addEventListener(STUDY_DATA_CHANGED_EVENT, onExternalRefresh)
     return () => {
       window.removeEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
       window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
+      window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onExternalRefresh)
     }
   }, [selectedDate, loadReview])
 
@@ -209,6 +216,14 @@ export function AiReviewPage() {
   const summary = review?.dailySummary ?? null
   const proposals = review?.pendingProposals.items ?? []
   const proposalsTotal = review?.pendingProposals.total ?? 0
+  const studySummary = review?.studySummary ?? null
+  const showStudySummary = Boolean(
+    studySummary
+      && (studySummary.scheduledBlocks > 0
+        || studySummary.doneBlocks > 0
+        || studySummary.doneMinutes > 0
+        || studySummary.bySubject.length > 0),
+  )
 
   const sourceBreakdown = useMemo(() => {
     let telegram = 0
@@ -228,7 +243,10 @@ export function AiReviewPage() {
   const isToday = selectedDate === todayKey
 
   return (
-    <div className="ai-page ai-review-page review-workspace" data-review-degraded={review?.degraded ? "true" : "false"}>
+    <div
+      className={`ai-page ai-review-page review-workspace${showStudySummary ? " has-study-summary" : ""}`}
+      data-review-degraded={review?.degraded ? "true" : "false"}
+    >
       <header className="review-control-bar">
         <div className="review-title-group">
           <h1>晚间复盘</h1>
@@ -290,6 +308,39 @@ export function AiReviewPage() {
           </button>
         </div>
       </header>
+
+      {showStudySummary && studySummary ? (
+        <section className="review-study-strip" aria-label="当日考研复盘摘要">
+          <div className="review-study-main tabular-nums">
+            <Link href="/study" className="review-study-title">28 考研</Link>
+            <span className="review-study-pill">
+              {studyStageLabel(studySummary.stage)}
+            </span>
+            <span className="review-study-meta">
+              {studySummary.daysUntilExam >= 0
+                ? `距初试 ${studySummary.daysUntilExam} 天`
+                : `已过初试 ${Math.abs(studySummary.daysUntilExam)} 天`}
+            </span>
+            <span className="review-study-metric">
+              完成 <strong>{studySummary.doneBlocks}/{studySummary.scheduledBlocks}</strong> 块
+            </span>
+            <span className="review-study-metric">
+              投入 <strong>{studySummary.doneMinutes}/{studySummary.targetMinutes}</strong> 分钟
+            </span>
+          </div>
+          {studySummary.bySubject.length > 0 ? (
+            <div className="review-study-subjects tabular-nums">
+              {studySummary.bySubject.map((sub) => (
+                <span key={sub.subjectId} className="review-study-subject-chip">
+                  <strong>{sub.name}</strong>
+                  <span>{sub.doneBlocks}/{sub.scheduledBlocks}块</span>
+                  <small>{formatStudyMinutes(sub.doneMinutes)}</small>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className="review-columns">
         {/* Column 1: Captures */}

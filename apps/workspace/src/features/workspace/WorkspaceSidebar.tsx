@@ -8,6 +8,7 @@ import {
   Check,
   Download,
   FolderKanban,
+  GraduationCap,
   History,
   Home,
   ImagePlus,
@@ -52,7 +53,7 @@ import {
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
 export interface PrimaryNavItem {
-  id: "today" | "plan" | "calendar" | "review"
+  id: "today" | "plan" | "calendar" | "study" | "review"
   href: string
   label: string
   icon: typeof Home
@@ -92,6 +93,13 @@ export const PRIMARY_NAV_ITEMS: PrimaryNavItem[] = [
     label: "日历",
     icon: CalendarDays,
     matches: (pathname) => normalizeWorkspacePathname(pathname) === "/calendar",
+  },
+  {
+    id: "study",
+    href: "/study",
+    label: "考研",
+    icon: GraduationCap,
+    matches: (pathname) => normalizeWorkspacePathname(pathname) === "/study",
   },
   {
     id: "review",
