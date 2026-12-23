@@ -11,6 +11,7 @@ export class PersonaApiError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
+    public readonly payload?: unknown,
   ) {
     super(message)
   }
@@ -174,13 +175,15 @@ async function requestPersonaJson<T>(
 
   if (!response.ok) {
     let detail = ""
+    let errorPayload: unknown = undefined
     try {
       const error = await response.json() as { error?: unknown }
+      errorPayload = error
       if (typeof error.error === "string") detail = error.error
     } catch {
       // Keep the transport-level error when the response is not JSON.
     }
-    throw new PersonaApiError(detail || `Persona API request failed: ${path}`, response.status)
+    throw new PersonaApiError(detail || `Persona API request failed: ${path}`, response.status, errorPayload)
   }
   return (await response.json()) as T
 }
@@ -231,9 +234,11 @@ async function requestDesktopPersonaJson<T>(
 
   if (response.status < 200 || response.status >= 300) {
     let detail = ""
+    let errorPayload: unknown = undefined
     if (response.bodyText) {
       try {
         const parsed = JSON.parse(response.bodyText) as { error?: unknown }
+        errorPayload = parsed
         if (typeof parsed.error === "string") {
           detail = parsed.error
         }
@@ -244,6 +249,7 @@ async function requestDesktopPersonaJson<T>(
     throw new PersonaApiError(
       detail || (response.status === 401 ? "设备授权已失效，请重新配对" : `Persona API request failed: ${path}`),
       response.status,
+      errorPayload,
     )
   }
 

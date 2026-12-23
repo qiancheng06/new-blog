@@ -11,13 +11,26 @@ import {
   LoaderCircle,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
+  SkipForward,
   Tags,
   Trash2,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from "react"
 import { PersonaApiError } from "@/shared/api/personaApi"
+import {
+  deleteStudyBlock,
+  fetchStudyBlocks,
+  fetchStudyOverview,
+  formatIsoTimeHm,
+  formatStudyMinutes,
+  patchStudyBlock,
+  STUDY_DATA_CHANGED_EVENT,
+  type StudyBlock,
+  type StudyCourseOccurrence,
+} from "@/features/study/studyApi"
 import {
   enumerateDateKeys,
   getInclusiveAllDayEndDate,
@@ -114,11 +127,20 @@ export function CalendarWorkspace() {
   const [draft, setDraft] = useState<EventDraft>(() => createDraft(initialToday))
   const [formError, setFormError] = useState("")
   const [externalRefreshTick, setExternalRefreshTick] = useState(0)
+  const [studyBlocks, setStudyBlocks] = useState<StudyBlock[]>([])
+  const [studyCourses, setStudyCourses] = useState<StudyCourseOccurrence[]>([])
+  const [studySubjectColors, setStudySubjectColors] = useState<Record<string, string>>({})
+  const [focusedStudyBlockId, setFocusedStudyBlockId] = useState<string | null>(null)
+  const [busyStudyBlockId, setBusyStudyBlockId] = useState<string | null>(null)
 
   useEffect(() => {
     const onRuntimeChanged = () => setExternalRefreshTick((current) => current + 1)
     window.addEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
-    return () => window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
+    window.addEventListener(STUDY_DATA_CHANGED_EVENT, onRuntimeChanged)
+    return () => {
+      window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, onRuntimeChanged)
+      window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onRuntimeChanged)
+    }
   }, [])
 
   const range = useMemo(() => calendarRange(cursor, view), [cursor, view])
@@ -140,6 +162,34 @@ export function CalendarWorkspace() {
         setCalendarError("API 离线，仅只读。")
       })
       .finally(() => { if (active) setDataReady(true) })
+    return () => { active = false }
+  }, [range.from, range.to, externalRefreshTick])
+
+  useEffect(() => {
+    let active = true
+    void fetchStudyBlocks({ startDate: range.from, endDate: range.to })
+      .then((result) => {
+        if (!active) return
+        setStudyBlocks(result.blocks)
+        setStudyCourses(result.courses)
+      })
+      .catch(() => {
+        if (!active) return
+        setStudyBlocks([])
+        setStudyCourses([])
+      })
+    void fetchStudyOverview()
+      .then((overview) => {
+        if (!active) return
+        const colors: Record<string, string> = {}
+        for (const subject of overview.subjects) {
+          colors[subject.id] = subject.color
+        }
+        setStudySubjectColors(colors)
+      })
+      .catch(() => {
+        /* Study API offline or uninitialized; keep calendar overlay silent. */
+      })
     return () => { active = false }
   }, [range.from, range.to, externalRefreshTick])
 
@@ -169,6 +219,85 @@ export function CalendarWorkspace() {
   const periodEndKey = dateKey(periodDates[periodDates.length - 1])
   const periodEvents = visibleEvents.filter((event) => eventDateKeys(event).some((key) => key >= periodStartKey && key <= periodEndKey))
   const agendaEvents = agendaAll ? periodEvents : selectedEvents
+  const visibleStudyCourses = useMemo(
+    () => studyCourses.filter((course) => !normalizedQuery || `${course.name} ${course.location} ${course.teacher}`.toLowerCase().includes(normalizedQuery)),
+    [studyCourses, normalizedQuery],
+  )
+  const visibleStudyBlocks = useMemo(
+    () => studyBlocks.filter((block) => !normalizedQuery || `${block.title} ${block.notes}`.toLowerCase().includes(normalizedQuery)),
+    [studyBlocks, normalizedQuery],
+  )
+  const selectedDateStr = dateKey(selectedDate)
+  const agendaItems = useMemo(() => {
+    type MergedAgendaItem =
+      | { kind: "event"; sortKey: string; event: CalendarEvent }
+      | { kind: "course"; sortKey: string; course: StudyCourseOccurrence }
+      | { kind: "block"; sortKey: string; block: StudyBlock }
+
+    const items: MergedAgendaItem[] = agendaEvents.map((event) => ({
+      kind: "event",
+      sortKey: event.allDay ? `${event.start.slice(0, 10)}T00:00` : event.start,
+      event,
+    }))
+    const scopedCourses = agendaAll
+      ? visibleStudyCourses.filter((course) => course.date >= periodStartKey && course.date <= periodEndKey)
+      : visibleStudyCourses.filter((course) => course.date === selectedDateStr)
+    const scopedBlocks = agendaAll
+      ? visibleStudyBlocks.filter((block) => block.date >= periodStartKey && block.date <= periodEndKey)
+      : visibleStudyBlocks.filter((block) => block.date === selectedDateStr)
+
+    for (const course of scopedCourses) {
+      items.push({
+        kind: "course",
+        sortKey: `${course.date}T${formatIsoTimeHm(course.startsAt)}`,
+        course,
+      })
+    }
+    for (const block of scopedBlocks) {
+      items.push({
+        kind: "block",
+        sortKey: `${block.date}T${formatIsoTimeHm(block.startsAt)}`,
+        block,
+      })
+    }
+    return items.sort((left, right) => left.sortKey.localeCompare(right.sortKey))
+  }, [agendaEvents, agendaAll, visibleStudyCourses, visibleStudyBlocks, periodStartKey, periodEndKey, selectedDateStr])
+
+  const focusedStudyBlock = useMemo(
+    () => (focusedStudyBlockId ? visibleStudyBlocks.find((item) => item.id === focusedStudyBlockId) ?? null : null),
+    [focusedStudyBlockId, visibleStudyBlocks],
+  )
+
+  async function handleStudyBlockStatus(block: StudyBlock, status: "done" | "skipped" | "scheduled") {
+    if (busyStudyBlockId) return
+    setBusyStudyBlockId(block.id)
+    try {
+      await patchStudyBlock(block.id, { status })
+    } catch {
+      setCalendarError("学习块状态更新失败，请确认 Persona API 在线。")
+    } finally {
+      setBusyStudyBlockId(null)
+    }
+  }
+
+  async function handleDeleteStudyBlock(block: StudyBlock) {
+    if (busyStudyBlockId) return
+    setBusyStudyBlockId(block.id)
+    try {
+      await deleteStudyBlock(block.id)
+      if (focusedStudyBlockId === block.id) setFocusedStudyBlockId(null)
+    } catch {
+      setCalendarError("删除学习块失败，请确认 Persona API 在线。")
+    } finally {
+      setBusyStudyBlockId(null)
+    }
+  }
+
+  function handleSelectStudyBlock(block: StudyBlock) {
+    setSelectedDate(parseLocalDate(block.date))
+    setAgendaAll(false)
+    setFocusedStudyBlockId((current) => (current === block.id ? null : block.id))
+  }
   const rhythmDates = weekDates(selectedDate)
   const rhythmMinutes = rhythmDates.map(date => allEvents.filter(event => !event.allDay && eventDateKey(event) === dateKey(date)).reduce((total, event) => total + Math.max(0, (new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000), 0))
   const rhythmTotal = rhythmMinutes.reduce((total, minutes) => total + minutes, 0)
@@ -410,14 +539,43 @@ export function CalendarWorkspace() {
               selectedDate={selectedDate}
               today={today}
               events={visibleEvents}
+              studyCourses={visibleStudyCourses}
+              studyBlocks={visibleStudyBlocks}
+              studySubjectColors={studySubjectColors}
               onSelectDate={selectDateFromCalendar}
             />
           ) : null}
           {dataReady && view === "week" ? (
-            <TimeView dates={weekDates(cursor)} today={today} events={visibleEvents} tags={tags} onSelect={chooseDate} onSelectDate={selectDateFromCalendar} onCreate={openCreate} onOpenEvent={openEvent} />
+            <TimeView
+              dates={weekDates(cursor)}
+              today={today}
+              events={visibleEvents}
+              studyCourses={visibleStudyCourses}
+              studyBlocks={visibleStudyBlocks}
+              studySubjectColors={studySubjectColors}
+              tags={tags}
+              onSelect={chooseDate}
+              onSelectDate={selectDateFromCalendar}
+              onCreate={openCreate}
+              onOpenEvent={openEvent}
+              onSelectStudyBlock={handleSelectStudyBlock}
+            />
           ) : null}
           {dataReady && view === "day" ? (
-            <TimeView dates={[startOfDay(cursor)]} today={today} events={visibleEvents} tags={tags} onSelect={chooseDate} onSelectDate={selectDateFromCalendar} onCreate={openCreate} onOpenEvent={openEvent} />
+            <TimeView
+              dates={[startOfDay(cursor)]}
+              today={today}
+              events={visibleEvents}
+              studyCourses={visibleStudyCourses}
+              studyBlocks={visibleStudyBlocks}
+              studySubjectColors={studySubjectColors}
+              tags={tags}
+              onSelect={chooseDate}
+              onSelectDate={selectDateFromCalendar}
+              onCreate={openCreate}
+              onOpenEvent={openEvent}
+              onSelectStudyBlock={handleSelectStudyBlock}
+            />
           ) : null}
         </section>
         </article>
@@ -426,7 +584,177 @@ export function CalendarWorkspace() {
             <h3>{agendaAll ? "全部日程" : `${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日${sameDay(selectedDate, today) ? " · 今天" : ""}`}</h3>
             <button type="button" className="text-button" aria-pressed={agendaAll} onClick={() => setAgendaAll(current => !current)}>{agendaAll ? "选中日期" : "全部"}<ChevronRight size={13} /></button>
           </div>
-          <div className="calendar-demo-agenda" aria-live="polite">{!dataReady ? <p className="today-empty">加载中…</p> : agendaEvents.length === 0 ? <div className="calendar-agenda-empty"><Clock3 size={16} /><p>{agendaAll ? "当前视图暂无日程" : "暂无日程"}</p></div> : agendaEvents.map(event => <AgendaItem key={event.id} event={event} tags={tags} onOpen={openEvent} showDate={agendaAll} />)}</div>
+          {focusedStudyBlock ? (
+            <div className="calendar-study-quickbar" role="region" aria-label="学习块快捷操作">
+              <div className="calendar-study-quickbar-head">
+                <span
+                  className="study-color-dot"
+                  style={{ backgroundColor: studySubjectColors[focusedStudyBlock.subjectId] ?? "#4A6349" }}
+                  aria-hidden="true"
+                />
+                <strong>{focusedStudyBlock.title}</strong>
+                <span className="tabular-nums">
+                  {formatIsoTimeHm(focusedStudyBlock.startsAt)}–{formatIsoTimeHm(focusedStudyBlock.endsAt)}
+                </span>
+                <button
+                  type="button"
+                  className="calendar-study-quickbar-close"
+                  aria-label="关闭学习块操作"
+                  onClick={() => setFocusedStudyBlockId(null)}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="calendar-study-quickbar-actions">
+                {focusedStudyBlock.status === "scheduled" ? (
+                  <>
+                    <button
+                      type="button"
+                      className="study-action-chip is-done"
+                      disabled={busyStudyBlockId === focusedStudyBlock.id}
+                      onClick={() => void handleStudyBlockStatus(focusedStudyBlock, "done")}
+                    >
+                      <Check size={11} aria-hidden="true" />
+                      完成
+                    </button>
+                    <button
+                      type="button"
+                      className="study-action-chip"
+                      disabled={busyStudyBlockId === focusedStudyBlock.id}
+                      onClick={() => void handleStudyBlockStatus(focusedStudyBlock, "skipped")}
+                    >
+                      <SkipForward size={11} aria-hidden="true" />
+                      跳过
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="study-action-chip"
+                    disabled={busyStudyBlockId === focusedStudyBlock.id}
+                    onClick={() => void handleStudyBlockStatus(focusedStudyBlock, "scheduled")}
+                  >
+                    <RotateCcw size={11} aria-hidden="true" />
+                    重开
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="study-action-chip is-danger"
+                  disabled={busyStudyBlockId === focusedStudyBlock.id}
+                  onClick={() => void handleDeleteStudyBlock(focusedStudyBlock)}
+                >
+                  <Trash2 size={11} aria-hidden="true" />
+                  删除
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <div className="calendar-demo-agenda" aria-live="polite">
+            {!dataReady ? (
+              <p className="today-empty">加载中…</p>
+            ) : agendaItems.length === 0 ? (
+              <div className="calendar-agenda-empty"><Clock3 size={16} /><p>{agendaAll ? "当前视图暂无日程" : "暂无日程"}</p></div>
+            ) : (
+              agendaItems.map((item) => {
+                if (item.kind === "event") {
+                  return <AgendaItem key={`ev-${item.event.id}`} event={item.event} tags={tags} onOpen={openEvent} showDate={agendaAll} />
+                }
+                if (item.kind === "course") {
+                  const { course } = item
+                  return (
+                    <div
+                      key={`course-${course.occurrenceId}`}
+                      className="agenda-row agenda-study-course"
+                      style={{ "--item-color": course.color } as CSSProperties}
+                      data-calendar-course-id={course.occurrenceId}
+                    >
+                      <span className="agenda-dot" style={{ backgroundColor: course.color }} aria-hidden="true" />
+                      <time className="tabular-nums">{formatIsoTimeHm(course.startsAt)}</time>
+                      <div>
+                        <strong className="agenda-study-title">
+                          <span className="study-course-badge">课程</span>
+                          <span>{course.name}</span>
+                        </strong>
+                        <span>
+                          {agendaAll ? `${course.date.slice(5).replace("-", "月")}日 · ` : ""}
+                          {formatIsoTimeHm(course.startsAt)}–{formatIsoTimeHm(course.endsAt)}
+                          {course.location ? ` · ${course.location}` : ""}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                }
+                const { block } = item
+                const color = studySubjectColors[block.subjectId] ?? "#4A6349"
+                const isBusy = busyStudyBlockId === block.id
+                return (
+                  <div
+                    key={`block-${block.id}`}
+                    className={`agenda-row agenda-study-block status-${block.status}${focusedStudyBlockId === block.id ? " is-focused" : ""}`}
+                    data-calendar-study-block-id={block.id}
+                  >
+                    <span className="agenda-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                    <time className="tabular-nums">{formatIsoTimeHm(block.startsAt)}</time>
+                    <div>
+                      <strong>{block.title}</strong>
+                      <span>
+                        {agendaAll ? `${block.date.slice(5).replace("-", "月")}日 · ` : ""}
+                        {formatStudyMinutes(block.durationMinutes)} · {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "考研"}
+                      </span>
+                    </div>
+                    <div className="agenda-study-actions">
+                      {block.status === "scheduled" ? (
+                        <>
+                          <button
+                            type="button"
+                            className="study-action-chip is-done"
+                            title="标记完成"
+                            aria-label={`完成学习块：${block.title}`}
+                            disabled={isBusy}
+                            onClick={() => void handleStudyBlockStatus(block, "done")}
+                          >
+                            <Check size={10} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="study-action-chip"
+                            title="跳过"
+                            aria-label={`跳过学习块：${block.title}`}
+                            disabled={isBusy}
+                            onClick={() => void handleStudyBlockStatus(block, "skipped")}
+                          >
+                            <SkipForward size={10} aria-hidden="true" />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="study-action-chip"
+                          title="重开"
+                          aria-label={`重开学习块：${block.title}`}
+                          disabled={isBusy}
+                          onClick={() => void handleStudyBlockStatus(block, "scheduled")}
+                        >
+                          <RotateCcw size={10} aria-hidden="true" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="study-action-chip is-danger"
+                        title="删除学习块"
+                        aria-label={`删除学习块：${block.title}`}
+                        disabled={isBusy}
+                        onClick={() => void handleDeleteStudyBlock(block)}
+                      >
+                        <Trash2 size={10} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
           <button className="module-link" type="button" disabled={!apiOnline} onClick={() => openCreate(selectedDate)}><Plus size={13} />添加日程</button>
         </article>
       </div></div>
@@ -457,15 +785,32 @@ export function CalendarWorkspace() {
   )
 }
 
-function MonthView({ cursor, selectedDate, today, events, onSelectDate }: {
+function MonthView({ cursor, selectedDate, today, events, studyCourses, studyBlocks, studySubjectColors, onSelectDate }: {
   cursor: Date
   selectedDate: Date
   today: Date
   events: CalendarEvent[]
+  studyCourses: StudyCourseOccurrence[]
+  studyBlocks: StudyBlock[]
+  studySubjectColors: Record<string, string>
   onSelectDate: (date: Date) => void
 }) {
   const cells = useMemo(() => monthCells(cursor), [cursor])
   const eventsByDay = useMemo(() => groupEventsByDay(events), [events])
+  const coursesByDay = useMemo(() => {
+    const map = new Map<string, StudyCourseOccurrence[]>()
+    for (const course of studyCourses) {
+      map.set(course.date, [...(map.get(course.date) ?? []), course])
+    }
+    return map
+  }, [studyCourses])
+  const blocksByDay = useMemo(() => {
+    const map = new Map<string, StudyBlock[]>()
+    for (const block of studyBlocks) {
+      map.set(block.date, [...(map.get(block.date) ?? []), block])
+    }
+    return map
+  }, [studyBlocks])
   return (
     <div className="large-calendar">
       <div className="calendar-week">{WEEKDAYS.map((day) => <span key={day}>{day}</span>)}</div>
@@ -473,17 +818,37 @@ function MonthView({ cursor, selectedDate, today, events, onSelectDate }: {
         {cells.map((date) => {
           const key = dateKey(date)
           const dayEvents = eventsByDay.get(key) ?? []
+          const dayCourses = coursesByDay.get(key) ?? []
+          const dayBlocks = blocksByDay.get(key) ?? []
+          const totalCount = dayEvents.length + dayCourses.length + dayBlocks.length
+          const dots: Array<{ key: string; className?: string; color?: string }> = [
+            ...dayEvents.map((event) => ({ key: `ev-${event.id}`, className: event.completed ? "completed" : "" })),
+            ...dayCourses.map((course) => ({ key: `cr-${course.occurrenceId}`, color: course.color })),
+            ...dayBlocks.map((block) => ({
+              key: `sb-${block.id}`,
+              className: block.status === "done" || block.status === "skipped" ? "completed" : "",
+              color: studySubjectColors[block.subjectId] ?? "#4A6349",
+            })),
+          ]
           return (
             <button
               key={key}
               type="button"
               className={`calendar-demo-day ${date.getMonth() === cursor.getMonth() ? "" : "muted-day"} ${sameDay(date, today) ? "today" : ""} ${sameDay(date, selectedDate) ? "selected" : ""}`}
-              aria-label={`打开${date.toLocaleDateString("zh-CN")}${dayEvents.length ? `，${dayEvents.length} 项日程` : ""}`}
+              aria-label={`打开${date.toLocaleDateString("zh-CN")}${totalCount ? `，${totalCount} 项安排` : ""}`}
               aria-pressed={sameDay(date, selectedDate)}
               onClick={() => onSelectDate(date)}
             >
               <span className="calendar-demo-number">{date.getDate()}</span>
-              <span className="calendar-demo-dots" aria-hidden="true">{dayEvents.slice(0,3).map(event=><i key={event.id} className={event.completed ? "completed" : ""} />)}</span>
+              <span className="calendar-demo-dots" aria-hidden="true">
+                {dots.slice(0, 4).map((dot) => (
+                  <i
+                    key={dot.key}
+                    className={dot.className}
+                    style={dot.color ? { backgroundColor: dot.color } : undefined}
+                  />
+                ))}
+              </span>
             </button>
           )
         })}
@@ -492,17 +857,35 @@ function MonthView({ cursor, selectedDate, today, events, onSelectDate }: {
   )
 }
 
-function TimeView({ dates, today, events, tags, onSelect, onSelectDate, onCreate, onOpenEvent }: {
+function TimeView({ dates, today, events, studyCourses, studyBlocks, studySubjectColors, tags, onSelect, onSelectDate, onCreate, onOpenEvent, onSelectStudyBlock }: {
   dates: Date[]
   today: Date
   events: CalendarEvent[]
+  studyCourses: StudyCourseOccurrence[]
+  studyBlocks: StudyBlock[]
+  studySubjectColors: Record<string, string>
   tags: CalendarTag[]
   onSelect: (date: Date) => void
   onSelectDate: (date: Date) => void
   onCreate: (date: Date, hour?: number) => void
   onOpenEvent: (event: CalendarEvent) => void
+  onSelectStudyBlock: (block: StudyBlock) => void
 }) {
   const byDay = useMemo(() => groupEventsByDay(events), [events])
+  const coursesByDay = useMemo(() => {
+    const map = new Map<string, StudyCourseOccurrence[]>()
+    for (const course of studyCourses) {
+      map.set(course.date, [...(map.get(course.date) ?? []), course])
+    }
+    return map
+  }, [studyCourses])
+  const blocksByDay = useMemo(() => {
+    const map = new Map<string, StudyBlock[]>()
+    for (const block of studyBlocks) {
+      map.set(block.date, [...(map.get(block.date) ?? []), block])
+    }
+    return map
+  }, [studyBlocks])
   const columns = `54px repeat(${dates.length}, minmax(${dates.length === 1 ? "0" : "116px"}, 1fr))`
   return (
     <div className={`calendar-time-view ${dates.length === 1 ? "single" : "week"}`}>
@@ -521,9 +904,12 @@ function TimeView({ dates, today, events, tags, onSelect, onSelectDate, onCreate
       <div className="calendar-time-body" style={{ gridTemplateColumns: columns }}>
         <div className="calendar-hour-labels">{HOURS.map((hour) => <span key={hour}>{String(hour).padStart(2, "0")}:00</span>)}</div>
         {dates.map((date) => {
-          const timedEvents = (byDay.get(dateKey(date)) ?? []).filter((event) => !event.allDay)
+          const key = dateKey(date)
+          const timedEvents = (byDay.get(key) ?? []).filter((event) => !event.allDay)
+          const dayCourses = coursesByDay.get(key) ?? []
+          const dayBlocks = blocksByDay.get(key) ?? []
           return (
-            <div key={dateKey(date)} className={`calendar-time-column ${sameDay(date, today) ? "today" : ""}`}>
+            <div key={key} className={`calendar-time-column ${sameDay(date, today) ? "today" : ""}`}>
               {HOURS.map((hour) => <button key={hour} type="button" title={`${hour}:00 新建日程`} aria-label={`${date.toLocaleDateString("zh-CN")} ${hour}:00`} onDoubleClick={() => onCreate(date, hour)} onClick={() => onSelect(date)} />)}
               {timedEvents.map((event) => {
                 const position = timePosition(event)
@@ -531,6 +917,40 @@ function TimeView({ dates, today, events, tags, onSelect, onSelectDate, onCreate
                 return (
                   <button key={event.id} type="button" className={`calendar-time-event tone-${tag.tone} ${event.completed ? "completed" : ""}`} style={{ top: position.top, height: position.height }} onClick={() => onOpenEvent(event)}>
                     <strong>{event.title}</strong><span>{formatEventTime(event)}</span>
+                  </button>
+                )
+              })}
+              {dayCourses.map((course) => {
+                const position = isoTimePosition(course.startsAt, course.endsAt)
+                return (
+                  <div
+                    key={`course-${course.occurrenceId}`}
+                    className="calendar-time-event calendar-time-study-course"
+                    style={{ top: position.top, height: position.height, "--item-color": course.color } as CSSProperties}
+                    title={`${course.name} ${formatIsoTimeHm(course.startsAt)}-${formatIsoTimeHm(course.endsAt)}${course.location ? ` · ${course.location}` : ""}`}
+                    onClick={() => onSelectDate(date)}
+                  >
+                    <strong><em className="study-course-badge">课程</em> {course.name}</strong>
+                    <span>{formatIsoTimeHm(course.startsAt)}-{formatIsoTimeHm(course.endsAt)}</span>
+                  </div>
+                )
+              })}
+              {dayBlocks.map((block) => {
+                const position = isoTimePosition(block.startsAt, block.endsAt)
+                const color = studySubjectColors[block.subjectId] ?? "#4A6349"
+                return (
+                  <button
+                    key={`block-${block.id}`}
+                    type="button"
+                    className={`calendar-time-event calendar-time-study-block status-${block.status}`}
+                    style={{ top: position.top, height: position.height, "--item-color": color } as CSSProperties}
+                    onClick={() => onSelectStudyBlock(block)}
+                  >
+                    <strong>
+                      <i className="study-color-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                      {block.title}
+                    </strong>
+                    <span>{formatIsoTimeHm(block.startsAt)}-{formatIsoTimeHm(block.endsAt)}</span>
                   </button>
                 )
               })}
@@ -937,6 +1357,18 @@ function groupEventsByDay(events: CalendarEvent[]): Map<string, CalendarEvent[]>
 function timePosition(event: CalendarEvent): { top: string; height: string } {
   const startMinutes = timeMinutes(event.start)
   const endMinutes = timeMinutes(event.end)
+  const visibleStart = Math.max(startMinutes, HOURS[0] * 60)
+  const visibleEnd = Math.min(Math.max(endMinutes, visibleStart + 30), (HOURS[HOURS.length - 1] + 1) * 60)
+  return { top: `${((visibleStart - HOURS[0] * 60) / 60) * 48}px`, height: `${Math.max(24, ((visibleEnd - visibleStart) / 60) * 48)}px` }
+}
+
+function isoTimePosition(startsAt: string, endsAt: string): { top: string; height: string } {
+  const startHm = formatIsoTimeHm(startsAt)
+  const endHm = formatIsoTimeHm(endsAt)
+  const [sh, sm] = startHm.split(":").map(Number)
+  const [eh, em] = endHm.split(":").map(Number)
+  const startMinutes = (sh || 0) * 60 + (sm || 0)
+  const endMinutes = (eh || 0) * 60 + (em || 0)
   const visibleStart = Math.max(startMinutes, HOURS[0] * 60)
   const visibleEnd = Math.min(Math.max(endMinutes, visibleStart + 30), (HOURS[HOURS.length - 1] + 1) * 60)
   return { top: `${((visibleStart - HOURS[0] * 60) / 60) * 48}px`, height: `${Math.max(24, ((visibleEnd - visibleStart) / 60) * 48)}px` }

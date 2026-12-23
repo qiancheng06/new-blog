@@ -765,6 +765,7 @@ export function patchTurnActionStatus(
   actionId: string,
   status: ChatActionStatus,
   result?: ChatActionResult,
+  meta?: { undone?: boolean; canUndo?: boolean },
 ): SyncedChatTurn[] {
   let changed = false
   const nextTurns = turns.map((turn) => {
@@ -779,6 +780,12 @@ export function patchTurnActionStatus(
               status,
               canConfirm: status === "pending" ? action.canConfirm : false,
               canDismiss: status === "pending" ? action.canDismiss : false,
+              ...(meta?.undone !== undefined ? { undone: meta.undone } : {}),
+              ...(meta?.canUndo !== undefined
+                ? { canUndo: meta.canUndo }
+                : status !== "confirmed"
+                  ? { canUndo: false }
+                  : {}),
               ...(result ? { result } : {}),
             }
           : action,
@@ -790,12 +797,18 @@ export function patchTurnActionStatus(
 
 export function formatOriginBadge(origin?: ChatTurnOrigin | null): string | null {
   if (!origin) return null
-  const channel = origin.channel.toLowerCase()
-  const label = origin.label.toLowerCase()
-  if (channel === "web" && !label.includes("android") && !label.includes("mobile")) {
+  const channel = origin.channel.trim().toLowerCase()
+  const label = origin.label.trim().toLowerCase()
+  const isDesktopLabel = label.includes("windows") || label.includes("desktop")
+  const isMobileLabel = label.includes("android") || label.includes("mobile") || label.includes("ios") || label.includes("phone")
+
+  if (channel === "web" && !isMobileLabel && !isDesktopLabel) {
     return null
   }
-  if (channel === "mobile" || label.includes("android") || label.includes("mobile")) {
+  if (channel === "desktop" || isDesktopLabel) {
+    return "桌面"
+  }
+  if (channel === "mobile" || isMobileLabel) {
     return "手机"
   }
   if (channel === "telegram" || label.includes("telegram")) {

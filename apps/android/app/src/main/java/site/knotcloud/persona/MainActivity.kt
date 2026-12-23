@@ -30,8 +30,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import java.time.LocalDate
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -124,14 +125,15 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val editor = persona.quickAdd
   val add: (AddMode) -> Unit = { editor.open(it, calendar.state.value.page.date) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  val today by produceState(LocalDate.now(), lifecycle) {
+  val now by produceState(Instant.now(), lifecycle) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       while (true) {
-        value = LocalDate.now()
+        value = Instant.now()
         delay(minOf(60_000L, 86_400_000L - LocalTime.now().toNanoOfDay() / 1_000_000))
       }
     }
   }
+  val today = now.atZone(ZoneId.systemDefault()).toLocalDate()
   val notices = remember { SnackbarHostState() }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
@@ -179,7 +181,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     },
   ) { padding ->
     NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
-      composable("today") { TodayScreen(calendar, persona.todos, today, add) }
+      composable("today") { TodayScreen(calendar, persona.todos, persona.study, now, add) }
       composable("tools") { ToolsScreen() }
       composable("chat") { ChatScreen(persona, calendar) }
       composable("settings") { SettingsScreen(persona) }
@@ -280,11 +282,10 @@ private fun ConversationScreen(
       items(turns.asReversed(), key = { it.key }) { turn ->
         val local = turn.mine(state.deviceId)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          if (!local) Text(
-            if (turn.origin.channel == "web") "工作台" else turn.origin.label,
-            Modifier.align(Alignment.End).padding(end = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
-          )
+          if (!local) turn.origin.badge?.let { badge ->
+            Text(badge, Modifier.align(Alignment.End).padding(end = 8.dp),
+              color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+          }
           ChatBubble(true, turn.userText)
           turn.replyText?.let {
             ChatBubble(false, it)
@@ -306,7 +307,8 @@ private fun ConversationScreen(
             val status = statuses[action.actionId] ?: ActionStatus()
             ChatActionCard(action, status, local, chat.archived,
               confirm = { direct -> confirm(action, direct) },
-              ignore = { history.resolve(action, confirm = false) })
+              ignore = { history.resolve(action, confirm = false) },
+              undo = { history.undo(action) })
           }
         }
       }
@@ -364,12 +366,13 @@ private fun ReferenceChip(references: List<MemoryReference>) {
 @Composable
 private fun ChatActionCard(
   action: ChatAction, status: ActionStatus, local: Boolean, archived: Boolean, confirm: (Boolean) -> Unit, ignore: () -> Unit,
+  undo: () -> Unit,
 ) {
   val draft = action.draft
-  val (kind, success) = when (action.kind) {
-    "calendar" -> "日程" to "已加入日历"
-    "todo" -> "待办" to "已加入待办"
-    "memoryProposal" -> "记忆提案" to null
+  val kind = when (action.kind) {
+    "calendar" -> "日程"
+    "todo" -> "待办"
+    "memoryProposal" -> "记忆提案"
     else -> return
   }
   val details = when (action.kind) {
@@ -379,12 +382,7 @@ private fun ChatActionCard(
   }
   OutlinedCard(Modifier.fillMaxWidth().padding(top = 6.dp)) {
     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      val terminal = when (action.status) {
-        "confirmed" -> action.memoryOutcome ?: "已添加"
-        "dismissed" -> "已忽略"
-        "expired" -> "已过期"
-        else -> null
-      }
+      val terminal = action.terminalLabel
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(kind, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         if (terminal != null) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
@@ -394,8 +392,16 @@ private fun ChatActionCard(
       Text(if (action.kind == "memoryProposal") draft.key.orEmpty() else draft.title.orEmpty(),
         style = MaterialTheme.typography.titleMedium)
       details.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-      if (action.status == "confirmed" && success != null) Text(success, color = MaterialTheme.colorScheme.primary)
-      if (action.status == "pending" && !archived) {
+      if (action.status == "confirmed" && action.kind == "calendar") Text("已加入日历", color = MaterialTheme.colorScheme.primary)
+      if (action.todoConfirmed) {
+        status.undoError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (action.showUndo(local, archived)) {
+          TextButton(onClick = undo, enabled = !status.pending && status.undo == null, modifier = Modifier.align(Alignment.End)) {
+            Text("撤销")
+          }
+        }
+      }
+      if (action.pending && !archived) {
         status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (!local) Text("待原设备确认", style = MaterialTheme.typography.labelMedium)
         else if (!status.blocked) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

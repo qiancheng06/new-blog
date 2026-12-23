@@ -64,6 +64,7 @@ export async function processMessage(
     : undefined
   const prompts = buildPrompts({
     conversationId,
+    includeStudy: !options.endpoint && eventRow.source === "web",
     recentEvents,
     memoryQuery: userText,
     ...(options.memoryEnabled === false ? { memoryText: "" } : {}),

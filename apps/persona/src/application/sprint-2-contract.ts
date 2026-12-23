@@ -6,7 +6,7 @@ import { createWebCaptureEvent, createWorkspaceEvent } from "../domain/event/typ
 import { createCoolingProfileProposals } from "../domain/memory-proposal/store.js"
 import { buildTelegramEvent } from "../interface/telegram/events.js"
 import { config } from "../infra/config/index.js"
-import { queryOne, run } from "../infra/db/pool.js"
+import { initializeDb, queryOne, run } from "../infra/db/pool.js"
 import { getPendingBackgroundTaskCount } from "./background-tasks.js"
 import { deleteCalendarTag } from "./calendar.js"
 import { generateDailySummary, getCurrentDailySummaryDate } from "./daily-summary.js"
@@ -33,6 +33,16 @@ export interface ProviderRecord {
 
 export function actionProviderFixture(text: string) {
   if (text.includes("破损")) return { message: { content: "invalid json with hidden analysis" } }
+  if (text.includes("skydev")) {
+    const content = JSON.stringify({ actions: [
+      ...["评估 skydev 接入可行性", "记个待办：更换门锁", "顺便安排火星旅行", "skydev 密码=private", "skydev " + "x".repeat(501)]
+        .map(title => ({ kind: "todo", draft: { title } })),
+      { kind: "calendar", draft: { title: "讨论 skydev 方案", tagId: "meeting",
+        schedule: { kind: "allDay", startDate: "2027-04-01", endDate: "2027-04-02" } } },
+    ] })
+    const fence = "```" + (text.includes("无标签") ? "" : "json") + "\n" + content + "\n```"
+    return { message: { content: text.includes("多余") ? "explanation " + fence : fence } }
+  }
   const call = (name: string, draft: unknown) => ({
     type: "function", id: randomUUID(), function: { name, arguments: typeof draft === "string" ? draft : JSON.stringify(draft) },
   })
@@ -100,9 +110,10 @@ export async function verifyChatActions(port: number, providerPort: number, requ
   }
   assert.equal(getPendingBackgroundTaskCount(), 0)
   const counts = () => ["todos", "calendar_events", "memory_proposals", "profile", "timeline_events"].map(count)
-  const before = counts()
   await verifySpokenActions(request)
-  const messages = ["加待办：提交周报 @2027-03-01", "安排日程：2027-03-02 项目复盘", "记住偏好：回复简短"]
+  await verifyTodoDelivery(request)
+  const before = counts()
+  const messages = ["记一下：提交周报 @2027-03-01", "安排日程：2027-03-02 项目复盘", "记住偏好：回复简短"]
   const drafts = [
     { kind: "todo", draft: { title: "提交周报", dueDate: "2027-03-01" } },
     { kind: "calendar", draft: { title: "项目复盘", tagId: "personal", schedule: {
@@ -144,6 +155,7 @@ export async function verifyChatActions(port: number, providerPort: number, requ
   assert.deepEqual(counts(), before)
 
   const events = count("events")
+  await request("chat/actions/" + todo.actionId + "/undo", { requestId: "pending-undo" }, 409)
   run(`CREATE TEMP TRIGGER fail_result BEFORE UPDATE ON chat_actions
        BEGIN SELECT RAISE(ABORT, 'injected result failure'); END`)
   try {
@@ -195,7 +207,7 @@ export async function verifyChatActions(port: number, providerPort: number, requ
 
   for (const update of ["expires_at = '2000-01-01T00:00:00Z'", "version = 2",
     `reply_event_id = '${ordinary.replyEventId}'`, `draft_json = '{"title":"forged"}'`]) {
-    const [action] = (await chat("加待办：测试冲突")).actions
+    const [action] = (await chat("记一下：测试冲突")).actions
     run(`UPDATE chat_actions SET ${update} WHERE id = ?`, [action.actionId])
     await confirm(action.actionId, { requestId: randomUUID() }, 409)
   }
@@ -209,11 +221,20 @@ export async function verifyChatActions(port: number, providerPort: number, requ
     createWorkspaceEvent({ text: "加待办：买菜" }, { mobileDeviceId: randomUUID() }),
     buildTelegramEvent({ chatId: -123456, userId: 67890, messageId: 65432, text: "加待办：买菜" }).event,
   ]) {
-    const [changed] = (await chat("加待办：买菜")).actions
+    const [changed] = (await chat("记一下：买菜")).actions
     run("UPDATE chat_actions SET source_event_id = ? WHERE id = ?", [insertEvent(source).id, changed.actionId])
     await confirm(changed.actionId, { requestId: randomUUID() }, 404)
   }
   assert.equal(count("todos"), before[0] + 1)
+  for (const card of [calendar, memory]) {
+    await request("chat/actions/" + card.actionId + "/undo", { requestId: randomUUID() }, 409)
+  }
+  const manual = "chat/actions/" + todo.actionId + "/undo"
+  await request(manual, key, 409)
+  const undone = await request(manual, { requestId: "manual-undo" })
+  assert.equal(undone.targetId, first.targetId)
+  assert.equal(undone.undone, true)
+  await confirm(todo.actionId, key, 409)
 
   const initialConfig = { ...config }
   config.llmProvider = "deepseek"
@@ -225,6 +246,8 @@ export async function verifyChatActions(port: number, providerPort: number, requ
     const mixed = await request("chat", { text, ai })
     assert.equal(mixed.reply, `custom provider reply: ${text}`)
     assert.deepEqual(mixed.actions.map((item: { kind: string }) => item.kind), ["todo", "calendar"])
+    assert.equal(mixed.actions[0].autoApplied, true)
+    assert.equal(queryOne("SELECT status FROM chat_actions WHERE id=?", [mixed.actions[1].actionId]).status, "pending")
     assert.doesNotMatch(JSON.stringify(mixed), /private|forged|hidden|critic|payload/)
     const timed = mixed.actions[1]
     const calendarResult = await confirm(timed.actionId, { requestId: randomUUID() })
@@ -235,9 +258,127 @@ export async function verifyChatActions(port: number, providerPort: number, requ
     const structured = await request("chat", { text: "加待办：结构泄漏", ai })
     assert.equal(structured.reply, "嗯，我在的。")
     assert.doesNotMatch(JSON.stringify(structured), /provider-only/)
+    for (const suffix of ["", "（无标签）", "（多余）"]) {
+      const text = "后续我想把开源skydev也接这个里面，你先看看可行性，顺便记个待办" + suffix
+      const answer = await request("chat", { text, ai })
+      if (suffix.includes("多余")) assert.deepEqual(answer.actions, [])
+      else {
+        assert.deepEqual(answer.actions.map((a: any) => a.draft.title), ["评估 skydev 接入可行性", "讨论 skydev 方案"])
+        if (!suffix) assert.equal(answer.actions[0].autoApplied, true)
+        assert.equal(answer.actions[1].autoApplied, undefined)
+      }
+    }
     await verifyActionProtocol(request, ai, requests)
   } finally {
     Object.assign(config, initialConfig)
+  }
+}
+
+async function verifyTodoDelivery(request: ReturnType<typeof api>) {
+  const chat = (text: string, requestId = randomUUID()) =>
+    request("chat", { text, requestId, ai: { backgroundAnalysis: false } })
+  const delta = (seq: number) => request("chat/sync?afterSeq=" + seq)
+  const before = count("todos")
+  for (const text of ["不要加待办：买菜", "不用提醒我买菜", "别记个待办买菜", "别忘了买菜吗？", "待办有哪些",
+    "帮我列一下待办", "我的待办太多了", "今天的待办清单", "提醒我有哪些待办", "加个待办可以吗",
+    "请解释‘记个待办’", "“待办：买菜”", "他说，提醒我买菜", "例如，提醒我买菜", "TODO list 是什么", "TODO list",
+    "明天买菜", "记一下买菜", "安排日程：明天买菜", "提醒我设置闹钟", "待办：买菜？", "加待办：密码=abcd"]) {
+    const result = await chat(text)
+    assert(!result.actions.some((a: any) => a.autoApplied), text)
+    assert.equal(count("todos"), before, text)
+  }
+  const commands = ["待办：", "记个待办：", "加个待办：", "加待办：", "建待办：", "提醒我", "别忘了", "TODO ",
+    "请加个待办，明天", "别忘了，", "请提醒我，", "今天有空吗？顺便加个待办："]
+  for (const cue of commands) {
+    const [action] = (await chat(cue + "买菜")).actions
+    assert.equal(action.status, "confirmed", cue)
+    assert.equal(action.autoApplied, true)
+    assert.equal(action.canUndo, true)
+    assert.equal(action.draft.title, "买菜")
+  }
+  assert.equal(count("todos"), before + commands.length)
+  const events = count("events")
+  run("CREATE TEMP TRIGGER fail_auto BEFORE INSERT ON chat_actions WHEN NEW.status='confirmed' BEGIN SELECT RAISE(ABORT,'rollback'); END")
+  try {
+    const reply = await chat("提醒我买水果")
+    assert.equal(reply.reply, "[mock companion] 提醒我买水果")
+    assert.deepEqual(reply.actions, [])
+    assert.equal(count("todos"), before + commands.length)
+    assert.equal(count("events"), events + 2)
+  } finally { run("DROP TRIGGER fail_auto") }
+
+  const key = randomUUID()
+  const send = () => chat("记个待办：交周报", key)
+  const pair = await Promise.all([send(), send()])
+  const receipt = pair.find(r => !r.duplicate)
+  assert(receipt)
+  assert.deepEqual(pair.find(r => r.duplicate), { ...receipt, duplicate: true })
+  assert.equal(count("todos"), before + commands.length + 1)
+  const [card] = receipt.actions
+  const { actionId, result: { targetId } } = card
+  const initial = (await delta(receipt.syncSeq - 1)).turns[0]
+  assert.deepEqual(initial.actions, [card])
+  assert.deepEqual(card, {
+    actionId, sourceEventId: receipt.sourceEventId, kind: "todo", draft: { title: "交周报" },
+    status: "confirmed", autoApplied: true, canUndo: true, canConfirm: false, canDismiss: false,
+    confirmedAt: card.confirmedAt, expiresAt: card.expiresAt, result: { kind: "todo", targetId, autoApplied: true },
+  })
+  const path = "chat/actions/" + actionId
+  const undo = path + "/undo"
+  const body = { requestId: "undo-web" }
+  const row = () => queryOne("SELECT * FROM chat_actions WHERE id=?", [actionId])
+  const todo = () => queryOne("SELECT * FROM todos WHERE id=?", [targetId])
+  const audit = (id: string) => JSON.parse(queryOne("SELECT payload FROM events WHERE id=?", [id]).payload)
+  const saved = row()
+  assert.equal(audit(saved.confirmation_event_id).auto_applied, true)
+  assert.equal(audit(saved.confirmation_event_id).target_id, targetId)
+  assert.equal(todo().status, "open")
+  for (const bad of [{}, { requestId: 1 }, { requestId: " " }, { ...body, directApply: false }, { ...body, targetId }]) {
+    await request(undo, bad, 400)
+  }
+  await request(undo, body, 400, { "Idempotency-Key": "different" })
+  await request(undo, body, 403, { Origin: "https://blocked.invalid" })
+  await request("chat/actions/unknown/undo", body, 404)
+  const prior = count("events")
+  run("CREATE TEMP TRIGGER fail_undo BEFORE UPDATE ON chat_turn_sync BEGIN SELECT RAISE(ABORT,'rollback'); END")
+  try {
+    await request(undo, body, 500)
+    assert.equal(count("events"), prior)
+    assert.deepEqual(row(), saved)
+    assert.equal(todo().status, "open")
+    assert.deepEqual((await delta(receipt.syncSeq)).turns, [])
+  } finally { run("DROP TRIGGER fail_undo") }
+  const first = await request(undo, body)
+  assert.deepEqual(first, { eventId: first.eventId, kind: "todo", targetId, duplicate: false, undone: true })
+  assert.equal(todo().status, "cancelled")
+  assert(todo().state_reason)
+  assert.equal(audit(first.eventId).confirmation_event_id, saved.confirmation_event_id)
+  assert.equal(row().confirmation_event_id, saved.confirmation_event_id)
+  const change = await delta(receipt.syncSeq)
+  assert.equal(change.turns.length, 1)
+  const [after] = change.turns[0].actions
+  assert.deepEqual(after, { ...card, status: "dismissed", undone: true, canUndo: false, dismissedAt: after.dismissedAt })
+  assert.deepEqual((await send()).actions, [after])
+  initializeDb()
+  const replay = await request(undo, body)
+  assert.deepEqual(replay, { ...first, duplicate: true })
+  await request(undo, { requestId: "other" }, 409)
+  for (const op of ["confirm", "dismiss"]) await request(path + "/" + op, body, 409)
+  assert.deepEqual((await delta(change.latestSyncSeq)).turns, [])
+  assert.equal(count("events"), prior + 2)
+  for (const status of ["done", "cancelled"] as const) {
+    const receipt = await chat("添加待办：提交报告")
+    const [action] = receipt.actions
+    const undoPath = "chat/actions/" + action.actionId + "/undo"
+    await request(undoPath, body, 409)
+    await request("todos/" + action.result.targetId + "/state", { status, reason: "手动处理" })
+    if (status === "done") {
+      assert.equal((await delta(receipt.syncSeq)).turns[0].actions[0].canUndo, false)
+      await request(undoPath, { requestId: randomUUID() }, 409)
+    } else {
+      assert.equal((await request(undoPath, { requestId: randomUUID() })).undone, true)
+      assert.equal(queryOne("SELECT state_reason FROM todos WHERE id=?", [action.result.targetId]).state_reason, "手动处理")
+    }
   }
 }
 
@@ -273,6 +414,7 @@ async function verifySpokenActions(request: ReturnType<typeof api>) {
       const [action] = (await chat(text)).actions
       assert.equal(action.kind, "todo")
       assert.deepEqual(action.draft, { title, dueDate })
+      assert.equal(action.autoApplied, text.startsWith("记一下") ? undefined : true)
     }
     const pref = await chat("请帮我记住我喜欢简短回复")
     assert.equal(pref.actions[0].kind, "memoryProposal")
@@ -360,6 +502,7 @@ async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpo
       }
       assert(!record.session && !record.key)
       assert.equal(record.body.tool_choice, "auto")
+      assert.equal(record.body.temperature, 0)
       assert.equal(record.body.model, "contract-hermes")
       const tools = record.body.tools as Array<{ type: string; function: { name: string; parameters: { additionalProperties: boolean } } }>
       assert.deepEqual(tools.map(tool => tool.function.name), ["create_calendar_event", "create_todo", "propose_memory"])

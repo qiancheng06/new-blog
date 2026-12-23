@@ -2,6 +2,8 @@ package site.knotcloud.persona.data
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.encodeToJsonElement
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -19,6 +21,10 @@ class ChatHistoryTest {
   private val mine = ChatOrigin("mobile", "a", "Android")
   private val pending = ChatAction("card", kind = "todo", draft = ActionDraft(title = "test"),
     canConfirm = true, canDismiss = true, expiresAt = "2027-01-02T00:00:00Z")
+  private val automatic = pending.copy(sourceEventId = "eventjob1", status = "confirmed", confirmedAt = "now",
+    autoApplied = true, canConfirm = false, canDismiss = false, canUndo = true,
+    result = ActionResult("todo", "target", autoApplied = true))
+  private val undone = automatic.copy(status = "dismissed", undone = true, canUndo = false, dismissedAt = "later")
   private fun turn(seq: Long, id: String = "job$seq") = ChatTurn(
     jobId = id, sourceEventId = "event$id", syncSeq = seq, createdAt = "2027-01-01T00:00:00Z",
     status = "succeeded", origin = web, userText = "test", replyText = "reply",
@@ -33,6 +39,8 @@ class ChatHistoryTest {
     var page: suspend () -> ChatPage = { error("unexpected read") }
     var post: suspend (ChatRequest) -> ChatResponse = { error("unexpected post") }
     var confirmation = Confirmation("audit", "todo", "target", false)
+    val undos = mutableListOf<UndoRequest>()
+    var undoResponse: suspend () -> UndoReceipt = { error("unexpected undo") }
     override suspend fun syncChat(afterSeq: Long?, before: String?, conversationId: String?): ChatPage {
       reads += afterSeq to before
       return page()
@@ -41,14 +49,202 @@ class ChatHistoryTest {
     override suspend fun confirm(actionId: String, value: ConfirmRequest) = confirmation
     override suspend fun dismiss(actionId: String, value: ConfirmRequest) =
       Dismissal("audit", actionId, "dismissed", "2027-01-01T00:01:00Z", false)
+    override suspend fun undo(actionId: String, value: UndoRequest): UndoReceipt {
+      undos += value
+      return undoResponse()
+    }
   }
 
   private val client = Client()
   private fun CoroutineScope.history() = ChatHistory(this, "a", owner, client, file)
   private suspend fun CoroutineScope.idle() {
-    withTimeout(5000) { this@idle.coroutineContext.job.children.filter { it != coroutineContext.job }.toList().joinAll() }
+    val parent = coroutineContext.job
+    withTimeout(5000) {
+      while (true) {
+        val jobs = parent.children.filter { it != coroutineContext.job }.toList()
+        if (jobs.isEmpty()) break
+        jobs.joinAll()
+      }
+    }
   }
   private val ChatHistory.saved get() = state.value.snapshot
+  private val ChatHistory.card get() = saved.turns.single().actions.single()
+
+  @Test fun sourceBadgesPreferPlatformAndSupportOldMessageAndSummaryFields() {
+    val json = createJson()
+    for ((label, expected) in mapOf("Windows" to "桌面", "Android" to "手机", "Workspace" to "网页")) {
+      val channel = if (label == "Workspace") "web" else "mobile"
+      val origin = """{"channel":"$channel","label":"$label"}"""
+      val message = json.decodeFromString<ChatTurn>("""{"userText":"x","createdAt":"now","status":"succeeded","origin":$origin}""")
+      val summary = json.decodeFromString<ConversationSummary>("""{"conversationId":"personal:main","title":"x",
+        "titleSource":"default","isDefault":true,"turnCount":1,"lastOrigin":$origin,
+        "createdAt":"now","updatedAt":"now","latestSyncSeq":1}""")
+      assertEquals(expected, message.origin.badge)
+      assertEquals(expected, summary.lastOrigin?.badge)
+      assertFalse(message.mine("a"))
+    }
+    assertEquals("手机", json.decodeFromString<ChatOrigin>("""{"channel":"mobile"}""").badge)
+    assertEquals("网页", json.decodeFromString<ChatOrigin>("""{"channel":"web","label":null}""").badge)
+    assertEquals("桌面", ChatOrigin(label = "Windows").badge)
+    assertEquals("Other", ChatOrigin("mobile", label = "Other").badge)
+  }
+
+  @Test fun firstPostAndRetriedPostRefreshOnceEvenWhenSyncEchoesTheCard() = runBlocking {
+    for ((replay, card) in listOf(false to automatic, true to automatic, true to undone)) {
+      var refreshes = 0
+      val chat = ChatHistory(this, "a", owner, client, file, onTodosChanged = { refreshes++ })
+      var request: ChatRequest? = null
+      if (replay) {
+        client.post = { request = it; throw IOException() }
+        assertTrue(runCatching { chat.send("test") }.isFailure)
+      }
+      val sync = CompletableDeferred<ChatPage>()
+      client.page = { sync.await() }
+      client.post = {
+        request?.let { original -> check(original == it) }
+        ChatResponse("ok", card.sourceEventId, JsonArray(listOf(createJson().encodeToJsonElement(card))), jobId = "job1", syncSeq = 1)
+      }
+      chat.send("test")
+      assertEquals(card, chat.card)
+      assertEquals(1, refreshes)
+      assertNull(chat.saved.watermark)
+      sync.complete(first(turn(1).copy(origin = mine, actions = listOf(card))))
+      idle()
+      assertEquals(1L, chat.saved.watermark)
+      assertEquals(1, refreshes)
+      assertEquals(card, chat.card)
+      chat.clear()
+    }
+  }
+
+  @Test fun undoAndReplaySurviveLateSyncAndRestartWithoutMovingWatermark() = runBlocking {
+    for (duplicate in listOf(false, true)) {
+      var refreshes = 0
+      val chat = ChatHistory(this, "a", owner, client, file, onTodosChanged = { refreshes++ })
+      val original = turn(1).copy(origin = mine, actions = listOf(automatic))
+      client.page = { first(original, before = "cursor") }
+      chat.refresh()
+      idle()
+      val late = CompletableDeferred<ChatPage>()
+      client.page = { late.await() }
+      chat.refresh()
+      withTimeout(5000) { chat.state.first { it.refreshing } }
+      val receipt = CompletableDeferred<UndoReceipt>()
+      client.undoResponse = { receipt.await() }
+      val count = client.undos.size
+      repeat(2) { chat.undo(automatic) }
+      withTimeout(5000) { chat.cards.state.first { it["card"]?.pending == true } }
+      receipt.complete(UndoReceipt("audit", "todo", "target", duplicate, true))
+      withTimeout(5000) { chat.state.first { it.snapshot.turns.single().actions.single().undone } }
+      assertEquals(count + 1, client.undos.size)
+      assertEquals(undone.copy(dismissedAt = null), chat.card)
+      assertEquals(1L, chat.saved.watermark)
+      client.page = { throw IOException() }
+      late.complete(delta(2, original.copy(syncSeq = 2)))
+      idle()
+      val restored = ChatHistory(this, "a", owner, client, file, onTodosChanged = { refreshes++ })
+      idle()
+      assertEquals(2L, restored.saved.watermark)
+      assertEquals("cursor", restored.saved.nextBeforeCursor)
+      assertEquals("已撤销", restored.card.terminalLabel)
+      assertFalse(restored.card.undoable)
+      assertEquals(2, refreshes)
+      client.page = { delta(3, original.copy(syncSeq = 3, actions = listOf(undone))) }
+      restored.refresh()
+      idle()
+      assertEquals(undone, restored.card)
+      assertEquals(2, refreshes)
+      restored.clear()
+    }
+  }
+
+  @Test fun undoErrorsResyncButOnlyTheServerCanReportUndoneOrDone() = runBlocking {
+    for (code in listOf(404, 409)) {
+      var refreshes = 0
+      val chat = ChatHistory(this, "a", owner, client, file, onTodosChanged = { refreshes++ })
+      val original = turn(1).copy(origin = mine, actions = listOf(automatic))
+      client.page = { first(original) }
+      chat.refresh()
+      idle()
+      val sync = CompletableDeferred<ChatPage>()
+      client.page = { sync.await() }
+      client.undoResponse = { throw httpError(code) }
+      chat.undo(automatic)
+      withTimeout(5000) { chat.state.first { it.refreshing } }
+      assertEquals(1L, client.reads.last().first)
+      val status = chat.cards.state.value.getValue("card")
+      assertTrue(status.undoError!!.contains(if (code == 404) "不支持" else "已完成"))
+      assertNull(status.undo)
+      assertEquals(automatic, chat.card)
+      assertEquals(1, refreshes)
+      val changed = if (code == 409) automatic.copy(canUndo = false) else undone
+      sync.complete(delta(2, original.copy(syncSeq = 2, actions = listOf(changed))))
+      idle()
+      assertEquals(changed, chat.card)
+      assertFalse(chat.card.undoable)
+      assertEquals(2, refreshes)
+      if (code == 409) {
+        client.page = { delta(3, original.copy(syncSeq = 3)) }
+        chat.refresh()
+        idle()
+        assertTrue(chat.card.undoable)
+        assertNull(chat.cards.state.value["card"]?.undoError)
+        assertEquals(3, refreshes)
+      }
+      chat.clear()
+    }
+  }
+
+  @Test fun manualConfirmationRequiresExplicitSyncPermissionBeforeUndo() = runBlocking {
+    val chat = history()
+    val original = turn(1).copy(origin = mine, actions = listOf(pending))
+    client.page = { first(original) }
+    chat.refresh()
+    idle()
+    client.page = { throw IOException() }
+    chat.resolve(pending, true)
+    idle()
+    assertFalse(chat.card.undoable)
+    chat.undo(chat.card)
+    val manual = automatic.copy(autoApplied = false, result = ActionResult("todo", "target"))
+    client.page = { delta(2, original.copy(syncSeq = 2, actions = listOf(manual))) }
+    chat.refresh()
+    idle()
+    chat.setArchived(true)
+    chat.undo(manual)
+    idle()
+    assertTrue(client.undos.isEmpty())
+    chat.setArchived(false)
+    client.page = { throw IOException() }
+    client.undoResponse = { UndoReceipt("u", "todo", "target", false, true) }
+    chat.undo(manual)
+    idle()
+    assertEquals(1, client.undos.size)
+    assertTrue(chat.card.todoUndone)
+    assertFalse(chat.card.autoApplied)
+  }
+
+  @Test fun remoteCardsRefreshOncePerBatchAndNeverAcceptLocalUndoEvenWithStalePermissions() = runBlocking {
+    var refreshes = 0
+    val chat = ChatHistory(this, "a", owner, client, file, onTodosChanged = { refreshes++ })
+    val remote = turn(1).copy(origin = mine.copy(deviceId = "b", label = "Windows"), actions = listOf(automatic))
+    client.page = { first(remote, turn(2).copy(actions = listOf(automatic.copy(actionId = "web")))) }
+    chat.refresh()
+    idle()
+    assertEquals(1, refreshes)
+    chat.undo(automatic)
+    chat.undo(automatic.copy(actionId = "web"))
+    idle()
+    assertTrue(client.undos.isEmpty())
+    client.page = { delta(3, remote.copy(syncSeq = 3, actions = listOf(undone))) }
+    chat.refresh()
+    idle()
+    assertEquals(2, refreshes)
+    client.page = { delta(4, remote.copy(syncSeq = 4, actions = listOf(undone))) }
+    chat.refresh()
+    idle()
+    assertEquals(2, refreshes)
+  }
 
   @Test fun memoryOutcomesFollowFirstReceiptAndSurviveSyncRestartAndLegacyProjection() = runBlocking {
     val card = pending.copy(kind = "memoryProposal", draft = ActionDraft(key = "style", proposedValue = "short"))

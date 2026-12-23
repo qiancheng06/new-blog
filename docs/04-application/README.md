@@ -24,6 +24,7 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 ## 常读文档
 
 - [多级记忆接口](memory-v2.md) 汇总 Web 与设备的读写、分页、确认、审核与引用。
+- [2028 考研计划与学期课表](study-plan.md) 覆盖双端时间盒、空档和冲突、周排程预览与提交、打卡、只读复盘及 Web 管理导入。
 
 - [HTTP 契约与冒烟测试](api-smoke-test.md) 说明项目与待办分页、长标题审计、只读系统状态和 [Orca 快照](api-smoke-test.md#orca-快照)。
 - [Sprint 2 接口与示例](sprint-2-api-draft.md) 说明顶部随手记、对话动作确认和晚间复盘的后端契约与可直接试用的 mock 消息。
@@ -39,9 +40,10 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 - `apps/persona/src/application/`（业务流程与用例）
 - `apps/persona/src/application/chat-conversations.ts`、`chat-sync.ts`（个人会话管理和按会话同步）
 - `apps/persona/src/domain/conversation-job/personal.ts`（可见轮次、列表搜索和近期上下文）
-- `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与幂等确认）
+- `apps/persona/src/application/chat-actions.ts`（建议校验、来源绑定与自动待办、幂等确认与撤销）
 - `apps/persona/src/application/profile-avatar.ts`（工作台头像校验与存取）
 - `apps/persona/src/application/daily-review.ts`（本地自然日只读聚合）
+- `apps/persona/src/application/study.ts` 统一学习写事务和私有 Event，`apps/persona/src/domain/study/` 负责课表投影、排程与统计。
 - `apps/persona/src/interface/api/server.ts`（HTTP API）
 - `apps/persona/src/interface/telegram/bot.ts`（Telegram 适配）
 - `apps/persona/src/ai-runtime/operators/process-message.ts`（消息处理）
@@ -113,13 +115,13 @@ Capture 编排。Application 原子保存 Event 和 Analysis job，不调用 Com
 Workspace 可通过只读 Capture API 查看安全字段和后台分析状态。失败任务继续
 使用现有 `POST /api/analysis-jobs/:id/retry` 恢复。
 
-Web 与已配对 Android 的 `actions` 只包含用户可核对的日程、待办和偏好草稿。Bearer 鉴权确定移动设备身份，输入事件分别保存设备归属和所选会话范围。
-`chat_actions` 绑定不可变输入、成功的 Companion 回复、来源和设备。旧库原有记录迁移为 Web，原 Event 保持不变。
+Web、已配对 Android 和 Windows 的 `actions` 包含待确认草稿和已创建的待办。设备身份来自 Bearer 鉴权，个人会话范围单独保存。
+`chat_actions` 绑定不可变输入、成功的 Companion 回复、来源和设备。无设备列的旧记录默认 Web，已有设备归属、确认和忽略记录原样保留。升级增加撤销关联，不改写 Event。
 提取与主回复并行，分别限时 15 秒和 30 秒。同一 Hermes 会话逐回合执行，预算从各回合开始调用模型时算起。
 提取失败只返回空动作。只有成功保存了有效记忆卡片的轮次才跳过重复自动分析，其他轮次保留分析。
 
-工作台使用 `POST /api/chat/actions/:actionId/confirm`，Android 使用 `POST /api/mobile/v1/chat/actions/:actionId/confirm`。
-两端也可用相应路径的 `/dismiss` 忽略卡片。同步接口展示完整状态，旧待确认列表和所有操作（含重放）均核对来源和设备。确认在同一事务中追加 Event、写入目标和保存结果。
+双端共用 `POST /chat/actions/:actionId/confirm`、`/dismiss`、`/undo`。Web 前缀为 `/api`，设备为 `/api/mobile/v1`。
+仅明确要求添加的有效待办自动创建。原端可撤销自动加入或手动确认的对话待办，其他端只能同步。详见[自动待办与撤销](mobile-api-v1.md#自动待办与撤销)。
 偏好默认生成待审提案。核对明确的稳定偏好后用户可选择 directApply，记录治理事件并立即写入画像。
 Mobile 的 `GET/POST /api/mobile/v1/todos` 与 `PATCH /api/mobile/v1/todos/:id` 复用工作台待办用例、筛选分页与原因校验。
 

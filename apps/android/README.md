@@ -21,7 +21,7 @@
 
 ## 协作边界
 
-Android 客户端只依赖 [Mobile API v1](../../docs/04-application/mobile-api-v1.md) 及其中引用的[多级记忆接口](../../docs/04-application/memory-v2.md)。接口字段或认证流程变化时，由 Application Agent 先更新 Mobile API 合同和服务端 contract，再由 Android Client Agent 适配客户端。
+Android 客户端只依赖 [Mobile API v1](../../docs/04-application/mobile-api-v1.md) 及其中引用的[多级记忆接口](../../docs/04-application/memory-v2.md)和[学习计划与课表契约](../../docs/04-application/study-plan.md)。接口字段或认证流程变化时，由 Application Agent 先更新 Mobile API 合同和服务端 contract，再由 Android Client Agent 适配客户端。
 
 Android 的本地数据模型、缓存策略和 UI 可以独立演进，但不能把客户端缓存或
 Demo 数据当作 Persona 的事实源。重要写入必须通过 Mobile API，由 Persona
@@ -33,11 +33,14 @@ Application 处理 Event、版本校验和持久化。
 | --- | --- | --- |
 | 配对 / 刷新 / 撤销 | `POST /pair`、`/token/refresh`、`/session/revoke` | Settings → 扫码快速配对或输入配对码连接，也可用系统相机打开链接 |
 | 对话管理 | `GET/POST /chat/conversations`、`PATCH/DELETE /chat/conversations/{conversationId}` | Chat 历史、搜索、新建、重命名、归档和恢复 |
-| 聊天与历史 | `GET /chat/sync`、`POST /chat`、`POST /chat/actions/{actionId}/confirm` 和 `/dismiss` | Chat 多端历史、回复及日程、待办和记忆提案卡片 |
+| 聊天与历史 | `GET /chat/sync`、`POST /chat`、`POST /chat/actions/{actionId}/confirm`、`/dismiss` 和 `/undo` | Chat 多端历史、回复及日程、待办和记忆提案卡片，支持撤销对话创建的待办 |
 | 记忆与偏好 | `GET /memory/proposals?status=pending`、`POST /memory/proposals/{id}/review`、`GET /memory/profile?state=active`、`POST /memory/profile` 和 `/memory/profile/pin` | 已配对的 Settings → 记忆与偏好 |
 | 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Today 全局清单、中央 `＋` → 待办 |
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
+| 考研计划 | `GET /study/overview?date=…&weekStart=…`、`PATCH /study/plan`、`PATCH /study/subjects/{id}` | Today 顶部胶囊 → 阶段和科目进度 |
+| 学习块和课次 | `GET /study/blocks?startDate=…&endDate=…`、`POST /study/blocks`、`PATCH/DELETE /study/blocks/{id}` | Today 选日日程、计划详情 |
+| 排程 | `POST /study/schedule/generate` | 计划详情 → 今日或本周预览、确认 |
 | 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → ＋日程、中央 `＋` → 日程、时间卡片右侧完成按钮 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
 | 应用内更新 | `GET /releases/latest?platform=android`、`GET /releases/android/download` | Settings → 检查更新 → 立即更新 |
@@ -49,11 +52,20 @@ Application 处理 Event、版本校验和持久化。
 
 ### Today
 
-右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。圆点和「今日日程」或「M月d日 日程」下的时间卡片只依据日程计算。卡片左侧为主题色竖条，右侧可勾选或重开。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
+右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。日历圆点只依据普通日程计算。选日日程区先列全天事件，定时事件、课程和学习块按实际开始时间混排。普通日程卡片右侧可勾选或重开。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
 
 默认保留本地今天前 30 天到后 90 天的日程和提醒。可见日期超出默认范围时以所选月份为中心，另读前后各一个月，仅存于当前会话内存。接口日期包含首尾，跨度上限 400 天，无分页。为覆盖定时事件的 UTC 边界，必要时查询多一天，再按本地日期筛选。写入成功后的读取失败可单独刷新。
 
 Today 右上角可手动刷新日历与待办。下方「待办」是全局清单，切换日历选日不会筛选待办或改变截止日提示。按 `limit/offset` 读取全部页，混排 open 和 waiting，按 `due_date` 升序，依设备当地今天提示逾期、今天到期，之后是未来和无日期项。同日保持原顺序。cancelled 不显示，done 默认折叠，可展开后勾选重开。勾选提交 `status`（`done` 或 `open`）和 `reason`，按回执更新计数与分组。只有待办集合首个 GET 返回 404 时提示旧服务不支持待办，手动刷新可重新发现。后续页、写入或网络失败单独提示，不影响日程和随手记。
+
+### Today → 28 考研
+
+- 配对后先读概览，再取覆盖选中日的学习块与投影课次。学习计划按日历响应的 `timeZone` 计算今天和本周（周一到周日），取到时区前使用服务端默认 Asia/Shanghai。选日日程按设备时区展示，切日不改变倒计时或「今日 N/M 块」。跳过的块留在列表，不计入 M。课程只读，名称、教室和调课结果直接来自 `courses[]`。
+- 点胶囊查看初试日期、连续学习天数、四科本周已完成时长与目标、单元进度。可切换基础、强化、冲刺。每科「+1」提交新的 `completedUnits`，达到总量或归档后停用。学习块「完成」只计时长，单元独立步进。「跳过」「重开」写入对应状态，「⋯」可调整时段或确认删除。写后重读概览和所选日。学习写入无 `version`，不发送空字段。
+- 「一键排今日」「一键排本周」先传 `dryRun:true`，预览块数和分钟数。取消不写入，确认仅把原范围的 `dryRun` 改为 `false`，按服务端实际结果刷新。客户端不生成排程、不导入或编辑课表。
+- 「手动新增学习块」默认带入选日，按表单标注时区填写同日整分钟起止时间。新增、改期或重开被跳过的块遇到时段冲突时显示冲突来源与时间。可修改后再试，或点「仍强制写入」为本次请求加 `allowOverlap:true`。改动表单即清除上次强制选项。其他 409 提示核对并刷新。
+- 未配对不请求。学习集合或概览 404 静默隐藏，右上角刷新会重新探测并同步日历、学习和待办。单条记录 404 只提示并回读。换绑、断开时清除当前设备内存中的计划、预览和草稿，并丢弃迟到响应。
+- 学习写入和排程预览复用配对设备的基址、Bearer 与 401 刷新。为避免在表单停留后复用服务端已关闭的连接，学习非 GET 请求使用独立的无空闲连接池。写入结果不明时只回读，不自动重发。
 
 ### 中央 ＋ 与 Tools
 
@@ -70,14 +82,18 @@ Today 右上角可手动刷新日历与待办。下方「待办」是全局清�
 Chat 与工作台和 Windows 同步个人对话。点顶栏历史图标或标题打开列表，点右上角新建图标或列表中的「新建对话」直接进入空白对话。未配对只在内存中演示。使用系统输入法输入或口述，不申请录音权限。
 
 - 列表按服务端顺序显示标题、预览、来源和最近更新时间。打开列表时刷新最近 50 条（含归档），默认隐藏已归档项。搜索停顿 300 毫秒后联网查询标题和可见消息全文，清空即回到基础列表。搜索结果不替换离线列表。
+- 他端消息和对话列表按 `origin.label`、`lastOrigin.label` 显示来源。Windows 为「桌面」，Android 为「手机」，Workspace 为「网页」。旧数据没有标签时按 mobile / web 回退。徽标只用于显示，权限仍由设备 ID 和卡片标志决定。
 - 点「⋯」可重命名（去首尾空白后 1–60 个 Unicode 码点）或归档。主对话只能改名。首次发送后刷新服务端标题，手动命名由服务端保留。打开「显示已归档」可查看和恢复对话。已归档时仅可阅读，发送遇到 `409 conversation_archived` 也会切换为只读并刷新。
 - 新对话由服务端分配 `personal:<UUID>`，发送、重试、历史和增量同步均携带同一 `conversationId`，重试复用原 `requestId`。主对话沿用缺省的 `personal:main`。旧服务列表接口返回 404 时隐藏管理入口，无历史同步接口时保留主对话收发和重试。单条 `conversation_not_found` 不触发降级或转发。
 - 进入 Chat、切换对话、回到前台或手动刷新时，先显示本机缓存并同步，重叠的轮次读取合并。断网重启仍可打开已缓存的列表和各自消息。
 
 - 首屏默认 30 轮。点顶部「加载更早记录」用 `before` 翻页，保留阅读位置。列表按输入时间和 `jobId` 排序，迟到回复和卡片更新仍在原轮次显示。按 `jobId` 合并，优先较高的 `syncSeq`，仅用本机来源的 `clientRequestId` 对齐乐观消息。
 - 应用私有的 `noBackupFilesDir` 缓存按规范化服务基址（含完整路径）和设备 ID 隔离。`conversations/index.json` 保存列表和当前选择，每个会话独立原子保存轮次、卡片、历史游标和水位，主对话沿用 `chat.json`，其他对话使用 `conversations/<UUID>.json`。输入草稿仅在各自会话内存中保留。断开或成功换绑会清理旧数据，换绑失败保留原连接。缓存仅供客户端使用。
-- 每个会话的 `/chat/sync` 首屏保存同页 `latestSyncSeq`，包括 0。之后从已保存的水位请求 `afterSeq`，按 `nextAfterSeq` 连续取页，明确取尽才提交新水位。中断后从原水位重拉。列表摘要的 `latestSyncSeq` 可包含元数据变更。列表、历史翻页、发送、确认和忽略的回执均不推进水位。
+- 每个会话的 `/chat/sync` 首屏保存同页 `latestSyncSeq`，包括 0。之后从已保存的水位请求 `afterSeq`，按 `nextAfterSeq` 连续取页，明确取尽才提交新水位。中断后从原水位重拉。列表摘要的 `latestSyncSeq` 可包含元数据变更。列表、历史翻页、发送、确认、忽略和撤销的回执均不推进水位。
 - 仅原设备可根据 `canConfirm` 和 `canDismiss` 操作未归档会话中的待处理卡片。日程、待办确认及所有忽略只传 `{requestId}`。确认日程跳到对应日期并重新读取，确认待办刷新全局清单。忽略不创建目标，过期状态由服务端同步。
+- 首发、重试和历史同步均读取 `actions[]`。服务端自动创建的待办带 `status=confirmed`、`autoApplied=true`、`confirmedAt` 和 `result.targetId`，显示「已加入待办」。客户端不再调用待办创建接口。自动或手动确认的待办仅在原设备、未归档、`canUndo=true` 且未撤销时提供「撤销」。旧服务和旧缓存缺少撤销权限时只读。
+- 点「撤销」通过设备 Bearer 向 `POST /chat/actions/{actionId}/undo` 仅传 `{requestId}`，网络重试沿用同一独立 UUID。首次或重放成功均保留原目标，显示「已撤销」，同步补齐 `dismissedAt`。`undone=true` 优先于其他状态，普通 `dismissed` 仍显示「已忽略」。404 或 409 会提示原因并同步，以服务端状态为准。
+- 收到新增或变更的自动待办、撤销回执或同步得知撤销后，Today 自动重读全局待办。相同卡片回显不重复读取，短时间内的多项变化合并刷新。较旧的历史页或列表回包不能恢复已撤销的待办。
 - 仅 `memoryProposal` 卡片提供「直接记住」和「加入待审」。核对名称和内容后，两者向同一确认接口分别发送 `{requestId,directApply:true}`、`{requestId,directApply:false}`。同一卡片同一操作的重试复用原键。仅确认回执的 `directApply` 或同步卡片的 `result.directApply` 为 true 时显示「已直接记住」。旧服务忽略参数或重放首次待审结果时显示「已提交待审」。遇到 409 会重新同步，仍可审核的卡片需要用户自行选择加入待审。
 - 有引用的回复下方可点「引用记忆 N」查看标题。当前服务在 `GET /chat/sync` 的轮次中返回 `injectedMemories`，即时 `POST /chat` 未附带，回复后自动同步补齐。兼容即时回执带相同字段的服务。仅保留 profile、topic、timeline 中 ID 和标题非空的引用，按层级和 ID 去重。空列表和旧轮次不占位。
 

@@ -2,6 +2,7 @@ import { contextSourcesVisible, deviceEventVisible } from "../../domain/event/vi
 import { getEventById, isPersonalChat, type EventRow } from "../../domain/event/store.js"
 import { isUserReadable, parseObject } from "../../domain/event/feed.js"
 import { PERSONAL_CHAT } from "../../domain/event/types.js"
+import { studyContext } from "../../domain/study/progress.js"
 import { getMemoryContext, renderMemoryContext, searchMemory, type InjectedMemory } from "../../domain/memory/index.js"
 import { config } from "../../infra/config/index.js"
 import { analysisPrompt, COMPANION_PROMPT } from "./persona.js"
@@ -15,6 +16,7 @@ export interface PromptContext {
   memoryText?: string
   memoryQuery?: string
   memoryContextMaxChars?: number
+  includeStudy?: boolean
   todoText?: string
   projectText?: string
   workingStateText?: string
@@ -56,20 +58,31 @@ function promptMemory(context: PromptContext) {
   // Include the separator, instructions and tags in the Companion budget.
   const budget = Math.max(0, (context.memoryContextMaxChars ?? config.memoryContextMaxChars) - memorySection("").length - 2)
   if (context.memoryText !== undefined || !budget) {
-    return { text: (context.memoryText ?? "").slice(0, budget), injectedMemories: [] }
+    return { text: (context.memoryText ?? "").slice(0, budget), injectedMemories: [], study: "" }
   }
-  return renderMemoryContext(getMemoryContext({ query: context.memoryQuery }), budget, focusedMemory())
+  let study = ""
+  if (context.includeStudy !== false && isPersonalChat(context.conversationId)) {
+    try {
+      const summary = studyContext()
+      if (summary.length <= budget) study = summary
+    } catch {
+      // Missing study state must not prevent a Companion reply.
+    }
+  }
+  const remaining = Math.max(0, budget - (study ? study.length + 1 : 0))
+  return { ...renderMemoryContext(getMemoryContext({ query: context.memoryQuery }), remaining, focusedMemory()), study }
 }
 
 export function buildPrompts(context: PromptContext = {}): BuiltPrompts {
   const telegram = context.conversationId?.startsWith("telegram:")
-  const { text: memoryText, injectedMemories } = telegram ? { text: "", injectedMemories: [] } : promptMemory(context)
+  const { text, injectedMemories, study } = telegram ? { text: "", injectedMemories: [], study: "" } : promptMemory(context)
+  const memoryText = [text, study].filter(Boolean).join("\n")
   const todoText = telegram ? "" : context.todoText ?? readTodoContextSafely()
   const projectText = telegram ? "" : context.projectText ?? readProjectContextSafely()
   const workingStateText = telegram ? "" : context.workingStateText ?? readWorkingStateContextSafely()
   const recentConversationText = buildHistoryContext(context.recentEvents ?? [], context.conversationId)
   const historyText = buildAnalysisContextText({
-    memoryText,
+    memoryText: text,
     todoText,
     projectText,
     workingStateText,

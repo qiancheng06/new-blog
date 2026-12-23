@@ -7,6 +7,8 @@ import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,6 +17,7 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.time.ZoneId
+import java.util.UUID
 
 class ChatActionsTest {
   private val json = createJson()
@@ -32,6 +35,98 @@ class ChatActionsTest {
     null,3
   ]}"""
   private val action = json.decodeFromString<ChatResponse>(response).suggestions().first()
+
+  @Test fun legacyDraftsAndResolvedTodosUseDifferentPermissionDefaults() {
+    assertTrue(action.confirmable && action.dismissible)
+    assertNull(action.terminalLabel)
+    val old = json.decodeFromString<ChatSnapshot>("""{"owner":"a","turns":[
+      {"createdAt":"now","userText":"test","status":"succeeded","actions":[
+        {"actionId":"a","kind":"todo","draft":{"title":"订票"},"status":"confirmed"},
+        {"actionId":"b","kind":"todo","draft":{"title":"买书"}}
+      ]}]}""").turns.single()
+    assertFalse(old.mine("a"))
+    assertNull(old.origin.badge)
+    assertEquals("已加入待办", old.actions.first().terminalLabel)
+    assertTrue(old.actions.none { it.undoable || it.confirmable || it.dismissible || it.autoApplied || it.undone })
+    val confirmed = json.decodeFromString<ChatResponse>("""{"eventId":"e","actions":[
+      {"actionId":"t","sourceEventId":"e","kind":"todo","draft":{"title":"订票"},"status":"confirmed",
+       "confirmedAt":"now","autoApplied":true,"result":{"kind":"todo","targetId":"ticket","autoApplied":true}}
+    ]}""").suggestions().single()
+    assertFalse(confirmed.canConfirm || confirmed.canDismiss || confirmed.undoable)
+    assertTrue(confirmed.autoApplied && confirmed.result!!.autoApplied)
+    assertEquals("now", confirmed.confirmedAt)
+  }
+
+  @Test fun undoneWinsOverEveryStatusAndOnlyAuthorizedConfirmedTodosOfferUndo() {
+    for (automatic in listOf(false, true)) {
+      val card = action.copy(status = "confirmed", canUndo = true, autoApplied = automatic)
+      assertEquals("已加入待办", card.terminalLabel)
+      assertFalse(card.confirmable || card.dismissible)
+      assertTrue(card.showUndo(local = true, archived = false))
+      assertFalse(card.showUndo(local = false, archived = false))
+      assertFalse(card.showUndo(local = true, archived = true))
+      assertFalse(card.copy(canUndo = false).undoable)
+      for (status in listOf("confirmed", "dismissed", "pending", "expired")) {
+        val undone = card.copy(status = status, undone = true)
+        assertEquals("已撤销", undone.terminalLabel)
+        assertFalse(undone.undoable || undone.pending || undone.confirmable || undone.dismissible)
+      }
+    }
+    assertEquals("已忽略", action.copy(status = "dismissed").terminalLabel)
+    assertEquals("已过期", action.copy(status = "expired").terminalLabel)
+    assertFalse(action.copy(canUndo = true).undoable)
+    val calendar = action.copy(kind = "calendar", status = "confirmed", canUndo = true, undone = true)
+    assertEquals("已添加", calendar.terminalLabel)
+    assertFalse(calendar.undoable)
+    assertEquals("已提交待审", calendar.copy(kind = "memoryProposal").terminalLabel)
+  }
+
+  @Test fun undoUsesBearerAndOnlyOneStableIndependentUuidAcrossNetworkRetries() = runBlocking {
+    MockWebServer().use { server ->
+      val session = Session(AppUpdatesTest.TestTokens().apply { base = "http://localhost:${server.port}/edge/" })
+      val api = session.client().api
+      val card = action.copy(status = "confirmed", canUndo = true, result = ActionResult("todo", "t"))
+      val cards = ActionCards()
+      var confirmKey = ""
+      cards.confirm(action, { _, request ->
+        confirmKey = request.requestId
+        Confirmation("audit", "todo", "t", false)
+      }) {}
+      server.enqueue(MockResponse().setResponseCode(503))
+      server.enqueue(MockResponse().setBody("""{"eventId":"u","kind":"todo","targetId":"t","undone":true,"duplicate":true}"""))
+      cards.undo(card, api::undo) { fail() }
+      assertNotNull(cards.state.value.getValue("a1").undoError)
+      cards.undo(card, api::undo) { assertTrue(it.duplicate) }
+      cards.undo(card, api::undo) { fail() }
+      assertEquals(2, server.requestCount)
+      val sent = List(2) {
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/edge/api/mobile/v1/chat/actions/a1/undo", request.path)
+        assertEquals("Bearer test-access", request.getHeader("Authorization"))
+        json.parseToJsonElement(request.body.readUtf8()).jsonObject
+      }
+      assertEquals(sent.first(), sent.last())
+      assertEquals(setOf("requestId"), sent.first().keys)
+      val key = sent.first().getValue("requestId").jsonPrimitive.content
+      assertEquals(key, UUID.fromString(key).toString())
+      assertNotEquals(confirmKey, key)
+      var restoredKey = ""
+      ActionCards().undo(card, { _, request -> restoredKey = request.requestId; throw IOException() }) { fail() }
+      assertEquals(key, restoredKey)
+    }
+  }
+
+  @Test fun mismatchedUndoReceiptsNeverClaimSuccess() = runTest {
+    val card = action.copy(status = "confirmed", canUndo = true, result = ActionResult("todo", "t"))
+    val valid = UndoReceipt("audit", "todo", "t", false, true)
+    for (invalid in listOf(valid.copy(undone = false), valid.copy(targetId = "other"), valid.copy(kind = "calendar"))) {
+      val cards = ActionCards()
+      cards.undo(card, { _, _ -> invalid }) { fail() }
+      assertNotNull(cards.state.value.getValue("a1").undoError)
+      assertNull(cards.state.value.getValue("a1").undo)
+    }
+  }
 
   @Test fun directModeBelongsOnlyToMemoryConfirmAndRetriesKeepTheirKey() = runTest {
     val actions = json.decodeFromString<ChatResponse>(response).suggestions()

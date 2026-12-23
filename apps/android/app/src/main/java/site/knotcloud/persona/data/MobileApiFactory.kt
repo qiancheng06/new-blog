@@ -2,6 +2,7 @@ package site.knotcloud.persona.data
 
 import okhttp3.Authenticator
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -9,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import retrofit2.Retrofit
+import retrofit2.Invocation
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -147,10 +149,17 @@ internal class MobileClient(session: Session, val device: RequestDevice) {
   private val writes = transport(device.base).addInterceptor(auth)
     .authenticator(TokenAuthenticator(session, createPairingApi(device.base))).build()
   val reads = writes.newBuilder().retryOnConnectionFailure(true).build()
+  // A server can close an idle socket while the user reviews a preview or form.
+  // Start these non-replayable writes on fresh connections and retain the device authenticator.
+  private val studyWrites = writes.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
   val api: MobileApi = Retrofit.Builder()
     .baseUrl(device.base)
     .callFactory(Call.Factory { request ->
-      (if (request.method == "GET") reads else writes).newCall(request)
+      when {
+        request.method == "GET" -> reads
+        request.tag(Invocation::class.java)?.method()?.declaringClass == StudyApi::class.java -> studyWrites
+        else -> writes
+      }.newCall(request)
     })
     .addConverterFactory(createJson().asConverterFactory("application/json".toMediaType()))
     .build()

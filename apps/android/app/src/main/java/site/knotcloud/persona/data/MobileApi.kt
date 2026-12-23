@@ -35,6 +35,8 @@ interface ChatApi {
   suspend fun confirm(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Confirmation
   @POST("api/mobile/v1/chat/actions/{actionId}/dismiss")
   suspend fun dismiss(@Path("actionId") actionId: String, @Body value: ConfirmRequest): Dismissal
+  @POST("api/mobile/v1/chat/actions/{actionId}/undo")
+  suspend fun undo(@Path("actionId") actionId: String, @Body value: UndoRequest): UndoReceipt
 }
 
 interface ConversationApi {
@@ -50,7 +52,7 @@ interface ConversationApi {
   suspend fun archiveConversation(@Path("id") id: String): ArchiveReceipt
 }
 
-interface MobileApi : TodoApi, ChatApi, ConversationApi, MemoryApi {
+interface MobileApi : TodoApi, ChatApi, ConversationApi, MemoryApi, StudyApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit

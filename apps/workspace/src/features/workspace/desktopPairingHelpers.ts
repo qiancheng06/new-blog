@@ -46,6 +46,15 @@ export function formatDesktopPairError(error: unknown): string {
     return "尝试次数过多，请稍后再试"
   }
   if (
+    lower.includes("unknown command")
+    || lower.includes("not found")
+    || lower.includes("not allowed")
+    || lower.includes("permission")
+    || /\bacl\b/.test(lower)
+  ) {
+    return "当前桌面客户端版本过旧，请前往工作台「客户端下载」安装新版"
+  }
+  if (
     lower.includes("failed to fetch")
     || lower.includes("network")
     || lower.includes("connect")

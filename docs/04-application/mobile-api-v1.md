@@ -24,11 +24,13 @@ Workspace 的设备管理和 Android、Windows 配对设备数据同步使用两
 
 服务端只在 SQLite 持久化凭据的 SHA-256 哈希。一次性配对码的消费、设备创建与令牌签发在同一事务中完成。令牌轮换与撤销也分别在事务内执行。
 
-`mobile_devices.platform` 随配对持久化，旧库缺列时默认补为 Android。认证直接读取设备 ID 和平台，后续请求中的自报身份不改平台或权限。聊天输入仍经现有 Web Event 管道，服务端以设备平台写入 page，`mobile:<deviceId>` 记录拥有者，`chat_scope` 独立记录所选个人会话。Web 拒绝设备 page、platform、deviceId。工作台网页和加载网页的 WebView 仍使用 Web 来源。
+`mobile_devices.platform` 随配对持久化，旧库缺列时默认补为 Android。认证直接读取设备 ID 和平台，后续请求中的自报身份不改平台或权限。聊天输入仍经现有 Web Event 管道，服务端以设备平台写入 page，`mobile:<deviceId>` 记录拥有者，`chat_scope` 独立记录所选个人会话。Web 拒绝设备 page、platform、deviceId、mobileDeviceId 和外部 metadata。工作台网页和加载网页的 WebView 仍使用 Web 来源。
 
-动作表升级在同一事务中保留旧卡、确认和忽略审计、终态、索引与触发器，复制时不重复推进同步序号。同步的 `origin` 和摘要的 `lastOrigin` 均用 channel=mobile，label 为 Windows 或 Android。旧移动记录无平台时按 Android 展示，无设备 ID 的旧记录不授予设备操作权。摘要不含设备 ID。跨 Web、跨平台或不同设备的确认、忽略和重放均返回 404，`canConfirm`、`canDismiss` 均为 false。
+动作表升级在同一事务中保留旧卡、确认、忽略和撤销审计、终态、索引与触发器，复制时不重复推进同步序号。同步的 `origin` 和摘要的 `lastOrigin` 均用 channel=mobile，label 为 Windows 或 Android。旧移动记录无平台时按 Android 展示，无设备 ID 的旧记录不授予设备操作权。摘要不含设备 ID。跨 Web、跨平台或不同设备的确认、忽略、撤销和重放均返回 404，`canConfirm`、`canDismiss`、`canUndo` 均为 false。
 
 ## 工作台与设备路由对照表
+
+[学习计划与课表契约](study-plan.md) 提供双端完整 JSON、时区与空档规则、打卡去重和管理写入样例。学习接口与每日复盘校验设备令牌时不更新最近访问时间，预览和复盘不写库。
 
 W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标注根路径的除外。代理在转给 Persona 前剥离外部前缀 `/persona-api`。例如外部 `GET /persona-api/api/mobile/v1/health` 对应后端 `GET /api/mobile/v1/health`。W 沿用工作台网关与各路由的来源限制。除配对、刷新和 CORS 预检外，M 先验设备访问令牌，缺失、错误、过期、已撤销均为 `401`，有效令牌带不受信任的 Origin 为 `403`。Web 管理面拒绝设备凭据，M 未列出的方法或路由为 `404`。设备种类不改变权限。
 
@@ -54,7 +56,13 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
-| GET /reviews/daily | GET /reviews/daily | date、limit、captureOffset、proposalOffset → 当地自然日的 captures、pendingProposals、dailySummary，不触发生成 |
+| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。计划修改返回 {plan} |
+| POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
+| GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | 区间返回 {blocks,courses,freeSlots}。新增 201、变更 200 返回 {block}。冲突 409。删除返回 {id,deleted} |
+| POST /study/schedule/generate | POST /study/schedule/generate | 默认 dryRun=true，replaceAuto=false。预览的块 ID 和创建、更新时间为 null |
+| GET /study/timetable | GET /study/timetable | {activeSemester,courses,overrides}，课程为规则。日历显示使用 /study/blocks 的实例 |
+| PUT /study/timetable · POST /study/timetable/overrides | — | 仅 Web 管理。有效设备令牌在 M 请求这两种写入也明确返回 403 |
+| GET /reviews/daily | GET /reviews/daily | date、limit、captureOffset、proposalOffset → 当地自然日的 captures、pendingProposals、dailySummary 和可选 studySummary，不触发生成 |
 | GET、POST /daily-summaries | GET、POST /daily-summaries · POST /daily-summaries/generate | GET limit、offset → {items}。两个 M POST 均传 {date?} → {note,summaryEventId,eventCount}，日期 YYYY-MM-DD |
 | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | GET /daily-summaries/:date · POST /daily-summaries/:date/archive | 详情 {note}，归档传 {} → {note,archiveEventId,status}，M 隐去 relativePath 和 archivePath，来源不可见为 404，未配置 Vault 为 503 |
 | GET /memory · GET /memory/sources | GET /memory · GET /memory/sources | topicLimit、profileLimit、timelineLimit → stats、topics、profile、timelineEvents。sources 仅来源计数 |
@@ -69,6 +77,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、POST /chat/conversations · PATCH、DELETE /chat/conversations/:id | GET、POST /chat/conversations · PATCH、DELETE /chat/conversations/:id | includeArchived、limit、q。创建 title?，修改 title 或 archived，删除为软归档，主会话禁止归档 |
 | POST /chat · GET /chat/sync | POST /chat · GET /chat/sync | text、requestId?、conversationId? → Companion、actions 与回执。同步 conversationId、limit、before 或 afterSeq，按会话保存水位。M 只选个人会话，无自定义模型 |
 | POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | POST /chat/actions/:id/confirm · POST /chat/actions/:id/dismiss | 传 {requestId}，确认记忆时可加 directApply。原来源和原设备可操作，跨端、跨设备含重放均 404，原端重复成功 duplicate=true |
+| POST /chat/actions/:id/undo | POST /chat/actions/:id/undo | 只传 {requestId}，仅原端可撤销已创建的对话待办。同键重放 duplicate=true，换键重复撤销 409 |
 | GET、POST /captures · GET /captures/:id | GET、POST /captures | type、source、q、limit、offset。创建 type、text、requestId?，W 新建 202，M 新建 201，重复 200。详情仅 W |
 | GET /releases/latest | GET /releases/latest | W 返回 {android,windows}。M 按单个 platform 查询，默认 android，Windows 更新须显式传 windows，downloadPath 含对应前缀 |
 | GET、HEAD /releases/:platform/download | GET、HEAD /releases/:platform/download | android 或 windows，GET 文件流，HEAD 同响应头，无可用版本 404 |
@@ -87,7 +96,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 - `GET /calendar?from=...&to=...` 返回 `events`、`tags` 和 `timeZone`。
 - `POST /calendar/events`、`PATCH /calendar/events/:id`、`DELETE /calendar/events/:id` 复用 Calendar 应用服务。更新和删除须携带 `version`，冲突返回 409。
 - `GET/POST /chat/conversations` 列出、搜索或创建个人会话，`PATCH/DELETE /chat/conversations/:conversationId` 改名、归档或恢复。
-- `POST /chat` 获取 Companion 回复与待确认草稿。`GET /chat/sync` 按会话读取共享历史和变更。使用 `POST /chat/actions/:actionId/confirm` 或 `POST /chat/actions/:actionId/dismiss` 逐条处理。
+- `POST /chat` 获取 Companion 回复与待确认草稿、已加入的待办卡片。`GET /chat/sync` 按会话读取共享历史和变更。使用 `POST /chat/actions/:actionId/confirm` 或 `POST /chat/actions/:actionId/dismiss` 逐条处理待确认项。可撤销的待办用 [undo](#自动待办与撤销)。
 - `GET /todos`、`POST /todos`、`PATCH /todos/:id` 和工作台使用同一份待办。待办列表单独请求，`bootstrap` 保持原结构。
 - `GET /captures` 支持 `limit` 和 `offset`。`POST /captures` 接收 `{type, text, requestId?}`，类型可为 `note`、`idea` 或 `journal`。聊天和速记均沿用 Event 流程，幂等键按设备和操作隔离。
 
@@ -177,9 +186,9 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 {"eventId":"audit1","kind":"calendar","targetId":"calendar1","duplicate":false}
 ```
 
-- 聊天的 `requestId` 可选，建议每次新消息使用一个 UUID，网络重试保留原键。相同设备、键和内容回读原回复及仍待确认的草稿，换内容返回 `409`。确认必须在正文提供独立的 `requestId`。两者均为 1–128 位，首位 ASCII 字母或数字，其后允许 ASCII 字母、数字和 `._:-`。同时发送 `Idempotency-Key` 请求头时值须一致，格式或字段错误返回 `400`。
-- 未确认不创建目标。确认响应的 `eventId` 是审计事件，`targetId` 是新日程、待办或待审记忆提案的 ID。默认记忆提案可在两端审核。明确要求记住稳定偏好并由用户确认时可传 directApply=true，响应同时返回 directApply=true，targetId 指生效的画像。
-- `actionId` 与来源和设备绑定。其他设备、跨 Web 与移动端、未知动作均为 `404`，包括重复确认。带设备 Bearer 访问工作台管理或 Web 确认接口返回 `403`。待确认动作从回复起有效 24 小时，过期、业务冲突或本设备确认键已用于另一动作返回 `409`。同一动作重试只返回原结果和 `duplicate:true`，已成功的确认不受过期影响。
+- 聊天的 `requestId` 可选，建议每次新消息使用一个 UUID，网络重试保留原键。相同设备、键和内容回读原回复、仍待确认的草稿及已创建待办的最新卡片状态，换内容返回 `409`。确认必须在正文提供独立的 `requestId`。两者均为 1–128 位，首位 ASCII 字母或数字，其后允许 ASCII 字母、数字和 `._:-`。同时发送 `Idempotency-Key` 请求头时值须一致，格式或字段错误返回 `400`。
+- 仍处于 pending 的卡片不创建目标。确认响应的 `eventId` 是审计事件，`targetId` 是新日程、待办或待审记忆提案的 ID。默认记忆提案可在两端审核。明确要求记住稳定偏好并由用户确认时可传 directApply=true，响应同时返回 directApply=true，targetId 指生效的画像。
+- `actionId` 与来源和设备绑定。其他设备、跨 Web 与移动端、未知动作均为 `404`，包括重复确认。带设备 Bearer 访问工作台管理或 Web 确认接口返回 `403`。待确认动作从回复起有效 24 小时，过期、业务冲突或本设备确认键已用于另一动作返回 `409`。同一动作重试只返回原结果和 `duplicate:true`，已成功的确认不受过期影响。撤销后不能重放确认。
 
 忽略一张仍待处理的卡，向 `POST /chat/actions/a1/dismiss` 仅发送 `{"requestId":"dismiss-club"}`。返回 `200`，只追加一次审计事件，不创建目标。
 
@@ -187,7 +196,97 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 {"actionId":"a1","status":"dismissed","eventId":"audit2","dismissedAt":"2027-02-28T16:10:00.000Z","duplicate":false}
 ```
 
-确认与忽略共用本设备的动作键空间。重复忽略使用原键或未占用的新键，返回原时间和事件，`duplicate:true`。已确认再忽略、已忽略再确认、过期、键已绑定其他动作均返回 `409`。缺键、附加字段或键不匹配返回 `400`。对他端卡片操作或重放返回 `404`。无效凭据在处理正文前返回 `401`。
+确认、忽略与撤销共用本设备的动作键空间。重复忽略使用原键或未占用的新键，返回原时间和事件，`duplicate:true`。已确认再忽略、已忽略再确认、过期、键已绑定其他动作均返回 `409`。缺键、附加字段或键不匹配返回 `400`。对他端卡片操作或重放返回 `404`。无效凭据在处理正文前返回 `401`。
+
+## 自动待办与撤销
+
+W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:<UUID>` 共用下列行为。WebView 使用 Web 身份，配对 Windows 与 Android 使用 M。会话 ID 只选历史范围，换会话、伪造请求字段或消息正文都不会改变动作归属。
+
+- 明确说「待办：交周报」「记个待办」「加个待办」「加待办」「建待办」「提醒我」「别忘了」或「todo」并给出任务时，只有通过格式、业务、隐私和本轮内容校验且与指令对应的 `todo` 才自动加入。否定、纯疑问、查询清单、泛提和引述不授权写入。混合消息逐项判断，普通草稿仍按上例返回四个字段。日程、闹钟提醒、长期偏好及记忆须点卡确认，创建待办不会设闹钟。
+- 正式待办、`chat_action_confirmed` 审计（`auto_applied=true`）和来源关联在同一事务保存。写入失败回滚卡片与目标，主回复仍可成功。仅以回执或同步卡片判断成功。重新发送原聊天键及相同内容不会重复创建。
+- 自动卡直接为 `confirmed`，`autoApplied:true` 同时出现在卡片与 `result`。手动确认的对话待办也能撤销，没有 `autoApplied`。只有原端且可撤销时 `canUndo:true`，其他端可同步但三个操作标志都为 false。待确认的 24 小时限制不适用于已创建待办，即使卡片带有 `expiresAt`。
+- 撤销仅接受 `{"requestId":"undo-report-second"}` 这种单字段 JSON，键规则与确认相同，须用独立键。服务端把 open 或 waiting 置为 cancelled，记录理由、原目标、确认事件及 `chat_action_undone`。已手动取消时保留原原因，仍可完成卡片撤销。成功后推进该轮和会话的序号，按原 `afterSeq` 拉取变化。完成或重新打开待办也会刷新撤销能力。
+- 撤销后投影为 `status:"dismissed"`、`undone:true`、`canUndo:false`。保留 `draft`、`confirmedAt` 和 `result`，`dismissedAt` 是撤销时间。普通忽略不带 `undone` 或 `result`。同键重试返回原 `eventId`、`targetId` 及 `duplicate:true`，不再次变更状态或序号。
+
+| HTTP | 处理 |
+| --- | --- |
+| 400 | 缺键、格式错误、额外字段或幂等头不匹配 |
+| 401 | M 在读正文前验证 Bearer，缺失、无效、过期、已吊销均拒绝 |
+| 403 | W 携带设备凭据，或来源不在允许列表 |
+| 404 | 动作不存在、非原端或非原设备，重放也先检查归属 |
+| 409 | 待确认、已过期、普通忽略、非待办、目标已完成或无效、键冲突、换键重复撤销、撤销后重试确认或忽略 |
+
+### 配对设备实测样例
+
+以下为本机模拟服务的 Windows 配对设备响应，Android 字段相同。发送 `{"text":"提醒我交周报","requestId":"auto-report","conversationId":"personal:8c441fe9-ff50-44cd-a2f6-04e486498dfe"}`。示例 ID 只属于临时库，接入时使用当前响应的真实值。Web 样例见[工作台自动待办](api-smoke-test.md#工作台自动待办)。
+
+首发 `POST /api/mobile/v1/chat` 的 `actions` 数组与撤销前原端 `GET /api/mobile/v1/chat/sync` 的 `turns[].actions` 数组相同（`syncSeq=103`）。
+
+```json
+[
+  {
+    "kind": "todo",
+    "draft": {
+      "title": "交周报"
+    },
+    "actionId": "f70a6d5a-21fb-4ccb-a0e7-8060844da91e",
+    "sourceEventId": "bcca153c-c75c-5d0e-9237-3f2aef4677e8",
+    "expiresAt": "2026-12-21T09:22:19.552Z",
+    "status": "confirmed",
+    "canDismiss": false,
+    "canConfirm": false,
+    "canUndo": true,
+    "autoApplied": true,
+    "confirmedAt": "2026-12-20T09:22:19.553Z",
+    "result": {
+      "kind": "todo",
+      "targetId": "f3d8fc61-3e39-4aa7-9fbe-bd7bae2766ea",
+      "autoApplied": true
+    }
+  }
+]
+```
+
+`POST /api/mobile/v1/chat/actions/f70a6d5a-21fb-4ccb-a0e7-8060844da91e/undo` 的请求体、首次 200 和同键重放 200 依次如下。
+
+```json
+{"requestId":"undo-report-second"}
+```
+
+```json
+{"eventId":"03d816c7-0452-4605-9140-bf522804f140","kind":"todo","targetId":"f3d8fc61-3e39-4aa7-9fbe-bd7bae2766ea","duplicate":false,"undone":true}
+```
+
+```json
+{"eventId":"03d816c7-0452-4605-9140-bf522804f140","kind":"todo","targetId":"f3d8fc61-3e39-4aa7-9fbe-bd7bae2766ea","duplicate":true,"undone":true}
+```
+
+撤销后同一轮的 `turns[].actions[0]` 如下（`syncSeq=104`）。
+
+```json
+{
+  "kind": "todo",
+  "draft": {
+    "title": "交周报"
+  },
+  "actionId": "f70a6d5a-21fb-4ccb-a0e7-8060844da91e",
+  "sourceEventId": "bcca153c-c75c-5d0e-9237-3f2aef4677e8",
+  "expiresAt": "2026-12-21T09:22:19.552Z",
+  "status": "dismissed",
+  "canDismiss": false,
+  "canConfirm": false,
+  "canUndo": false,
+  "autoApplied": true,
+  "undone": true,
+  "confirmedAt": "2026-12-20T09:22:19.553Z",
+  "dismissedAt": "2026-12-20T09:22:19.615Z",
+  "result": {
+    "kind": "todo",
+    "targetId": "f3d8fc61-3e39-4aa7-9fbe-bd7bae2766ea",
+    "autoApplied": true
+  }
+}
+```
 
 ## 个人聊天同步
 
@@ -207,7 +306,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
     "userText":"帮我记录下周一晚上有社团大会","replyText":"[mock companion] 帮我记录下周一晚上有社团大会",
     "errorMessage":null,
     "actions":[{
-      "actionId":"a1","kind":"calendar","status":"pending","canConfirm":false,"canDismiss":false,
+      "actionId":"a1","sourceEventId":"input1","kind":"calendar","canUndo":false,"status":"pending","canConfirm":false,"canDismiss":false,
       "expiresAt":"2027-03-01T16:05:01.000Z",
       "draft":{"title":"社团大会","tagId":"personal","schedule":{
         "kind":"timed","startsAt":"2027-03-08T11:00:00.000Z",
@@ -222,7 +321,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 - `conversationId` 可省略，支持 `personal:main` 和 `personal:<UUID>`，不存在返回 `404 {"error":"conversation_not_found"}`。`limit` 默认 30，范围 1–100。非法、未知、重复参数，无效或跨会话游标，或 `before` 与 `afterSeq` 同传均为 `400`。
 - `jobId` 是本地合并主键。旧记录及无请求键的 `clientRequestId` 为 `null`。不同端可用相同请求键，乐观消息应按来源和请求键匹配。工作台来源为 `{"channel":"web","label":"Workspace"}`。旧记录缺设备信息时可无 `deviceId`。
 - 轮次状态为 `queued | running | succeeded | failed`。无可见回复时 `replyEventId`、`replyText` 为 `null`，无卡片为 `[]`。仅失败时 `errorMessage` 为 `"processing failed"`，其他状态为 `null`。
-- 卡片状态为 `pending | confirmed | dismissed | expired`，始终带完整 `draft`。只有原设备可处理自己的待处理卡，Web 卡只允许工作台操作。按服务端 `canConfirm`、`canDismiss` 分别控制按钮，终态都为 `false`。确认后可带 `confirmedAt` 与 `result:{"kind":"calendar","targetId":"calendar1"}`，忽略后带 `dismissedAt`。不适用的字段省略。过期由服务器结算，无新消息也能通过增量收到。
+- 卡片状态为 `pending | confirmed | dismissed | expired`，始终带完整 `draft`。只有原设备可处理自己的待处理卡，Web 卡只允许工作台操作。`canConfirm` 和 `canDismiss` 在终态都为 `false`，撤销按钮单独看 `canUndo`。确认后可带 `confirmedAt` 与 `result:{"kind":"calendar","targetId":"calendar1"}`，忽略后带 `dismissedAt`。不适用的字段省略。过期由服务器结算，无新消息也能通过增量收到。
 
 **客户端接入步骤**
 

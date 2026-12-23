@@ -12,6 +12,7 @@ import {
 import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../application/client-releases.js"
 import { unsafeDisplayText } from "../../application/visible-content.js"
 import { getDailyReview, requireDeviceSummary } from "../../application/daily-review.js"
+import * as study from "../../application/study.js"
 import { EventIdentityConflictError, isPersonalChat, isWebConversationId } from "../../domain/event/store.js"
 import {
   ChatActionConflictError,
@@ -246,7 +247,8 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, device?: Au
 
   const text = typeof parsed.text === "string" ? parsed.text.trim() : ""
   if (!text) return json(res, 400, { error: "text is required" })
-  if (!mobileDeviceId && (parsed.page === "android" || parsed.page === "windows" || "platform" in parsed || "deviceId" in parsed)) {
+  if (!mobileDeviceId && (parsed.page === "android" || parsed.page === "windows" || "platform" in parsed ||
+      "deviceId" in parsed || "mobileDeviceId" in parsed || "metadata" in parsed)) {
     return json(res, 400, { error: "mobile identity requires the mobile chat endpoint" })
   }
   const chatScope = parseChatScope(parsed.conversationId, Boolean(mobileDeviceId))
@@ -351,7 +353,8 @@ async function handleChatAction(req: IncomingMessage, res: ServerResponse, match
         resolveIdempotencyKey(req, body.requestId) !== body.requestId) {
       return json(res, 400, { error: "invalid action request" })
     }
-    json(res, 200, resolveChatAction(match[2] === "dismiss" ? "dismiss" : "confirm",
+    const operation = match[2] === "undo" || match[2] === "dismiss" ? match[2] : "confirm"
+    json(res, 200, resolveChatAction(operation,
       match[1], scopedRequestId(body.requestId, deviceId)!, deviceId, body.directApply))
   } catch (err) {
     if (err instanceof ChatRequestValidationError) return json(res, 400, { error: err.message })
@@ -1149,7 +1152,8 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       return json(res, 200, issued)
     }
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
-    const device = token && req.headersDistinct.authorization?.length === 1 && authenticateMobileDevice(token)
+    const recordActivity = route !== "/reviews/daily" && !route.startsWith("/study/")
+    const device = token && req.headersDistinct.authorization?.length === 1 && authenticateMobileDevice(token, recordActivity)
     if (!device) return json(res, 401, { error: "valid mobile bearer token is required" })
     const deviceId = device.id
     if (forbiddenOrigin) return json(res, 403, { error: "origin not allowed" })
@@ -1159,7 +1163,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     if (route === "/session/revoke" && method === "POST") return json(res, 200, revokeMobileDevice(deviceId))
     if (route === "/chat" && method === "POST") return await handleChat(req, res, device)
     if (route === "/chat/sync" && method === "GET") return handleChatSync(url, res, deviceId)
-    const action = /^\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(route)
+    const action = /^\/chat\/actions\/([^/]+)\/(confirm|dismiss|undo)$/.exec(route)
     if (action && method === "POST") return await handleChatAction(req, res, action, deviceId)
     if (route === "/health" && method === "GET") return json(res, 200, { ok: true, timeZone: config.timeZone, serverVersion })
     if (route === "/profile/avatar" && (method === "GET" || method === "PUT" || method === "DELETE")) {
@@ -1281,6 +1285,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       if (origin && !config.allowedOrigins.includes(origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
+      if (url === "/api/study/timetable") res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       res.writeHead(204)
       res.end()
       return
@@ -1292,7 +1297,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "workspace access required" })
     }
-    const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss)$/.exec(url)
+    const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss|undo)$/.exec(url)
     const chatSync = url === "/api/chat/sync" && req.method === "GET"
     const conversations = url.startsWith("/api/") && conversationRoute.exec(url.slice("/api".length))
     const dailyReview = url === "/api/reviews/daily" && req.method === "GET"
@@ -1373,6 +1378,9 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     }
     json(res, 404, { error: "not found" })
   } catch (err) {
+    if (err instanceof study.StudyError) {
+      return json(res, err.status, { error: err.message, conflicts: err.conflicts })
+    }
     if (err instanceof ChatConversationError) {
       res.setHeader("Cache-Control", "no-store")
       return json(res, err.status, { error: err.message })
@@ -1388,6 +1396,42 @@ async function handleSharedRoutes(
   req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean, device: boolean,
 ) {
   const method = req.method
+  if (route.startsWith("/study/")) {
+    res.setHeader("Cache-Control", "no-store")
+    if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
+      return json(res, 403, { error: "origin not allowed" })
+    }
+    const params = Object.fromEntries(url.searchParams)
+    if (method === "GET") {
+      if (route === "/study/overview") return json(res, 200, study.getStudyOverview(params))
+      if (route === "/study/blocks") return json(res, 200, study.getStudyBlocks(params))
+      if (route === "/study/timetable") return json(res, 200, study.getTimetable())
+    }
+    const block = /^\/study\/blocks\/([^/]+)$/.exec(route)
+    const subject = /^\/study\/subjects\/([^/]+)$/.exec(route)
+    if (method === "DELETE" && block) return json(res, 200, study.deleteStudyBlock(block[1]))
+    if (device && ((method === "PUT" && route === "/study/timetable") ||
+        (method === "POST" && route === "/study/timetable/overrides"))) {
+      return json(res, 403, { error: "workspace access required" })
+    }
+    if (method === "POST" || method === "PATCH" || method === "PUT") {
+      const input = await readJsonObject(req, res)
+      if (!input) return
+      if (method === "PATCH") {
+        if (route === "/study/plan") return json(res, 200, { plan: study.patchStudyPlan(input) })
+        if (subject) return json(res, 200, { subject: study.writeStudySubject(input, subject[1]) })
+        if (block) return json(res, 200, { block: study.writeStudyBlock(input, block[1]) })
+      }
+      if (method === "POST") {
+        if (route === "/study/subjects") return json(res, 201, { subject: study.writeStudySubject(input) })
+        if (route === "/study/blocks") return json(res, 201, { block: study.writeStudyBlock(input) })
+        if (route === "/study/schedule/generate") return json(res, 200, study.generateStudySchedule(input))
+        if (!device && route === "/study/timetable/overrides") return json(res, 201, { override: study.postOverride(input) })
+      }
+      if (!device && method === "PUT" && route === "/study/timetable") return json(res, 200, study.putTimetable(input))
+    }
+    return json(res, 404, { error: "not found" })
+  }
   if (method === "GET") {
     if (["/memory/topics", "/memory/profile", "/memory/timeline", "/memory/search"].includes(route) &&
         url.searchParams.has("state") && !parseMemoryListState(url.searchParams.get("state")!)) {

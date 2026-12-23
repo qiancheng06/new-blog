@@ -411,7 +411,9 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 ### 2. Tauri IPC 桥接层与统一 API 代理（JS 零接触明文 Token）
 
 - **`apps/workspace/src/shared/desktop/desktopBridge.ts`**：
-  - 导出 `isDesktopBundleBuild()` / `isDesktopBundle()`（结合构建期 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"` 与运行时 Tauri 壳探测），避免桌面包首帧闪现 Web 下载按钮，同时保障 Web SSR 零 hydration mismatch。
+  - 导出 `isDesktopBundleBuild()`、`isLocalDesktopOrigin()`、`isDesktopBundle(win?, options?)` 与 `isLegacyRemoteDesktopShell(win?, options?)`：
+    - `isDesktopBundle()` **仅在**编译期 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"`，或运行于本地 Tauri 打包源（`location.hostname === "tauri.localhost"` / `*.tauri.localhost` / `location.protocol === "tauri:"`）且存在 Tauri IPC 时才返回 `true`；远程域名 Web SSR（如 `https://workbench.knotcloud.me`、`http://127.0.0.1:5173`）即使被旧版 `v1.0.12` 远程 Tauri 壳加载（存在 `window.__TAURI__`）也严格返回 `false`。
+    - `isLegacyRemoteDesktopShell()` 定义为存在 Tauri 运行时且 `!isDesktopBundle()`，仅在客户端 `useEffect` 后激活展示，确保零 React hydration mismatch。
   - 严格对齐 7 个锁定 Rust IPC 命令与 `feat/desktop-local-bundle-shell`（`4a78c1f7`）接缝：所有 IPC 均传顶层 camelCase 参数（绝不套 `payload` / `input` 外层对象）——`desktop_get_app_info`、`desktop_session_status`、`desktop_pair({ apiBaseUrl, pairingCode, deviceName })`（白名单归一化返回，JS 永远不接触、不存储明文 Token）、`desktop_unpair`、`desktop_api_request({ method, path, query?, headers?, body? })`（强制 `/api/mobile/v1/...` 相对路径、剥离 JS `Authorization` 头，收到 `401` 自动触发失效事件回退配对页）、`desktop_check_update`、`desktop_download_and_install_update` 及 `listenDesktopUpdateProgress`（严格监听 `desktop-update-progress` 全部 5 态 `downloading` / `verifying` / `installing` / `error` / `cancelled`，SSR 与普通浏览器安全降级为空函数）；全桌面可达交互组件（含解除配对与日历标签删除）均禁用原生 `window.confirm` / `window.alert` / `window.prompt`。
 - **`apps/workspace/src/shared/api/personaApi.ts` & `orcaSnapshotApi.ts`**：
   - Web 模式 100% 保持既有 `personaUrl('/api/...') + fetch()` 不变；
@@ -437,6 +439,25 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 桌面包已配对首页 `/` | 顶栏下载图标 `0`，左栏无下载/扫码并展示 `v1.1.0` + `有更新`，三键 `38×42px` 齐平，经 `desktop_api_request` 完成数据拉取 | `0 / 0 / 0` | `0 / 0 / 0` |
 | 桌面包 `/system/#desktop-update` & `settings` | 显示 `#desktop-update`（无 `#client-downloads`）、`发现新版本 v1.2.0` 与流式进度条 `14.1 MB / 23.5 MB · 60%`；`cancelled` 提示与内联二次确认「解除本机配对」退回配对页均通过 | `overflowX = 0` | `0 / 0 / 0` |
 | Web SSR 回归（无 `__TAURI__`）`/` & `/system#client-downloads` | 无配对拦截、顶栏下载图标 `1`、窗口三键 `0`、左栏保留 `客户端下载` 与 `扫码配对`、`/system` 保留 `#client-downloads`（无 `#desktop-update`） | `0 / 0` | `0 / 0 / 0` |
+
+### 5. 旧版远程桌面壳兼容（`feat/workspace-legacy-desktop-compat`，基于 `53014ce`）
+
+为解决 `v1.2.0` 上线后，未覆盖安装新包的用户仍用旧版 `v1.0.12` 远程桌面壳打开线上 Web SSR 时被误判进入 `DesktopPairingGate` 的问题：
+
+- **判定边界（`desktopBridge.ts`）**：
+  - `isDesktopBundle(win?, options?)` 仅在 `NEXT_PUBLIC_DESKTOP_BUNDLE === "1"` 或本地打包源（`tauri.localhost` / `*.tauri.localhost` / `tauri:`）且存在 Tauri 运行时下返回 `true`，杜绝旧版远程 Tauri 壳误触发桌面本地包路径。
+  - `isLegacyRemoteDesktopShell(win?, options?)` 识别远程域名下的旧版 Tauri 壳（存在 Tauri 运行时且 `!isDesktopBundle()`）；`PwaRegister.tsx` 同步在任意 Tauri 壳下跳过 `sw.js` 注册以防 WebView2 缓存粘滞。
+- **旧壳体验与温润鼠尾草引导条（`ApplicationFrame.tsx` + `demo-workspace.css`）**：
+  - 旧壳访问线上 Web SSR 时**绝不进入 `DesktopPairingGate`**，零 `desktop_*` IPC 调用，完整按正常 Web SSR（Cloudflare Access Cookie + `/api/*`）工作，并保留顶栏/左栏 `/system#client-downloads` 下载入口与无边框窗口三键控制。
+  - 客户端 `useEffect` 检测到旧壳且本会话未关闭（`sessionStorage["persona.workspace.legacyDesktopBannerDismissed"] !== "1"`）时，在顶栏下方展示一条 `30px` 单行紧凑方案 B 温润鼠尾草升级引导条（含「前往下载」直达 `/system#client-downloads` 与「关闭」按钮，点击写入 `sessionStorage` 本会话不再弹出）；普通浏览器与真 `v1.2.0+` 本地桌面包均不渲染该引导条。
+- **纵深兜底（`desktopPairingHelpers.ts`）**：`formatDesktopPairError()` 对 Tauri 缺失命令或权限/ACL 拒绝类英文错误（`not found`、`unknown command`、`not allowed`、`permission`、`acl`，不区分大小写）明确映射为中文升级提示 `当前桌面客户端版本过旧，请前往工作台「客户端下载」安装新版`，并完整保留原有配对码失效（`401`）、限流（`429`）与网络错误映射。
+- **Headless Chrome 三态实测（`1440×900` & `1366×768`）**：
+
+| 状态 | 视口 | 关键实测指标 | 溢出指标（`overflowX / docY / scrollY`） | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- | --- |
+| 态 1 · 普通 Web SSR（无 `__TAURI__`） | `1440×900` / `1366×768` | `pairingGate=0`，`banner=0`，`topbarDownloadBtn=1`，`#client-downloads=1` | `0 / 0 / 0` | `0 / 0 / 0` |
+| 态 2 · 旧版远程 Tauri 壳（Web SSR 注入 `__TAURI__`） | `1440×900` / `1366×768` | `pairingGate=0`，`legacyIpcCalls=0`，单行引导条 `30px` 含 `/system#client-downloads` 与关闭按钮；关闭后 `sessionStorage=1` 且刷新保持关闭，`#client-downloads=1` | `0 / 0 / 0` | `0 / 0 / 0` |
+| 态 3 · 本地打包桌面端（`export:desktop` + mock `__TAURI__`） | `1440×900` / `1366×768` | 未配对进入 `DesktopPairingGate`（`连接工作台`），已配对进首页且隐藏下载；全程 `banner=0` | `0 / 0 / 0` | `0 / 0 / 0` |
 
 ## 多级记忆全生命周期治理与对话可解释性（Memory v2，`feat/memory-v2-workspace`）
 
@@ -472,6 +493,57 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 首页 `/` `TodayAgentCanvas` | 浅色 | `引用记忆 3` 折叠/展开列出画像/主题/时间线；`直接记住`（`directApply: true` → `已记住`）与 `加入待审`（`directApply: false` → `已加入待审`）全通过 | `0` | `0 / 0` |
 | `/ai/review` 晚间复盘 | 浅色 | 真实置信度 `64%`、来源原文与快捷原因胶囊展示正常，空 `reason` 接受通过 | `0` | `0 / 0` |
 | `/system` Web 态 & 桌面态 | 浅色 | Web 态加载 2 条失败 `analysis_jobs` 并 `202` 重试成功（余 `1` 条）；桌面态 `analysis-jobs` 请求数 `0` 且区块隐藏 | `0` | `0 / 0` |
+
+## 对话自动加待办卡片、一键撤销与桌面来源徽标修正（`feat/chat-auto-todo-workspace`）
+
+基于核心后端 `feat/chat-auto-todo-fix`（`e4058d2e`），完成工作台 Web 与 Windows 桌面端自动生效待办卡片、一键撤销及消息来源徽标精准区分：
+
+### 1. 自动加待办状态优先级与一键撤销（`chatActionsApi.ts`、`ChatActionCards.tsx`、`WorkspaceChatProvider.tsx`）
+- **新增字段归一化**：`normalizeChatActions` 保留并白名单归一化 `autoApplied?: boolean`、`canUndo?: boolean`、`undone?: boolean` 及 `result.autoApplied?: boolean`。
+- **严格渲染优先级（仅作用于 `kind === "todo"`；`calendar` 与 `memoryProposal` 保持既有交互 100% 不变）**：
+  1. `undone === true`（或本地撤销成功瞬态 `transient.status === "undone"`）→ 展示 **「已撤销」**（无按钮）；
+  2. `status === "confirmed"` 且 `autoApplied === true` → 展示 **「已加入待办」**；当 `canUndo === true` 时显示轻巧 **「撤销」** 按钮（零 `window.confirm`/`alert`/`prompt`，一键撤销并防重入）；
+  3. 手动 `confirmed` 待办（`!autoApplied`）→ 展示 **「已添加」**；当 `canUndo === true` 时同样显示 **「撤销」** 按钮；
+  4. `status === "pending"` → 保持 **「确认 / 忽略」**（非原设备 `!canConfirm && !canDismiss` 保持 **「待原设备确认」**）；
+  5. 普通 `dismissed`（`undone !== true`）保持 **「已忽略」**，`expired` 保持 **「已过期」**。
+- **一键撤销接口与幂等重试**：`undoChatAction(actionId, requestId)` 严格向 `POST /api/chat/actions/:actionId/undo` 仅发送 `{ requestId }`（桌面打包态由 `personaApi.ts` 自动 1:1 映射至 `/api/mobile/v1/chat/actions/:actionId/undo`）；网络/5xx 失败重试经 `getOrCreateActionRequestId(actionId, "undo", store)` 复用同一 `requestId`；`sharedActionStateMap` 同步支持 `undoing` / `undone` 跨面板瞬态同步（`TodayAgentCanvas`、`/ai`、`ChatDock`）；收到 `409` 时展示简短中文冲突提示并触发会话增量同步与待办刷新。
+- **右侧「今日待办」实时联动**：`WorkspaceChatProvider` 通过 `collectUnseenAutoAppliedTodoActionIds` / `collectUnseenUndoneTodoActionIds` 对 `POST /api/chat` 回执及 `GET /api/chat/sync` 增量同步到的新增自动待办（未撤销）与他端撤销事件去重触发一次 `notifyRuntimeWorkChanged()`（初始化与翻页历史仅记入已见集合、不重复触发），撤销成功后即时切换为「已撤销」、调用 `notifyRuntimeWorkChanged()` 并广播跨标签同步。
+
+### 2. 消息来源徽标修正（`chatSyncApi.ts`）
+- `formatOriginBadge` 在 `origin.channel === "mobile"` 时按 `origin.label` 精准区分：`Windows`（兼容大小写与 `desktop`）显示 **「桌面」**，`Android`（及其他手机端）显示 **「手机」**；`Web`（`null`）与 `Telegram`（`Telegram`）保持原逻辑不变，覆盖 `TodayAgentCanvas`、`AiChatPage`、`ChatDock` 与 `ConversationHistoryModal`（`lastOrigin`）。
+
+### 3. Headless Chrome 实测结果（`1440×900`）
+| 场景 | 关键实测验证 | 溢出（`overflowX / docOverflowY`） | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- |
+| 消息来源徽标 & 历史卡片 | `origin: { channel: "mobile", label: "Windows" }` 渲染 `桌面`、`Android` 渲染 `手机`；`undone: true` 渲染 `已撤销`（`0` 按钮），普通 `dismissed` 渲染 `已忽略` | `0 / 0` | `0 / 0 / 0` |
+| 自动加待办 & 一键撤销 | 发送消息返回 `autoApplied: true, canUndo: true` 卡片显示 `已加入待办` + `撤销` 且右侧 `今日待办` 即时刷新出现新待办（`1 → 2`）；点击 `撤销` 发出 `POST /api/chat/actions/:id/undo` 仅带 `{ requestId }`，卡片切为 `已撤销`（`0` 按钮）且右侧 `今日待办` 即时移除（`2 → 1`） | `0 / 0` | `0 / 0 / 0` |
+| `409` 冲突撤销 | 模拟 `409` 返回，卡片展示中文提示 `该待办已撤销或已完成，无法撤销（409）。` 并自动触发 `/api/chat/sync` 刷新收起已失效的 `撤销` 按钮 | `0 / 0` | `0 / 0 / 0` |
+
+## 2028 考研强时间盒视图、课表/日历叠加与复盘联动（`feat/study-plan-timetable-workspace`）
+
+基于核心后端 `feat/study-plan-timetable-backend`（`9a73e256`）及权威契约 [study-plan.md](../04-application/study-plan.md)，延续方案 B 温润鼠尾草审美（浅 `#F2EDE4` / `#FCFAF6` / `#4A6349`，深 `#191816` / `#21201D` / `#7DA17B`），零 `window.confirm` / `alert` / `prompt`，严格禁止任何课表导入/课程新建/编辑/删除 UI：
+
+### 1. `/study` 28 考研强时间盒主视图（`StudyWorkspacePage.tsx` + `studyApi.ts`）
+- **侧栏与导出对齐**：桌面左栏（`WorkspaceSidebar.tsx`）与移动端抽屉（`MobileWorkspaceNav`）在「日历」正下方新增紧凑入口 **`考研`**（`/study`）；`export-desktop-static.mjs` 纳入 `study/index.html` 产物校验；`personaApi.ts` 保留 `PersonaApiError.payload` 并对 `/api/study/*` 自动 1:1 透传桌面态 `/api/mobile/v1/study/*`。
+- **顶部紧凑总览条**：展示 `2028 考研` + `距初试 XXX 天`、三段备考阶段胶囊（`基础` / `强化` / `冲刺`，点击直调 `PATCH /api/study/plan`）、目标院校（默认 `择校中`）/ 初试日期 / 每日目标分钟轻量内联编辑，以及 `tabular-nums` 本周完成/已排时长与连续天数 `streakDays`。
+- **4 科进度卡**（`数学一 / 英语一 / 政治 / 控制工程`）：4 列并排（窄屏自适应 2/1 列），含左侧柔和科目色条、偏好时段短标签（`上午 / 下午 / 晚间`）、本周分钟进度条、单元进度 `completedUnits / totalUnits`、`+1` 快捷步进与内联编辑（调 `PATCH /api/study/subjects/:id`）。
+- **强时间盒日程与排程**：
+  - `一键排今日` / `一键排本周` 配合 `replaceAuto`（「替换未完成自动块」）开关，先请求 `POST /api/study/schedule/generate`（`dryRun: true`）展开页内轻量预览条展示拟生成块数、时长、替换数与本周剩余缺口，点击 **`确认排入`** 才以 `dryRun: false` 落库；
+  - `+ 新增时间块`（调 `POST /api/study/blocks`，亦支持点选 `freeSlots` 空档自动填表）：收到 `409` 时原地列出冲突的课程/日程/学习块（类型、名称、时段），支持修改时段或点击 **`仍强制重叠写入`**（`allowOverlap: true`）；
+  - 日 / 周混排时间轴：后端投影课次 `courses[]` 标以柔和 **`课程`** 徽标且严格只读（无课表时仅显示 **`课表待写入`**）；学习块 `blocks[]` 支持页内 **`完成`** / **`+1`** / **`跳过`** / **`重开`** / **`删除`**，并派发 `STUDY_DATA_CHANGED_EVENT` 联动全站。
+
+### 2. 日历 `/calendar`、首页右侧栏与 `/ai/review` 复盘联动
+- **`/calendar`（`CalendarWorkspace.tsx`）**：监听 `STUDY_DATA_CHANGED_EVENT` 拉取 `GET /api/study/blocks?startDate=...&endDate=...`，在月 / 周 / 日视图及右侧议程按时间自然叠加只读课次（带 `课程` 徽标、无编辑/删除按钮）与交互式学习块（带科目色点，支持直接完成 / 跳过 / 重开 / 删除），绝不向 `calendar_events` 重复写入，兼容离线/空态静默降级。
+- **首页 `/` 右侧今日上下文栏（`WorkspaceOverview.tsx`）**：新增极简可折叠条 **`28 考研 · 距初试 X 天`**（标题点击直达 `/study`，右侧展示今日课程数 `课 N` 与今日完成比 `成 X/Y`），列出 `todayBlocks` 支持页内一键勾选完成并触发 `STUDY_DATA_CHANGED_EVENT`；精细重平衡右侧栏五段比例，确保 `1440×900` 下 **今日待办 + 日程 + 28 考研条 + 每日总结 + 待跟进（含 Orca 行与底部提示）** 全部清晰可见、零底沿裁切、零外层滚动。
+- **每日复盘 `/ai/review`（`dailyReviewApi.ts` + `AiReviewPage.tsx`）**：归一化 `GET /api/reviews/daily` 可选字段 `studySummary`，有考研数据时在三列卡片上方渲染单行紧凑 `review-study-strip`（展示阶段、倒计时、完成块数、投入/目标分钟及各科完成明细）；旧后端或无考研数据时完全隐藏不占位，不破坏一屏三列紧凑布局。
+
+### 3. Headless Chrome 实测结果（`1440×900`，浅色 & 深色）
+| 页面 / 场景 | 主题 | 关键实测验证 | 布局与溢出指标 | 控制台 / 页面 / Hydration 错误 |
+| --- | --- | --- | --- | --- |
+| `/study` 主视图与交互 | 浅色 & 深色 | 浅 `rgb(242, 237, 228)` / `rgb(252, 250, 246)`，深 `rgb(25, 24, 22)` / `rgb(33, 32, 29)`；4 科卡片完整、课程按钮数 `0`、无任何课表导入文案；`一键排今日` dryRun 预览→确认排入（`3 → 4` 块）、`409` 冲突提示含 `自动控制原理`→`仍强制重叠写入`（`4 → 5` 块）、打卡完成（`doneBlocks: 2`）全通过 | `overflowX = 0` | `0 / 0 / 0` |
+| 首页 `/` 右侧上下文栏 | 浅色 | 全部 5 区块完整落于视口：`rail 42→892 (850px)`、`todos 110→210`、`calendar 210→388`、`study 388→486 (98px)`、`summary 492→625 (133px)`、`followup 630→885 (255px)`、`orcaRow 802→822`、`orcaHint 844→856`（距底沿留白 `29px`，`followupScrollOverflow = 0`、`orcaBottomClipped = false`） | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
+| `/calendar` 月/周视图叠加 | 浅色 | 议程与周视图同时展示只读课次（`agendaCourses = 2`、`agendaCourseButtons = 0`、`timeCourses = 2`）与学习块（`agendaBlocks = 5`、`timeBlocks = 5`） | `overflowX = 0` | `0 / 0 / 0` |
+| `/ai/review` `studySummary` 联动 | 浅色 | 有 `studySummary` 时展示单行紧凑摘要条与 4 科明细；省略 `studySummary` 时 `stripPresent = false` 零占位 | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
 
 ## 回退基线与一键回退记录
 

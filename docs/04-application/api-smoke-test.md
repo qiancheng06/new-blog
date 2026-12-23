@@ -146,7 +146,12 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
   duplicate: boolean,
   conversationJobId: string,
   conversationJobStatus: "succeeded",
-  actions: Array<{ actionId: string, sourceEventId: string, kind: "todo" | "calendar" | "memoryProposal", draft: object }>
+  actions: Array<{
+    actionId: string, sourceEventId: string, kind: "todo" | "calendar" | "memoryProposal", draft: object,
+    status?: "confirmed" | "dismissed", autoApplied?: true, undone?: true, canUndo?: boolean,
+    canConfirm?: false, canDismiss?: false, confirmedAt?: string, dismissedAt?: string, expiresAt?: string,
+    result?: { kind: "todo", targetId: string, autoApplied?: true }
+  }>
 }
 ```
 
@@ -192,9 +197,9 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
     "conversationId":"personal:main","syncSeq":41,
     "createdAt":"2027-03-01T08:00:00.000Z","updatedAt":"2027-03-01T08:00:01.000Z",
     "status":"succeeded","origin":{"channel":"web","label":"Workspace"},
-    "userText":"加待办：交周报","replyText":"好的，请核对待办。","errorMessage":null,
+    "userText":"记一下：交周报","replyText":"好的，请核对待办。","errorMessage":null,
     "actions":[{
-      "actionId":"a1","kind":"todo","status":"pending","draft":{"title":"交周报"},
+      "actionId":"a1","sourceEventId":"u1","kind":"todo","canUndo":false,"status":"pending","draft":{"title":"交周报"},
       "expiresAt":"2027-03-02T08:00:01.000Z","canConfirm":true,"canDismiss":true
     }]
   }],
@@ -204,22 +209,98 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 
 - 每轮用稳定的 `jobId` 合并。无请求键或旧记录的 `clientRequestId` 为 `null`。两端键空间不同，不能仅用它去重。移动来源为 `{"channel":"mobile","deviceId":"d1","label":"Android"}`，设备身份来自已验证凭据。旧记录无法确定设备时省略 `deviceId`。网页和 WebView 共用 Web 来源，配对 Windows 设备的 label 为 Windows。
 - `createdAt` 取输入时间，`updatedAt` 取最近变更时间。状态为 `queued | running | succeeded | failed`。无可见回复时 `replyEventId`、`replyText` 为 `null`，`actions` 为 `[]`。失败时 `errorMessage` 为 `"processing failed"`，其余为 `null`。仅纳入有对话任务的可见 `web/message`，排除 Telegram、私密输入及其回复、非聊天记录。仅关联可见且指回输入的成功 Companion 回复和对应卡片。不会下发原始 metadata、模型错误或内部分析。
-- 同步轮次可含 injectedMemories 数组，元素为 {tier,id,label}，每次读取重新检查可见性。同步始终返回完整有效卡片草稿。三种 `kind` 和 `draft` 见 [动作示例](sprint-2-api-draft.md)。`status` 为 `pending | confirmed | dismissed | expired`。仅原端的待处理卡片可操作，Web 卡限工作台，移动卡限原设备。其他端和终态的 `canConfirm`、`canDismiss` 都为 `false`。权限标志不保证目标仍满足业务校验。确认后可有 `confirmedAt` 和 `result:{"kind":"todo","targetId":"t1"}`，忽略后有 `dismissedAt`。不适用的可选字段省略。
+- 同步轮次可含 injectedMemories 数组，元素为 {tier,id,label}，每次读取重新检查可见性。同步始终返回完整有效卡片草稿。三种 `kind` 和 `draft` 见 [动作示例](sprint-2-api-draft.md)。`status` 为 `pending | confirmed | dismissed | expired`。仅原端可确认或忽略待处理卡片，已确认的对话待办按 `canUndo` 开放撤销，Web 卡限工作台，移动卡限原设备。其他端和终态的 `canConfirm`、`canDismiss` 都为 `false`。权限标志不保证目标仍满足业务校验。确认后可有 `confirmedAt` 和 `result:{"kind":"todo","targetId":"t1"}`，忽略后有 `dismissedAt`。不适用的可选字段省略。
 
 **增量消费**。按 `conversationId` 分别保存首屏及该响应的 `latestSyncSeq`，再以 `GET /api/chat/sync?conversationId=personal:main&afterSeq=41&limit=30` 轮询。空页示例为 `{"turns":[],"latestSyncSeq":41,"hasMoreAfter":false,"nextAfterSeq":41}`。序号全局递增，但同步水位只取当前会话可见轮次的最大序号，无轮次为 0。改名、归档、恢复和其他会话的变化都不会推进该水位。跨会话套用 `before` 返回 `400`。
 
-1. 序号在 SQLite 事务内分配，可跳号。入队、运行、成功、失败、恢复、重试以及卡片生成、确认、忽略和过期都会推进。同步先结算到期卡片，再于同一快照读取轮次与可见水位。即使没有新消息，首次跨过到期时间的轮询也能收到变化。
+1. 序号在 SQLite 事务内分配，可跳号。入队、运行、成功、失败、恢复、重试以及卡片生成、确认、忽略、撤销、撤销能力变更和过期都会推进。同步先结算到期卡片，再于同一快照读取轮次与可见水位。即使没有新消息，首次跨过到期时间的轮询也能收到变化。
 2. 增量页只返回 `syncSeq > afterSeq` 的当前完整轮次，按序号升序，同轮多次变更可合并。按 `jobId` 保留较新版本，替换整组 `actions`。保存本页和 `nextAfterSeq` 后继续。若 `hasMoreAfter:true`，续拉值是本页最后一个序号，直接跳到本会话 `latestSyncSeq` 会漏项。取尽后 `nextAfterSeq` 等于本次快照水位。
 3. 用户上翻走 `before`，仍按版本合并。历史页的 `latestSyncSeq` 与单次 POST 的 `syncSeq` 均不能推进已有增量检查点。首次需要全量离线缓存也可从 `afterSeq=0` 逐页取尽。展示时按输入时间和唯一 ID 排序。
 
+### 工作台自动待办
+
+`POST /api/chat/actions/:actionId/undo` 与 `POST /api/mobile/v1/chat/actions/:actionId/undo` 共用[自动待办与撤销契约](mobile-api-v1.md#自动待办与撤销)。明确要求添加且提取出有效待办时会自动加入。单独的日程、闹钟提醒、记忆卡及意图不明的待办保持待确认。客户端应展示已加入的卡片，仅在 `canUndo:true` 时显示撤销。手动确认创建的对话待办也支持撤销。撤销后 `undone:true` 区分普通忽略，原始目标和确认记录保留。
+
+以下样例来自同一轮 Web 本机模拟请求，发送 `{"text":"提醒我交周报","requestId":"auto-report","conversationId":"personal:8c441fe9-ff50-44cd-a2f6-04e486498dfe"}`。配对设备实例见[设备样例](mobile-api-v1.md#配对设备实测样例)。
+
+首发 `POST /api/chat` 的 `actions` 数组与撤销前原端 `GET /api/chat/sync` 的 `turns[].actions` 数组相同（`syncSeq=113`）。
+
+```json
+[
+  {
+    "kind": "todo",
+    "draft": {
+      "title": "交周报"
+    },
+    "actionId": "b83ae1ef-549c-46fe-80a5-ed067347f167",
+    "sourceEventId": "245eabd5-544b-51b9-870e-89cb4c4074fc",
+    "expiresAt": "2026-12-21T09:22:19.826Z",
+    "status": "confirmed",
+    "canDismiss": false,
+    "canConfirm": false,
+    "canUndo": true,
+    "autoApplied": true,
+    "confirmedAt": "2026-12-20T09:22:19.827Z",
+    "result": {
+      "kind": "todo",
+      "targetId": "d844d8c6-f3a6-4165-b28b-f61955552618",
+      "autoApplied": true
+    }
+  }
+]
+```
+
+`POST /api/chat/actions/b83ae1ef-549c-46fe-80a5-ed067347f167/undo` 的请求体、首次 200 和同键重放 200 依次如下。
+
+```json
+{"requestId":"undo-report-second"}
+```
+
+```json
+{"eventId":"814b8371-0835-4177-9fa2-f45c4e753b3f","kind":"todo","targetId":"d844d8c6-f3a6-4165-b28b-f61955552618","duplicate":false,"undone":true}
+```
+
+```json
+{"eventId":"814b8371-0835-4177-9fa2-f45c4e753b3f","kind":"todo","targetId":"d844d8c6-f3a6-4165-b28b-f61955552618","duplicate":true,"undone":true}
+```
+
+撤销后同一轮的 `turns[].actions[0]` 如下（`syncSeq=114`）。
+
+```json
+{
+  "kind": "todo",
+  "draft": {
+    "title": "交周报"
+  },
+  "actionId": "b83ae1ef-549c-46fe-80a5-ed067347f167",
+  "sourceEventId": "245eabd5-544b-51b9-870e-89cb4c4074fc",
+  "expiresAt": "2026-12-21T09:22:19.826Z",
+  "status": "dismissed",
+  "canDismiss": false,
+  "canConfirm": false,
+  "canUndo": false,
+  "autoApplied": true,
+  "undone": true,
+  "confirmedAt": "2026-12-20T09:22:19.827Z",
+  "dismissedAt": "2026-12-20T09:22:19.888Z",
+  "result": {
+    "kind": "todo",
+    "targetId": "d844d8c6-f3a6-4165-b28b-f61955552618",
+    "autoApplied": true
+  }
+}
+```
+
+撤销时只提交新的动作键，手动已取消可正常撤销，已完成或不支持的状态返回 `409`。同键重试不会重复写入。换键重复撤销、撤销后重放确认或忽略均为 `409`。不存在或非原端（含重放）为 `404`。设备缺失、无效、过期或已吊销的 Bearer 均为 `401`。
+
 ### `POST /api/chat/actions/:actionId/confirm`
 
-用 `LLM_PROVIDER=mock` 给 `POST /api/chat` 发送 `{"text":"加待办：提交周报 @2027-03-01"}`。
+用 `LLM_PROVIDER=mock` 给 `POST /api/chat` 发送 `{"text":"记一下：提交周报 @2027-03-01"}`。
 `reply` 仍是 Companion 正文。`actions[0]` 的 `kind` 是 `todo`，`sourceEventId` 等于输入 `eventId`，
 `draft` 为 `{"title":"提交周报","dueDate":"2027-03-01"}`。另可发送
 `安排日程：2027-03-02 项目复盘` 或 `记住偏好：回复简短`。闲聊返回 `actions: []`。
-建议关联本次回复，有效期 24 小时。聊天重放仅返回仍可确认的建议，不生成新 ID。
-工作台的 `GET /api/conversations` 与详情也可回读对应 Web 回复的待确认 `actions`。Web 请求不能指定 `page:"android"` 或 `deviceId`。
+待确认建议关联本次回复，有效期 24 小时。聊天重放会返回仍可确认的建议，以及已创建待办的当前状态，不生成新 ID。
+工作台的 `GET /api/conversations` 与详情也可回读对应 Web 回复的草稿及已加入的待办卡片。Web 请求不能指定移动平台、设备或 `metadata`。
 主 Companion 最多等待模型 30 秒，独立提取最多 15 秒。模型请求并行，提取失败、拒绝或超时仍返回 `200`、正常正文与空数组。
 
 逐项确认时把真实 `actionId` 放入路径，只提交 `{"requestId":"confirm-weekly-01"}`。
@@ -230,9 +311,9 @@ Web 传裸 UUID 或 `workspace:<UUID>` 显式选择独立会话，响应为 `wor
 
 ### `POST /api/chat/actions/:actionId/dismiss`
 
-移动端对应 `POST /api/mobile/v1/chat/actions/:actionId/dismiss`。仅传 `{"requestId":"dismiss-weekly-01"}`，成功 `200` 返回 `{"eventId":"audit1","actionId":"a1","status":"dismissed","dismissedAt":"2027-03-01T08:10:00.000Z","duplicate":false}`。记录审计事件，不创建目标。同动作同操作重放（原键或未占用的新键）返回原事件和时间，`duplicate:true`，不再次推进序号。确认与忽略共用各端的动作键空间。已被其他卡片占用的键、相反终态或过期返回 `409`。未知、跨端和跨设备操作均为 `404`，重放同样检查。缺键、追加字段或带不匹配的幂等请求头返回 `400`。
+移动端对应 `POST /api/mobile/v1/chat/actions/:actionId/dismiss`。仅传 `{"requestId":"dismiss-weekly-01"}`，成功 `200` 返回 `{"eventId":"audit1","actionId":"a1","status":"dismissed","dismissedAt":"2027-03-01T08:10:00.000Z","duplicate":false}`。记录审计事件，不创建目标。同动作同操作重放（原键或未占用的新键）返回原事件和时间，`duplicate:true`，不再次推进序号。确认、忽略和撤销共用各端的动作键空间。已被其他卡片占用的键、相反终态或过期返回 `409`。未知、跨端和跨设备操作均为 `404`，重放同样检查。缺键、追加字段或带不匹配的幂等请求头返回 `400`。
 
-对话、确认与忽略要求 `application/json`，上限 64 KiB。对话、确认、忽略和复盘均沿用工作台网关，若有 `Origin`
+对话、确认、忽略与撤销要求 `application/json`，上限 64 KiB。对话、确认、忽略、撤销和复盘均沿用工作台网关，若有 `Origin`
 必须在允许列表中。详见 [Sprint 2 字段、错误与隐私约束](sprint-2-api-draft.md)。
 
 ### Mobile v1 冒烟
@@ -852,7 +933,7 @@ Telegram 的 `/t` 和 `/todo` 命令使用相同的投影路径，并在重新�
 ### `POST /api/conversation-jobs/:id/retry`
 
 同步重试一个失败的任务，并在新尝试之前追加一个 `conversation_retry_requested` 审计 Event。以 JSON 形式发送 `{}`。成功时返回任务、重试 Event id、存储的回复、输入 Event id 和回复 Event id。任务不存在返回 `404`；非失败任务返回 `409`。
-Web 重试成功也返回仍可确认的 `actions`。设备会话不能通过该工作台入口重试，返回 `404`。原设备可向 Mobile 聊天接口重发原键和内容。
+Web 重试成功也返回仍可确认的草稿和已加入待办的最新卡片。设备会话不能通过该工作台入口重试，返回 `404`。原设备可向 Mobile 聊天接口重发原键和内容。
 
 Conversation 任务从不存储提示词、回复文本、provider 输出或原始错误。回复文本保留在受管的 `companion_reply` Event 中。启动时会将中断的 pending/running 任务标记为失败，并带有受限的 `interrupted` 代码，以便可以显式恢复。
 

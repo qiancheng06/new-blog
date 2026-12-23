@@ -6,6 +6,7 @@ import { createChatRequestId } from "./conversationId"
 
 export type ChatActionKind = "todo" | "calendar" | "memoryProposal"
 export type ChatActionStatus = "pending" | "confirmed" | "dismissed" | "expired"
+export type ChatActionOperation = "confirm" | "dismiss" | "undo"
 
 export interface TodoActionDraft {
   title: string
@@ -32,6 +33,7 @@ export interface ChatActionResult {
   kind: ChatActionKind
   targetId: string
   directApply?: boolean
+  autoApplied?: boolean
 }
 
 interface ChatActionBase {
@@ -41,6 +43,9 @@ interface ChatActionBase {
   expiresAt?: string
   canConfirm: boolean
   canDismiss: boolean
+  canUndo?: boolean
+  autoApplied?: boolean
+  undone?: boolean
   confirmedAt?: string
   dismissedAt?: string
   result?: ChatActionResult
@@ -67,6 +72,14 @@ export interface DismissChatActionResponse {
   duplicate: boolean
 }
 
+export interface UndoChatActionResponse {
+  eventId: string
+  kind: ChatActionKind
+  targetId: string
+  duplicate: boolean
+  undone: boolean
+}
+
 export interface ChatActionSummaryDetail {
   label: string
   value: string
@@ -80,14 +93,36 @@ export interface ChatActionSummary {
 }
 
 /** Transient-only client UI state; authoritative terminal outcomes live on the server. */
-export type ChatActionTransientStatus = "confirming" | "dismissing" | "conflict" | "error"
+export type ChatActionTransientStatus =
+  | "confirming"
+  | "dismissing"
+  | "undoing"
+  | "undone"
+  | "conflict"
+  | "error"
 
 export interface ChatActionTransientState {
   status: ChatActionTransientStatus
-  operation?: "confirm" | "dismiss"
+  operation?: ChatActionOperation
   directApply?: boolean
   requestId?: string
   errorMessage?: string
+}
+
+export type ChatActionDisplayMode =
+  | "undone"
+  | "auto_applied"
+  | "confirmed"
+  | "dismissed"
+  | "expired"
+  | "readonly_pending"
+  | "pending"
+
+export interface ChatActionDisplayState {
+  mode: ChatActionDisplayMode
+  statusLabel: string | null
+  showUndoButton: boolean
+  visualStatus: string
 }
 
 export const CHAT_ACTION_STATE_EVENT = "persona-chat-action-state-change"
@@ -165,6 +200,7 @@ function normalizeActionResult(raw: unknown): ChatActionResult | undefined {
     kind: record.kind,
     targetId,
     ...(typeof record.directApply === "boolean" ? { directApply: record.directApply } : {}),
+    ...(typeof record.autoApplied === "boolean" ? { autoApplied: record.autoApplied } : {}),
   }
 }
 
@@ -195,6 +231,13 @@ export function normalizeChatActions(raw: unknown, fallbackSourceEventId = ""): 
     const confirmedAt = readTrimmedString(record.confirmedAt) || undefined
     const dismissedAt = readTrimmedString(record.dismissedAt) || undefined
     const result = normalizeActionResult(record.result)
+    const autoApplied = typeof record.autoApplied === "boolean"
+      ? record.autoApplied
+      : result?.autoApplied === true
+        ? true
+        : undefined
+    const canUndo = typeof record.canUndo === "boolean" ? record.canUndo : undefined
+    const undone = typeof record.undone === "boolean" ? record.undone : undefined
 
     const base: ChatActionBase = {
       actionId,
@@ -202,6 +245,9 @@ export function normalizeChatActions(raw: unknown, fallbackSourceEventId = ""): 
       status,
       canConfirm,
       canDismiss,
+      ...(typeof canUndo === "boolean" ? { canUndo } : {}),
+      ...(typeof autoApplied === "boolean" ? { autoApplied } : {}),
+      ...(typeof undone === "boolean" ? { undone } : {}),
       ...(expiresAt ? { expiresAt } : {}),
       ...(confirmedAt ? { confirmedAt } : {}),
       ...(dismissedAt ? { dismissedAt } : {}),
@@ -338,12 +384,146 @@ export function summarizeChatAction(action: ChatActionItem): ChatActionSummary {
 }
 
 /**
- * Reuses the exact same `requestId` when retrying a failed confirm or dismiss for
+ * Resolves the strict rendering state priority for ChatActionCards.
+ * Auto-apply & undo states apply exclusively to `kind === "todo"`;
+ * `calendar` and `memoryProposal` retain their exact existing behavior.
+ */
+export function resolveChatActionDisplayState(
+  action: ChatActionItem,
+  transient?: ChatActionTransientState,
+): ChatActionDisplayState {
+  if (action.kind === "todo") {
+    if (action.undone === true || transient?.status === "undone") {
+      const hasUndoConflict = transient?.operation === "undo" && transient.status === "conflict"
+      return {
+        mode: "undone",
+        statusLabel: "已撤销",
+        showUndoButton: false,
+        visualStatus: hasUndoConflict ? "conflict" : "undone",
+      }
+    }
+
+    if (action.status === "confirmed") {
+      const undoVisual =
+        transient?.operation === "undo"
+        && (transient.status === "undoing" || transient.status === "conflict" || transient.status === "error")
+          ? transient.status
+          : "confirmed"
+      if (action.autoApplied === true) {
+        return {
+          mode: "auto_applied",
+          statusLabel: "已加入待办",
+          showUndoButton: action.canUndo === true,
+          visualStatus: undoVisual,
+        }
+      }
+      return {
+        mode: "confirmed",
+        statusLabel: "已添加",
+        showUndoButton: action.canUndo === true,
+        visualStatus: undoVisual,
+      }
+    }
+  } else if (action.status === "confirmed") {
+    return {
+      mode: "confirmed",
+      statusLabel:
+        action.kind === "memoryProposal"
+          ? (action.result?.directApply ? "已记住" : "已加入待审")
+          : "已添加",
+      showUndoButton: false,
+      visualStatus: "confirmed",
+    }
+  }
+
+  if (action.status === "dismissed") {
+    return {
+      mode: "dismissed",
+      statusLabel: "已忽略",
+      showUndoButton: false,
+      visualStatus: "dismissed",
+    }
+  }
+
+  if (action.status === "expired") {
+    return {
+      mode: "expired",
+      statusLabel: "已过期",
+      showUndoButton: false,
+      visualStatus: "expired",
+    }
+  }
+
+  if (!action.canConfirm && !action.canDismiss) {
+    return {
+      mode: "readonly_pending",
+      statusLabel: "待原设备确认",
+      showUndoButton: false,
+      visualStatus: "pending",
+    }
+  }
+
+  return {
+    mode: "pending",
+    statusLabel: null,
+    showUndoButton: false,
+    visualStatus: transient ? transient.status : "pending",
+  }
+}
+
+/**
+ * Collects unseen active auto-applied todo actionIds and records them in `seenIds`
+ * so runtime todo refreshes fire exactly once per newly created/synced auto-todo.
+ */
+export function collectUnseenAutoAppliedTodoActionIds(
+  actions: readonly ChatActionItem[],
+  seenIds: Set<string>,
+): string[] {
+  const newlySeen: string[] = []
+  for (const action of actions) {
+    if (
+      action.kind === "todo"
+      && action.status === "confirmed"
+      && action.autoApplied === true
+      && action.undone !== true
+      && !seenIds.has(action.actionId)
+    ) {
+      seenIds.add(action.actionId)
+      newlySeen.push(action.actionId)
+    }
+  }
+  return newlySeen
+}
+
+/**
+ * Collects unseen undone todo actionIds and records them in `seenIds`
+ * so delta sync from another device can also refresh the local todo list once.
+ */
+export function collectUnseenUndoneTodoActionIds(
+  actions: readonly ChatActionItem[],
+  seenIds: Set<string>,
+): string[] {
+  const newlySeen: string[] = []
+  for (const action of actions) {
+    if (
+      action.kind === "todo"
+      && action.undone === true
+      && !seenIds.has(action.actionId)
+    ) {
+      seenIds.add(action.actionId)
+      newlySeen.push(action.actionId)
+    }
+  }
+  return newlySeen
+}
+
+/**
+ * Reuses the exact same `requestId` when retrying a failed confirm, dismiss, or undo for
  * a given `(actionId, operation)` so backend idempotency guarantees single execution.
  */
 export function getOrCreateActionRequestId(
   actionId: string,
-  operation: "confirm" | "dismiss",
+  operation: ChatActionOperation,
   store: Map<string, string>,
 ): string {
   const key = `${operation}:${actionId}`
@@ -363,23 +543,29 @@ export function getOrCreateActionConfirmRequestId(
 
 export function classifyChatActionError(
   error: unknown,
-  operation: "confirm" | "dismiss" = "confirm",
+  operation: ChatActionOperation = "confirm",
 ): {
   status: "conflict" | "error"
   message: string
 } {
-  const verb = operation === "dismiss" ? "忽略" : "确认"
+  const verb = operation === "dismiss" ? "忽略" : operation === "undo" ? "撤销" : "确认"
   if (error instanceof PersonaApiError) {
     if (error.status === 409) {
       return {
         status: "conflict",
-        message: "该建议已失效或已被处理（409）。",
+        message:
+          operation === "undo"
+            ? "该待办已撤销或已完成，无法撤销（409）。"
+            : "该建议已失效或已被处理（409）。",
       }
     }
     if (error.status === 404) {
       return {
         status: "conflict",
-        message: "该建议不存在或已过期（404）。",
+        message:
+          operation === "undo"
+            ? "该待办记录不存在或无法撤销（404）。"
+            : "该建议不存在或已过期（404）。",
       }
     }
     if (error.status === 400) {
@@ -448,4 +634,27 @@ export async function dismissChatAction(
     `/api/chat/actions/${encodeURIComponent(action.actionId)}/dismiss`,
     { requestId },
   )
+}
+
+export async function undoChatAction(
+  actionId: string,
+  requestId: string,
+  options: {
+    mutator?: <T>(path: string, body: unknown) => Promise<T>
+  } = {},
+): Promise<UndoChatActionResponse> {
+  const mutator = options.mutator ?? postPersonaJson
+  const raw = await mutator<Partial<UndoChatActionResponse>>(
+    `/api/chat/actions/${encodeURIComponent(actionId)}/undo`,
+    { requestId },
+  )
+  const response: UndoChatActionResponse = {
+    eventId: readTrimmedString(raw?.eventId),
+    kind: isChatActionKind(raw?.kind) ? raw.kind : "todo",
+    targetId: readTrimmedString(raw?.targetId),
+    duplicate: Boolean(raw?.duplicate),
+    undone: raw?.undone !== false,
+  }
+  notifyRuntimeWorkChanged()
+  return response
 }

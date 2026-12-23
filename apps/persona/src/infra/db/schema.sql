@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS chat_actions (
   target_id TEXT,
   dismissal_event_id TEXT UNIQUE REFERENCES events(id),
   dismissed_at TEXT,
+  -- Undo is a second, audited operation. Keep the original confirmation intact.
+  undo_request_id TEXT UNIQUE,
+  undo_event_id TEXT UNIQUE REFERENCES events(id),
+  CHECK ((undo_request_id IS NULL AND undo_event_id IS NULL) OR
+    (kind = 'todo' AND status = 'confirmed' AND undo_request_id IS NOT NULL AND undo_event_id IS NOT NULL
+     AND undo_request_id <> request_id)),
   UNIQUE (reply_event_id, kind, draft_json),
   CHECK (
     (status IN ('pending', 'expired') AND request_id IS NULL AND confirmation_event_id IS NULL AND target_id IS NULL)
@@ -73,6 +79,7 @@ CREATE TABLE IF NOT EXISTS chat_actions (
   )
 );
 CREATE INDEX IF NOT EXISTS idx_chat_pending_expiry ON chat_actions(expires_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_chat_todo_target ON chat_actions(target_id) WHERE kind = 'todo' AND status = 'confirmed';
 CREATE TRIGGER IF NOT EXISTS chat_action_terminal BEFORE UPDATE OF status ON chat_actions
 WHEN OLD.status <> 'pending' AND NEW.status <> OLD.status
 BEGIN
@@ -623,3 +630,105 @@ CREATE TRIGGER IF NOT EXISTS memory_search_daily_note_delete
 AFTER DELETE ON daily_notes BEGIN
   DELETE FROM memory_search WHERE entity_type = 'daily_note' AND entity_id = OLD.id;
 END;
+
+-- Private study state. Only the overview use case seeds a plan.
+CREATE TABLE IF NOT EXISTS study_plans (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL DEFAULT '2028 考研',
+  exam_year INTEGER NOT NULL DEFAULT 2028,
+  exam_date TEXT NOT NULL DEFAULT '2027-12-18',
+  target_school TEXT,
+  target_major TEXT,
+  stage TEXT NOT NULL DEFAULT 'foundation' CHECK(stage IN ('foundation','reinforcement','sprint')),
+  daily_target_minutes INTEGER NOT NULL DEFAULT 360 CHECK(daily_target_minutes BETWEEN 0 AND 1440),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS study_subjects (
+  id TEXT PRIMARY KEY NOT NULL,
+  plan_id TEXT NOT NULL REFERENCES study_plans(id),
+  key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL,
+  weekly_target_minutes INTEGER NOT NULL CHECK(weekly_target_minutes BETWEEN 0 AND 10080),
+  preferred_slot TEXT NOT NULL CHECK(preferred_slot IN ('morning','afternoon','evening')),
+  unit_label TEXT NOT NULL,
+  total_units INTEGER NOT NULL CHECK(total_units BETWEEN 1 AND 1000000),
+  completed_units INTEGER NOT NULL DEFAULT 0 CHECK(completed_units BETWEEN 0 AND total_units),
+  current_focus TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE(plan_id, key),
+  UNIQUE(plan_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS study_blocks (
+  id TEXT PRIMARY KEY NOT NULL,
+  plan_id TEXT NOT NULL REFERENCES study_plans(id),
+  subject_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  starts_at TEXT NOT NULL,
+  ends_at TEXT NOT NULL,
+  duration_minutes INTEGER NOT NULL CHECK(duration_minutes BETWEEN 1 AND 1500),
+  status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','done','skipped')),
+  notes TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL CHECK(source IN ('auto','manual')),
+  completed_at TEXT,
+  credited_units INTEGER NOT NULL DEFAULT 0 CHECK(credited_units BETWEEN 0 AND 100),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  CHECK((status = 'done') = (completed_at IS NOT NULL)),
+  FOREIGN KEY(plan_id, subject_id) REFERENCES study_subjects(plan_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_study_blocks_date ON study_blocks(plan_id, date, starts_at);
+
+CREATE TABLE IF NOT EXISTS semesters (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  total_weeks INTEGER NOT NULL DEFAULT 16 CHECK(total_weeks BETWEEN 1 AND 52),
+  period_times_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(period_times_json)),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_semesters_active ON semesters(is_active) WHERE is_active = 1;
+
+CREATE TABLE IF NOT EXISTS timetable_courses (
+  id TEXT PRIMARY KEY NOT NULL,
+  semester_id TEXT NOT NULL REFERENCES semesters(id),
+  name TEXT NOT NULL,
+  teacher TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  day_of_week INTEGER NOT NULL CHECK(day_of_week BETWEEN 1 AND 7),
+  start_period INTEGER,
+  end_period INTEGER,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL CHECK(end_time > start_time),
+  start_week INTEGER NOT NULL CHECK(start_week >= 1),
+  end_week INTEGER NOT NULL CHECK(end_week BETWEEN start_week AND 52),
+  week_parity TEXT NOT NULL DEFAULT 'all' CHECK(week_parity IN ('all','odd','even')),
+  weeks_json TEXT CHECK(weeks_json IS NULL OR json_valid(weeks_json)),
+  color TEXT NOT NULL,
+  CHECK((start_period IS NULL) = (end_period IS NULL) AND start_period BETWEEN 1 AND end_period)
+);
+CREATE INDEX IF NOT EXISTS idx_timetable_semester ON timetable_courses(semester_id);
+
+CREATE TABLE IF NOT EXISTS timetable_overrides (
+  id TEXT PRIMARY KEY NOT NULL,
+  course_id TEXT NOT NULL REFERENCES timetable_courses(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('cancel','reschedule')),
+  new_date TEXT,
+  new_start_time TEXT,
+  new_end_time TEXT,
+  new_location TEXT,
+  reason TEXT NOT NULL DEFAULT '',
+  UNIQUE(course_id, date),
+  CHECK((action = 'cancel' AND new_date IS NULL AND new_start_time IS NULL AND new_end_time IS NULL AND new_location IS NULL)
+     OR (action = 'reschedule' AND new_date IS NOT NULL AND new_start_time IS NOT NULL
+         AND new_end_time IS NOT NULL AND new_end_time > new_start_time))
+);

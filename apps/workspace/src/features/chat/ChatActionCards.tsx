@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { AlertTriangle, Ban, Check, Clock3, Lock } from "lucide-react"
+import { AlertTriangle, Ban, Check, Clock3, Lock, Undo2 } from "lucide-react"
+import { notifyRuntimeWorkChanged } from "../workspace/runtimeWorkApi"
 import {
   CHAT_ACTION_STATE_EVENT,
   classifyChatActionError,
@@ -9,8 +10,10 @@ import {
   dismissChatAction,
   getOrCreateActionRequestId,
   getSharedChatActionState,
+  resolveChatActionDisplayState,
   setSharedChatActionState,
   summarizeChatAction,
+  undoChatAction,
   type ChatActionItem,
   type ChatActionTransientState,
 } from "./chatActionsApi"
@@ -44,20 +47,42 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       let changed = false
       const next = { ...current }
       for (const action of actions) {
-        // Once the server confirms a terminal status, clear any stale transient UI error/conflict state.
+        const existingLocal = next[action.actionId]
+        const existingShared = getSharedChatActionState(action.actionId)
+        const effectiveTransient = existingShared ?? existingLocal
+
+        const isUndoConflict =
+          effectiveTransient?.operation === "undo" && effectiveTransient.status === "conflict"
+        const isUndoActiveOnConfirmed =
+          action.kind === "todo"
+          && action.status === "confirmed"
+          && action.undone !== true
+          && effectiveTransient?.operation === "undo"
+          && (effectiveTransient.status === "undoing"
+            || effectiveTransient.status === "undone"
+            || effectiveTransient.status === "error")
+
+        // Once the server confirms a terminal status, clear any stale transient UI state
+        // unless preserving an active undo flow or a 409 undo conflict notice.
         if (action.status !== "pending") {
+          if (isUndoConflict || isUndoActiveOnConfirmed) {
+            if (existingShared && next[action.actionId] !== existingShared) {
+              next[action.actionId] = existingShared
+              changed = true
+            }
+            continue
+          }
           if (next[action.actionId]) {
             delete next[action.actionId]
             changed = true
           }
-          if (getSharedChatActionState(action.actionId)) {
+          if (existingShared) {
             setSharedChatActionState(action.actionId, null)
           }
           continue
         }
-        const shared = getSharedChatActionState(action.actionId)
-        if (shared && next[action.actionId] !== shared) {
-          next[action.actionId] = shared
+        if (existingShared && next[action.actionId] !== existingShared) {
+          next[action.actionId] = existingShared
           changed = true
         }
       }
@@ -135,11 +160,16 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
         : action.kind === "memoryProposal"
           ? directApply
           : undefined
-      chatContext?.markActionStatus(action.actionId, "confirmed", {
-        kind: res?.kind ?? action.kind,
-        targetId: res?.targetId ?? "",
-        ...(typeof confirmedDirect === "boolean" ? { directApply: confirmedDirect } : {}),
-      })
+      chatContext?.markActionStatus(
+        action.actionId,
+        "confirmed",
+        {
+          kind: res?.kind ?? action.kind,
+          targetId: res?.targetId ?? "",
+          ...(typeof confirmedDirect === "boolean" ? { directApply: confirmedDirect } : {}),
+        },
+        action.kind === "todo" ? { canUndo: true } : undefined,
+      )
     } catch (error) {
       const classified = classifyChatActionError(error, "confirm")
       const errorMessage = action.kind === "memoryProposal" && directApply === true && classified.status === "conflict"
@@ -211,6 +241,68 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
     }
   }
 
+  async function handleUndo(action: ChatActionItem) {
+    if (action.kind !== "todo" || action.status !== "confirmed" || action.undone === true || action.canUndo !== true) {
+      return
+    }
+    const current = transientStates[action.actionId]
+    if (
+      inFlightRef.current.has(action.actionId)
+      || current?.status === "confirming"
+      || current?.status === "dismissing"
+      || current?.status === "undoing"
+      || current?.status === "undone"
+    ) {
+      return
+    }
+
+    const key = `undo:${action.actionId}`
+    if (current?.operation === "undo" && current.requestId && !requestIdsRef.current.has(key)) {
+      requestIdsRef.current.set(key, current.requestId)
+    }
+    const requestId = getOrCreateActionRequestId(action.actionId, "undo", requestIdsRef.current)
+    inFlightRef.current.add(action.actionId)
+
+    const undoingState: ChatActionTransientState = {
+      status: "undoing",
+      operation: "undo",
+      requestId,
+    }
+    setTransientStates((prev) => ({ ...prev, [action.actionId]: undoingState }))
+    setSharedChatActionState(action.actionId, undoingState)
+
+    try {
+      await undoChatAction(action.actionId, requestId)
+      requestIdsRef.current.delete(key)
+      const undoneState: ChatActionTransientState = {
+        status: "undone",
+        operation: "undo",
+      }
+      setTransientStates((prev) => ({ ...prev, [action.actionId]: undoneState }))
+      setSharedChatActionState(action.actionId, undoneState)
+      chatContext?.markActionStatus(action.actionId, "dismissed", undefined, {
+        undone: true,
+        canUndo: false,
+      })
+    } catch (error) {
+      const classified = classifyChatActionError(error, "undo")
+      const nextState: ChatActionTransientState = {
+        status: classified.status,
+        operation: "undo",
+        requestId,
+        errorMessage: classified.message,
+      }
+      setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
+      setSharedChatActionState(action.actionId, nextState)
+      if (classified.status === "conflict") {
+        notifyRuntimeWorkChanged()
+        void chatContext?.syncNow()
+      }
+    } finally {
+      inFlightRef.current.delete(action.actionId)
+    }
+  }
+
   return (
     <div
       className={`chat-action-list${compact ? " compact" : ""}`}
@@ -220,20 +312,25 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       {actions.map((action) => {
         const summary = summarizeChatAction(action)
         const transient = transientStates[action.actionId]
-        const isBusy = transient?.status === "confirming" || transient?.status === "dismissing"
+        const display = resolveChatActionDisplayState(action, transient)
         const isConfirming = transient?.status === "confirming"
         const isDismissing = transient?.status === "dismissing"
+        const isUndoing = transient?.status === "undoing"
+        const isBusy = isConfirming || isDismissing || isUndoing
         const isConflict = transient?.status === "conflict"
-        const visualStatus = action.status === "pending" && transient ? transient.status : action.status
-        const canAct = action.status === "pending" && (action.canConfirm || action.canDismiss)
+        const showFeedback = Boolean(
+          transient?.errorMessage && (action.status === "pending" || transient.operation === "undo"),
+        )
 
         return (
           <div
             key={action.actionId}
-            className={`chat-action-card status-${visualStatus}`}
+            className={`chat-action-card status-${display.visualStatus}`}
             data-action-id={action.actionId}
             data-action-kind={action.kind}
             data-action-status={action.status}
+            data-action-auto-applied={action.autoApplied ? "true" : undefined}
+            data-action-undone={display.mode === "undone" ? "true" : undefined}
           >
             <div className="chat-action-main">
               <div className="chat-action-head">
@@ -250,33 +347,52 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
                   ))}
                 </div>
               ) : null}
-              {action.status === "pending" && transient?.errorMessage ? (
+              {showFeedback ? (
                 <p className={`chat-action-feedback ${isConflict ? "conflict" : "error"}`} role="alert">
                   <AlertTriangle size={11} aria-hidden="true" />
-                  <span>{transient.errorMessage}</span>
+                  <span>{transient?.errorMessage}</span>
                 </p>
               ) : null}
             </div>
 
             <div className="chat-action-controls">
-              {action.status === "confirmed" ? (
-                <span className="chat-action-done" role="status">
-                  <Check size={12} aria-hidden="true" />
-                  {action.kind === "memoryProposal"
-                    ? (action.result?.directApply ? "已记住" : "已加入待审")
-                    : "已添加"}
+              {display.mode === "undone" ? (
+                <span className="chat-action-muted-state undone" role="status">
+                  <Undo2 size={11} aria-hidden="true" />
+                  已撤销
                 </span>
-              ) : action.status === "dismissed" ? (
+              ) : display.mode === "auto_applied" || display.mode === "confirmed" ? (
+                <>
+                  <span className="chat-action-done" role="status">
+                    <Check size={12} aria-hidden="true" />
+                    {display.mode === "auto_applied"
+                      ? "已加入待办"
+                      : action.kind === "memoryProposal"
+                        ? (action.result?.directApply ? "已记住" : "已加入待审")
+                        : "已添加"}
+                  </span>
+                  {display.showUndoButton ? (
+                    <button
+                      type="button"
+                      className="chat-action-btn undo"
+                      disabled={isBusy}
+                      onClick={() => void handleUndo(action)}
+                    >
+                      {isUndoing ? "撤销中…" : "撤销"}
+                    </button>
+                  ) : null}
+                </>
+              ) : display.mode === "dismissed" ? (
                 <span className="chat-action-muted-state" role="status">
                   <Ban size={11} aria-hidden="true" />
                   已忽略
                 </span>
-              ) : action.status === "expired" ? (
+              ) : display.mode === "expired" ? (
                 <span className="chat-action-muted-state expired" role="status">
                   <Clock3 size={11} aria-hidden="true" />
                   已过期
                 </span>
-              ) : !canAct ? (
+              ) : display.mode === "readonly_pending" ? (
                 <span className="chat-action-readonly-state" role="status">
                   <Lock size={11} aria-hidden="true" />
                   待原设备确认
