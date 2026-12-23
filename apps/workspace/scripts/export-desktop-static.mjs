@@ -33,6 +33,7 @@ const REQUIRED_OUTPUT_FILES = [
   "index.html",
   join("plan", "index.html"),
   join("calendar", "index.html"),
+  join("study", "index.html"),
   join("ai", "index.html"),
   join("ai", "review", "index.html"),
   join("system", "index.html"),

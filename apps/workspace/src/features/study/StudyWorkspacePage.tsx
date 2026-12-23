@@ -1,0 +1,1296 @@
+"use client"
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import {
+  AlertTriangle,
+  CalendarDays,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Flame,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react"
+import {
+  buildLocalRfc3339,
+  createStudyBlock,
+  deleteStudyBlock,
+  describeStudyConflict,
+  extractStudyBlockConflicts,
+  fetchStudyBlocks,
+  fetchStudyOverview,
+  formatIsoTimeHm,
+  formatStudyMinutes,
+  generateStudySchedule,
+  getWeekEndSunday,
+  getWeekStartMonday,
+  patchStudyBlock,
+  patchStudyPlan,
+  patchStudySubject,
+  STUDY_DATA_CHANGED_EVENT,
+  STUDY_STAGE_OPTIONS,
+  studySlotLabel,
+  type CreateStudyBlockInput,
+  type GenerateStudyScheduleInput,
+  type StudyBlock,
+  type StudyConflictItem,
+  type StudyCourseOccurrence,
+  type StudyFreeSlot,
+  type StudyOverviewResponse,
+  type StudyScheduleGenerateResponse,
+  type StudyStage,
+  type StudySubject,
+} from "./studyApi"
+import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
+import { useLocalNow } from "@/features/workspace/useLocalNow"
+
+type StudyViewMode = "day" | "week"
+
+type TimelineEntry =
+  | { kind: "course"; sortKey: string; date: string; course: StudyCourseOccurrence }
+  | { kind: "block"; sortKey: string; date: string; block: StudyBlock }
+
+interface PlanDraft {
+  targetSchool: string
+  examDate: string
+  dailyTargetMinutes: string
+}
+
+interface SubjectDraft {
+  id: string
+  weeklyTargetMinutes: string
+  totalUnits: string
+  completedUnits: string
+  currentFocus: string
+}
+
+interface BlockDraft {
+  subjectId: string
+  date: string
+  startTime: string
+  endTime: string
+  title: string
+  notes: string
+}
+
+const WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+export function StudyWorkspacePage() {
+  const [todayKey, setTodayKey] = useState(() => toLocalDateKey(new Date()))
+  const [anchorDate, setAnchorDate] = useState(() => toLocalDateKey(new Date()))
+  const userPinnedDateRef = useRef(false)
+
+  useLocalNow((nextDateKey) => {
+    setTodayKey(nextDateKey)
+    if (!userPinnedDateRef.current) {
+      setAnchorDate(nextDateKey)
+    }
+  })
+
+  const [viewMode, setViewMode] = useState<StudyViewMode>("day")
+  const [overview, setOverview] = useState<StudyOverviewResponse | null>(null)
+  const [blocks, setBlocks] = useState<StudyBlock[]>([])
+  const [courses, setCourses] = useState<StudyCourseOccurrence[]>([])
+  const [freeSlots, setFreeSlots] = useState<StudyFreeSlot[]>([])
+  const [loading, setLoading] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
+  const [banner, setBanner] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
+
+  const [planEditing, setPlanEditing] = useState(false)
+  const [planDraft, setPlanDraft] = useState<PlanDraft>({
+    targetSchool: "",
+    examDate: "2027-12-18",
+    dailyTargetMinutes: "360",
+  })
+  const [savingPlan, setSavingPlan] = useState(false)
+
+  const [editingSubject, setEditingSubject] = useState<SubjectDraft | null>(null)
+  const [busySubjectId, setBusySubjectId] = useState<string | null>(null)
+
+  const [replaceAuto, setReplaceAuto] = useState(false)
+  const [previewRequest, setPreviewRequest] = useState<GenerateStudyScheduleInput | null>(null)
+  const [previewResult, setPreviewResult] = useState<StudyScheduleGenerateResponse | null>(null)
+  const [generating, setGenerating] = useState(false)
+  const [committingPreview, setCommittingPreview] = useState(false)
+
+  const [blockFormOpen, setBlockFormOpen] = useState(false)
+  const [blockDraft, setBlockDraft] = useState<BlockDraft>(() => ({
+    subjectId: "",
+    date: toLocalDateKey(new Date()),
+    startTime: "08:30",
+    endTime: "10:00",
+    title: "",
+    notes: "",
+  }))
+  const [blockSubmitting, setBlockSubmitting] = useState(false)
+  const [blockFormError, setBlockFormError] = useState("")
+  const [blockConflicts, setBlockConflicts] = useState<StudyConflictItem[]>([])
+
+  const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
+  const [reopenConflict, setReopenConflict] = useState<{ blockId: string; conflicts: StudyConflictItem[] } | null>(null)
+
+  const requestSeqRef = useRef(0)
+
+  const weekStart = useMemo(() => getWeekStartMonday(anchorDate), [anchorDate])
+  const weekEnd = useMemo(() => getWeekEndSunday(anchorDate), [anchorDate])
+  const rangeStart = viewMode === "week" ? weekStart : anchorDate
+  const rangeEnd = viewMode === "week" ? weekEnd : anchorDate
+
+  const loadData = useCallback(async () => {
+    const seq = ++requestSeqRef.current
+    setLoading(true)
+    try {
+      const nextOverview = await fetchStudyOverview({ date: todayKey, weekStart })
+      if (seq !== requestSeqRef.current) return
+      const nextRange = await fetchStudyBlocks({ startDate: rangeStart, endDate: rangeEnd })
+      if (seq !== requestSeqRef.current) return
+      setOverview(nextOverview)
+      setBlocks(nextRange.blocks)
+      setCourses(nextRange.courses)
+      setFreeSlots(nextRange.freeSlots)
+      setUnavailable(false)
+    } catch {
+      if (seq !== requestSeqRef.current) return
+      setUnavailable(true)
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [todayKey, weekStart, rangeStart, rangeEnd])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  useEffect(() => {
+    const onChanged = () => {
+      void loadData()
+    }
+    window.addEventListener(STUDY_DATA_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onChanged)
+  }, [loadData])
+
+  const activeSubjects = useMemo(
+    () => (overview?.subjects ?? []).filter((item) => !item.archived),
+    [overview?.subjects],
+  )
+
+  const subjectById = useMemo(() => {
+    const map = new Map<string, StudySubject>()
+    for (const item of overview?.subjects ?? []) {
+      map.set(item.id, item)
+    }
+    return map
+  }, [overview?.subjects])
+
+  const visibleDates = useMemo(() => {
+    if (viewMode === "day") return [anchorDate]
+    return Array.from({ length: 7 }, (_, index) => shiftLocalDateKey(weekStart, index))
+  }, [viewMode, anchorDate, weekStart])
+
+  const timelineByDate = useMemo(() => {
+    const grouped = new Map<string, TimelineEntry[]>()
+    for (const date of visibleDates) {
+      grouped.set(date, [])
+    }
+    for (const course of courses) {
+      const bucket = grouped.get(course.date)
+      if (bucket) {
+        bucket.push({ kind: "course", sortKey: course.startsAt, date: course.date, course })
+      }
+    }
+    for (const block of blocks) {
+      const bucket = grouped.get(block.date)
+      if (bucket) {
+        bucket.push({ kind: "block", sortKey: block.startsAt, date: block.date, block })
+      }
+    }
+    for (const entries of grouped.values()) {
+      entries.sort((left, right) => left.sortKey.localeCompare(right.sortKey))
+    }
+    return grouped
+  }, [visibleDates, courses, blocks])
+
+  const activeFreeSlots = useMemo(
+    () => freeSlots.filter((slot) => (viewMode === "day" ? slot.date === anchorDate : true)),
+    [freeSlots, viewMode, anchorDate],
+  )
+
+  const hasNoTimetable = Boolean(overview && !overview.activeSemester && courses.length === 0)
+
+  function openPlanEditor() {
+    if (!overview) return
+    setPlanDraft({
+      targetSchool: overview.plan.targetSchool ?? "",
+      examDate: overview.plan.examDate,
+      dailyTargetMinutes: String(overview.plan.dailyTargetMinutes),
+    })
+    setPlanEditing(true)
+  }
+
+  async function handleSwitchStage(stage: StudyStage) {
+    if (!overview || savingPlan || overview.plan.stage === stage) return
+    setSavingPlan(true)
+    setBanner(null)
+    try {
+      await patchStudyPlan({ stage })
+      setBanner({ tone: "ok", text: "已切换阶段" })
+    } catch {
+      setBanner({ tone: "error", text: "阶段更新失败，请确认服务在线" })
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  async function handleSavePlan(event: FormEvent) {
+    event.preventDefault()
+    if (!overview || savingPlan) return
+    const dailyMinutes = Number(planDraft.dailyTargetMinutes)
+    if (!Number.isInteger(dailyMinutes) || dailyMinutes < 0 || dailyMinutes > 1440) {
+      setBanner({ tone: "error", text: "每日目标分钟须为 0–1440 整数" })
+      return
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(planDraft.examDate)) {
+      setBanner({ tone: "error", text: "初试日期格式须为 YYYY-MM-DD" })
+      return
+    }
+    setSavingPlan(true)
+    setBanner(null)
+    try {
+      const trimmedSchool = planDraft.targetSchool.trim()
+      await patchStudyPlan({
+        targetSchool: trimmedSchool ? trimmedSchool.slice(0, 80) : null,
+        examDate: planDraft.examDate,
+        dailyTargetMinutes: dailyMinutes,
+      })
+      setPlanEditing(false)
+      setBanner({ tone: "ok", text: "已保存计划目标" })
+    } catch {
+      setBanner({ tone: "error", text: "保存计划目标失败" })
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  async function handleStepSubjectUnit(subject: StudySubject) {
+    if (busySubjectId || subject.completedUnits >= subject.totalUnits) return
+    setBusySubjectId(subject.id)
+    setBanner(null)
+    try {
+      await patchStudySubject(subject.id, {
+        completedUnits: Math.min(subject.totalUnits, subject.completedUnits + 1),
+      })
+    } catch {
+      setBanner({ tone: "error", text: `更新 ${subject.name} 进度失败` })
+    } finally {
+      setBusySubjectId(null)
+    }
+  }
+
+  function startEditSubject(subject: StudySubject) {
+    setEditingSubject({
+      id: subject.id,
+      weeklyTargetMinutes: String(subject.weeklyTargetMinutes),
+      totalUnits: String(subject.totalUnits),
+      completedUnits: String(subject.completedUnits),
+      currentFocus: subject.currentFocus,
+    })
+  }
+
+  async function handleSaveSubject(event: FormEvent) {
+    event.preventDefault()
+    if (!editingSubject || busySubjectId) return
+    const weeklyTargetMinutes = Number(editingSubject.weeklyTargetMinutes)
+    const totalUnits = Number(editingSubject.totalUnits)
+    const completedUnits = Number(editingSubject.completedUnits)
+    if (!Number.isInteger(weeklyTargetMinutes) || weeklyTargetMinutes < 0 || weeklyTargetMinutes > 10080) {
+      setBanner({ tone: "error", text: "周目标分钟须为 0–10080 整数" })
+      return
+    }
+    if (!Number.isInteger(totalUnits) || totalUnits < 1 || totalUnits > 1000000) {
+      setBanner({ tone: "error", text: "总单元数须为正整数" })
+      return
+    }
+    if (!Number.isInteger(completedUnits) || completedUnits < 0 || completedUnits > totalUnits) {
+      setBanner({ tone: "error", text: "已完成单元须在 0 至总单元数之间" })
+      return
+    }
+    setBusySubjectId(editingSubject.id)
+    setBanner(null)
+    try {
+      await patchStudySubject(editingSubject.id, {
+        weeklyTargetMinutes,
+        totalUnits,
+        completedUnits,
+        currentFocus: editingSubject.currentFocus.trim().slice(0, 300),
+      })
+      setEditingSubject(null)
+      setBanner({ tone: "ok", text: "已更新科目设置" })
+    } catch {
+      setBanner({ tone: "error", text: "保存科目设置失败" })
+    } finally {
+      setBusySubjectId(null)
+    }
+  }
+
+  async function handlePreviewSchedule(scope: "today" | "week") {
+    if (generating || unavailable) return
+    const targetStart = scope === "today" ? anchorDate : weekStart
+    const targetEnd = scope === "today" ? anchorDate : weekEnd
+    const input: GenerateStudyScheduleInput = {
+      startDate: targetStart,
+      endDate: targetEnd,
+      dryRun: true,
+      replaceAuto,
+    }
+    setGenerating(true)
+    setBanner(null)
+    try {
+      const result = await generateStudySchedule(input)
+      setPreviewRequest(input)
+      setPreviewResult(result)
+    } catch {
+      setBanner({ tone: "error", text: "排程预览失败，请确认 Persona API 在线" })
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  async function handleConfirmSchedule() {
+    if (!previewRequest || committingPreview) return
+    setCommittingPreview(true)
+    setBanner(null)
+    try {
+      const committed = await generateStudySchedule({
+        ...previewRequest,
+        dryRun: false,
+      })
+      setPreviewResult(null)
+      setPreviewRequest(null)
+      setBanner({
+        tone: "ok",
+        text: committed.blocks.length > 0
+          ? `已排入 ${committed.blocks.length} 块（${formatStudyMinutes(committed.generatedMinutes)}）`
+          : committed.replacedIds.length > 0
+            ? `已移除 ${committed.replacedIds.length} 块未完成自动块`
+            : "当前窗口无可新增块",
+      })
+    } catch {
+      setBanner({ tone: "error", text: "确认排入失败，请稍后重试" })
+    } finally {
+      setCommittingPreview(false)
+    }
+  }
+
+  function openBlockForm(prefill?: { date?: string; startTime?: string; endTime?: string }) {
+    const defaultSubjectId = activeSubjects[0]?.id ?? ""
+    setBlockDraft({
+      subjectId: blockDraft.subjectId && subjectById.has(blockDraft.subjectId) ? blockDraft.subjectId : defaultSubjectId,
+      date: prefill?.date ?? anchorDate,
+      startTime: prefill?.startTime ?? "08:30",
+      endTime: prefill?.endTime ?? "10:00",
+      title: "",
+      notes: "",
+    })
+    setBlockFormError("")
+    setBlockConflicts([])
+    setBlockFormOpen(true)
+  }
+
+  async function submitNewBlock(allowOverlap: boolean) {
+    if (blockSubmitting) return
+    if (!blockDraft.subjectId) {
+      setBlockFormError("请选择科目")
+      return
+    }
+    if (!blockDraft.date || !blockDraft.startTime || !blockDraft.endTime) {
+      setBlockFormError("请填写日期与起止时间")
+      return
+    }
+    if (blockDraft.endTime <= blockDraft.startTime) {
+      setBlockFormError("结束时间须晚于开始时间")
+      return
+    }
+    const payload: CreateStudyBlockInput = {
+      subjectId: blockDraft.subjectId,
+      date: blockDraft.date,
+      startsAt: buildLocalRfc3339(blockDraft.date, blockDraft.startTime),
+      endsAt: buildLocalRfc3339(blockDraft.date, blockDraft.endTime),
+      ...(blockDraft.title.trim() ? { title: blockDraft.title.trim().slice(0, 80) } : {}),
+      ...(blockDraft.notes.trim() ? { notes: blockDraft.notes.trim().slice(0, 1000) } : {}),
+      ...(allowOverlap ? { allowOverlap: true } : {}),
+    }
+    setBlockSubmitting(true)
+    setBlockFormError("")
+    if (!allowOverlap) setBlockConflicts([])
+    try {
+      await createStudyBlock(payload)
+      setBlockFormOpen(false)
+      setBlockConflicts([])
+      setBanner({ tone: "ok", text: allowOverlap ? "已强制重叠写入时间块" : "已新增学习时间块" })
+    } catch (error) {
+      const conflicts = extractStudyBlockConflicts(error)
+      if (conflicts.length > 0) {
+        setBlockConflicts(conflicts)
+        setBlockFormError("时段与现有安排冲突，可修改时段或强制重叠写入")
+      } else {
+        setBlockFormError("写入失败，请检查时段或服务状态")
+      }
+    } finally {
+      setBlockSubmitting(false)
+    }
+  }
+
+  async function handleCompleteBlock(block: StudyBlock, incrementUnits?: number) {
+    if (busyBlockId) return
+    setBusyBlockId(block.id)
+    setBanner(null)
+    try {
+      await patchStudyBlock(block.id, {
+        status: "done",
+        ...(incrementUnits && incrementUnits > 0 ? { incrementUnits } : {}),
+      })
+    } catch {
+      setBanner({ tone: "error", text: "打卡失败，请重试" })
+    } finally {
+      setBusyBlockId(null)
+    }
+  }
+
+  async function handleSkipBlock(block: StudyBlock) {
+    if (busyBlockId) return
+    setBusyBlockId(block.id)
+    setBanner(null)
+    try {
+      await patchStudyBlock(block.id, { status: "skipped" })
+    } catch {
+      setBanner({ tone: "error", text: "标记跳过失败" })
+    } finally {
+      setBusyBlockId(null)
+    }
+  }
+
+  async function handleReopenBlock(block: StudyBlock, allowOverlap = false) {
+    if (busyBlockId) return
+    setBusyBlockId(block.id)
+    setBanner(null)
+    setReopenConflict(null)
+    try {
+      await patchStudyBlock(block.id, {
+        status: "scheduled",
+        ...(allowOverlap ? { allowOverlap: true } : {}),
+      })
+    } catch (error) {
+      const conflicts = extractStudyBlockConflicts(error)
+      if (conflicts.length > 0) {
+        setReopenConflict({ blockId: block.id, conflicts })
+      } else {
+        setBanner({ tone: "error", text: "重开时间块失败" })
+      }
+    } finally {
+      setBusyBlockId(null)
+    }
+  }
+
+  async function handleDeleteBlock(block: StudyBlock) {
+    if (busyBlockId) return
+    setBusyBlockId(block.id)
+    setBanner(null)
+    try {
+      await deleteStudyBlock(block.id)
+    } catch {
+      setBanner({ tone: "error", text: "删除时间块失败" })
+    } finally {
+      setBusyBlockId(null)
+    }
+  }
+
+  function stepAnchorDate(delta: number) {
+    const next = shiftLocalDateKey(anchorDate, viewMode === "week" ? delta * 7 : delta)
+    userPinnedDateRef.current = next !== todayKey
+    setAnchorDate(next)
+  }
+
+  function jumpToday() {
+    userPinnedDateRef.current = false
+    setAnchorDate(todayKey)
+  }
+
+  const previewGapItems = useMemo(() => {
+    if (!previewResult) return []
+    const totals = new Map<string, number>()
+    for (const week of previewResult.weeks) {
+      for (const item of week.bySubject) {
+        if (item.remainingMinutes > 0) {
+          totals.set(item.subjectId, (totals.get(item.subjectId) ?? 0) + item.remainingMinutes)
+        }
+      }
+    }
+    return Array.from(totals.entries()).map(([subjectId, remainingMinutes]) => ({
+      subjectId,
+      name: subjectById.get(subjectId)?.name ?? subjectId,
+      remainingMinutes,
+    }))
+  }, [previewResult, subjectById])
+
+  const examCountdownLabel = overview
+    ? overview.daysUntilExam >= 0
+      ? `距初试 ${overview.daysUntilExam} 天`
+      : `已过初试 ${Math.abs(overview.daysUntilExam)} 天`
+    : "距初试 -- 天"
+
+  return (
+    <main className="study-page" aria-label="28 考研强时间盒工作台">
+      {/* 1. 顶部紧凑总览条 */}
+      <header className="study-hero-bar">
+        <div className="study-hero-left">
+          <div className="study-hero-title-row">
+            <h1>{overview?.plan.title ?? "2028 考研"}</h1>
+            <span className="study-countdown-pill tabular-nums">{examCountdownLabel}</span>
+            <div className="study-stage-pills" role="group" aria-label="备考阶段">
+              {STUDY_STAGE_OPTIONS.map((option) => {
+                const active = overview?.plan.stage === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`study-stage-pill${active ? " active" : ""}`}
+                    aria-pressed={active}
+                    disabled={!overview || savingPlan}
+                    onClick={() => void handleSwitchStage(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="study-goal-meta">
+            <span>{overview?.plan.targetSchool || "择校中"}</span>
+            <span className="study-dot-sep" aria-hidden="true">·</span>
+            <span className="tabular-nums">初试 {overview?.plan.examDate ?? "2027-12-18"}</span>
+            <span className="study-dot-sep" aria-hidden="true">·</span>
+            <span className="tabular-nums">日目标 {formatStudyMinutes(overview?.plan.dailyTargetMinutes ?? 360)}</span>
+            <button
+              type="button"
+              className="study-inline-edit-btn"
+              aria-label="编辑考研目标"
+              title="编辑目标院校、初试日期与每日目标"
+              disabled={!overview}
+              onClick={() => (planEditing ? setPlanEditing(false) : openPlanEditor())}
+            >
+              <Pencil size={11} aria-hidden="true" />
+              <span>{planEditing ? "收起" : "编辑"}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="study-hero-stats">
+          <div className="study-stat-chip tabular-nums" title="本周已完成 / 已排时长">
+            <Clock3 size={12} aria-hidden="true" />
+            <span>本周</span>
+            <strong>
+              {formatStudyMinutes(overview?.weekSummary.doneMinutes ?? 0)}
+              {" / "}
+              {formatStudyMinutes(overview?.weekSummary.scheduledMinutes ?? 0)}
+            </strong>
+          </div>
+          <div className="study-stat-chip is-streak tabular-nums" title="连续打卡天数">
+            <Flame size={12} aria-hidden="true" />
+            <span>连续</span>
+            <strong>{overview?.streakDays ?? 0} 天</strong>
+          </div>
+          <button
+            type="button"
+            className="study-icon-btn"
+            aria-label="刷新考研计划"
+            title="刷新"
+            disabled={loading}
+            onClick={() => void loadData()}
+          >
+            <RefreshCw size={12.5} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      {planEditing ? (
+        <form className="study-inline-form study-plan-editor" onSubmit={(event) => void handleSavePlan(event)}>
+          <label>
+            <span>目标院校</span>
+            <input
+              type="text"
+              maxLength={80}
+              value={planDraft.targetSchool}
+              placeholder="择校中"
+              aria-label="目标院校"
+              onChange={(event) => setPlanDraft((prev) => ({ ...prev, targetSchool: event.target.value }))}
+            />
+          </label>
+          <label>
+            <span>初试日期</span>
+            <input
+              type="date"
+              required
+              value={planDraft.examDate}
+              aria-label="初试日期"
+              onChange={(event) => setPlanDraft((prev) => ({ ...prev, examDate: event.target.value }))}
+            />
+          </label>
+          <label>
+            <span>每日目标（分钟）</span>
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              step={15}
+              required
+              value={planDraft.dailyTargetMinutes}
+              aria-label="每日目标分钟"
+              onChange={(event) => setPlanDraft((prev) => ({ ...prev, dailyTargetMinutes: event.target.value }))}
+            />
+          </label>
+          <div className="study-inline-form-actions">
+            <button type="submit" className="study-btn-primary" disabled={savingPlan}>
+              <Check size={12} aria-hidden="true" />
+              保存
+            </button>
+            <button type="button" className="study-btn-quiet" onClick={() => setPlanEditing(false)}>
+              取消
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {unavailable ? (
+        <p className="study-banner error" role="alert">
+          Persona API 暂未连接，请启动后端后刷新重试。
+        </p>
+      ) : null}
+      {banner ? (
+        <p className={`study-banner${banner.tone === "error" ? " error" : ""}`} role={banner.tone === "error" ? "alert" : "status"}>
+          {banner.text}
+        </p>
+      ) : null}
+
+      {/* 2. 4 科进度卡 */}
+      <section className="study-subjects-grid" aria-label="四科进度">
+        {activeSubjects.map((subject) => {
+          const isEditing = editingSubject?.id === subject.id
+          const weekTarget = Math.max(0, subject.weeklyTargetMinutes)
+          const weekPct = weekTarget > 0 ? Math.min(100, Math.round((subject.weekDoneMinutes / weekTarget) * 100)) : 0
+          const unitPct = subject.totalUnits > 0 ? Math.min(100, Math.round((subject.completedUnits / subject.totalUnits) * 100)) : 0
+          return (
+            <article
+              key={subject.id}
+              className="study-subject-card"
+              style={{ "--subject-color": subject.color } as React.CSSProperties}
+            >
+              <span className="study-subject-bar" aria-hidden="true" />
+              <div className="study-subject-body">
+                <div className="study-subject-head">
+                  <strong>{subject.name}</strong>
+                  <span className="study-slot-tag">{studySlotLabel(subject.preferredSlot)}</span>
+                  <button
+                    type="button"
+                    className="study-subject-edit-btn"
+                    aria-label={`编辑${subject.name}`}
+                    title="编辑周目标与单元数"
+                    onClick={() => (isEditing ? setEditingSubject(null) : startEditSubject(subject))}
+                  >
+                    <Pencil size={11} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {isEditing && editingSubject ? (
+                  <form className="study-subject-edit-form" onSubmit={(event) => void handleSaveSubject(event)}>
+                    <div className="study-subject-edit-row">
+                      <label>
+                        <span>周目标(m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10080}
+                          step={30}
+                          value={editingSubject.weeklyTargetMinutes}
+                          onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, weeklyTargetMinutes: event.target.value } : null)}
+                        />
+                      </label>
+                      <label>
+                        <span>总{subject.unitLabel}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000000}
+                          value={editingSubject.totalUnits}
+                          onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, totalUnits: event.target.value } : null)}
+                        />
+                      </label>
+                      <label>
+                        <span>已完</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={Number(editingSubject.totalUnits) || subject.totalUnits}
+                          value={editingSubject.completedUnits}
+                          onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, completedUnits: event.target.value } : null)}
+                        />
+                      </label>
+                    </div>
+                    <div className="study-subject-edit-actions">
+                      <button type="submit" className="study-btn-primary" disabled={busySubjectId === subject.id}>保存</button>
+                      <button type="button" className="study-btn-quiet" onClick={() => setEditingSubject(null)}>取消</button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className="study-subject-metric">
+                      <span className="tabular-nums">
+                        本周 {formatStudyMinutes(subject.weekDoneMinutes)} / {formatStudyMinutes(weekTarget)}
+                      </span>
+                      <span className="study-subject-pct tabular-nums">{weekPct}%</span>
+                    </div>
+                    <div className="study-progress-track" aria-hidden="true">
+                      <i style={{ width: `${weekPct}%` }} />
+                    </div>
+
+                    <div className="study-subject-units">
+                      <span className="tabular-nums">
+                        {subject.completedUnits}/{subject.totalUnits} {subject.unitLabel} ({unitPct}%)
+                      </span>
+                      <button
+                        type="button"
+                        className="study-unit-step-btn"
+                        aria-label={`${subject.name}进度加 1 ${subject.unitLabel}`}
+                        disabled={busySubjectId === subject.id || subject.completedUnits >= subject.totalUnits}
+                        onClick={() => void handleStepSubjectUnit(subject)}
+                      >
+                        +1
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </article>
+          )
+        })}
+      </section>
+
+      {/* 3. 强时间盒日程与排程区 */}
+      <section className="study-schedule-panel" aria-label="强时间盒日程与排程">
+        <div className="study-schedule-toolbar">
+          <div className="study-toolbar-left">
+            <div className="segmented-control" role="group" aria-label="时间盒视图">
+              <button
+                type="button"
+                className={viewMode === "day" ? "active" : ""}
+                aria-pressed={viewMode === "day"}
+                onClick={() => setViewMode("day")}
+              >
+                日
+              </button>
+              <button
+                type="button"
+                className={viewMode === "week" ? "active" : ""}
+                aria-pressed={viewMode === "week"}
+                onClick={() => setViewMode("week")}
+              >
+                周
+              </button>
+            </div>
+
+            <div className="study-date-nav">
+              <button
+                type="button"
+                className="study-icon-btn"
+                aria-label={viewMode === "week" ? "上一周" : "前一天"}
+                onClick={() => stepAnchorDate(-1)}
+              >
+                <ChevronLeft size={13} aria-hidden="true" />
+              </button>
+              <span className="study-date-range-label tabular-nums">
+                {viewMode === "week" ? `${weekStart.slice(5)} – ${weekEnd.slice(5)}` : formatDateWithWeekday(anchorDate)}
+              </span>
+              <button
+                type="button"
+                className="study-icon-btn"
+                aria-label={viewMode === "week" ? "下一周" : "后一天"}
+                onClick={() => stepAnchorDate(1)}
+              >
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="study-btn-quiet"
+                disabled={anchorDate === todayKey}
+                onClick={jumpToday}
+              >
+                <CalendarDays size={12} aria-hidden="true" />
+                今天
+              </button>
+            </div>
+          </div>
+
+          <div className="study-toolbar-right">
+            <label className="study-replace-toggle">
+              <input
+                type="checkbox"
+                checked={replaceAuto}
+                onChange={(event) => setReplaceAuto(event.target.checked)}
+              />
+              <span>替换未完成自动块</span>
+            </label>
+            <button
+              type="button"
+              className="study-btn-quiet"
+              disabled={generating || unavailable}
+              onClick={() => void handlePreviewSchedule("today")}
+            >
+              <Sparkles size={12} aria-hidden="true" />
+              一键排今日
+            </button>
+            <button
+              type="button"
+              className="study-btn-quiet"
+              disabled={generating || unavailable}
+              onClick={() => void handlePreviewSchedule("week")}
+            >
+              <Sparkles size={12} aria-hidden="true" />
+              一键排本周
+            </button>
+            <button
+              type="button"
+              className="study-btn-primary"
+              disabled={unavailable || activeSubjects.length === 0}
+              onClick={() => openBlockForm()}
+            >
+              <Plus size={12} aria-hidden="true" />
+              新增时间块
+            </button>
+          </div>
+        </div>
+
+        {/* Dry-run 预览条 */}
+        {previewResult ? (
+          <div className="study-preview-panel" role="region" aria-label="排程预览">
+            <div className="study-preview-head">
+              <div className="study-preview-summary">
+                <strong>排程预览</strong>
+                <span className="tabular-nums">
+                  {previewResult.startDate === previewResult.endDate
+                    ? previewResult.startDate
+                    : `${previewResult.startDate} 至 ${previewResult.endDate}`}
+                </span>
+                <span className="study-preview-badge tabular-nums">
+                  拟排 {previewResult.blocks.length} 块 · {formatStudyMinutes(previewResult.generatedMinutes)}
+                </span>
+                {previewResult.replacedIds.length > 0 ? (
+                  <span className="study-preview-warn tabular-nums">
+                    将替换 {previewResult.replacedIds.length} 块自动块
+                  </span>
+                ) : null}
+              </div>
+              <div className="study-preview-actions">
+                <button
+                  type="button"
+                  className="study-btn-primary"
+                  disabled={committingPreview}
+                  onClick={() => void handleConfirmSchedule()}
+                >
+                  <Check size={12} aria-hidden="true" />
+                  {committingPreview ? "排入中…" : "确认排入"}
+                </button>
+                <button
+                  type="button"
+                  className="study-btn-quiet"
+                  disabled={committingPreview}
+                  onClick={() => {
+                    setPreviewResult(null)
+                    setPreviewRequest(null)
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+
+            {previewResult.blocks.length > 0 ? (
+              <ul className="study-preview-list">
+                {previewResult.blocks.map((item, idx) => {
+                  const sub = subjectById.get(item.subjectId)
+                  return (
+                    <li key={`${item.date}-${item.startsAt}-${idx}`} className="study-preview-item">
+                      <span
+                        className="study-color-dot"
+                        style={{ backgroundColor: sub?.color ?? "#4A6349" }}
+                        aria-hidden="true"
+                      />
+                      <span className="tabular-nums study-preview-time">
+                        {item.date.slice(5)} {formatIsoTimeHm(item.startsAt)}–{formatIsoTimeHm(item.endsAt)}
+                      </span>
+                      <strong>{item.title}</strong>
+                      <span className="tabular-nums study-preview-dur">{formatStudyMinutes(item.durationMinutes)}</span>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="study-preview-empty">当前窗口暂无可排空档或目标已达上限。</p>
+            )}
+
+            {previewGapItems.length > 0 ? (
+              <div className="study-preview-gaps">
+                <span>本周剩余缺口：</span>
+                {previewGapItems.map((gap) => (
+                  <span key={gap.subjectId} className="study-gap-pill tabular-nums">
+                    {gap.name} {formatStudyMinutes(gap.remainingMinutes)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* 新增时间块内联表单 + 409 冲突展示 */}
+        {blockFormOpen ? (
+          <form
+            className="study-block-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitNewBlock(false)
+            }}
+          >
+            <div className="study-block-form-head">
+              <strong>新增时间块</strong>
+              <button
+                type="button"
+                className="study-icon-btn"
+                aria-label="关闭新增表单"
+                onClick={() => {
+                  setBlockFormOpen(false)
+                  setBlockConflicts([])
+                  setBlockFormError("")
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="study-block-form-grid">
+              <label>
+                <span>科目</span>
+                <select
+                  value={blockDraft.subjectId}
+                  aria-label="学习科目"
+                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, subjectId: event.target.value }))}
+                >
+                  {activeSubjects.map((sub) => (
+                    <option key={sub.id} value={sub.id}>{sub.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>日期</span>
+                <input
+                  type="date"
+                  required
+                  value={blockDraft.date}
+                  aria-label="时间块日期"
+                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, date: event.target.value }))}
+                />
+              </label>
+              <label>
+                <span>开始</span>
+                <input
+                  type="time"
+                  required
+                  value={blockDraft.startTime}
+                  aria-label="开始时间"
+                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, startTime: event.target.value }))}
+                />
+              </label>
+              <label>
+                <span>结束</span>
+                <input
+                  type="time"
+                  required
+                  value={blockDraft.endTime}
+                  aria-label="结束时间"
+                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, endTime: event.target.value }))}
+                />
+              </label>
+              <label>
+                <span>标题（可选）</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={blockDraft.title}
+                  placeholder="默认使用科目名"
+                  aria-label="时间块标题"
+                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, title: event.target.value }))}
+                />
+              </label>
+            </div>
+
+            {blockConflicts.length > 0 ? (
+              <div className="study-conflict-box" role="alert">
+                <div className="study-conflict-title">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  <span>检测到时段冲突（409）</span>
+                </div>
+                <ul className="study-conflict-list">
+                  {blockConflicts.map((item) => {
+                    const described = describeStudyConflict(item, { courses, blocks })
+                    return (
+                      <li key={`${item.type}-${item.id}-${item.startsAt}`}>
+                        <span className="study-conflict-type">{described.typeLabel}</span>
+                        <strong>{described.name}</strong>
+                        <span className="tabular-nums">{described.timeRange}</span>
+                      </li>
+                    )
+                  })}
+                </ul>
+                <div className="study-conflict-actions">
+                  <button
+                    type="button"
+                    className="study-btn-warn"
+                    disabled={blockSubmitting}
+                    onClick={() => void submitNewBlock(true)}
+                  >
+                    仍强制重叠写入
+                  </button>
+                </div>
+              </div>
+            ) : blockFormError ? (
+              <p className="study-form-error" role="alert">{blockFormError}</p>
+            ) : null}
+
+            <div className="study-inline-form-actions">
+              <button type="submit" className="study-btn-primary" disabled={blockSubmitting}>
+                <Check size={12} aria-hidden="true" />
+                {blockSubmitting ? "写入中…" : "保存时间块"}
+              </button>
+              <button
+                type="button"
+                className="study-btn-quiet"
+                onClick={() => {
+                  setBlockFormOpen(false)
+                  setBlockConflicts([])
+                  setBlockFormError("")
+                }}
+              >
+                取消
+              </button>
+            </div>
+          </form>
+        ) : null}
+
+        {/* 可用空档轻量提示条 */}
+        {activeFreeSlots.length > 0 ? (
+          <div className="study-freeslots-strip" aria-label="可用空档">
+            <span className="study-freeslots-label">可用空档</span>
+            <div className="study-freeslots-chips">
+              {activeFreeSlots.slice(0, 10).map((slot, index) => (
+                <button
+                  key={`${slot.date}-${slot.startsAt}-${index}`}
+                  type="button"
+                  className="study-freeslot-chip tabular-nums"
+                  title="点击此空档新建学习块"
+                  onClick={() => openBlockForm({
+                    date: slot.date,
+                    startTime: formatIsoTimeHm(slot.startsAt),
+                    endTime: formatIsoTimeHm(slot.endsAt),
+                  })}
+                >
+                  {viewMode === "week" ? `${slot.date.slice(5)} ` : ""}
+                  {formatIsoTimeHm(slot.startsAt)}–{formatIsoTimeHm(slot.endsAt)}
+                  <small>{formatStudyMinutes(slot.durationMinutes)}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* 无课表轻提示（严格只读，零导入入口） */}
+        {hasNoTimetable ? (
+          <div className="study-timetable-empty-note" role="status">
+            <span>课表待写入</span>
+          </div>
+        ) : null}
+
+        {/* 混排时间轴（只读课程 + 强时间盒学习块） */}
+        <div className={`study-timeline-wrap${viewMode === "week" ? " is-week" : ""}`}>
+          {loading && !overview ? (
+            <p className="today-empty">加载中…</p>
+          ) : (
+            visibleDates.map((date) => {
+              const entries = timelineByDate.get(date) ?? []
+              const isToday = date === todayKey
+              return (
+                <div key={date} className={`study-day-group${isToday ? " is-today" : ""}`}>
+                  {viewMode === "week" ? (
+                    <div className="study-day-group-head">
+                      <strong>{formatDateWithWeekday(date)}</strong>
+                      {isToday ? <span className="study-today-badge">今天</span> : null}
+                      <span className="study-day-count tabular-nums">{entries.length} 项</span>
+                    </div>
+                  ) : null}
+
+                  {entries.length === 0 ? (
+                    <p className="study-day-empty">暂无安排</p>
+                  ) : (
+                    <ul className="study-timeline-list">
+                      {entries.map((entry) => {
+                        if (entry.kind === "course") {
+                          const { course } = entry
+                          return (
+                            <li
+                              key={`course-${course.occurrenceId}`}
+                              className="study-timeline-item is-course"
+                              style={{ "--item-color": course.color } as React.CSSProperties}
+                              data-study-course-id={course.occurrenceId}
+                            >
+                              <span className="study-item-bar" aria-hidden="true" />
+                              <time className="study-item-time tabular-nums">
+                                {formatIsoTimeHm(course.startsAt)}–{formatIsoTimeHm(course.endsAt)}
+                              </time>
+                              <div className="study-item-main">
+                                <div className="study-item-title-row">
+                                  <span className="study-course-badge">课程</span>
+                                  <strong>{course.name}</strong>
+                                  {course.overridden ? <span className="study-meta-pill">调课</span> : null}
+                                </div>
+                                {course.location || course.teacher ? (
+                                  <span className="study-item-sub">
+                                    {[course.location, course.teacher].filter(Boolean).join(" · ")}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </li>
+                          )
+                        }
+
+                        const { block } = entry
+                        const subject = subjectById.get(block.subjectId)
+                        const isBusy = busyBlockId === block.id
+                        const canIncrementUnit = Boolean(subject && subject.completedUnits < subject.totalUnits)
+                        const hasReopenConflict = reopenConflict?.blockId === block.id
+
+                        return (
+                          <li
+                            key={`block-${block.id}`}
+                            className={`study-timeline-item is-block status-${block.status}`}
+                            style={{ "--item-color": subject?.color ?? "#4A6349" } as React.CSSProperties}
+                            data-study-block-id={block.id}
+                          >
+                            <span className="study-item-bar" aria-hidden="true" />
+                            <time className="study-item-time tabular-nums">
+                              {formatIsoTimeHm(block.startsAt)}–{formatIsoTimeHm(block.endsAt)}
+                            </time>
+                            <div className="study-item-main">
+                              <div className="study-item-title-row">
+                                <strong>{block.title}</strong>
+                                <span className="study-meta-pill tabular-nums">{formatStudyMinutes(block.durationMinutes)}</span>
+                                {block.source === "auto" ? <span className="study-meta-pill">自动</span> : null}
+                                <span className={`study-status-pill status-${block.status}`}>
+                                  {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "待学"}
+                                </span>
+                              </div>
+                              {block.notes ? <span className="study-item-sub">{block.notes}</span> : null}
+                              {hasReopenConflict && reopenConflict ? (
+                                <div className="study-reopen-conflict" role="alert">
+                                  <span>时段冲突，无法直接重开</span>
+                                  <button
+                                    type="button"
+                                    className="study-btn-warn"
+                                    disabled={isBusy}
+                                    onClick={() => void handleReopenBlock(block, true)}
+                                  >
+                                    强制重开
+                                  </button>
+                                </div>
+                              ) : null}
+                            </div>
+                            <div className="study-item-actions">
+                              {block.status === "scheduled" ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="study-action-chip is-done"
+                                    disabled={isBusy}
+                                    onClick={() => void handleCompleteBlock(block)}
+                                  >
+                                    <Check size={11} aria-hidden="true" />
+                                    完成
+                                  </button>
+                                  {canIncrementUnit ? (
+                                    <button
+                                      type="button"
+                                      className="study-action-chip"
+                                      disabled={isBusy}
+                                      title={`完成并给 ${subject?.name ?? "科目"} 进度 +1`}
+                                      onClick={() => void handleCompleteBlock(block, 1)}
+                                    >
+                                      +1
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    className="study-action-chip"
+                                    disabled={isBusy}
+                                    onClick={() => void handleSkipBlock(block)}
+                                  >
+                                    <SkipForward size={11} aria-hidden="true" />
+                                    跳过
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="study-action-chip"
+                                  disabled={isBusy}
+                                  onClick={() => void handleReopenBlock(block)}
+                                >
+                                  <RotateCcw size={11} aria-hidden="true" />
+                                  重开
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="study-action-chip is-danger"
+                                aria-label={`删除 ${block.title}`}
+                                title="删除"
+                                disabled={isBusy}
+                                onClick={() => void handleDeleteBlock(block)}
+                              >
+                                <Trash2 size={11} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      </section>
+    </main>
+  )
+}
+
+function formatDateWithWeekday(dateKey: string): string {
+  const date = parseLocalDateKey(dateKey)
+  const weekday = WEEKDAY_NAMES[(date.getDay() + 6) % 7] ?? ""
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${weekday}`
+}
