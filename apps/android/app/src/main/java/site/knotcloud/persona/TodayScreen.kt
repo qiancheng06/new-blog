@@ -1,5 +1,6 @@
 package site.knotcloud.persona
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -23,13 +24,14 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 
 @Composable
-internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, today: LocalDate, add: (AddMode) -> Unit) {
+internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study, now: Instant, add: (AddMode) -> Unit) {
   val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
   val cache by calendar.cache.collectAsState()
@@ -37,6 +39,22 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, today: Local
   val demo = state.deviceId == null
   val snapshot = state.snapshot(cache)
   val zone = ZoneId.systemDefault()
+  val today = now.atZone(zone).toLocalDate()
+  val server = remember(snapshot.timeZone, cache.timeZone) {
+    runCatching { ZoneId.of(snapshot.timeZone ?: cache.timeZone ?: "Asia/Shanghai") }.getOrDefault(zone)
+  }
+  val dates = StudyDates(now.atZone(server).toLocalDate(), page.date, server, zone)
+  val plan by study.state.collectAsState()
+  LaunchedEffect(study, demo, dates) { if (!demo) study.show(dates) }
+  val overview = plan.overview?.takeIf { !demo && plan.dates?.today == dates.today }
+  var detail by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(plan.unsupported) { if (plan.unsupported) detail = false }
+  if (!demo) StudyDialogs(study, plan)
+  if (detail && overview != null) {
+    BackHandler { detail = false }
+    StudyDetails(study, plan, overview) { detail = false }
+    return
+  }
   val data = if (demo) remember(today, zone) {
     val start = today.atTime(14, 30).atZone(zone)
     listOf(CachedCalendarEvent("sample", "下午例会", "", "", false,
@@ -50,6 +68,8 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, today: Local
     }
   }
   val selected = days[page.date].orEmpty()
+  val day = plan.day.takeIf { !demo && plan.dates == dates }
+  val items = remember(selected, day, page.date, zone) { agenda(page.date, zone, selected, day) }
   val groups = remember(list.items) { list.items.groups() }
   var expanded by rememberSaveable { mutableStateOf(false) }
   val colors = MaterialTheme.colorScheme
@@ -62,13 +82,23 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, today: Local
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Today", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
         if (demo) Text("演示数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else RefreshButton(state.loading || list.loading, "刷新日历和待办") {
+        else RefreshButton(state.loading || list.loading || plan.loading || plan.writing, "刷新日历、学习计划和待办") {
           calendar.refresh()
           todos.refresh()
+          study.show(dates, refresh = true)
         }
         IconButton(onClick = { calendar.show(page.copy(month = !page.month)) }) {
           if (page.month) Icon(Icons.Outlined.ViewWeek, "切换到周视图")
           else Icon(Icons.Outlined.CalendarMonth, "切换到完整月历")
+        }
+      }
+    }
+    if (overview != null) item {
+      Surface(onClick = { detail = true }, shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+          verticalAlignment = Alignment.CenterVertically) {
+          Text(overview.capsule, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+          Icon(Icons.Outlined.ChevronRight, "查看考研计划")
         }
       }
     }
@@ -91,12 +121,19 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, today: Local
     }
     state.writeError?.let { item { Text(it, color = colors.error) } }
     if (state.reviewDate != null) item { CalendarReview(state, calendar) }
-    if (selected.isEmpty() && state.error == null && !state.loading) {
+    if (!demo && plan.draft == null && (plan.loading || plan.writing || plan.message != null || plan.readError != null)) {
+      item { StudyNotice(study, plan) }
+    }
+    if (items.isEmpty() && state.error == null && !state.loading && !plan.loading && plan.readError == null) {
       item { Text("这一天没有安排", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
     }
-    items(selected, key = { "event-${it.first.id}" }) { (event, local) ->
-      val label = if (local.days.first == local.days.last) local.label.removePrefix("${page.date} ") else local.label
-      EventBlock(event, label, !demo && !state.writing) { calendar.toggle(event) }
+    items(items, key = { it.key }) { item ->
+      when (item) {
+        is AgendaItem.Event -> EventBlock(item.event, item.label, !demo && !state.writing) { calendar.toggle(item.event) }
+        is AgendaItem.Course -> CourseCard(item)
+        is AgendaItem.Block -> StudyCard(item, overview?.subjects?.find { it.id == item.block.subjectId }, study,
+          plan.ready)
+      }
     }
 
     item {

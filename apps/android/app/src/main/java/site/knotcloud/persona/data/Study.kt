@@ -1,0 +1,213 @@
+package site.knotcloud.persona.data
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import retrofit2.HttpException
+import java.time.OffsetDateTime
+
+internal data class StudyState(
+  val dates: StudyDates? = null,
+  val overview: StudyOverview? = null,
+  val day: StudyDay? = null,
+  val unsupported: Boolean = false,
+  val loading: Boolean = false,
+  val writing: Boolean = false,
+  val readError: String? = null,
+  val message: String? = null,
+  val draft: BlockDraft? = null,
+  val conflicts: List<StudyConflict> = emptyList(),
+  val preview: GeneratedSchedule? = null,
+) {
+  val ready get() = overview != null && !loading && !writing && readError == null
+}
+
+internal class Study(private val scope: CoroutineScope, private var api: StudyApi?) {
+  private val ui = MutableStateFlow(StudyState())
+  val state = ui.asStateFlow()
+  private var read: Job? = null
+  private var action: Job? = null
+  private var overlapping: BlockWrite? = null
+
+  fun clear() {
+    api = null
+    reset()
+  }
+
+  private fun reset(unsupported: Boolean = false) {
+    read?.cancel()
+    action?.cancel()
+    overlapping = null
+    ui.value = StudyState(unsupported = unsupported)
+  }
+
+  fun show(dates: StudyDates, refresh: Boolean = false) {
+    val client = api ?: return
+    val previous = ui.value
+    if (!refresh && (previous.unsupported || dates == previous.dates)) return
+    read?.cancel()
+    val sameToday = previous.dates?.today == dates.today && previous.dates.server == dates.server
+    val sameSelection = dates == previous.dates
+    ui.value = previous.copy(
+      dates = dates, overview = previous.overview.takeIf { sameToday },
+      day = previous.day.takeIf { sameSelection }, unsupported = false,
+      preview = previous.preview.takeIf { sameToday }, loading = true, readError = null,
+      message = previous.message.takeIf { sameSelection || previous.draft != null },
+    )
+    // A write refreshes the latest selection, even if the user changed days in flight.
+    if (previous.writing) return
+    read = scope.launch {
+      try {
+        val overview = ui.value.overview?.takeUnless { refresh || previous.loading || previous.readError != null }
+          ?: client.studyOverview(dates.today.toString(), dates.monday.toString())
+        ensureActive()
+        val range = dates.range
+        val day = client.studyBlocks(range.first.toString(), range.last.toString())
+        ensureActive()
+        // Validate before Compose formats or keys the received intervals.
+        require(day.blocks.all { it.id != null && validInterval(it.startsAt, it.endsAt) })
+        require(day.courses.all { validInterval(it.startsAt, it.endsAt) })
+        ui.value = ui.value.copy(overview = overview, day = day, loading = false)
+      } catch (error: Exception) {
+        ensureActive()
+        if (error is HttpException && error.code() == 404) reset(unsupported = true)
+        else ui.value = ui.value.copy(loading = false, readError = error.apiMessage())
+      }
+    }
+  }
+
+  fun refresh() {
+    ui.value.dates?.let { show(it, refresh = true) }
+  }
+
+  fun stage(value: String) = perform { patchPlan(StageChange(value)); null }
+
+  fun increment(subject: StudySubject) {
+    if (subject.archived || subject.completedUnits >= subject.totalUnits ||
+      ui.value.overview?.subjects?.contains(subject) != true) return
+    perform(record = true) { patchSubject(subject.id, UnitChange(subject.completedUnits + 1)); null }
+  }
+
+  fun preview(week: Boolean) {
+    val dates = ui.value.dates ?: return
+    val request = dates.preview(week)
+    perform(preview = true) {
+      val result = generate(request)
+      check(result.dryRun && result.startDate == request.startDate && result.endDate == request.endDate)
+      if (ui.value.dates?.today == dates.today) ui.value = ui.value.copy(preview = result)
+      null
+    }
+  }
+
+  fun cancelPreview() {
+    ui.value = ui.value.copy(preview = null)
+  }
+
+  fun confirm() {
+    val preview = ui.value.preview ?: return
+    if (preview.blocks.isEmpty() || !ui.value.ready) return
+    cancelPreview()
+    perform {
+      val saved = generate(GenerateRequest(preview.startDate, preview.endDate, false))
+      check(!saved.dryRun)
+      "已排 ${saved.blocks.size} 块 · ${saved.generatedMinutes} 分钟"
+    }
+  }
+
+  fun edit(draft: BlockDraft?) {
+    if (ui.value.writing) return
+    overlapping = null
+    ui.value = ui.value.copy(draft = draft, conflicts = emptyList(), message = null)
+  }
+
+  fun save() {
+    val draft = ui.value.draft ?: return
+    val request = draft.request(ui.value.dates?.server ?: return) ?: return
+    saveBlock(draft, request)
+  }
+
+  fun forceOverlap() {
+    val draft = ui.value.draft ?: return
+    val request = overlapping ?: return
+    if (ui.value.conflicts.isNotEmpty()) saveBlock(draft, request.copy(allowOverlap = true))
+  }
+
+  fun status(block: StudyBlock, status: String) {
+    if (block.id == null || block.status == status || ui.value.day?.blocks?.contains(block) != true) return
+    val request = BlockWrite(status = status)
+    if (block.status == "skipped" && status == "scheduled") saveBlock(BlockDraft.edit(block, reopen = true), request)
+    else perform(record = true) { patchBlock(block.id, request); null }
+  }
+
+  fun delete(block: StudyBlock) {
+    val id = block.id ?: return
+    perform(record = true) {
+      check(deleteBlock(id).deleted)
+      "已删除学习块"
+    }
+  }
+
+  private fun saveBlock(draft: BlockDraft, request: BlockWrite) {
+    val id = draft.original?.id
+    perform(record = id != null, draft = draft, request = request) {
+      if (id == null) createBlock(request) else patchBlock(id, request)
+      "已保存学习块 · ${draft.date}"
+    }
+  }
+
+  private fun perform(
+    record: Boolean = false, preview: Boolean = false,
+    draft: BlockDraft? = null, request: BlockWrite? = null,
+    work: suspend StudyApi.() -> String?,
+  ) {
+    val client = api ?: return
+    if (!ui.value.ready || ui.value.preview != null) return
+    overlapping = null
+    ui.value = ui.value.copy(writing = true, message = null, conflicts = emptyList())
+    action = scope.launch {
+      try {
+        val message = client.work()
+        ensureActive()
+        ui.value = ui.value.copy(writing = false, draft = null, message = message)
+        if (!preview || ui.value.loading) refresh()
+      } catch (error: Exception) {
+        ensureActive()
+        val code = (error as? HttpException)?.code()
+        // Shared Mobile router's missing route, distinct from an individual record disappearing.
+        if (error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
+          reset(unsupported = true)
+          return@launch
+        }
+        val conflicts = if (error is HttpException && code == 409 && draft != null && request != null &&
+          request.allowOverlap != true) error.overlaps() else emptyList()
+        if (conflicts.isNotEmpty()) overlapping = request
+        val uncertain = !preview && error.uncertainWrite()
+        val message = when {
+          conflicts.isNotEmpty() -> "时段有冲突，请调整时间或确认重叠。"
+          code == 404 -> "这条记录已不存在，已请求刷新。"
+          code == 409 -> "学习计划有变动，请核对刷新后的内容。"
+          uncertain -> "写入结果未知，请先核对刷新后的计划。"
+          else -> error.apiMessage()
+        }
+        ui.value = ui.value.copy(
+          writing = false, conflicts = conflicts, message = message,
+          draft = when {
+            conflicts.isNotEmpty() -> draft
+            code == 404 || uncertain -> null
+            else -> ui.value.draft
+          },
+        )
+        if (ui.value.loading || uncertain || code == 404 || (code == 409 && conflicts.isEmpty())) refresh()
+      }
+    }
+  }
+}
+
+private fun validInterval(from: String, to: String) = OffsetDateTime.parse(to).isAfter(OffsetDateTime.parse(from))
+
+private fun HttpException.overlaps(): List<StudyConflict> = runCatching {
+  val body = response()?.errorBody()?.string() ?: return emptyList()
+  createJson().decodeFromString<StudyError>(body).conflicts.filter {
+    it.type in setOf("course", "calendar", "block") && it.id.isNotBlank() && validInterval(it.startsAt, it.endsAt)
+  }
+}.getOrDefault(emptyList())
