@@ -30,8 +30,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import java.time.LocalDate
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -124,14 +125,15 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val editor = persona.quickAdd
   val add: (AddMode) -> Unit = { editor.open(it, calendar.state.value.page.date) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  val today by produceState(LocalDate.now(), lifecycle) {
+  val now by produceState(Instant.now(), lifecycle) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       while (true) {
-        value = LocalDate.now()
+        value = Instant.now()
         delay(minOf(60_000L, 86_400_000L - LocalTime.now().toNanoOfDay() / 1_000_000))
       }
     }
   }
+  val today = now.atZone(ZoneId.systemDefault()).toLocalDate()
   val notices = remember { SnackbarHostState() }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
@@ -179,7 +181,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     },
   ) { padding ->
     NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
-      composable("today") { TodayScreen(calendar, persona.todos, today, add) }
+      composable("today") { TodayScreen(calendar, persona.todos, persona.study, now, add) }
       composable("tools") { ToolsScreen() }
       composable("chat") { ChatScreen(persona, calendar) }
       composable("settings") { SettingsScreen(persona) }

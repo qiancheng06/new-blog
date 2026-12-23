@@ -21,7 +21,7 @@
 
 ## 协作边界
 
-Android 客户端只依赖 [Mobile API v1](../../docs/04-application/mobile-api-v1.md) 及其中引用的[多级记忆接口](../../docs/04-application/memory-v2.md)。接口字段或认证流程变化时，由 Application Agent 先更新 Mobile API 合同和服务端 contract，再由 Android Client Agent 适配客户端。
+Android 客户端只依赖 [Mobile API v1](../../docs/04-application/mobile-api-v1.md) 及其中引用的[多级记忆接口](../../docs/04-application/memory-v2.md)和[学习计划与课表契约](../../docs/04-application/study-plan.md)。接口字段或认证流程变化时，由 Application Agent 先更新 Mobile API 合同和服务端 contract，再由 Android Client Agent 适配客户端。
 
 Android 的本地数据模型、缓存策略和 UI 可以独立演进，但不能把客户端缓存或
 Demo 数据当作 Persona 的事实源。重要写入必须通过 Mobile API，由 Persona
@@ -38,6 +38,9 @@ Application 处理 Event、版本校验和持久化。
 | 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Today 全局清单、中央 `＋` → 待办 |
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
+| 考研计划 | `GET /study/overview?date=…&weekStart=…`、`PATCH /study/plan`、`PATCH /study/subjects/{id}` | Today 顶部胶囊 → 阶段和科目进度 |
+| 学习块和课次 | `GET /study/blocks?startDate=…&endDate=…`、`POST /study/blocks`、`PATCH/DELETE /study/blocks/{id}` | Today 选日日程、计划详情 |
+| 排程 | `POST /study/schedule/generate` | 计划详情 → 今日或本周预览、确认 |
 | 新建与勾选 | `POST /calendar/events`、`PATCH /calendar/events/{id}` | Today → ＋日程、中央 `＋` → 日程、时间卡片右侧完成按钮 |
 | 设备同步 | `GET /bootstrap` | 配对成功后可扩展使用 |
 | 应用内更新 | `GET /releases/latest?platform=android`、`GET /releases/android/download` | Settings → 检查更新 → 立即更新 |
@@ -49,11 +52,20 @@ Application 处理 Event、版本校验和持久化。
 
 ### Today
 
-右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。圆点和「今日日程」或「M月d日 日程」下的时间卡片只依据日程计算。卡片左侧为主题色竖条，右侧可勾选或重开。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
+右上角切换周视图和完整月历。用箭头或在日历上横滑翻页，点年月选年份和日期，点「今」回到今天。日历圆点只依据普通日程计算。选日日程区先列全天事件，定时事件、课程和学习块按实际开始时间混排。普通日程卡片右侧可勾选或重开。全天表单的最后一天包含在内，提交时转为次日的排他 `endDate`。定时事件按设备时区显示，零点结束不占次日。新建从服务端标签中选择 `tagId`，勾选发送 `{version, completed}`，版本冲突会刷新。
 
 默认保留本地今天前 30 天到后 90 天的日程和提醒。可见日期超出默认范围时以所选月份为中心，另读前后各一个月，仅存于当前会话内存。接口日期包含首尾，跨度上限 400 天，无分页。为覆盖定时事件的 UTC 边界，必要时查询多一天，再按本地日期筛选。写入成功后的读取失败可单独刷新。
 
 Today 右上角可手动刷新日历与待办。下方「待办」是全局清单，切换日历选日不会筛选待办或改变截止日提示。按 `limit/offset` 读取全部页，混排 open 和 waiting，按 `due_date` 升序，依设备当地今天提示逾期、今天到期，之后是未来和无日期项。同日保持原顺序。cancelled 不显示，done 默认折叠，可展开后勾选重开。勾选提交 `status`（`done` 或 `open`）和 `reason`，按回执更新计数与分组。只有待办集合首个 GET 返回 404 时提示旧服务不支持待办，手动刷新可重新发现。后续页、写入或网络失败单独提示，不影响日程和随手记。
+
+### Today → 28 考研
+
+- 配对后先读概览，再取覆盖选中日的学习块与投影课次。学习计划按日历响应的 `timeZone` 计算今天和本周（周一到周日），取到时区前使用服务端默认 Asia/Shanghai。选日日程按设备时区展示，切日不改变倒计时或「今日 N/M 块」。跳过的块留在列表，不计入 M。课程只读，名称、教室和调课结果直接来自 `courses[]`。
+- 点胶囊查看初试日期、连续学习天数、四科本周已完成时长与目标、单元进度。可切换基础、强化、冲刺。每科「+1」提交新的 `completedUnits`，达到总量或归档后停用。学习块「完成」只计时长，单元独立步进。「跳过」「重开」写入对应状态，「⋯」可调整时段或确认删除。写后重读概览和所选日。学习写入无 `version`，不发送空字段。
+- 「一键排今日」「一键排本周」先传 `dryRun:true`，预览块数和分钟数。取消不写入，确认仅把原范围的 `dryRun` 改为 `false`，按服务端实际结果刷新。客户端不生成排程、不导入或编辑课表。
+- 「手动新增学习块」默认带入选日，按表单标注时区填写同日整分钟起止时间。新增、改期或重开被跳过的块遇到时段冲突时显示冲突来源与时间。可修改后再试，或点「仍强制写入」为本次请求加 `allowOverlap:true`。改动表单即清除上次强制选项。其他 409 提示核对并刷新。
+- 未配对不请求。学习集合或概览 404 静默隐藏，右上角刷新会重新探测并同步日历、学习和待办。单条记录 404 只提示并回读。换绑、断开时清除当前设备内存中的计划、预览和草稿，并丢弃迟到响应。
+- 学习写入和排程预览复用配对设备的基址、Bearer 与 401 刷新。为避免在表单停留后复用服务端已关闭的连接，学习非 GET 请求使用独立的无空闲连接池。写入结果不明时只回读，不自动重发。
 
 ### 中央 ＋ 与 Tools
 

@@ -17,6 +17,7 @@ data class CalendarSnapshot(
   val range: CalendarRange,
   val events: List<CachedCalendarEvent>,
   val tags: List<CalendarTag> = emptyList(),
+  val timeZone: String? = null,
 ) {
   fun withEvent(event: CachedCalendarEvent) = copy(
     events = events.filterNot { it.id == event.id } + event,
@@ -66,7 +67,7 @@ class CalendarRepository private constructor(private val context: Context) : Cal
     val response = api.calendar(bounds.first.toString(), bounds.last.toString())
     checkDevice(deviceId)
     val events = response.events.filter { it.schedule.local(zone).days.intersects(range) }
-    return CalendarSnapshot(range, events.map { it.cached() }, response.tags) to events
+    return CalendarSnapshot(range, events.map { it.cached() }, response.tags, response.timeZone) to events
   }
 
   // Browsing is read-only and never replaces the worker's default cache or alarms.
