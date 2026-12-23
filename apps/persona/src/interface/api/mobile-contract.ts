@@ -169,6 +169,8 @@ try {
   await verifyAutomaticTodos(renewed, laptop, session, peer)
   await verifyLegacyOwnership(session, renewed)
   await verifyDeviceWorkspace(renewed.accessToken, token)
+  const { verifyStudy } = await import("../../application/study-contract.js")
+  await verifyStudy(address.port, token)
   await verifyDeviceAuth(undefined)
   await verifyDeviceAuth("invalid")
   run("UPDATE mobile_access_tokens SET expires_at = ?", [past])
@@ -768,16 +770,16 @@ async function verifyDeviceAuth(token?: string) {
     GET: ["health", "status", "orca/snapshot", "projects", "projects/id", "working-state", "calendar/tags",
       "reviews/daily", "daily-summaries", "daily-summaries/2027-01-01", "memory", "memory/sources", "memory/topics",
       "memory/search", "memory/profile", "memory/timeline", "memory/proposals", "events/id", "profile/avatar", "profile/avatar?raw=1",
-      "todos", "todos/id"],
+      "todos", "todos/id", "study/overview", "study/blocks", "study/timetable"],
     POST: ["chat/actions/id/undo", "ai/test", "projects", "projects/id/details", "projects/id/state", "working-state", "calendar/events/bulk",
       "calendar/tags", "daily-summaries", "daily-summaries/generate", "daily-summaries/2027-01-01/archive",
       "memory/profile", "memory/topics", "memory/timeline", "memory/profile/pin", "memory/topics/pin",
       "memory/profile/state", "memory/topics/state", "memory/timeline/state", "memory/profile/corrections",
       "memory/proposals/id/review", "memory/proposals/id/approve", "memory/proposals/id/reject",
-      "todos", "todos/id/state", "todos/id/project"],
-    PATCH: ["projects/id", "calendar/tags/id", "todos/id", "todos/id/project"],
-    PUT: ["profile/avatar"],
-    DELETE: ["profile/avatar", "projects/id", "calendar/tags/id"],
+      "todos", "todos/id/state", "todos/id/project", "study/subjects", "study/blocks", "study/schedule/generate", "study/timetable/overrides"],
+    PATCH: ["projects/id", "calendar/tags/id", "todos/id", "todos/id/project", "study/plan", "study/blocks/id", "study/subjects/id"],
+    PUT: ["profile/avatar", "study/timetable"],
+    DELETE: ["profile/avatar", "projects/id", "calendar/tags/id", "study/blocks/id"],
   }
   for (const [method, routes] of Object.entries(paths)) {
     for (const route of routes) {

@@ -6,6 +6,23 @@
 
 ## 表清单
 
+### 学习计划与学期课表
+
+`initializeDb()` 在已有 SQLite 事务中用 `CREATE TABLE/INDEX IF NOT EXISTS` 增量安装以下六张表，不更改历史 Event、画像、日历或会话。仅首次成功读取 [学习概览](../04-application/study-plan.md) 时，在立即事务中复查是否有计划，缺失才创建 2028 计划与四科。没有默认学期、课程、学校或专业。
+
+| 表 | 字段与约束 |
+| --- | --- |
+| `study_plans` | TEXT 主键 id，title、exam_date、stage，整数 exam_year、daily_target_minutes，可空 target_school、target_major，created_at、updated_at。当前接口管理首个计划 |
+| `study_subjects` | TEXT 主键 id，外键 plan_id，同计划 key 唯一，name、color、weekly_target_minutes、preferred_slot、unit_label、total_units、completed_units、current_focus、sort_order、archived、updated_at。完成量在 0 和总量之间 |
+| `study_blocks` | TEXT 主键 id，plan_id 和 subject_id 组合外键保证归属，title、date、starts_at、ends_at、duration_minutes、status、notes、source、completed_at、created_at、updated_at。仅 done 有完成时间。内部 credited_units 在 0–100 之间，同块重开保留计入量，删除不扣单位。按计划、日期、开始时间索引 |
+| `semesters` | TEXT 主键 id，name、周一 start_date、total_weeks、period_times_json 数组、is_active、created_at、updated_at。条件唯一索引保证至多一个激活学期 |
+| `timetable_courses` | TEXT 主键 id，semester_id 外键，name、teacher、location、day_of_week、可空 start_period/end_period、start_time/end_time、start_week/end_week、week_parity、可空 weeks_json、color。按学期索引 |
+| `timetable_overrides` | TEXT 主键 id，course_id 外键和原 date 联合唯一，action、new_date、new_start_time、new_end_time、new_location、reason。重写该学期规则时级联删除其旧覆盖 |
+
+日期使用本地 `YYYY-MM-DD`，节次和上课时间用 `HH:mm`，时间盒起止用带偏移时间戳，审计时间用 UTC，布尔列用 0/1。课程按原课 ID 和日期动态投影，移动后仍使用原实例 ID。学习占用不复制到 `calendar_events`。
+
+成功写入先在同一事务追加 `web/study_*` 私有 Event。打卡、单位增量和审计一起提交或回滚。复盘、预览和个人 Companion 的简短统计只读，不触发 Memory 分析、Profile 写入、Daily Note 生成或归档。
+
 ### events
 
 | 列名 | 类型 | 说明 |

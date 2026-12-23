@@ -1,0 +1,96 @@
+import { randomUUID } from "node:crypto"
+import { z } from "zod"
+import { query, queryOne, run } from "../../infra/db/pool.js"
+import { type Block, listBlocks, requireBlock, requirePlan, subjects } from "./plan.js"
+import { projectTimetableRange } from "./timetable.js"
+import { addDays, dateField, instant, minute, nameField, StudyError, timestamp, type Conflict } from "./time.js"
+
+export function occupied(startDate: string, endDate: string, blocks: Block[]) {
+  const courses = projectTimetableRange(startDate, endDate)
+  const calendar = query<{ id: string; startsAt: string; endsAt: string }>(
+    `SELECT id,start_at AS startsAt,end_at AS endsAt FROM calendar_events
+      WHERE deleted_at IS NULL AND all_day=0 AND julianday(start_at)<julianday(?) AND julianday(end_at)>julianday(?)`,
+    [timestamp(instant(addDays(endDate, 1), "00:00")), timestamp(instant(startDate, "00:00"))])
+  // A conflict never carries a note, title, location, teacher or calendar payload.
+  const intervals: Conflict[] = [
+    ...courses.map(({ occurrenceId: id, startsAt, endsAt }) => ({ type: "course" as const, id, startsAt, endsAt })),
+    ...calendar.map(row => ({ type: "calendar" as const, ...row })),
+    ...blocks.filter(b => b.status !== "skipped")
+      .map(({ id, startsAt, endsAt }) => ({ type: "block" as const, id, startsAt, endsAt })),
+  ]
+  return { courses, intervals }
+}
+
+const instantField = z.iso.datetime({ offset: true }).refine(value =>
+  Number.isFinite(Date.parse(value)) && /T\d\d:\d\d(?::00(?:\.0{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(value))
+const blockInput = z.strictObject({
+  subjectId: z.string().min(1), title: nameField, date: dateField, startsAt: instantField, endsAt: instantField,
+  durationMinutes: z.int().positive(), notes: z.string().trim().max(1000),
+  status: z.enum(["scheduled", "done", "skipped"]), allowOverlap: z.boolean(), incrementUnits: z.int().min(1).max(100),
+}).partial().refine(value => Object.keys(value).some(key => key !== "allowOverlap"))
+
+export type NewBlock = Omit<Block, "id" | "createdAt" | "updatedAt">
+
+export function insertBlock(b: NewBlock) {
+  const id = randomUUID()
+  run(`INSERT INTO study_blocks(id,plan_id,subject_id,title,date,starts_at,ends_at,duration_minutes,status,notes,source,completed_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [id, b.planId, b.subjectId, b.title, b.date, b.startsAt, b.endsAt,
+    b.durationMinutes, b.status, b.notes, b.source, b.completedAt])
+  return requireBlock(b.planId, id)
+}
+
+export function saveBlock(input: unknown, id?: string) {
+  const patch = blockInput.parse(input)
+  const planId = requirePlan().id
+  const old = id ? requireBlock(planId, id) : null
+  const { subjectId, date, startsAt, endsAt, title, notes = "", status = "scheduled" } = { ...old, ...patch }
+  if (!subjectId || !date || !startsAt || !endsAt) throw new StudyError("subjectId, date, startsAt and endsAt required")
+  const subject = subjects(planId).find(s => s.id === subjectId)
+  if (!subject || (subject.archived && old?.subjectId !== subjectId)) throw new StudyError("invalid subject")
+  const start = Date.parse(startsAt)
+  const end = Date.parse(endsAt)
+  const durationMinutes = (end - start) / minute
+  if (timestamp(start).slice(0, 10) !== date || timestamp(end).slice(0, 10) !== date ||
+      durationMinutes <= 0 || durationMinutes > 1500 || !Number.isInteger(durationMinutes) ||
+      (patch.durationMinutes !== undefined && patch.durationMinutes !== durationMinutes)) {
+    throw new StudyError("invalid local date or duration")
+  }
+  if (patch.incrementUnits !== undefined && patch.status !== "done") throw new StudyError("incrementUnits requires done")
+  const credited = old ? queryOne<{ units: number }>("SELECT credited_units AS units FROM study_blocks WHERE id=?", [old.id])!.units : 0
+  if (credited && old?.subjectId !== subjectId) throw new StudyError("credited subject cannot change", 409)
+  const changed = !old || old.date !== date || Date.parse(old.startsAt) !== start || Date.parse(old.endsAt) !== end
+  if (!patch.allowOverlap && (changed || (old?.status === "skipped" && status !== "skipped"))) {
+    const { intervals } = occupied(date, date, listBlocks(planId, date, date).filter(b => b.id !== id))
+    const conflicts = intervals.filter(c => Date.parse(c.startsAt) < end && Date.parse(c.endsAt) > start)
+    if (conflicts.length) throw new StudyError("study block overlaps existing time", 409, conflicts)
+  }
+  const now = new Date().toISOString()
+  const block: NewBlock = {
+    planId, subjectId, date, title: title ?? subject.name, notes, startsAt: timestamp(start), endsAt: timestamp(end),
+    durationMinutes, source: old?.source ?? "manual", status, completedAt: status === "done" ? old?.completedAt ?? now : null,
+  }
+  let blockId: string
+  if (old) {
+    blockId = old.id
+    run(`UPDATE study_blocks SET subject_id=?,title=?,date=?,starts_at=?,ends_at=?,duration_minutes=?,
+      status=?,notes=?,completed_at=?,updated_at=? WHERE id=?`,
+    [subjectId, block.title, date, block.startsAt, block.endsAt, durationMinutes, status, notes, block.completedAt, now, blockId])
+  } else {
+    blockId = insertBlock(block).id
+  }
+  if (patch.incrementUnits && old?.status !== "done" && !credited) {
+    const units = patch.incrementUnits
+    const updated = run(`UPDATE study_subjects SET completed_units=completed_units+?,updated_at=?
+      WHERE plan_id=? AND id=? AND completed_units+?<=total_units`, [units, now, planId, subjectId, units])
+    if (!updated.changes) throw new StudyError("completedUnits would exceed totalUnits")
+    run("UPDATE study_blocks SET credited_units=? WHERE id=?", [units, blockId])
+  }
+  return requireBlock(planId, blockId)
+}
+
+export function deleteBlock(id: string) {
+  const planId = requirePlan().id
+  requireBlock(planId, id)
+  run("DELETE FROM study_blocks WHERE plan_id=? AND id=?", [planId, id])
+  return { id, deleted: true }
+}

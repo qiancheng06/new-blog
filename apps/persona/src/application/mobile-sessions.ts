@@ -110,14 +110,13 @@ export function rotateMobileTokens(token: unknown) {
   })
 }
 
-export function authenticateMobileDevice(token: string): AuthenticatedDevice | null {
+export function authenticateMobileDevice(token: string, recordActivity = true): AuthenticatedDevice | null {
   if (!token) return null
-  return queryOne<AuthenticatedDevice>(
-    `UPDATE mobile_devices SET last_seen_at = datetime('now')
-     WHERE revoked_at IS NULL AND id = (
+  const active = `WHERE revoked_at IS NULL AND id = (
        SELECT device_id FROM mobile_access_tokens
        WHERE token_hash = ? AND julianday(expires_at) > julianday('now')
-     ) AND platform IN ('android', 'windows') RETURNING id, platform`,
-    [hash(token)],
-  )
+     ) AND platform IN ('android', 'windows')`
+  return queryOne<AuthenticatedDevice>(recordActivity
+    ? `UPDATE mobile_devices SET last_seen_at = datetime('now') ${active} RETURNING id, platform`
+    : `SELECT id, platform FROM mobile_devices ${active}`, [hash(token)])
 }
