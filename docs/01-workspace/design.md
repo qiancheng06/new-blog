@@ -57,7 +57,7 @@ apps/workspace/
     review/                    晚间复盘聚合适配层 dailyReviewApi.ts（GET /api/reviews/daily 解析含真实 confidence/sourceText、404 并行降级拼装、按需生成/归档与可选 reason 提案审核）
     memory/                    多级记忆适配层 memoryApi.ts（/api/memory/profile|topics|timeline|search|proposals 分页与服务端搜索、增改/置顶/软治理、审前修订与可选 reason 审核；已删除零引用死代码 MemoryPanel.tsx）
     orca/                      Orca 层级 2 只读摘要适配层 orcaSnapshotApi.ts（经 personaApi.ts 统一请求、防御性归一化与优先级排序）与首页扩展槽分区 TodayOrcaFollowUpSection.tsx
-    releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化）、Web 态 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx 与桌面态 /system#desktop-update 版本/流式进度更新区块 DesktopUpdateSection.tsx
+    releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化，兼容后端协议 appName="today" 并通过 formatReleaseAppName 对外统一渲染为 Today）、Web 态 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx（Android（Today） / Windows 桌面端（Today））与桌面态 /system#desktop-update 版本/流式进度更新区块 DesktopUpdateSection.tsx
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab，支持 ?project=<id> 项目筛选与 ?tab=projects&new=1 快捷新建）
     system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动、多端口拓扑与 Web-only 失败 background-jobs / analysis-jobs 重试）与状态归一化 systemStatus.ts
     calendar/                  纯 SQLite 日历 CalendarWorkspace（只读叠加后端投影课次 `courses[]` 与交互式考研时间块 `blocks[]`，绝不向 `calendar_events` 重复写入）与 calendarApi.ts
@@ -152,6 +152,7 @@ apps/workspace/scripts/sync-projects.js
 4. **专注交互**：对话页默认全宽干净展示，低频调参折叠至二级抽屉；今日页支持单行快速新建与行内勾选完成待办。
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
 6. **可逆演进**：桌面端方案 B UI 重构隔离在独立话题分支 `feat/desktop-ui-redesign-plan-b`（基线 `develop` @ `0172632`，原子提交 `1e42303`、`11f5652` 及契约/文档同步提交，未合入 `develop`/`master`、未推送远端、未打 tag），完整规格、视觉 Token、三视口深/浅主题实测数据与一键回退命令见 [dashboard-spec.md](dashboard-spec.md)。
+7. **对外应用显示名统一为 `Today`（`feat/rename-app-today-workspace`，基线 `develop@fde462c`）**：PWA `app/manifest.ts`（`name: "Today 工作台"`、`short_name: "Today"`）、`pwaMetadata.ts`（`applicationName` / `appleWebApp.title`）、三大路由组布局 `app/(workspace)/layout.tsx` / `app/(modules)/layout.tsx` / `app/(ai)/layout.tsx`、离线页 `offline/page.tsx`、移动端导航 `MobileWorkspaceNav.tsx`、侧栏 `WorkspaceSidebar.tsx` 及客户端下载卡片 `ClientDownloadsSection.tsx`（`Android（Today）`、`Windows 桌面端（Today）`）统一使用首字母大写的 **`Today`**；严格保持 `today://pair` 扫码/深度链接协议前缀、`releasesApi.ts` 后端接口协议字段值（`appName: "today"` 与安装包文件名）、`.today-*` CSS 类名、环境变量与 storage key 等全部技术标识符不变以保向后兼容。
 
 ## 验证
 

@@ -157,6 +157,7 @@ import {
   CLIENT_DOWNLOADS_ANCHOR,
   CLIENT_DOWNLOADS_HREF,
   fetchLatestReleases,
+  formatReleaseAppName,
   formatReleasePublishedAt,
   formatReleaseSize,
   formatReleaseVersion,
@@ -170,6 +171,7 @@ import {
   formatPairingCountdown,
   getPairingCountdownState,
   isPairingCodeExpired,
+  MOBILE_PAIRING_QR_SCHEME,
   normalizeMobilePairingApiBase,
   parseMobilePairingQrPayload,
 } from "../src/features/ai-console/mobilePairingQr.js"
@@ -4391,6 +4393,72 @@ assert(
     && aiReviewStudySource.includes("showStudySummary")
     && aiReviewStudySource.includes("STUDY_DATA_CHANGED_EVENT"),
   "AiReviewPage must render compact studySummary strip when present and hide cleanly when absent",
+)
+
+// ===== App Display Name Unification: Today (item 95) =====
+const pwaMetadataSource = readFileSync(join(workspaceRoot, "src", "features", "pwa", "pwaMetadata.ts"), "utf-8")
+const workspaceGroupLayout = readFileSync(join(workspaceRoot, "app", "(workspace)", "layout.tsx"), "utf-8")
+const modulesGroupLayout = readFileSync(join(workspaceRoot, "app", "(modules)", "layout.tsx"), "utf-8")
+const aiGroupLayout = readFileSync(join(workspaceRoot, "app", "(ai)", "layout.tsx"), "utf-8")
+const offlinePageSource = readFileSync(join(workspaceRoot, "app", "(workspace)", "offline", "page.tsx"), "utf-8")
+const systemRoutePageSource = readFileSync(join(workspaceRoot, "app", "(modules)", "system", "page.tsx"), "utf-8")
+const desktopPairingHelpersSource = readFileSync(
+  join(workspaceRoot, "src", "features", "workspace", "desktopPairingHelpers.ts"),
+  "utf-8",
+)
+
+assert(
+  manifestSource.includes('name: "Today 工作台"')
+    && manifestSource.includes('short_name: "Today"')
+    && manifestSource.includes("Today")
+    && !/\btoday\b/.test(manifestSource),
+  "app/manifest.ts must use 'Today' as user-facing PWA name/short_name without lowercase 'today'",
+)
+assert(
+  pwaMetadataSource.includes('applicationName: "Today"')
+    && pwaMetadataSource.includes('title: "Today"')
+    && !/\btoday\b/.test(pwaMetadataSource),
+  "pwaMetadata.ts must expose applicationName and appleWebApp.title as 'Today'",
+)
+assert(
+  workspaceGroupLayout.includes('title: "Today 工作台"')
+    && workspaceGroupLayout.includes("...pwaMetadata")
+    && modulesGroupLayout.includes('default: "Today 工作台"')
+    && modulesGroupLayout.includes('template: "%s | Today"')
+    && modulesGroupLayout.includes("...pwaMetadata")
+    && aiGroupLayout.includes('default: "AI 中心 | Today"')
+    && aiGroupLayout.includes('template: "%s | Today AI"')
+    && aiGroupLayout.includes("...pwaMetadata")
+    && systemRoutePageSource.includes("Today 工作台"),
+  "All route group layouts and metadata must use 'Today' as the user-facing app display name",
+)
+assert(
+  offlinePageSource.includes("<p>Today</p>")
+    && mobileWorkspaceNav.includes("<strong>Today</strong>")
+    && workspaceSidebar.includes(">Today<"),
+  "Offline page, MobileWorkspaceNav, and WorkspaceSidebar must consistently display 'Today'",
+)
+assert(
+  formatReleaseAppName("today") === "Today"
+    && formatReleaseAppName("Today") === "Today"
+    && formatReleaseAppName("TODAY") === "Today"
+    && formatReleaseAppName("") === "Today"
+    && formatReleaseAppName(null) === "Today"
+    && formatReleaseAppName(undefined) === "Today"
+    && formatReleaseAppName("CustomApp") === "CustomApp"
+    && clientDownloadsSource.includes("formatReleaseAppName(")
+    && !clientDownloadsSource.includes(': "today"')
+    && bothAvailable.android.available
+    && bothAvailable.android.appName === "today"
+    && formatReleaseAppName(bothAvailable.android.appName) === "Today",
+  "ClientDownloadsSection must format Android/Windows card app name as 'Today' while keeping raw protocol appName='today' compatible",
+)
+assert(
+  MOBILE_PAIRING_QR_SCHEME === "today://pair"
+    && mobilePairingQrSource.includes('MOBILE_PAIRING_QR_SCHEME = "today://pair"')
+    && desktopPairingHelpersSource.includes('startsWith("today://pair?")')
+    && pairingGateSource.includes("today://pair"),
+  "Pairing URI scheme must remain strictly lowercase 'today://pair' for backwards compatibility with existing QR codes and deep links",
 )
 
 function assert(condition: unknown, message: string): asserts condition {
