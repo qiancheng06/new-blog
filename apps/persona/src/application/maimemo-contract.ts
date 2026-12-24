@@ -7,7 +7,6 @@ import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { mock } from "node:test"
 import { Maimemo } from "../infra/maimemo.js"
-import type { Block } from "../domain/study/plan.js"
 
 const dir = process.env.PERSONA_DATA_DIR
 assert(dir && dirname(dir) === tmpdir() && basename(dir).startsWith("persona-contract-") &&
@@ -48,9 +47,13 @@ await once(upstream, "listening")
 const addr = upstream.address()
 assert(addr && typeof addr !== "string")
 process.env.MAIMEMO_API_BASE_URL = "http://127.0.0.1:" + addr.port + "/open/api/v1/"
-const { initializeDb, queryOne } = await import("../infra/db/pool.js")
+const { initializeDb, queryOne, run, query } = await import("../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 initializeDb()
+run("DROP TABLE maimemo_daily_snapshots")
+initializeDb()
+assert.deepEqual(query("PRAGMA table_info(maimemo_daily_snapshots)").map(row => row.name),
+  ["date", "finished", "total", "remaining", "study_time_ms", "updated_at"])
 const server = startApiServer({ hostname: "127.0.0.1", port: 0 })
 await once(server, "listening")
 const address = server.address()
@@ -86,56 +89,15 @@ try {
   await call(mobile + path, undefined, 401, "invalid")
   await call(path, undefined, 403, token)
   await call(path, undefined, 403, undefined, "GET", "https://invalid.example")
-  await call(mobile + preset, confirm, 403, token)
-  await call(preset, confirm, 403, undefined, "POST", "https://invalid.example")
-  await call(preset, {}, 400)
+  await call(mobile + preset, confirm, 404, token)
+  await call(preset, confirm, 404)
   assert.equal(queryOne("SELECT count(*) n FROM study_plans").n, 0)
-  const apply = () => call(preset, confirm)
-  const results = await Promise.all([apply(), apply()])
-  const repeated = { inserted: 0, preserved: 315, conflicts: [] }
-  assert.deepEqual(results.sort((a, b) => a.inserted - b.inserted), [repeated, { inserted: 315, preserved: 0, conflicts: [] }])
-  const { blocks } = await call("/study/blocks?startDate=2026-12-24&endDate=2027-02-28") as { blocks: Block[] }
+  const empty = { yesterdayDate: null, yesterdayFinished: 0, yesterdayTotal: 0, yesterdayRemaining: 0,
+    recentUnfinishedDays: 0, recentRemainingTotal: 0 }
   const web = await call(view)
-  assert.equal(web.subjects.length, 4)
-  assert.equal(web.maimemo, undefined)
-  const subjectId = web.subjects.find((s: any) => s.key === "english1").id
-  assert.equal(blocks.length, 315)
-  let sundays = 0
-  for (let i = 0; i < 67; i++) {
-    const date = new Date(Date.UTC(2026, 11, 24 + i))
-    const key = date.toISOString().slice(0, 10)
-    const sunday = date.getUTCDay() === 0
-    if (sunday) sundays++
-    const day = blocks.filter(b => b.date === key)
-    assert.deepEqual(day.map(b => [b.startsAt.slice(11, 16), b.endsAt.slice(11, 16), b.durationMinutes, b.dayOffset]), [
-      ["10:00", "10:30", 30, 0], ["14:30", "15:30", 60, 0], ["19:30", "20:00", 25, 0],
-      ["21:30", "22:30", 60, 0], ["00:30", "00:40", 10, 1],
-    ].slice(sunday ? 2 : 0))
-    assert.equal(day.reduce((n, b) => n + b.durationMinutes, 0), sunday ? 95 : 185)
-    assert(day.every(b => b.subjectId === subjectId && b.startsAt.endsWith("+08:00")))
-    assert.equal(day.filter(b => b.title.includes("周日纯复习")).length, sunday ? 2 : 0)
-  }
-  assert.equal(sundays, 10)
-  assert.equal(blocks.at(-1)!.endsAt, "2027-03-01T00:40:00+08:00")
-  const patch = (b: Block, status: string) => call(mobile + "/study/blocks/" + b.id, { status }, 200, token, "PATCH")
-  for (const b of [blocks[2], blocks[4], blocks.at(-1)!]) {
-    assert.equal((await patch(b, "done")).block.durationMinutes, b.durationMinutes)
-  }
-  initializeDb()
-  assert.deepEqual(await apply(), repeated)
-  assert.equal((await device("/reviews/daily?date=2026-12-24")).studySummary.doneMinutes, 35)
-  const date = "2027-03-01"
-  const add = (start: string, end: string, status: number) => call("/study/blocks", {
-    subjectId, date, startsAt: date + "T" + start + ":00+08:00", endsAt: end,
-  }, status)
-  await add("00:35", date + "T00:45:00+08:00", 409)
-  await add("00:00", date + "T00:30:00+08:00", 201)
-  await add("10:00", date + "T10:30:00+08:00", 201)
-  await add("23:00", "2027-03-02T00:00:00+08:00", 201)
-  await call("/study/blocks/" + blocks.at(-1)!.id, undefined, 200, undefined, "DELETE")
-  await add("00:30", date + "T00:40:00+08:00", 201)
-  assert.deepEqual(await apply(), { inserted: 0, preserved: 314, conflicts: [blocks.at(-1)!.id] })
-
+  assert.deepEqual(web.maimemo.carryover, empty)
+  assert.deepEqual((await device(path)).carryover, empty)
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T00:30:00+08:00") })
   assert.equal((await call(path)).configured, false)
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, "{")
@@ -164,18 +126,55 @@ try {
   const overview = await call(view)
   assert.deepEqual(overview, await device(view))
   assert.deepEqual(overview.maimemo, second)
-  console.log(JSON.stringify({ results, web: first, mobile: second, overview: { todayBlocks: overview.todayBlocks, maimemo: overview.maimemo } }))
+  const snapshots = () => query("SELECT * FROM maimemo_daily_snapshots ORDER BY date")
+  assert.deepEqual(snapshots(), [{ date: "2026-12-23", finished: 41, total: 100, remaining: 59,
+    study_time_ms: 386109, updated_at: first.fetchedAt }])
+  safe(snapshots())
+  initializeDb()
+  for (const [date, left] of [["15", 50], ["17", 5], ["18", 0]] as const) {
+    run("INSERT INTO maimemo_daily_snapshots VALUES (?, ?, 100, ?, 0, ?)", ["2026-12-" + date, 100 - left, left, first.fetchedAt])
+  }
+  const { studyDay } = await import("../domain/study/time.js")
+  assert.equal(studyDay(Date.parse("2026-12-24T01:00:00+08:00")), "2026-12-24")
+  mock.timers.tick(1790000)
   mode = 200
-  mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  await call(path)
+  const before = snapshots()
+  assert.equal(before.at(-1).updated_at, new Date().toISOString())
+  mock.timers.tick(10000)
+  const carryover = { yesterdayDate: "2026-12-23", yesterdayFinished: 41, yesterdayTotal: 100, yesterdayRemaining: 59,
+    recentUnfinishedDays: 2, recentRemainingTotal: 64 }
+  const stale = await device(path)
+  assert.equal(stale.status, "stale")
+  assert.deepEqual(stale.carryover, carryover)
+  assert.deepEqual(snapshots(), before)
+  mock.timers.tick(5000)
+  mode = 500
+  assert.equal((await call(path)).status, "error")
+  assert.deepEqual(snapshots(), before)
+  mock.timers.tick(15000)
+  mode = 200
+  const live = await call(path)
+  const cached = await device(path)
+  assert.equal(snapshots().at(-1).date, "2026-12-24")
+  assert.equal(snapshots().length, 5)
+  for (const r of [live, cached, (await call(view)).maimemo, (await device(view)).maimemo]) assert.deepEqual(r.carryover, carryover)
+  const review = (await call("/reviews/daily?date=2026-12-24")).studySummary.carryover
+  assert.equal(review.yesterdayRemaining, 59)
+  const { studyRecall } = await import("../domain/study/progress.js")
+  assert.match(studyRecall(), /墨墨昨日余词59/)
+  console.log(JSON.stringify({ web: live, mobile: cached, review, tool: studyRecall() }))
+  const baseline = calls
+  mode = 200
   const client = new Maimemo(() => "today")
   await Promise.all(Array.from({ length: 12 }, () => client.get(false)))
   mock.timers.tick(16000)
   assert.equal((await client.get(false)).cached, true)
-  assert.equal(calls, 3)
+  assert.equal(calls, baseline + 1)
   await client.get(true)
   mock.timers.tick(91000)
   await client.get(false)
-  assert.equal(calls, 5)
+  assert.equal(calls, baseline + 3)
   for (const failure of [401, 429, 500, "disconnect", "timeout"] as const) {
     for (const snapshot of [false, true]) {
       let day = "today"
@@ -208,7 +207,7 @@ try {
   mock.timers.tick(16000)
   assert.equal((await rollover.get(false)).cached, false)
   assert.equal(invalid, 0)
-  console.log("English preset and Maimemo contract passed")
+  console.log("Maimemo contract passed")
 } finally {
   mock.timers.reset()
   release?.()

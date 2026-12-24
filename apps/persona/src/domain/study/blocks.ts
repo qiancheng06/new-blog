@@ -21,11 +21,11 @@ export function occupied(startDate: string, endDate: string, blocks: Block[]) {
   return { courses, intervals }
 }
 
-const instantField = z.iso.datetime({ offset: true }).refine(value =>
+export const instantField = z.iso.datetime({ offset: true }).refine(value =>
   Number.isFinite(Date.parse(value)) && /T\d\d:\d\d(?::00(?:\.0{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(value))
 const blockInput = z.strictObject({
   subjectId: z.string().min(1), title: nameField, date: dateField, startsAt: instantField, endsAt: instantField,
-  durationMinutes: z.int().positive(), notes: z.string().trim().max(1000),
+  dayOffset: z.union([z.literal(0), z.literal(1)]), durationMinutes: z.int().positive(), notes: z.string().trim().max(1000),
   status: z.enum(["scheduled", "done", "skipped"]), allowOverlap: z.boolean(), incrementUnits: z.int().min(1).max(100),
 }).partial().refine(value => Object.keys(value).some(key => key !== "allowOverlap"))
 
@@ -38,7 +38,7 @@ export function insertBlock(b: NewBlock, id: string = randomUUID()) {
   return requireBlock(b.planId, id)
 }
 
-export function saveBlock(input: unknown, id?: string) {
+export function saveBlock(input: unknown, id?: string, annotation?: { previous: string; reason: string }) {
   const patch = blockInput.parse(input)
   const planId = requirePlan().id
   const old = id ? requireBlock(planId, id) : null
@@ -49,11 +49,12 @@ export function saveBlock(input: unknown, id?: string) {
   const start = Date.parse(startsAt)
   const end = Date.parse(endsAt)
   const changed = !old || old.date !== date || Date.parse(old.startsAt) !== start || Date.parse(old.endsAt) !== end
-  // Metadata and check-ins preserve a preset's shorter planned effort and overnight ownership.
+  // Metadata and check-ins preserve the original shorter planned effort and overnight ownership.
   const durationMinutes = changed ? (end - start) / minute : old.durationMinutes
   const physicalDate = timestamp(start).slice(0, 10)
-  if ((changed && (physicalDate !== date || (timestamp(end).slice(0, 10) !== date &&
-      end !== instant(addDays(date, 1), "00:00")))) ||
+  const offset = patch.dayOffset ?? (changed ? 0 : old.dayOffset)
+  if (physicalDate !== addDays(date, offset) ||
+      (changed && timestamp(end).slice(0, 10) !== physicalDate && end !== instant(addDays(physicalDate, 1), "00:00")) ||
       durationMinutes <= 0 || durationMinutes > 1500 || !Number.isInteger(durationMinutes) ||
       (patch.durationMinutes !== undefined && patch.durationMinutes !== durationMinutes)) {
     throw new StudyError("invalid local date or duration")
@@ -68,7 +69,8 @@ export function saveBlock(input: unknown, id?: string) {
   }
   const now = new Date().toISOString()
   const block: NewBlock = {
-    planId, subjectId, date, title: title ?? subject.name, notes, startsAt: timestamp(start), endsAt: timestamp(end),
+    planId, subjectId, date, title: title ?? subject.name,
+    notes: annotation ? [annotation.previous, annotation.reason].filter(Boolean).join("\n") : notes, startsAt: timestamp(start), endsAt: timestamp(end),
     durationMinutes, source: old?.source ?? "manual", status, completedAt: status === "done" ? old?.completedAt ?? now : null,
   }
   let blockId: string
@@ -76,7 +78,7 @@ export function saveBlock(input: unknown, id?: string) {
     blockId = old.id
     run(`UPDATE study_blocks SET subject_id=?,title=?,date=?,starts_at=?,ends_at=?,duration_minutes=?,
       status=?,notes=?,completed_at=?,updated_at=? WHERE id=?`,
-    [subjectId, block.title, date, block.startsAt, block.endsAt, durationMinutes, status, notes, block.completedAt, now, blockId])
+    [subjectId, block.title, date, block.startsAt, block.endsAt, durationMinutes, status, block.notes, block.completedAt, now, blockId])
   } else {
     blockId = insertBlock(block).id
   }

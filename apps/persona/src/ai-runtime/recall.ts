@@ -23,7 +23,7 @@ type Name = keyof typeof schemas
 const descriptions = {
   search_memory: "查询个人画像、主题和时间线。query 取本轮原词。",
   search_past_conversations: "查找其他个人对话的原文片段。query 取本轮原词。",
-  get_workspace_status: "只读查看待办、项目、考研与今日课次、工作态。all 包含四类。",
+  get_workspace_status: "只读查看待办、项目、考研、补学、墨墨昨日余词与今日课次、工作态。all 包含四类。",
 }
 
 function recallTools(text: string, memory: boolean) {
@@ -32,7 +32,7 @@ function recallTools(text: string, memory: boolean) {
   const inquiry = /[?？]|搜|查|找|看|列|读|回忆|还记得|聊过|总结|回顾|哪些|什么|多少|如何|怎么样|告诉我|remember|search|find|show|list/i.test(text)
   if (inquiry && memory && /记得|记忆|偏好|画像|我喜欢|我的习惯|时间线|主题|remember|memor(y|ies)|preferences?/i.test(text)) names.push("search_memory")
   if (inquiry && /之前|上次|其他对话|别的对话|历史对话|以往对话|会话|聊天记录|聊过|以前|过去的对话|past chats?|previous|last time/i.test(text)) names.push("search_past_conversations")
-  if (/待办|任务|项目|工作态|工作状态|考研|学习进度|学习块|课表|课次|今天.*课|工作台|todo|project|study|workspace/i.test(text) &&
+  if (/待办|任务|项目|工作态|工作状态|考研|补学|墨墨|余词|学习进度|学习块|课表|课次|今天.*课|工作台|todo|project|study|workspace/i.test(text) &&
       /[?？]|查|看|列|进度|状态|哪些|多少|安排|总结|汇总|回顾|还有|今天|当前|show|list|status/i.test(text)) names.push("get_workspace_status")
   return names.map(name => ({ type: "function", function: { name, description: descriptions[name],
     parameters: z.toJSONSchema(schemas[name], { target: "draft-7" }) } }))
