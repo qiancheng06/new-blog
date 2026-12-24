@@ -10,6 +10,11 @@
 | PATCH /study/plan | W、M | 200 `{plan}` |
 | POST /study/subjects | W、M | 201 `{subject}` |
 | PATCH /study/subjects/:id | W、M | 200 `{subject}` |
+| GET /study/outline?subjectId=s2 | W、M | 200 大纲树与进度 |
+| POST /study/outline/nodes | W、M | 201 `{node}` |
+| PATCH、DELETE /study/outline/nodes/:id | W、M | 200 `{node}` 或 `{id,deleted}` |
+| PUT /study/subjects/:id/outline | W、M | 200 整科导入 |
+| GET /study/blocks/:id | W、M | 200 `{block}` |
 | GET /study/blocks | W、M | 200 `{blocks,courses,freeSlots}` |
 | POST /study/blocks | W、M | 201 `{block}` |
 | PATCH /study/blocks/:id | W、M | 200 `{block}`，包括打卡 |
@@ -23,9 +28,9 @@
 | POST /study/timetable/overrides | 仅 W | 201 `{override}` |
 | GET /reviews/daily | W、M | 200 既有复盘增加可选 studySummary |
 
-W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本机环境使用，省略 Origin 和 Authorization。携带设备凭据访问 W 返回 403。新增的 PUT 预检仅对 `/api/study/timetable` 开放。M 在解析请求体前检查 [配对 Bearer](mobile-api-v1.md)，缺失、错误、过期、撤销均为 401，有效令牌加不可信 Origin 或尝试课表管理写入为 403。M 延用设备敏感字符串脱敏。学习及复盘路由不更新设备最近访问时间。
+W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本机环境使用，省略 Origin 和 Authorization。携带设备凭据访问 W 返回 403。学习 PUT 预检仅对 W 课表及标准整科大纲路径开放。M 在解析请求体前检查 [配对 Bearer](mobile-api-v1.md)，缺失、错误、过期、撤销均为 401，有效令牌加不可信 Origin 或尝试课表管理写入为 403。M 延用设备敏感字符串脱敏。学习及复盘路由不更新设备最近访问时间。
 
-写入提交 `Content-Type: application/json` 对象，最大 64 KiB。布尔值使用 JSON true/false，分钟、计数、周次、排序、年份为整数，日期是 `YYYY-MM-DD`，时分是 `HH:mm`，时间戳为带偏移的字符串。所有 ID 都按不透明字符串处理。下例将服务端生成的 UUID 缩为 p、s1、b 等，调用时使用实际响应值。示例均为模拟数据，按节独立说明。
+写入提交 `Content-Type: application/json` 对象，除整科大纲外最大 64 KiB。布尔值使用 JSON true/false，分钟、计数、周次、排序、年份为整数，日期是 `YYYY-MM-DD`，时分是 `HH:mm`，时间戳为带偏移的字符串。所有 ID 都按不透明字符串处理。下例将服务端生成的 UUID 缩为 p、s1、b 等，调用时使用实际响应值。示例均为模拟数据，按节独立说明。
 
 ## 概览与统计
 
@@ -36,14 +41,16 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
   "plan":{"id":"p","title":"2028 考研","examYear":2028,"examDate":"2027-12-18","targetSchool":null,"targetMajor":null,"stage":"foundation","dailyTargetMinutes":360,"createdAt":"2027-03-01T00:00:00.000Z","updatedAt":"2027-03-01T00:00:00.000Z"},
   "daysUntilExam":292,
   "subjects":[
-    {"id":"s1","planId":"p","key":"math1","name":"数学一","color":"#4A6349","weeklyTargetMinutes":900,"preferredSlot":"morning","unitLabel":"讲","totalUnits":36,"completedUnits":0,"currentFocus":"","sortOrder":0,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
-    {"id":"s2","planId":"p","key":"english1","name":"英语一","color":"#3F6F8C","weeklyTargetMinutes":420,"preferredSlot":"afternoon","unitLabel":"单元","totalUnits":30,"completedUnits":0,"currentFocus":"","sortOrder":1,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
-    {"id":"s3","planId":"p","key":"politics","name":"政治","color":"#A25E44","weeklyTargetMinutes":240,"preferredSlot":"evening","unitLabel":"章","totalUnits":20,"completedUnits":0,"currentFocus":"","sortOrder":2,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
-    {"id":"s4","planId":"p","key":"control_eng","name":"控制工程","color":"#6F5B8E","weeklyTargetMinutes":720,"preferredSlot":"afternoon","unitLabel":"章","totalUnits":12,"completedUnits":0,"currentFocus":"","sortOrder":3,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0}
+    {"id":"s1","planId":"p","key":"math1","activationState":"planned","totalNodes":3,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"数学一","color":"#4A6349","weeklyTargetMinutes":900,"preferredSlot":"morning","unitLabel":"讲","totalUnits":36,"completedUnits":0,"currentFocus":"","sortOrder":0,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
+    {"id":"s2","planId":"p","key":"english1","activationState":"active","totalNodes":3,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"英语一","color":"#3F6F8C","weeklyTargetMinutes":420,"preferredSlot":"afternoon","unitLabel":"单元","totalUnits":30,"completedUnits":0,"currentFocus":"","sortOrder":1,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
+    {"id":"s3","planId":"p","key":"politics","activationState":"planned","totalNodes":3,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"政治","color":"#A25E44","weeklyTargetMinutes":240,"preferredSlot":"evening","unitLabel":"章","totalUnits":20,"completedUnits":0,"currentFocus":"","sortOrder":2,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
+    {"id":"s4","planId":"p","key":"control_eng","activationState":"planned","totalNodes":3,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"控制工程","color":"#6F5B8E","weeklyTargetMinutes":720,"preferredSlot":"afternoon","unitLabel":"章","totalUnits":12,"completedUnits":0,"currentFocus":"","sortOrder":3,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0}
   ],
   "activeSemester":null,"todayBlocks":[],"todayCourses":[],
   "weekSummary":{"weekStart":"2027-03-01","weekEnd":"2027-03-07","scheduledBlocks":0,"doneBlocks":0,"scheduledMinutes":0,"doneMinutes":0},
-  "streakDays":0
+  "streakDays":0,
+  "carryover":{"windowDays":7,"unfinishedCount":0,"unfinishedMinutes":0,"blocks":[],"bySubject":[]},
+  "maimemo":{"carryover":{"yesterdayDate":null,"yesterdayFinished":0,"yesterdayTotal":0,"yesterdayRemaining":0,"recentUnfinishedDays":0,"recentRemainingTotal":0}}
 }
 ```
 
@@ -66,11 +73,11 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 `POST /study/subjects` 最少传 key、name。key 在计划内唯一，匹配 `^[a-z][a-z0-9_]{0,39}$`，name 为 1–80 字符。其余默认值见新增响应，sortOrder 默认为已有科目数。
 
 ```json
-{"key":"reading","name":"阅读"}
+{"key":"reading","activationState":"active","totalNodes":0,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"阅读"}
 ```
 
 ```json
-{"subject":{"id":"s5","planId":"p","key":"reading","name":"阅读","color":"#4A6349","weeklyTargetMinutes":0,"preferredSlot":"morning","unitLabel":"章","totalUnits":1,"completedUnits":0,"currentFocus":"","sortOrder":4,"archived":false,"updatedAt":"2027-03-01T00:02:00.000Z"}}
+{"subject":{"id":"s5","planId":"p","key":"reading","activationState":"active","totalNodes":0,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"阅读","color":"#4A6349","weeklyTargetMinutes":0,"preferredSlot":"morning","unitLabel":"章","totalUnits":1,"completedUnits":0,"currentFocus":"","sortOrder":4,"archived":false,"updatedAt":"2027-03-01T00:02:00.000Z"}}
 ```
 
 `PATCH /study/subjects/s5` 至少传一个可写字段。新增和修改都可传 key、name、六位十六进制色值（含 #）、weeklyTargetMinutes 0–10080、preferredSlot（morning、afternoon、evening）、unitLabel 1–16 字符、totalUnits 1–1000000、completedUnits 0–totalUnits、currentFocus 最长 300 字符、sortOrder 0–1000000 和 archived 布尔值。写响应不含概览的三个统计字段。
@@ -80,8 +87,73 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 ```
 
 ```json
-{"subject":{"id":"s5","planId":"p","key":"reading","name":"阅读","color":"#4A6349","weeklyTargetMinutes":90,"preferredSlot":"afternoon","unitLabel":"章","totalUnits":12,"completedUnits":2,"currentFocus":"第二章","sortOrder":4,"archived":false,"updatedAt":"2027-03-01T00:03:00.000Z"}}
+{"subject":{"id":"s5","planId":"p","key":"reading","activationState":"active","totalNodes":0,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"阅读","color":"#4A6349","weeklyTargetMinutes":90,"preferredSlot":"afternoon","unitLabel":"章","totalUnits":12,"completedUnits":2,"currentFocus":"第二章","sortOrder":4,"archived":false,"updatedAt":"2027-03-01T00:03:00.000Z"}}
 ```
+
+## 科目聚焦与三步大纲
+
+3 月前的默认阶段只启动英语一。新计划和首次升级的内置科目按下表初始化。旧别名要求 key 和名称同时符合，避免误判自定义科目。
+
+| key | 兼容的旧 key 和名称 | activationState | 默认一级节点，按顺序 |
+| --- | --- | --- | --- |
+| english1 | english、english_1、english_one 配英语一 | active | 词汇双轨（墨墨联动）、语法与长难句、真题阅读与写作 |
+| math1 | math、math_1、math_one 配数一或数学一 | planned | 基础阶段、强化刷题、真题冲刺 |
+| politics | political 配政治 | planned | 基础阶段、强化刷题、真题冲刺 |
+| control_eng | control、control_engineering 配控制工程 | planned | 基础阶段、强化刷题、真题冲刺 |
+
+自定义科目默认 active、空树。POST 科目可指定 activationState，PATCH 如 `{"activationState":"completed"}`。可随时在 active（进行中）、planned（待启动）、completed（已完成）间切换，可同时启动多科或全部暂停。界面可折叠待启动科目。归档独立，只有未归档且 active 的科目参与新自动分配和进度提醒。状态变化不改已有块、累计时长、单位或大纲，不按日期自动切换。首次迁移只为新列和新表设置默认值，重复启动及读取不覆盖选择、不回填空树。墨墨词量、学习日及余词仍走原接口，独立于时间盒和三步打卡，不自动互换进度。
+
+概览 subjects[] 和写科目返回的 subject 都直接附带 activationState 和六个整数。totalNodes 统计全部节点，模块和章节各自独立，只计一次，不把子级进度回加给父级。lectureDoneCount、practiceDoneCount、reviewDoneCount 分别为听课、练习、复习勾选数。weightedProgressPercent 为三项之和乘 100 除以 (3 × totalNodes)，四舍五入至整数，空树为 0。needsReviewCount 单列薄弱数，复习完成不会自动取消薄弱。旧 completedUnits、incrementUnits 可继续使用，不映射到具体节点。
+
+### 读取与单节点写入
+
+`GET /study/outline?subjectId=s2` 返回树 nodes、同口径 progress 和薄弱节点平铺数组 needsReview。根节点有 children 数组，子节点、薄弱项及单节点响应没有 children。每层与薄弱列表分别按 sortOrder、id 升序。
+
+```json
+{
+  "subjectId":"s2","activationState":"active",
+  "nodes":[{"id":"m","subjectId":"s2","parentId":null,"title":"模拟单元","sortOrder":0,"lectureDone":false,"practiceDone":false,"reviewDone":false,"needsReview":false,"notes":null,"source":"user","sourceAuthor":null,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z","children":[
+    {"id":"n","subjectId":"s2","parentId":"m","title":"模拟章节","sortOrder":1,"lectureDone":true,"practiceDone":false,"reviewDone":false,"needsReview":true,"notes":null,"source":"user","sourceAuthor":null,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z"}
+  ]}],
+  "progress":{"totalNodes":2,"lectureDoneCount":1,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":1,"weightedProgressPercent":17},
+  "needsReview":[{"id":"n","subjectId":"s2","parentId":"m","title":"模拟章节","sortOrder":1,"lectureDone":true,"practiceDone":false,"reviewDone":false,"needsReview":true,"notes":null,"source":"user","sourceAuthor":null,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z"}]
+}
+```
+
+`POST /study/outline/nodes` 最少传 `{"subjectId":"s2","title":"模拟单元"}`。新增章节可传 `{"subjectId":"s2","id":"n","parentId":"m","title":"模拟章节"}`。id 可省略自动生成，显式节点 ID 为 1–80 位英文字母、数字、下划线或连字符，全库唯一。parentId 为同科一级节点 ID，默认 null。新节点 sortOrder 默认插入前树中已有数量，四个开关默认 false，notes 默认 null。示例 201 响应如下。
+
+```json
+{"node":{"id":"n","subjectId":"s2","parentId":"m","title":"模拟章节","sortOrder":1,"lectureDone":false,"practiceDone":false,"reviewDone":false,"needsReview":false,"notes":null,"source":"user","sourceAuthor":null,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z"}}
+```
+
+`PATCH /study/outline/nodes/n` 例如 `{"lectureDone":true,"needsReview":true}`，200 返回上述 {node} 更新值。新增和修改支持 title（去首尾空白后 1–120 字符，无控制字符）、notes（null 或最多 500 字符的字符串，无 NUL）、sortOrder（整数 0–1000000）和四个独立布尔字段 lectureDone、practiceDone、reviewDone、needsReview。PATCH 至少传一项，不改挂接。source 为 default、user 或 bot，sourceAuthor 为 Bot 名字符串或 null，时间为 UTC ISO 字符串。打卡和纯开关 PATCH 保留来源，修改内容或排序标为 user。客户端传来源、时间或其他未知字段返回 400。
+
+`DELETE /study/outline/nodes/n` 无请求体，200 返回 `{"id":"n","deleted":true}`。有子级时 409，先删章节或整科替换。删除解除学习块两项绑定，保留块与历史。
+
+### 整科导入
+
+`PUT /study/subjects/s2/outline` 请求为扁平数组，示例对应上面的 GET，普通用户 200 返回与 GET 相同的结构。请求体最大 1 MiB。
+
+```json
+{"mode":"replace","activationState":"active","preserveProgress":true,"nodes":[{"id":"m","title":"模拟单元"},{"id":"n","parentId":"m","title":"模拟章节","lectureDone":true,"needsReview":true}]}
+```
+
+- mode 和 nodes 必填。单次及最终每科最多 200 节点，最多两层。节点同新增字段但不传 subjectId，同科已有 ID 可省略 title 和 parentId 沿用原值，显式 null 可移到根层。可先传子级再传父级。activationState 可选，和大纲一起提交。失败连同私有 Event、绑定、激活态全部回滚。
+- merge 最小请求 `{"mode":"merge","nodes":[]}`。仅更新命中项，未传字段和其他节点不变。显式新 ID 新增，无 ID 按同一父级唯一标题匹配。replace 只保留传入节点，空数组有意清空。导入项按本次身份记录来源。建议保存稳定 ID。
+- preserveProgress 默认 true。同科稳定 ID 优先，改名仍保留。replace 中没有命中 ID 时，先匹配根，再在对应旧父级内按去首尾空白后的完全相同标题匹配。排除已被稳定 ID 占用的节点。剩余候选或对应输入有歧义返回 409，请提供原 ID。跨模块同名不互借。匹配成功沿用未传备注和排序，四个开关按逻辑或保留，匹配换 ID 同步迁移块绑定。无匹配且未再提交的旧节点删除并解除绑定。改名又换 ID 时无法推断对应关系。
+- 普通用户可传 false。replace 只按 ID 保留绑定，省略的开关重置为 false。merge 可覆盖指定开关。单独取消勾选也可用 PATCH。跨科 ID 冲突或重复 ID 返回 409，缺少目标科目或节点 404，父级不存在、跨科挂接、循环、超深、超量、非法类型等 400。
+
+### 考研规划师 Bot
+
+专用 `PUT /api/bot/study/subjects/s2/outline` 和带 Authorization 的标准 W PUT 只接受无 Origin 且恰好一个有效的 `Authorization: Bearer <token>`。无效时 403 `{"error":"bot_forbidden"}`，不降级为用户。复用[项目进展身份](management.md)的 PROJECT_PROGRESS_BOT_TOKEN、PROJECT_PROGRESS_BOT_NAME（缺省 Bot）或 PROJECT_PROGRESS_BOTS 名册，配置名册后替代单令牌。可另设独立 STUDY_PLANNER_BOT_TOKEN（32–4096 位可见 ASCII，无空格，绑定“考研规划师”），仅授权这两条 PUT，不能读取或写项目进展。各凭据独立保管，不放 URL、请求体或客户端。设备令牌无法作为 Bot 凭据。
+
+请求同整科导入，允许 replace、merge 和 activationState，preserveProgress 只能省略或传 true。服务端绑定 source=bot 和 sourceAuthor，200 仅返回 `{"subjectId":"s2","updated":true}`。禁止伪造来源。写入追加私有审计，认证头不进入审计。
+
+### 绑定打卡
+
+创建或修改学习块可附 `{"outlineNodeId":"n","outlineStep":"practice"}`。outlineNodeId 为同科节点 ID，outlineStep 取 lecture、practice 或 review。合并 PATCH 后需同时有值或同时为 null，解绑传 `{"outlineNodeId":null,"outlineStep":null}`，孤立、跨科或无效绑定返回 400。详情 `GET /study/blocks/b` 与写入同为 {block}，区间、概览、顺延和排程响应也返回这两项，未绑定为 null。顺延新块继承绑定。
+
+`PATCH /study/blocks/b` 传 `{"status":"completed"}` 与 `{"status":"done"}` 等效。新建也接受两者，统一存储和返回 done。创建已完成块、从非完成切换至完成或补勾时，在同一事务只勾绑定步骤，不需 incrementUnits。重复 done 或仅修改已完成块的绑定不会再次打卡。重开、跳过、删除块不撤销节点勾选，可在节点 PATCH 纠正。
 
 ## 时间盒、课次与空档
 
@@ -89,7 +161,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 ```json
 {
-  "blocks":[{"id":"b","planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"scheduled","notes":"","source":"manual","completedAt":null,"createdAt":"2027-03-01T00:05:00.000Z","updatedAt":"2027-03-01T00:05:00.000Z"}],
+  "blocks":[{"id":"b","planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"scheduled","notes":"","source":"manual","outlineNodeId":null,"outlineStep":null,"dayOffset":0,"completedAt":null,"createdAt":"2027-03-01T00:05:00.000Z","updatedAt":"2027-03-01T00:05:00.000Z"}],
   "courses":[{"occurrenceId":"demo:2027-03-01","courseId":"demo","name":"示例课程","teacher":"","location":"示例教室","date":"2027-03-01","startsAt":"2027-03-01T10:00:00+08:00","endsAt":"2027-03-01T11:40:00+08:00","weekNumber":1,"overridden":false,"color":"#4A6349"}],
   "freeSlots":[
     {"date":"2027-03-01","startsAt":"2027-03-01T09:15:00+08:00","endsAt":"2027-03-01T10:00:00+08:00","durationMinutes":45},
@@ -107,7 +179,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 ```
 
 ```json
-{"block":{"id":"b","planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"scheduled","notes":"","source":"manual","completedAt":null,"createdAt":"2027-03-01T00:05:00.000Z","updatedAt":"2027-03-01T00:05:00.000Z"}}
+{"block":{"id":"b","planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"scheduled","notes":"","source":"manual","outlineNodeId":null,"outlineStep":null,"dayOffset":0,"completedAt":null,"createdAt":"2027-03-01T00:05:00.000Z","updatedAt":"2027-03-01T00:05:00.000Z"}}
 ```
 
 `PATCH /study/blocks/b` 传部分字段。创建、改时段或从 skipped 恢复占用时，检查课程、定时事件及其他非 skipped 学习块，排除自身。首尾相接允许。冲突默认返回 409，type 取 course、calendar、block，id 对应 occurrenceId、日历事件 ID、学习块 ID。仅在请求显式带 `"allowOverlap":true` 时跳过冲突检查。此选项不绕过其他校验。冲突不返回标题、备注、教师或地点。
@@ -123,14 +195,14 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 ```
 
 ```json
-{"block":{"id":"b","planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"done","notes":"","source":"manual","completedAt":"2027-03-01T01:00:00.000Z","createdAt":"2027-03-01T00:05:00.000Z","updatedAt":"2027-03-01T01:00:00.000Z"}}
+{"block":{"id":"b","planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"done","notes":"","source":"manual","outlineNodeId":null,"outlineStep":null,"dayOffset":0,"completedAt":"2027-03-01T01:00:00.000Z","createdAt":"2027-03-01T00:05:00.000Z","updatedAt":"2027-03-01T01:00:00.000Z"}}
 ```
 
 重复 done 保留完成时间，不补记或重复加单位。改回 scheduled 或 skipped 清空 completedAt。重开和删除都移除该块的完成时长，不扣已计入的单位。曾记过单位的块不能更换科目，再次完成也不加单位。需纠正单位时单独 PATCH 科目。新建或改绑只接受当前计划未归档的科目。打卡后刷新概览取得进度。`DELETE /study/blocks/b` 返回 `{"id":"b","deleted":true}`。
 
 ## 排程预览和提交
 
-`POST /study/schedule/generate` 最少传 `{}`。日期和窗口默认值与区间读取相同。dryRun 默认 true，replaceAuto 默认 false。以下独立示例从未排过块的默认四科开始，窗口只有一小时。
+`POST /study/schedule/generate` 最少传 `{}`。日期和窗口默认值与区间读取相同。dryRun 默认 true，replaceAuto 默认 false。以下独立示例从已全部启动且未排过块的四科开始，窗口只有一小时。
 
 ```json
 {"startDate":"2027-03-01","endDate":"2027-03-01","dayStart":"08:00","dayEnd":"09:00","dryRun":true,"replaceAuto":false}
@@ -140,7 +212,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 {
   "dryRun":true,"replaceAuto":false,"startDate":"2027-03-01","endDate":"2027-03-01","dayStart":"08:00","dayEnd":"09:00",
   "replacedIds":[],
-  "blocks":[{"id":null,"planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"scheduled","notes":"","source":"auto","completedAt":null,"createdAt":null,"updatedAt":null}],
+  "blocks":[{"id":null,"planId":"p","subjectId":"s1","title":"数学一","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00","durationMinutes":60,"status":"scheduled","notes":"","source":"auto","outlineNodeId":null,"outlineStep":null,"dayOffset":0,"completedAt":null,"createdAt":null,"updatedAt":null}],
   "generatedMinutes":60,
   "weeks":[{"weekStart":"2027-03-01","bySubject":[{"subjectId":"s1","remainingMinutes":840},{"subjectId":"s2","remainingMinutes":420},{"subjectId":"s3","remainingMinutes":240},{"subjectId":"s4","remainingMinutes":720}]}]
 }
@@ -148,8 +220,8 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 确认时将同一请求中的 dryRun 改成 false。服务端在立即事务内重新读取占用、计算并落库。预览不预留资源，中间有修改时以提交结果为准。两次响应都只返回拟新增或实际新增的块，按开始时间排序。提交时 dryRun 为 false，块的 id、createdAt、updatedAt 为实际字符串。generatedMinutes 仅合计新增分钟。replacedIds 列出拟移除或已移除的块，开启替换且窗口太窄时可能只删除而没有新增。
 
-- 只替换指定日期范围的 auto 且 scheduled 的块。manual、done、skipped 及日期范围外的块均保留。时间窗只约束新排班，替换按日期执行。
-- 每周单独从未归档科目的目标中扣除该自然周所有保留占用，包括请求区间外的任务。每天也扣除该日已占用的学习时长。同日优先覆盖可用的偏好时段，其次按较大的剩余缺口、科目顺序分配，无法匹配时使用其他空档。12 点前为上午，12 至 18 点为下午，此后为晚上。
+- 只替换指定日期范围内未绑定节点的 auto 且 scheduled 的块。manual、done、skipped 及日期范围外的块均保留。时间窗只约束新排班，替换按日期执行。
+- 每周单独从未归档且 active 科目的目标中扣除该自然周所有保留占用，包括请求区间外的任务。每天也扣除该日已占用的学习时长。同日优先覆盖可用的偏好时段，其次按较大的剩余缺口、科目顺序分配，无法匹配时使用其他空档。12 点前为上午，12 至 18 点为下午，此后为晚上。
 - 每块 60–120 分钟，两学习块间至少留 15 分钟，不跨餐休、课程或定时事件。日目标、周目标或空档不足 60 分钟时保留缺口。weeks 每周列出排完后各有效科目的非负剩余分钟。缺口不跨周结转。预览不写表、不追加 Event。
 
 ## 课表管理和读取
@@ -210,7 +282,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 ## 弹性补学
 
-`GET /study/overview?date=YYYY-MM-DD` 的 carryover 包含 windowDays=7、unfinishedCount、unfinishedMinutes、blocks 和 bySubject。只计查询日前七个自然日（含第七日、不含查询日）归属的 scheduled 块，按日期倒序、开始时间升序。块返回 id、date、subjectId、subjectName、title、startsAt、endsAt、dayOffset、durationMinutes、status、notes（空为 null）。bySubject 按 subjectId 和 subjectName 汇总数量与计划分钟。空队列返回两个 0 和两个空数组。
+`GET /study/overview?date=YYYY-MM-DD` 的 carryover 包含 windowDays=7、unfinishedCount、unfinishedMinutes、blocks 和 bySubject。只计查询日前七个自然日（含第七日、不含查询日）归属的 scheduled 块，按日期倒序、开始时间升序。块返回 id、date、subjectId、subjectName、title、startsAt、endsAt、dayOffset、durationMinutes、status、outlineNodeId、outlineStep、notes（空为 null）。bySubject 按 subjectId 和 subjectName 汇总数量与计划分钟。空队列返回两个 0 和两个空数组。
 
 单条 POST 传 `{"action":"complete"}` 补勾并记录 completedAt，按原日累计完成分钟，不额外增加科目单位。传 `{"action":"dismiss"}` 跳过并追加备注。传 `{"action":"reschedule","targetDate":"2026-12-25"}` 保留科目、标题和计划分钟，新建 manual 块并跳过原块，两边备注记录来源或去向。返回 `{block}`，顺延另含 replacement。实际写入要求原块仍为 scheduled、归属日早于当地今天且实际已结束。重复处理或未过期返回 409，缺失为 404。
 

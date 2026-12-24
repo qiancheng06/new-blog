@@ -59,6 +59,9 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
 | GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。计划修改返回 {plan} |
 | POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
+| GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | 200 {subjectId,activationState,nodes,progress,needsReview}，整科写支持 replace 和 merge |
+| POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | 201/200 {node}，删除 200 {id,deleted}。详见[三步大纲](study-plan.md#科目聚焦与三步大纲) |
+| GET /study/blocks/:id | GET /study/blocks/:id | 200 {block}。可选绑定 outlineNodeId 和 outlineStep，完成回包统一为 done |
 | GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | 区间返回 {blocks,courses,freeSlots}。新增 201、变更 200 返回 {block}。冲突 409。删除返回 {id,deleted} |
 | POST /study/schedule/generate | POST /study/schedule/generate | 默认 dryRun=true，replaceAuto=false。预览的块 ID 和创建、更新时间为 null |
 | GET /study/timetable | GET /study/timetable | {activeSemester,courses,overrides}，课程为规则。日历显示使用 /study/blocks 的实例 |

@@ -706,8 +706,29 @@ CREATE TABLE IF NOT EXISTS study_subjects (
   sort_order INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  activation_state TEXT NOT NULL DEFAULT 'active' CHECK(activation_state IN ('active','planned','completed')),
   UNIQUE(plan_id, key),
   UNIQUE(plan_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS study_outline_nodes (
+  id TEXT PRIMARY KEY NOT NULL,
+  subject_id TEXT NOT NULL REFERENCES study_subjects(id),
+  parent_id TEXT,
+  title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 120),
+  sort_order INTEGER NOT NULL DEFAULT 0 CHECK(sort_order BETWEEN 0 AND 1000000),
+  lecture_done INTEGER NOT NULL DEFAULT 0 CHECK(lecture_done IN (0,1)),
+  practice_done INTEGER NOT NULL DEFAULT 0 CHECK(practice_done IN (0,1)),
+  review_done INTEGER NOT NULL DEFAULT 0 CHECK(review_done IN (0,1)),
+  needs_review INTEGER NOT NULL DEFAULT 0 CHECK(needs_review IN (0,1)),
+  notes TEXT CHECK(length(notes)<=500),
+  source TEXT NOT NULL CHECK(source IN ('default','user','bot')),
+  source_author TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE(subject_id,id),
+  CHECK(parent_id<>id),
+  FOREIGN KEY(subject_id,parent_id) REFERENCES study_outline_nodes(subject_id,id) DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE TABLE IF NOT EXISTS study_blocks (
@@ -726,6 +747,8 @@ CREATE TABLE IF NOT EXISTS study_blocks (
   credited_units INTEGER NOT NULL DEFAULT 0 CHECK(credited_units BETWEEN 0 AND 100),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  outline_node_id TEXT REFERENCES study_outline_nodes(id),
+  outline_step TEXT CHECK(outline_step IN ('lecture','practice','review')),
   CHECK((status = 'done') = (completed_at IS NOT NULL)),
   FOREIGN KEY(plan_id, subject_id) REFERENCES study_subjects(plan_id, id)
 );

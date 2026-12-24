@@ -1,46 +1,10 @@
-import { randomUUID, createHash, timingSafeEqual } from "node:crypto"
-import { config } from "../infra/config/index.js"
+import { randomUUID, createHash } from "node:crypto"
+import { botIdentities } from "./bot-credentials.js"
 import { z } from "zod"
 import { insertEvent } from "../domain/event/store.js"
 import { contextSourcesVisible, unsafeDisplayText } from "../domain/event/visibility.js"
 import { getProjectById } from "../domain/project/store.js"
 import { query, queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
-
-const botIdentity = z.strictObject({
-  name: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u)
-    .refine(name => !unsafeDisplayText(name) && name.toLowerCase() !== "user"),
-  token: z.string().trim().min(32).max(4096).regex(/^[!-~]+$/),
-})
-
-// A roster replaces the single credential. Never fall back to the previous
-// token on a malformed or ambiguous configuration.
-function botIdentities() {
-  const roster = process.env.PROJECT_PROGRESS_BOTS
-  try {
-    const result = z.array(botIdentity).min(1).max(64).safeParse(roster === undefined
-      ? [{ name: process.env.PROJECT_PROGRESS_BOT_NAME ?? "Bot", token: process.env.PROJECT_PROGRESS_BOT_TOKEN }]
-      : JSON.parse(roster))
-    if (result.success && new Set(result.data.map(bot => bot.token)).size === result.data.length &&
-        new Set(result.data.map(bot => bot.name)).size === result.data.length) return result.data
-  } catch {
-    // Never log configuration or parser errors containing credentials.
-  }
-  return []
-}
-
-export function authorizeProgressBot(supplied: string | undefined) {
-  if (!supplied) return null
-  const digest = createHash("sha256").update(supplied).digest()
-  const match = botIdentities().find(bot => timingSafeEqual(digest, createHash("sha256").update(bot.token).digest()))
-  if (!match) return null
-  if ([config.orcaSyncToken, process.env.MAIMEMO_API_TOKEN?.trim(), config.telegramToken, config.analysisApiKey,
-      config.hermesApiKey, config.openaiApiKey].includes(supplied)) return null
-  const hash = digest.toString("hex")
-  if (queryOne(`SELECT 1 FROM mobile_access_tokens WHERE token_hash=?
-    UNION ALL SELECT 1 FROM mobile_refresh_tokens WHERE token_hash=?
-    UNION ALL SELECT 1 FROM maimemo_config WHERE api_key=?`, [hash, hash, supplied])) return null
-  return { name: match.name }
-}
 
 export class ProgressError extends Error {
   constructor(readonly status: number, message: string) { super(message) }

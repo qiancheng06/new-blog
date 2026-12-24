@@ -12,6 +12,7 @@ import {
 import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../application/client-releases.js"
 import { unsafeDisplayText } from "../../application/visible-content.js"
 import { getDailyReview, requireDeviceSummary } from "../../application/daily-review.js"
+import { authorizeBot } from "../../application/bot-credentials.js"
 import * as study from "../../application/study.js"
 import { EventIdentityConflictError, isPersonalChat } from "../../domain/event/store.js"
 import {
@@ -183,6 +184,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Idempotency-Key",
 }
 
+const MAX_OUTLINE_BYTES = 1024 * 1024
 const MAX_JSON_BODY_BYTES = 64 * 1024
 const MAX_AVATAR_BODY_BYTES = 350 * 1024 // 349,528 Base64 bytes plus the data URL and JSON wrapper
 
@@ -1301,12 +1303,13 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     if (req.headersDistinct.authorization && /^\/api\/(integrations\/maimemo|system\/queues)\//.test(url)) {
       return json(res, 403, { error: "workspace access required" })
     }
+    const planner = /^\/api\/(bot\/)?study\/subjects\/([^/]+)\/outline$/.exec(url)
     if (req.method === "OPTIONS" && !avatar) {
       const origin = req.headers.origin
       if (origin && !config.allowedOrigins.includes(origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
-      if (url === "/api/study/timetable" || url === "/api/integrations/maimemo/config") res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+      if ((planner && !planner[1]) || url === "/api/study/timetable" || url === "/api/integrations/maimemo/config") res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       res.writeHead(204)
       res.end()
       return
@@ -1314,17 +1317,17 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl, apiListening)
     const bot = /^\/api\/(bot\/)?projects\/([^/]+)\/progress$/.exec(url)
-    if (bot && req.method === "POST" && (bot[1] || req.headersDistinct.authorization)) {
+    const botRoute = req.method === "PUT" ? planner : req.method === "POST" ? bot : null
+    if (botRoute && (botRoute[1] || req.headersDistinct.authorization)) {
       res.setHeader("Cache-Control", "no-store")
       const supplied = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
       const identity = req.headers.origin === undefined && req.headersDistinct.authorization?.length === 1
-        ? progress.authorizeProgressBot(supplied) : null
-      if (!identity) {
-        return json(res, 403, { error: "bot_forbidden" })
-      }
-      const body = await readJsonObject(req, res)
-      if (body) json(res, 201, progress.writeProgress(bot[2], body, identity))
-      return
+        ? authorizeBot(supplied, planner ? "study" : "project") : null
+      if (!identity) return json(res, 403, { error: "bot_forbidden" })
+      const body = await readJsonObject(req, res, false, planner ? MAX_OUTLINE_BYTES : MAX_JSON_BODY_BYTES)
+      if (!body) return
+      if (planner) return json(res, 200, study.putOutline(botRoute[2], body, identity.name))
+      return json(res, 201, progress.writeProgress(botRoute[2], body, identity))
     }
     // A device credential never grants Workspace access. Snapshot uploads have their own bearer.
     if (req.headersDistinct.authorization && url.startsWith("/api/") && !(url === "/api/orca/snapshot" && req.method === "POST")) {
@@ -1472,6 +1475,7 @@ async function handleSharedRoutes(
     }
     const params = Object.fromEntries(url.searchParams)
     if (method === "GET") {
+      if (route === "/study/outline") return json(res, 200, study.getOutline(params))
       if (route === "/study/maimemo") return json(res, 200, await study.getMaimemo(params.refresh === "1"))
       if (route === "/study/overview") return json(res, 200, {
         ...study.getStudyOverview(params), maimemo: study.cachedMaimemo(),
@@ -1481,6 +1485,15 @@ async function handleSharedRoutes(
     }
     const block = /^\/study\/blocks\/([^/]+)$/.exec(route)
     const subject = /^\/study\/subjects\/([^/]+)$/.exec(route)
+    const node = /^\/study\/outline\/nodes\/([^/]+)$/.exec(route)
+    const outline = /^\/study\/subjects\/([^/]+)\/outline$/.exec(route)
+    if (method === "GET" && block) return json(res, 200, study.getStudyBlock(block[1]))
+    if (method === "DELETE" && node) return json(res, 200, study.deleteOutlineNode(node[1]))
+    if (method === "PUT" && outline) {
+      const body = await readJsonObject(req, res, false, MAX_OUTLINE_BYTES)
+      if (body) json(res, 200, study.putOutline(outline[1], body))
+      return
+    }
     if (method === "DELETE" && block) return json(res, 200, study.deleteStudyBlock(block[1]))
     if (device && ((method === "PUT" && route === "/study/timetable") ||
         (method === "POST" && route === "/study/timetable/overrides"))) {
@@ -1490,11 +1503,13 @@ async function handleSharedRoutes(
       const input = await readJsonObject(req, res)
       if (!input) return
       if (method === "PATCH") {
+        if (node) return json(res, 200, study.updateOutlineNode(node[1], input))
         if (route === "/study/plan") return json(res, 200, { plan: study.patchStudyPlan(input) })
         if (subject) return json(res, 200, { subject: study.writeStudySubject(input, subject[1]) })
         if (block) return json(res, 200, { block: study.writeStudyBlock(input, block[1]) })
       }
       if (method === "POST") {
+        if (route === "/study/outline/nodes") return json(res, 201, study.createOutlineNode(input))
         if (route === "/study/subjects") return json(res, 201, { subject: study.writeStudySubject(input) })
         if (route === "/study/blocks") return json(res, 201, { block: study.writeStudyBlock(input) })
         const carry = /^\/study\/blocks\/([^/]+)\/carryover$/.exec(route)
@@ -1597,6 +1612,7 @@ async function readJsonObject<T extends Record<string, unknown>>(
   req: IncomingMessage,
   res: ServerResponse,
   allowEmpty = false,
+  maxBytes = MAX_JSON_BODY_BYTES,
 ): Promise<T | null> {
   if (!allowEmpty && readMediaType(req) !== "application/json") {
     json(res, 415, { error: "content-type must be application/json" })
@@ -1605,7 +1621,7 @@ async function readJsonObject<T extends Record<string, unknown>>(
 
   let body: string
   try {
-    body = await readBody(req, MAX_JSON_BODY_BYTES)
+    body = await readBody(req, maxBytes)
   } catch (err) {
     if (err instanceof RequestBodyTooLargeError) {
       json(res, 413, { error: "request body too large" })
