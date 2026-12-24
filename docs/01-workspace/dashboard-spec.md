@@ -709,6 +709,37 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `1366×768` | `agent-center` 浅色 展开 / 窄栏 | `180px → 56px` | `840px → 964px`（`+124px`）`/ 324px` | `0 / 0 / 0 / 0` | 首屏零溢出，`0 / 0 / 0` |
 | `1440×900` | `/plan` `ChatDock` + `/system` 锚点 | `56px / 42px` | — | `overflowX = 0` | `ChatDock` 顶栏完整具备重命名/历史/新建按钮，Web 顶栏下载图标直达 `/system#client-downloads`，`/system?tab=settings#mobile-pairing` 可达，`0 / 0 / 0` |
 
+## 服务拓扑增强、4 层记忆全景与项目 Bot 自动进展（Item 109）
+
+基于本地 `develop@297c795a` 在独立纯前端话题分支 `feat/topology-memory-bot-progress-workspace` 对接后端权威契约（`b435e499`，`docs/04-application/management.md`），保持 Plan B 温润鼠尾草紧凑小字风格与零原生弹窗（严禁 `window.confirm` / `alert` / `prompt`），Web SSR 与 `export:desktop` 双通：
+
+### 1. `/system` 服务拓扑（墨墨 / Orca）与后台队列排障
+- **服务拓扑 8 节点**：在原有 6 节点基础上新增 **墨墨背单词**（读取 `topology.maimemo`，展示 `ok / configured / unconfigured / error` 徽标、来源 `db / env / none`、`maskedKey`、最近同步时间与今日摘要）与 **Orca 协同**（读取 `topology.orca`，展示 `fresh / stale / unsynced / unconfigured / error` 徽标、`needsYou` / `inProgress` / `activeWorkers`、最近同步时间与错误摘要，桌面或旧后端缺失字段时优雅降级不白屏）。
+- **Web-only 墨墨 Key 热更新**：仅在 `!isDesktopBundle()` 渲染配置按钮与展开面板（桌面端隐藏且不发 404）；API Key 采用密码输入框提交 `PUT /api/integrations/maimemo/config`，保存后立即清空输入、绝不回显明文；支持可选本地摘要参数 `book` / `dailyGoal` / `cacheSeconds`、页内二次确认清空 DB Key（`{ clearApiKey: true }`）、一键「测试连通」（`POST /api/integrations/maimemo/test`）与「立即同步」（`GET /api/study/maimemo?refresh=1`）。
+- **后台队列可排查、可重试、可清理**：3 条队列（`background` / `analysis` / `conversation`）均无失败项时默认紧凑折叠（仍可手动展开查看）；存在失败项时醒目标注失败数并展开 `GET /api/system/queues/failures?queue=all&limit=30` 明细，支持按队列筛选、单条与批量重试（`POST /api/system/queues/:queue/retry`）以及页内二次确认单条/批量清理（`POST /api/system/queues/:queue/clear-failed`），不可从 Web 重试的条目禁用重试按钮并标注原因。
+
+### 2. 「复盘与记忆」4 层全景概览与直接编辑
+- **顶栏与全景概览条**：统一 `/ai/review` 与 `/ai/memory` 一级导航（`每日复盘` / `四层记忆` / `对话`）并共享顶部 5 卡 `MemoryOverviewStrip`（`GET /api/memory/overview`，404 时并行聚合降级），直观展示 `L1 核心画像 / L2 主题记忆 / L3 时间线 / L4 工作态 / 待审提案` 计数，点击任意卡片直接跳转/切换至对应层级。
+- **4 层完整直编（Web & 桌面 1:1 `/api/mobile/v1/`）**：
+  - L1 核心画像 & L2 主题记忆：查看、新增、就地编辑、置顶/取消置顶、状态软治理（`active / archived / suppressed`）；
+  - L3 时间线事件：新增支持 `pinned`、就地编辑（`PATCH /api/memory/timeline/:id` 编辑 `date / type / summary / pinned / reason`）、置顶/取消置顶（`POST /api/memory/timeline/pin`）、状态切换；
+  - L4 活跃工作态（`WorkingStatePage`）：展示并编辑 `currentProjectId / activeTopics / currentQuestions / mode / pinned / state`（`PATCH /api/memory/working-state`），并提供页内二次确认「清空重置」（`DELETE /api/memory/working-state` 传 `reason`）；
+  - 完整保留「每日复盘与待审提案」（置信度、`sourceText`、快捷原因、审前修改、接受/拒绝与考研 `studySummary`）。
+
+### 3. 项目页「Bot 自动补全项目进展」
+- **项目列表卡**：紧凑展示 `stage`、`progressPercent` 进度条、`latestProgress`（含作者徽标）与 `Bot 自动 / Bot 已关` 轻标记，点击「进展」或在左侧栏点击项目（`/plan?project=<id>`）直达项目进展详情。
+- **项目进展面板（`ProjectProgressSection`）**：
+  - 详情头提供 **「允许 Bot 自动补全进展」** 开关（`PATCH /api/projects/:id` 传 `{ allowBotAutoProgress }`）；
+  - 进展时间线（`GET /api/projects/:id/progress`）支持「生效中 / 显示已撤回」切换；Bot 条目清晰展示 `Bot · 架构师` / `Bot · 考研规划师` 徽标与纯文本 `sourceRef`；支持人工新增（`POST /api/projects/:id/progress`，不传 `authorName`）、就地编辑（`PATCH /api/projects/:id/progress/:entryId`）与页内确认一键撤回（`POST /api/projects/:id/progress/:entryId/revert`），实时回刷项目阶段与进度。
+
+### 4. Headless Chrome `1440×900` 实测结果（Item 109）
+
+| 页面 / 场景 | 关键实测交互 | `overflowX` | `console / page / hydration` 错误 |
+| --- | --- | --- | --- |
+| `/system` 服务拓扑 + 墨墨配置 + 队列排障 | 展开墨墨配置保存 Key（密码框清空且零明文回显、来源切 `DB 托管`）、测试连通通过、单条重试 `background`、页内二次确认清理 `conversation` 后失败归零 | `0` | `0 / 0 / 0` |
+| `/ai/review` → `/ai/memory` 4 层全景与直编 | 点击概览条直达 L3 时间线、就地 `PATCH` 编辑并保存、切 L4 工作态页内确认 `DELETE` 清空重置后概览计数归 `0` | `0` | `0 / 0 / 0` |
+| `/plan?tab=projects&project=proj-109` 项目 Bot 进展 | 开关切换 `allowBotAutoProgress`、展示 `Bot · 架构师` / `Bot · 考研规划师` 与 `sourceRef`、新增进展（95%）→ 编辑（98%）→ 页内确认撤回（回算 80%）→ 切「显示已撤回」可见 | `0` | `0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

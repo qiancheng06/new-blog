@@ -50,18 +50,45 @@ import {
   toLocalDateKey,
 } from "../src/features/workspace/dateUtils.js"
 import {
+  addProjectProgress,
   buildProjectStatusReason,
   buildTodoProjectReason,
   buildTodoStatusReason,
   fetchAllRuntimePages,
+  formatProgressAuthorBadge,
+  listProjectProgress,
   MAX_RUNTIME_REASON_LENGTH,
+  normalizeProjectProgressEntry,
+  normalizeRuntimeProject,
+  patchRuntimeProjectProgressSettings,
+  revertProjectProgressEntry,
+  updateProjectProgressEntry,
 } from "../src/features/workspace/runtimeWorkApi.js"
 import {
-  normalizeOrcaSyncStatus,
-  normalizeFailedAnalysisJobs,
   formatAnalysisJobErrorCode,
+  formatMaimemoSourceLabel,
+  formatMaimemoStatusLabel,
+  formatOrcaTopologyStatusLabel,
+  formatQueueFailureError,
+  formatQueueKindLabel,
+  normalizeFailedAnalysisJobs,
+  normalizeMaimemoTopology,
+  normalizeOrcaSyncStatus,
+  normalizeOrcaTopology,
+  normalizeQueueActionResult,
+  normalizeQueueFailuresResponse,
   normalizeSystemStatus,
 } from "../src/features/system/systemStatus.js"
+import {
+  clearSystemQueueFailures,
+  describeMaimemoConfigError,
+  describeQueueActionResult,
+  fetchSystemQueueFailures,
+  retrySystemQueueFailure,
+  syncMaimemoNow,
+  testMaimemoConnection,
+  updateMaimemoConfig,
+} from "../src/features/system/systemManagementApi.js"
 import {
   CAPTURES_CHANGED_EVENT,
   createCaptureRequest,
@@ -94,18 +121,27 @@ import {
   createMemoryTimeline,
   formatMemoryJsonValue,
   formatMemoryValueForEdit,
+  getMemoryOverview,
+  getMemoryWorkingState,
   isMemoryPinned,
   listMemoryProfile,
   listMemoryProposals,
   listMemoryTimeline,
   listMemoryTopics,
+  listMemoryWorkingState,
+  normalizeMemoryOverview,
+  normalizeMemoryWorkingStateRow,
   parseMemoryValueInput,
+  patchMemoryWorkingState,
   pinMemoryProfile,
+  pinMemoryTimeline,
   pinMemoryTopic,
   QUICK_PROPOSAL_REASONS,
+  resetMemoryWorkingState,
   reviewMemoryProposal,
   saveMemoryTopic,
   searchMemory,
+  updateMemoryTimeline,
 } from "../src/features/memory/memoryApi.js"
 import {
   fetchDailyReview,
@@ -5894,6 +5930,627 @@ assert(
       && devicePanel.includes("id={MOBILE_PAIRING_ANCHOR}"),
     "/system must keep #client-downloads, #mobile-pairing, and #desktop-update anchors fully reachable",
   )
+}
+
+// ===== Item 109: Service Topology (Maimemo + Orca + Manual Key), Queue Troubleshooting, 4-Tier Memory Panorama & Project Bot Progress =====
+{
+  // 1. Web-only admin routes vs Desktop 1:1 /api/mobile/v1/ route mapping
+  assert(
+    isWebOnlyDesktopApiPath("/api/integrations/maimemo/config")
+      && isWebOnlyDesktopApiPath("/api/integrations/maimemo/test")
+      && isWebOnlyDesktopApiPath("/api/system/queues/failures")
+      && isWebOnlyDesktopApiPath("/api/system/queues/background/retry")
+      && isWebOnlyDesktopApiPath("/api/system/queues/analysis/clear-failed")
+      && !isWebOnlyDesktopApiPath("/api/memory/overview")
+      && !isWebOnlyDesktopApiPath("/api/memory/timeline/e1")
+      && !isWebOnlyDesktopApiPath("/api/memory/working-state")
+      && !isWebOnlyDesktopApiPath("/api/projects/p1/progress")
+      && !isWebOnlyDesktopApiPath("/api/projects/p1/progress/e1/revert"),
+    "isWebOnlyDesktopApiPath must classify Maimemo config/test and queue management as Web-only while keeping 4-tier memory & project progress desktop-compatible",
+  )
+
+  const mappedOverview = mapWorkspacePathToDesktopMobilePath("GET", "/api/memory/overview")
+  const mappedTimelinePatch = mapWorkspacePathToDesktopMobilePath("PATCH", "/api/memory/timeline/t1", { summary: "updated" })
+  const mappedWorkingDelete = mapWorkspacePathToDesktopMobilePath("DELETE", "/api/memory/working-state", { reason: "reset" })
+  const mappedProjectPatch = mapWorkspacePathToDesktopMobilePath("PATCH", "/api/projects/proj1", { allowBotAutoProgress: false })
+  const mappedProgressList = mapWorkspacePathToDesktopMobilePath("GET", "/api/projects/proj1/progress?status=active&limit=30&offset=0")
+  const mappedProgressRevert = mapWorkspacePathToDesktopMobilePath("POST", "/api/projects/proj1/progress/e1/revert", {})
+  assert(
+    mappedOverview.path === "/api/mobile/v1/memory/overview"
+      && mappedTimelinePatch.method === "PATCH"
+      && mappedTimelinePatch.path === "/api/mobile/v1/memory/timeline/t1"
+      && mappedWorkingDelete.method === "DELETE"
+      && mappedWorkingDelete.path === "/api/mobile/v1/memory/working-state"
+      && mappedProjectPatch.method === "PATCH"
+      && mappedProjectPatch.path === "/api/mobile/v1/projects/proj1"
+      && mappedProgressList.path === "/api/mobile/v1/projects/proj1/progress"
+      && mappedProgressList.query?.status === "active"
+      && mappedProgressRevert.path === "/api/mobile/v1/projects/proj1/progress/e1/revert",
+    "Desktop 1:1 path mapping must preserve methods, query params, and payloads for memory & project progress routes",
+  )
+
+  // 2. topology.maimemo & topology.orca normalization and SystemSnapshot integration
+  const normMaimemo = normalizeMaimemoTopology({
+    configured: true,
+    source: "db",
+    maskedKey: "********",
+    status: "ok",
+    lastSyncAt: "2026-12-24T03:00:00.000Z",
+    lastStatus: "ok",
+    errorMessage: null,
+    today: { finished: 41, total: 100, remaining: 59, fetchedAt: "2026-12-24T03:00:00.000Z" },
+    book: "英语一核心",
+    dailyGoal: 50,
+    cacheSeconds: 90,
+  })
+  const normOrca = normalizeOrcaTopology({
+    configured: true,
+    status: "fresh",
+    lastSyncAt: "2026-12-24T03:00:00.000Z",
+    staleAfterSeconds: 900,
+    needsYou: 1,
+    inProgress: 2,
+    activeWorkers: 3,
+    errorMessage: null,
+  })
+  assert(
+    normMaimemo?.source === "db"
+      && normMaimemo.maskedKey === "********"
+      && normMaimemo.today?.finished === 41
+      && normMaimemo.today?.remaining === 59
+      && normMaimemo.book === "英语一核心"
+      && normMaimemo.dailyGoal === 50
+      && normMaimemo.cacheSeconds === 90
+      && formatMaimemoStatusLabel(normMaimemo.status) === "正常"
+      && formatMaimemoSourceLabel(normMaimemo.source) === "DB 托管"
+      && normOrca?.status === "fresh"
+      && normOrca.needsYou === 1
+      && normOrca.inProgress === 2
+      && normOrca.activeWorkers === 3
+      && formatOrcaTopologyStatusLabel(normOrca.status) === "已同步"
+      && normalizeMaimemoTopology(null) === null
+      && normalizeOrcaTopology(null) === null,
+    "normalizeMaimemoTopology and normalizeOrcaTopology must accurately normalize management.md topology shapes",
+  )
+
+  const sysTopologySnap = normalizeSystemStatus({
+    apiBaseUrl: "http://127.0.0.1:3001",
+    workspaceUrl: "http://127.0.0.1:5173",
+    statusPayload: {
+      status: "ok",
+      runtime: { apiListening: true, sqliteConnected: true, timeZone: "Asia/Shanghai" },
+      topology: {
+        maimemo: normMaimemo,
+        orca: normOrca,
+      },
+      queues: {
+        background: { pending: 0, failed: 1 },
+        analysis: { pending: 0, failed: 0 },
+        conversation: { pending: 0, failed: 1 },
+      },
+    },
+    readyPayload: null,
+    healthPayload: { status: "ok" },
+    failedJobs: [],
+    queueFailures: normalizeQueueFailuresResponse({
+      items: [
+        {
+          id: "j1",
+          queue: "background",
+          kind: "memory_analysis",
+          errorMessage: "analysis_error",
+          attempts: 4,
+          createdAt: "2026-12-24 00:00:00",
+          updatedAt: "2026-12-24 00:01:00",
+          retryable: true,
+        },
+        {
+          id: "c1",
+          queue: "conversation",
+          kind: "conversation",
+          errorMessage: "failed",
+          attempts: 2,
+          createdAt: "2026-12-24 00:02:00",
+          updatedAt: "2026-12-24 00:03:00",
+          retryable: false,
+        },
+      ],
+      limit: 30,
+    }).items,
+  })
+  assert(
+    sysTopologySnap.nodes.some((n) => n.id === "maimemo" && n.badge === "正常" && n.detail.includes("********"))
+      && sysTopologySnap.nodes.some((n) => n.id === "orca" && n.badge === "已同步" && n.detail.includes("待确认 1"))
+      && sysTopologySnap.totalFailedQueues === 2
+      && sysTopologySnap.queueFailures.length === 2
+      && sysTopologySnap.queueFailures[1]?.retryable === false
+      && formatQueueKindLabel("memory_analysis") === "记忆分析任务"
+      && formatQueueFailureError("analysis_error") === "分析模型调用失败",
+    "normalizeSystemStatus must surface Maimemo & Orca topology nodes and unified queue failures",
+  )
+
+  // 3. Maimemo config PUT / clearApiKey / POST test / sync & Queue retry / clear-failed API contracts
+  const maimemoCalls: Array<{ path: string; body?: unknown }> = []
+  const savedMaimemo = await updateMaimemoConfig(
+    { apiKey: "secret-demo-token", book: "英语一", dailyGoal: 60, cacheSeconds: 120 },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        maimemoCalls.push({ path, body })
+        return {
+          configured: true,
+          source: "db",
+          maskedKey: "********",
+          status: "configured",
+          lastSyncAt: null,
+          lastStatus: null,
+          errorMessage: null,
+          today: null,
+          book: "英语一",
+          dailyGoal: 60,
+          cacheSeconds: 120,
+        } as T
+      },
+    },
+  )
+  const clearedMaimemo = await updateMaimemoConfig(
+    { clearApiKey: true },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        maimemoCalls.push({ path, body })
+        return {
+          configured: true,
+          source: "env",
+          maskedKey: "********",
+          status: "ok",
+          lastSyncAt: "2026-12-24T03:00:00.000Z",
+          lastStatus: "ok",
+          errorMessage: null,
+          today: null,
+          book: null,
+          dailyGoal: null,
+          cacheSeconds: null,
+        } as T
+      },
+    },
+  )
+  const testedMaimemo = await testMaimemoConnection(
+    {},
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        maimemoCalls.push({ path, body })
+        return { ok: true, status: "ok", errorMessage: null } as T
+      },
+    },
+  )
+  let syncedPath = ""
+  await syncMaimemoNow({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      syncedPath = path
+      return { configured: true } as T
+    },
+  })
+  assert(
+    maimemoCalls[0]?.path === "/api/integrations/maimemo/config"
+      && (maimemoCalls[0]?.body as { apiKey?: string; book?: string })?.book === "英语一"
+      && savedMaimemo?.source === "db"
+      && (maimemoCalls[1]?.body as { clearApiKey?: boolean })?.clearApiKey === true
+      && clearedMaimemo?.source === "env"
+      && maimemoCalls[2]?.path === "/api/integrations/maimemo/test"
+      && testedMaimemo.ok === true
+      && syncedPath === "/api/study/maimemo?refresh=1"
+      && describeMaimemoConfigError(new PersonaApiError("rate_limited", 429), "err").includes("5 秒"),
+    "Maimemo config/clear/test/sync client helpers must match management.md endpoints and payloads",
+  )
+
+  const queueCalls: Array<{ path: string; body?: unknown }> = []
+  const fetchedFailures = await fetchSystemQueueFailures({
+    queue: "all",
+    limit: 30,
+    fetcher: async <T,>(path: string): Promise<T> => {
+      queueCalls.push({ path })
+      return { items: [], limit: 30 } as T
+    },
+  })
+  const retryRes = await retrySystemQueueFailure("analysis", { jobId: "a1" }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      queueCalls.push({ path, body })
+      return {
+        queue: "analysis",
+        succeeded: 1,
+        skipped: 0,
+        failed: 0,
+        reasons: { not_failed: 0, restricted: 0, execution_failed: 0 },
+      } as T
+    },
+  })
+  const clearRes = await clearSystemQueueFailures("conversation", { all: true }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      queueCalls.push({ path, body })
+      return {
+        queue: "conversation",
+        succeeded: 2,
+        skipped: 1,
+        failed: 0,
+        reasons: { not_failed: 0, restricted: 1, execution_failed: 0 },
+      } as T
+    },
+  })
+  assert(
+    fetchedFailures.limit === 30
+      && queueCalls[0]?.path === "/api/system/queues/failures?queue=all&limit=30"
+      && queueCalls[1]?.path === "/api/system/queues/analysis/retry"
+      && (queueCalls[1]?.body as { jobId?: string })?.jobId === "a1"
+      && retryRes.succeeded === 1
+      && queueCalls[2]?.path === "/api/system/queues/conversation/clear-failed"
+      && (queueCalls[2]?.body as { all?: boolean })?.all === true
+      && clearRes.succeeded === 2
+      && clearRes.reasons.restricted === 1
+      && describeQueueActionResult("clear", clearRes).includes("已清理 2 项")
+      && normalizeQueueActionResult(null, "background").queue === "background",
+    "Queue failure list, single/batch retry, and clear-failed helpers must match management.md contract",
+  )
+
+  // 4. 4-Tier Memory Overview (native + 404 fallback), L3 PATCH + pin, L4 working-state PATCH + DELETE
+  const overviewNative = await getMemoryOverview({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      assert(path === "/api/memory/overview", `Expected /api/memory/overview, got ${path}`)
+      return {
+        counts: { profile: 5, topics: 3, timelineEvents: 4, pendingProposals: 2, workingState: 1 },
+      } as T
+    },
+  })
+  const overviewFallback = await getMemoryOverview({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      if (path === "/api/memory/overview") throw new PersonaApiError("not_found", 404)
+      if (path.startsWith("/api/memory/profile")) return { items: [], total: 2, limit: 1, offset: 0 } as T
+      if (path.startsWith("/api/memory/topics")) return { items: [], total: 1, limit: 1, offset: 0 } as T
+      if (path.startsWith("/api/memory/timeline")) return { items: [], total: 3, limit: 1, offset: 0 } as T
+      if (path.startsWith("/api/memory/proposals")) return { items: [], total: 1, limit: 1, offset: 0 } as T
+      if (path === "/api/working-state") {
+        return {
+          workingState: {
+            id: "primary",
+            current_project_id: "p1",
+            active_topics: ["系统"],
+            current_questions: [],
+            mode: "S1",
+            state: "active",
+            pinned: 1,
+            updated_at: "2026-12-24 03:00:00",
+          },
+        } as T
+      }
+      return {} as T
+    },
+  })
+  assert(
+    !overviewNative.degraded
+      && overviewNative.counts.profile === 5
+      && overviewNative.counts.timelineEvents === 4
+      && overviewNative.counts.workingState === 1
+      && overviewFallback.degraded
+      && overviewFallback.counts.profile === 2
+      && overviewFallback.counts.topics === 1
+      && overviewFallback.counts.timelineEvents === 3
+      && overviewFallback.counts.pendingProposals === 1
+      && overviewFallback.counts.workingState === 1
+      && normalizeMemoryOverview({ counts: { profile: 1 } }).profile === 1,
+    "getMemoryOverview must support GET /api/memory/overview and gracefully degrade on 404",
+  )
+
+  const memCalls: Array<{ path: string; body?: unknown }> = []
+  const patchedTl = await updateMemoryTimeline(
+    "tl-1",
+    { date: "2026-12-24", type: "milestone", summary: "联调通过", pinned: true, reason: "修正" },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-tl-patch",
+          timeline: {
+            id: "tl-1",
+            date: "2026-12-24",
+            type: "milestone",
+            summary: "联调通过",
+            pinned: 1,
+            state: "active",
+            created_at: "2026-12-24 03:00:00",
+            reference_count: 0,
+          },
+        } as T
+      },
+    },
+  )
+  const pinnedTl = await pinMemoryTimeline(
+    { id: "tl-1", pinned: false },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-tl-pin",
+          timeline: {
+            id: "tl-1",
+            date: "2026-12-24",
+            type: "milestone",
+            summary: "联调通过",
+            pinned: 0,
+            state: "active",
+            created_at: "2026-12-24 03:00:00",
+            reference_count: 0,
+          },
+        } as T
+      },
+    },
+  )
+  const wsPage = await listMemoryWorkingState({
+    state: "active",
+    fetcher: async <T,>(path: string): Promise<T> => {
+      memCalls.push({ path })
+      return {
+        items: [{
+          id: "primary",
+          current_project_id: "proj-1",
+          active_topics: ["考研"],
+          current_questions: ["复习节奏"],
+          mode: "S1",
+          state: "active",
+          pinned: 1,
+          state_event_id: "w1",
+          state_reason: "切换重点",
+          updated_at: "2026-12-24 03:00:00",
+        }],
+        total: 1,
+        limit: 20,
+        offset: 0,
+      } as T
+    },
+  })
+  const wsSingle = await getMemoryWorkingState({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      memCalls.push({ path })
+      return {
+        workingState: {
+          id: "primary",
+          current_project_id: "proj-1",
+          active_topics: ["考研"],
+          current_questions: ["复习节奏"],
+          mode: "S1",
+          state: "active",
+          pinned: 1,
+          updated_at: "2026-12-24 03:00:00",
+        },
+      } as T
+    },
+  })
+  const patchedWs = await patchMemoryWorkingState(
+    { activeTopics: ["系统拓扑"], pinned: true, state: "active", reason: "更新重点" },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-ws-patch",
+          workingState: {
+            id: "primary",
+            current_project_id: null,
+            active_topics: ["系统拓扑"],
+            current_questions: [],
+            mode: "S1",
+            state: "active",
+            pinned: 1,
+            updated_at: "2026-12-24 03:05:00",
+          },
+        } as T
+      },
+    },
+  )
+  const resetWs = await resetMemoryWorkingState(
+    { reason: "清空重置" },
+    {
+      deleter: async <T,>(path: string, body?: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-ws-del",
+          workingState: {
+            id: "primary",
+            current_project_id: null,
+            active_topics: [],
+            current_questions: [],
+            mode: "S1",
+            state: "active",
+            pinned: 0,
+            updated_at: "2026-12-24 03:10:00",
+          },
+        } as T
+      },
+    },
+  )
+  assert(
+    memCalls[0]?.path === "/api/memory/timeline/tl-1"
+      && patchedTl.timeline?.pinned === 1
+      && memCalls[1]?.path === "/api/memory/timeline/pin"
+      && pinnedTl.timeline?.pinned === 0
+      && wsPage.total === 1
+      && wsSingle.pinned === 1
+      && memCalls[4]?.path === "/api/memory/working-state"
+      && patchedWs.workingState?.active_topics[0] === "系统拓扑"
+      && memCalls[5]?.path === "/api/memory/working-state"
+      && (memCalls[5]?.body as { reason?: string })?.reason === "清空重置"
+      && resetWs.workingState?.pinned === 0
+      && normalizeMemoryWorkingStateRow(null) === null,
+    "L3 timeline PATCH/pin and L4 working-state GET/PATCH/DELETE must conform to management.md",
+  )
+
+  // 5. Project allowBotAutoProgress, stage/progressPercent/latestProgress & /api/projects/:id/progress* CRUD + Bot author badge
+  const normProj = normalizeRuntimeProject({
+    id: "proj-109",
+    name: "服务拓扑与进展联动",
+    status: "active",
+    topics: ["工作台"],
+    summary: "验证 Bot 进展写入",
+    created_at: "2026-12-20 00:00:00",
+    updated_at: "2026-12-24 03:00:00",
+    completed_at: null,
+    archived_at: null,
+    allowBotAutoProgress: true,
+    stage: "验证",
+    progressPercent: 80,
+    latestProgress: {
+      id: "pg-1",
+      summary: "完成联调",
+      authorType: "bot",
+      authorName: "架构师",
+      createdAt: "2026-12-24T03:00:00.000Z",
+    },
+  })
+  const normEntry = normalizeProjectProgressEntry({
+    id: "pg-1",
+    projectId: "proj-109",
+    summary: "完成联调",
+    stage: "验证",
+    progressPercent: 80,
+    nextStep: "回归验证",
+    authorType: "bot",
+    authorName: "架构师",
+    sourceRef: "orca:item:106",
+    status: "active",
+    previousProjectSnapshot: { stage: null, progressPercent: 0 },
+    createdAt: "2026-12-24T03:00:00.000Z",
+    updatedAt: "2026-12-24T03:00:00.000Z",
+  })
+  assert(
+    normProj.allowBotAutoProgress === true
+      && normProj.stage === "验证"
+      && normProj.progressPercent === 80
+      && normProj.latestProgress?.authorName === "架构师"
+      && normEntry?.sourceRef === "orca:item:106"
+      && formatProgressAuthorBadge({ authorType: "bot", authorName: "架构师" }) === "Bot · 架构师"
+      && formatProgressAuthorBadge({ authorType: "bot", authorName: "考研规划师" }) === "Bot · 考研规划师"
+      && formatProgressAuthorBadge({ authorType: "bot", authorName: "Bot" }) === "Bot"
+      && formatProgressAuthorBadge({ authorType: "user", authorName: "User" }) === "主人",
+    "Project progress normalization and Bot/User author badge formatting must match management.md",
+  )
+
+  const progressCalls: Array<{ path: string; body?: unknown }> = []
+  const patchedProj = await patchRuntimeProjectProgressSettings("proj-109", { allowBotAutoProgress: false }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return { eventId: "ev-p1", project: { ...normProj, allowBotAutoProgress: false } } as T
+    },
+  })
+  const listedProg = await listProjectProgress("proj-109", {
+    status: "active",
+    limit: 30,
+    offset: 0,
+    fetcher: async <T,>(path: string): Promise<T> => {
+      progressCalls.push({ path })
+      return { items: [normEntry], total: 1, limit: 30, offset: 0 } as T
+    },
+  })
+  const addedProg = await addProjectProgress("proj-109", { summary: "人工补充", stage: "收尾", progressPercent: 90 }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return {
+        eventId: "ev-p2",
+        entry: { ...normEntry, id: "pg-2", authorType: "user", authorName: "User", summary: "人工补充", progressPercent: 90 },
+        project: { ...normProj, stage: "收尾", progressPercent: 90 },
+      } as T
+    },
+  })
+  const editedProg = await updateProjectProgressEntry("proj-109", "pg-2", { progressPercent: 100, nextStep: null }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return {
+        eventId: "ev-p3",
+        entry: { ...normEntry, id: "pg-2", progressPercent: 100, nextStep: null },
+        project: { ...normProj, progressPercent: 100 },
+      } as T
+    },
+  })
+  const revertedProg = await revertProjectProgressEntry("proj-109", "pg-2", {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return {
+        eventId: "ev-p4",
+        entry: { ...normEntry, id: "pg-2", status: "reverted" },
+        project: { ...normProj, stage: "验证", progressPercent: 80 },
+      } as T
+    },
+  })
+  assert(
+    progressCalls[0]?.path === "/api/projects/proj-109"
+      && (progressCalls[0]?.body as { allowBotAutoProgress?: boolean })?.allowBotAutoProgress === false
+      && patchedProj.project.allowBotAutoProgress === false
+      && progressCalls[1]?.path === "/api/projects/proj-109/progress?status=active&limit=30&offset=0"
+      && listedProg.total === 1
+      && progressCalls[2]?.path === "/api/projects/proj-109/progress"
+      && !("authorName" in (progressCalls[2]?.body as Record<string, unknown>))
+      && addedProg.project.progressPercent === 90
+      && progressCalls[3]?.path === "/api/projects/proj-109/progress/pg-2"
+      && editedProg.project.progressPercent === 100
+      && progressCalls[4]?.path === "/api/projects/proj-109/progress/pg-2/revert"
+      && revertedProg.entry?.status === "reverted"
+      && revertedProg.project.progressPercent === 80,
+    "Project progress switch, list, add (without authorName), edit, and revert must match management.md",
+  )
+
+  // 6. UI wiring & zero window.confirm / alert / prompt across all Item 109 touched components
+  const systemManagementSource = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "systemManagementApi.ts"),
+    "utf-8",
+  )
+  const memoryOverviewStripSource = readFileSync(
+    join(workspaceRoot, "src", "features", "memory", "MemoryOverviewStrip.tsx"),
+    "utf-8",
+  )
+  const workingStateSource = readFileSync(
+    join(workspaceRoot, "src", "features", "focus", "WorkingStatePage.tsx"),
+    "utf-8",
+  )
+  const projectProgressSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "ProjectProgressSection.tsx"),
+    "utf-8",
+  )
+  const runtimeProjectsSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
+    "utf-8",
+  )
+  assert(
+    systemPage.includes("data-maimemo-config-panel")
+      && systemPage.includes("clearApiKey: true")
+      && systemPage.includes("testMaimemoConnection")
+      && systemPage.includes("syncMaimemoNow")
+      && systemPage.includes("fetchSystemQueueFailures")
+      && systemPage.includes("retrySystemQueueFailure")
+      && systemPage.includes("clearSystemQueueFailures")
+      && aiMemory.includes("MemoryOverviewStrip")
+      && aiMemory.includes("updateMemoryTimeline")
+      && aiMemory.includes("pinMemoryTimeline")
+      && aiReviewSource.includes("MemoryOverviewStrip")
+      && workingStateSource.includes("patchMemoryWorkingState")
+      && workingStateSource.includes("resetMemoryWorkingState")
+      && projectProgressSource.includes("允许 Bot 自动补全进展")
+      && projectProgressSource.includes("revertProjectProgressEntry")
+      && projectProgressSource.includes("formatProgressAuthorBadge")
+      && runtimeProjectsSource.includes("ProjectProgressSection")
+      && planPageSource.includes("ProjectProgressSection"),
+    "All Item 109 UI surfaces must wire topology/queues, 4-tier memory panorama, and project bot progress timeline",
+  )
+  for (const [label, src] of [
+    ["SystemWorkspacePage.tsx", systemPage],
+    ["systemManagementApi.ts", systemManagementSource],
+    ["MemoryOverviewStrip.tsx", memoryOverviewStripSource],
+    ["WorkingStatePage.tsx", workingStateSource],
+    ["AiMemoryPage.tsx", aiMemory],
+    ["AiReviewPage.tsx", aiReviewSource],
+    ["ProjectProgressSection.tsx", projectProgressSource],
+    ["RuntimeProjectsPanel.tsx", runtimeProjectsSource],
+    ["PlanWorkspacePage.tsx", planPageSource],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
 }
 
 function assert(condition: unknown, message: string): asserts condition {
