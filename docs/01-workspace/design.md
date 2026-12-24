@@ -60,8 +60,8 @@ apps/workspace/
     releases/                  客户端下载适配层 releasesApi.ts（GET /api/releases/latest 归一化、安全路径校验与格式化，兼容后端协议 appName="today" 并通过 formatReleaseAppName 对外统一渲染为 Today）、Web 态 /system#client-downloads 卡片区块 ClientDownloadsSection.tsx（Android（Today） / Windows 桌面端（Today））与桌面态 /system#desktop-update 版本/流式进度更新区块 DesktopUpdateSection.tsx
     plan/                      统一计划工作区 PlanWorkspacePage（项目/行动/等待中/已完成 Tab，支持 ?project=<id> 项目筛选与 ?tab=projects&new=1 快捷新建）
     system/                    系统状态总览 SystemWorkspacePage（含 #client-downloads 锚点联动、多端口拓扑与 Web-only 失败 background-jobs / analysis-jobs 重试）与状态归一化 systemStatus.ts
-    calendar/                  纯 SQLite 日历 CalendarWorkspace（只读叠加后端投影课次 `courses[]` 与交互式考研时间块 `blocks[]`，绝不向 `calendar_events` 重复写入）与 calendarApi.ts
-    study/                     2028 考研强时间盒工作区 StudyWorkspacePage（顶部目标/阶段总览条、4 科进度卡、`dryRun` 排程预览与确认、`409` 冲突列表与 `allowOverlap` 强制重叠、只读课次投影与无课表「课表待写入」提示，严禁任何课表导入/课程增删改 UI）与 studyApi.ts（统一走 personaApi.ts 并派发 STUDY_DATA_CHANGED_EVENT）
+    calendar/                  纯 SQLite 日历 CalendarWorkspace（只读叠加后端投影课次 `courses[]` 与交互式考研时间块 `blocks[]`，通过 `dayOffset` 保持跨午夜 `次日 00:30–00:40` 排在晚间之后并在周/日视图底沿独立 `次日` 条呈现、按 `durationMinutes` 汇总计划时长，绝不向 `calendar_events` 重复写入）与 calendarApi.ts
+    study/                     2028 考研强时间盒工作区 StudyWorkspacePage（顶部目标/阶段总览条、墨墨背单词实时进度紧凑卡 `MaimemoProgressStrip`、4 科进度卡、按 `durationMinutes` 汇总当日计划时长、保序跨午夜 `dayOffset === 1` 显示为 `次日 00:30–00:40`、`dryRun` 排程预览与确认、`409` 冲突列表与 `allowOverlap` 强制重叠、只读课次投影与无课表「课表待写入」提示，严禁任何课表导入/课程增删改 UI 与前端直连 `open.maimemo.com`）、MaimemoProgressStrip.tsx（方案 B 温润鼠尾草紧凑进度条/卡片，覆盖 ok/stale/unconfigured/error 四态且绝不显示 0/0）与 studyApi.ts（统一走 personaApi.ts 并在桌面态 1:1 透传 `/api/mobile/v1/study/*` 含 `/api/study/maimemo?refresh=1`，派发 STUDY_DATA_CHANGED_EVENT）
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
                                六标签全生命周期记忆治理页 AiMemoryPage（画像/主题/时间线/待审核/已审历史/短期专注 + 服务端防抖搜索 + 状态筛选 + 置顶/编辑/软治理/分页 + 审前修订与快捷原因胶囊）、一屏三列晚间复盘 AiReviewPage（真实 confidence/sourceText + 快捷原因胶囊与可选 reason）、模型连接与设置页、
                                移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
@@ -112,7 +112,7 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化含 autoApplied/canUndo/undone、POST /api/chat/actions/:actionId/confirm & /dismiss & /undo 幂等重试、409 conversation_archived 统一中文提示与归档态刷新、桌面态 1:1 映射 /api/mobile/v1/chat/actions/:actionId/*)
   +-- memoryApi.ts (/api/memory/profile|topics|timeline|search|proposals 分页/服务端搜索/增改/置顶/软治理/审前编辑审核)
   +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 真实 confidence/sourceText 与可选 studySummary 归一化、404 并行降级拼装)
-  +-- studyApi.ts (GET /api/study/overview、PATCH /api/study/plan|subjects/:id、GET/POST/PATCH/DELETE /api/study/blocks、POST /api/study/schedule/generate dryRun 预览与落库、409 conflicts 解析与 STUDY_DATA_CHANGED_EVENT 联动，桌面态 1:1 透传 /api/mobile/v1/study/*)
+  +-- studyApi.ts (GET /api/study/overview 严格保序 todayBlocks + `dayOffset` 跨午夜 `次日 00:30–00:40` + `durationMinutes` 汇总、独立请求 GET /api/study/maimemo 及 `?refresh=1` 手动刷新与四态脱敏归一化、PATCH /api/study/plan|subjects/:id、GET/POST/PATCH/DELETE /api/study/blocks、POST /api/study/schedule/generate dryRun 预览与落库、409 conflicts 解析与 STUDY_DATA_CHANGED_EVENT 联动，桌面态 1:1 透传 /api/mobile/v1/study/* 含 `/api/mobile/v1/study/maimemo?refresh=1`)
   +-- orcaSnapshotApi.ts (GET /api/orca/snapshot 只读摘要防御性归一化、needs_you 优先排序与静默降级)
   +-- releasesApi.ts (GET /api/releases/latest 双端发布元数据防御性归一化、安全下载路径校验与 404/离线降级)
   +-- desktopWindowControls.ts (Tauri v2 桌面壳探测、仅 5 个授权无参方法 isMaximized/minimize/toggleMaximize/close/startDragging、mousedown detail=1/2 分发与交互目标隔离)

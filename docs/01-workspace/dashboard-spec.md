@@ -571,6 +571,36 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 - **`InjectedMemoriesBadge.tsx` & `demo-workspace.css`**：折叠按钮文案升级为 **「本次引用 N」**；空数组 `[]` 或未返回时返回 `null` 零占位；为新增 `conversation`（温润灰蓝）、`study`（温润灰紫）、`workspace`（温润陶褐）补齐方案 B 浅/深色低饱和胶囊样式，与既有 `profile` / `topic` / `timeline` 协调统一。
 - **`WorkspaceChatProvider.tsx`**：新增 `buildTurnFromPostChatResponse`，发送 `POST /api/chat`（含桌面 `/api/mobile/v1/chat`）收到顶层 `injectedMemories` 后立即归一化并挂载至当轮助手回复气泡（无需等待下一次 `GET /api/chat/sync`，且不提前推进 `latestSyncSeq` 水位线），后续 `GET /api/chat/sync` 增量合并保持同构一致，`TodayAgentCanvas`、`/ai` 与 `ChatDock` 均即时呈现。
 
+## 28 考研英语 5 段跨午夜排程与墨墨背单词实时进度（`feat/maimemo-english-schedule-workspace`）
+
+基于核心后端 `feat/maimemo-english-schedule-backend`（`5cbb95cc`），在严格保持方案 B 温润鼠尾草紧凑简约风格、零课表导入 UI、零前端直连 `open.maimemo.com` / 零 Token 读写的前提下，完成 Today 首页右侧面板、`/study` 主视图与 `/calendar` 日历叠加的全链路适配：
+
+### 1. 跨午夜强时间盒保序与 `durationMinutes` 精确汇总（`studyApi.ts`、`WorkspaceOverview.tsx`、`StudyWorkspacePage.tsx`、`CalendarWorkspace.tsx`）
+- **保序与跨午夜标识**：`normalizeStudyOverview` 与 `normalizeStudyBlocksResponse` 严格保留后端返回顺序，完整解析（及缺省推导）`dayOffset`；当 `dayOffset === 1` 时统一经 `formatStudyBlockTimeRange` 渲染为 **`次日 00:30–00:40`** 并正常支持一键勾选打卡。
+- **三处视图一致防重排**：
+  - **Today 首页右侧 28 考研条（`OverviewStudyStrip`）**：按后端返回顺序直接展示 5 段英语时间盒，标题栏紧凑显示按 `durationMinutes` 汇总的计划分钟数（如 `185分` / `95分`）与完成比（`成 1/5`）；
+  - **`/study` 主视图（`StudyWorkspacePage.tsx`）**：混排时间轴通过 `getStudyEntrySortKey`（`date | dayOffset | HH:MM`）保证 `dayOffset === 1` 始终排在同学习日晚间之后，日/周分组头清晰显示按 `durationMinutes` 汇总的计划/完成分钟数（例如 `19:30–20:00` 计 `25` 分钟，周一至周六 5 段共 `185` 分钟、周日纯复习 3 段共 `95` 分钟）；
+  - **`/calendar` 日历叠加（`CalendarWorkspace.tsx`）**：右侧议程改用 `getStudyEntrySortKey` 排序并展示当日 `考研计划 XXX 分钟`，周/日小时网格新增按需呈现的底沿 **`次日`** 独立条（`.calendar-overnight-row`），彻底杜绝 `00:30–00:40` 被错误挪至早间时段。
+
+### 2. 墨墨背单词实时进度紧凑条与四态降级（`MaimemoProgressStrip.tsx` + `studyApi.ts`）
+- **冷启动零误判**：Today 右侧 28 考研条与 `/study` 均先渲染 `overview.todayBlocks`，同时**独立发起 `GET /api/study/maimemo`** 拉取实时进度（仅当 `overview.maimemo?.configured === true` 时可作为初始占位，**绝不用 `overview.maimemo` 为 `null` 或缺省判定未配置**）；提供轻量「刷新」按钮触发 `GET /api/study/maimemo?refresh=1`。
+- **桌面静态导出兼容**：`personaApi.ts` 自动将 `/api/study/maimemo` 与 `/api/study/maimemo?refresh=1` 1:1 映射至 `/api/mobile/v1/study/maimemo` 并原样保留 `query.refresh = "1"`。
+- **四态展示规范（严禁未配置/异常态输出 `0/0`）**：
+  - **正常态（`ok`）**：紧凑展示 `墨墨 41/100 词（41%）· 6 分钟` + 极细鼠尾草绿进度条（`/study` 同行附 `剩 59 词`）；
+  - **陈旧态（`stale: true`）**：保留进度数值与进度条，轻标 `缓存`、更新时间及后端脱敏说明；
+  - **未配置态（`configured === false` 或 `status === "unconfigured"`）**：轻显 `墨墨未配置`，零进度条、零 `0/0`；
+  - **异常/限流/鉴权失效态（`error` / `rate_limited` / `unauthorized` 且 `progress === null`）**：展示脱敏中文提示与「重试」按钮（触发 `?refresh=1`），不阻塞 Today 主视图且绝不输出 `0/0`。
+- **静默 404 治理**：`WorkspaceDataProvider.tsx` 仅在冻结知识路由（`/knowledge`、`/inbox`、`/tags`）按需拉取静态 `/data/knowledge.json`，消除主工作台在未同步 Vault 静态索引环境下的无意义 404 控制台噪音。
+
+### 3. Headless Chrome 实测结果（`1440×900`，浅色 & 深色）
+
+| 页面 / 主题 | 视觉与布局指标 | 业务与交互验证 | `overflowX / docY / scrollY` | `console / page / hydration` 错误 |
+| --- | --- | --- | --- | --- |
+| Today `/` 浅色（`1440×900`） | 浅 `rgb(242, 237, 228)`，右侧栏 `850px`，28 考研区 `162px` 同屏可见墨墨条 + 全部 5 段英语块，`orcaHintBottom = 862` vs `followUpBottom = 885`（底沿零裁切，`followUpBodyOverflowY = 0`） | `185分` / `成 1/5`、`墨墨 41/100 词（41%）· 6 分钟`、第 5 段 `次日 00:30–00:40`；点击刷新触发 `?refresh=1` 更新至 `45/100`；勾选 `次日 00:30–00:40` 打卡成功 | `0 / 0 / 0` | `0 / 0 / 0` |
+| Today `/` 深色（`1440×900`） | 深 `rgb(25, 24, 22)`，右侧栏 5 区块完整无裁切（`orcaClipped = false`） | 同上，深色鼠尾草进度条与 `次日 00:30–00:40` 高亮清晰 | `0 / 0 / 0` | `0 / 0 / 0` |
+| `/study` 浅色 & 深色（`1440×900`） | 浅 `rgb(242, 237, 228)` / 深 `rgb(25, 24, 22)` | 墨墨实时卡 + 4 科卡 + `已完成 30 / 185 分钟 · 1/5 块` + 5 段按序排列（末项 `次日 00:30–00:40`）；实测 `stale` / `unconfigured` / `unauthorized` 三态均正确脱敏且零 `0/0` | `0 / 0 / 0` | `0 / 0 / 0` |
+| `/calendar` 浅色（`1440×900`） | 浅 `rgb(242, 237, 228)` | 右侧议程顶部显示 `考研计划 185 分钟 · 已完成 1/5 块`，5 段保序排列末项 `次日 00:30` | `0 / 0 / 0` | `0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

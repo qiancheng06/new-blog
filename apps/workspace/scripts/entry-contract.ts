@@ -114,17 +114,26 @@ import {
 } from "../src/features/review/dailyReviewApi.js"
 import {
   buildLocalRfc3339,
+  computeStudyBlockDayOffset,
   describeStudyConflict,
   extractStudyBlockConflicts,
+  fetchMaimemoProgress,
   formatIsoTimeHm,
+  formatStudyBlockStartLabel,
+  formatStudyBlockTimeRange,
+  formatStudyClockHm,
   formatStudyMinutes,
   generateStudySchedule,
+  getStudyEntrySortKey,
   getWeekEndSunday,
   getWeekStartMonday,
+  normalizeMaimemoResponse,
   normalizeStudyBlocksResponse,
   normalizeStudyOverview,
   normalizeStudyScheduleGenerateResponse,
+  resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
+  summarizeStudyBlocksDuration,
 } from "../src/features/study/studyApi.js"
 import {
   isWebOnlyDesktopApiPath,
@@ -4187,6 +4196,8 @@ for (const [label, src] of [
 // 3. Desktop 1:1 mapping for all /api/study/* routes via personaApi.ts
 const studyDesktopRoutes: Array<[string, string, string]> = [
   ["GET", "/api/study/overview?date=2027-03-01&weekStart=2027-03-01", "/api/mobile/v1/study/overview"],
+  ["GET", "/api/study/maimemo", "/api/mobile/v1/study/maimemo"],
+  ["GET", "/api/study/maimemo?refresh=1", "/api/mobile/v1/study/maimemo"],
   ["PATCH", "/api/study/plan", "/api/mobile/v1/study/plan"],
   ["PATCH", "/api/study/subjects/s1", "/api/mobile/v1/study/subjects/s1"],
   ["GET", "/api/study/blocks?startDate=2027-03-01&endDate=2027-03-07", "/api/mobile/v1/study/blocks"],
@@ -4202,6 +4213,15 @@ for (const [method, webPath, expectedMobilePath] of studyDesktopRoutes) {
     `Desktop proxy must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
   )
 }
+const mappedMaimemoRefresh = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/maimemo?refresh=1")
+const mappedMaimemoDefault = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/maimemo")
+assert(
+  mappedMaimemoDefault.path === "/api/mobile/v1/study/maimemo"
+    && mappedMaimemoDefault.query === undefined
+    && mappedMaimemoRefresh.path === "/api/mobile/v1/study/maimemo"
+    && mappedMaimemoRefresh.query?.refresh === "1",
+  "Desktop proxy must map /api/study/maimemo and preserve ?refresh=1 query param verbatim",
+)
 
 // 4. Overview, blocks, dryRun preview & 409 conflict parsing
 const normalizedOverview = normalizeStudyOverview({
@@ -4787,6 +4807,376 @@ assert(
     && !/window\.(?:confirm|alert|prompt)\s*\(/.test(chatActionsApiSource)
     && !/window\.(?:confirm|alert|prompt)\s*\(/.test(workspaceChatProvider),
   "ChatActionCards and WorkspaceChatProvider must handle 409 conversation_archived on confirm/dismiss/undo by refreshing archived read-only state with zero native dialogs",
+)
+
+// ===== Item 102: 2028 English 5-Slot Overnight Schedule & MaiMemo Progress =====
+const maimemoStripSource = readFileSync(
+  join(workspaceRoot, "src", "features", "study", "MaimemoProgressStrip.tsx"),
+  "utf-8",
+)
+
+// 1. Strict frontend security & zero-timetable-import guards
+for (const [label, src] of [
+  ["MaimemoProgressStrip.tsx", maimemoStripSource],
+  ["WorkspaceOverview.tsx", overview],
+  ["StudyWorkspacePage.tsx", studyPageSource],
+  ["CalendarWorkspace.tsx", calendarWorkspace],
+] as const) {
+  assert(
+    !src.includes("open.maimemo.com")
+      && !src.includes("MAIMEMO_API_TOKEN")
+      && !src.includes("memo-api.json"),
+    `${label} must never connect to open.maimemo.com or read/store MaiMemo tokens`,
+  )
+  assert(
+    !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+    `${label} must not use native dialogs`,
+  )
+}
+assert(
+  !studyApiSource.includes("https://open.maimemo.com")
+    && !studyApiSource.includes("http://open.maimemo.com"),
+  "studyApi must never fetch open.maimemo.com directly",
+)
+
+// 2. Overnight dayOffset: 1 ordering preservation & 次日 00:30–00:40 display
+const englishWeekdayRawBlocks = [
+  {
+    id: "english1-2028-2026-12-24-1000",
+    planId: "p",
+    subjectId: "s2",
+    title: "高中基础词新学（45 词）",
+    date: "2026-12-24",
+    startsAt: "2026-12-24T10:00:00+08:00",
+    endsAt: "2026-12-24T10:30:00+08:00",
+    dayOffset: 0,
+    durationMinutes: 30,
+    status: "done",
+    notes: "墨墨高中英语 3500 词乱序版",
+    source: "manual",
+    completedAt: "2026-12-24T10:31:00+08:00",
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "english1-2028-2026-12-24-1430",
+    planId: "p",
+    subjectId: "s2",
+    title: "考研核心词新学（60–80 词）",
+    date: "2026-12-24",
+    startsAt: "2026-12-24T14:30:00+08:00",
+    endsAt: "2026-12-24T15:30:00+08:00",
+    dayOffset: 0,
+    durationMinutes: 60,
+    status: "scheduled",
+    notes: "考研词汇闪过高频/中频词 · 2×25min",
+    source: "manual",
+    completedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "english1-2028-2026-12-24-1930",
+    planId: "p",
+    subjectId: "s2",
+    title: "高中基础词抗遗忘复习（封顶 150 词）",
+    date: "2026-12-24",
+    startsAt: "2026-12-24T19:30:00+08:00",
+    endsAt: "2026-12-24T20:00:00+08:00",
+    dayOffset: 0,
+    durationMinutes: 25,
+    status: "scheduled",
+    notes: "墨墨高中英语 3500 词乱序版",
+    source: "manual",
+    completedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "english1-2028-2026-12-24-2130",
+    planId: "p",
+    subjectId: "s2",
+    title: "考研核心词复习（封顶 250 词）+ 遮中文快刷",
+    date: "2026-12-24",
+    startsAt: "2026-12-24T21:30:00+08:00",
+    endsAt: "2026-12-24T22:30:00+08:00",
+    dayOffset: 0,
+    durationMinutes: 60,
+    status: "scheduled",
+    notes: "考研词汇闪过高频/中频词 · 2×25min",
+    source: "manual",
+    completedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "english1-2028-2026-12-24-0030",
+    planId: "p",
+    subjectId: "s2",
+    title: "全天错词快刷（01:00 准时睡）",
+    date: "2026-12-24",
+    startsAt: "2026-12-25T00:30:00+08:00",
+    endsAt: "2026-12-25T00:40:00+08:00",
+    dayOffset: 1,
+    durationMinutes: 10,
+    status: "scheduled",
+    notes: "次日收尾 · 09:30 起床",
+    source: "manual",
+    completedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  },
+]
+
+const englishOverview = normalizeStudyOverview({
+  plan: {
+    id: "p",
+    title: "2028 考研",
+    examYear: 2028,
+    examDate: "2027-12-18",
+    targetSchool: null,
+    targetMajor: null,
+    stage: "foundation",
+    dailyTargetMinutes: 360,
+    createdAt: "",
+    updatedAt: "",
+  },
+  daysUntilExam: 359,
+  subjects: [],
+  activeSemester: null,
+  todayBlocks: englishWeekdayRawBlocks,
+  todayCourses: [],
+  weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 5, doneBlocks: 1, scheduledMinutes: 185, doneMinutes: 30 },
+  streakDays: 1,
+})
+assert(englishOverview !== null, "normalizeStudyOverview must parse English 5-slot schedule")
+assert(
+  englishOverview.maimemo === null
+    && englishOverview.todayBlocks.map((b) => b.id).join(",") === englishWeekdayRawBlocks.map((b) => b.id).join(",")
+    && englishOverview.todayBlocks[4]?.dayOffset === 1
+    && formatStudyBlockTimeRange(englishOverview.todayBlocks[0]!) === "10:00–10:30"
+    && formatStudyBlockTimeRange(englishOverview.todayBlocks[4]!) === "次日 00:30–00:40"
+    && formatStudyBlockStartLabel(englishOverview.todayBlocks[4]!) === "次日 00:30"
+    && formatStudyClockHm("2026-12-25T00:30:00+08:00") === "00:30"
+    && computeStudyBlockDayOffset("2026-12-24", "2026-12-25T00:30:00+08:00") === 1,
+  "todayBlocks must preserve exact backend order with dayOffset=1 anchored last and rendered as 次日 00:30–00:40",
+)
+
+// Even if backend returns custom order or /study /calendar merges with courses, dayOffset=1 sorts after 21:30
+const sortedEntryIds = [...englishOverview.todayBlocks]
+  .reverse()
+  .sort((a, b) =>
+    getStudyEntrySortKey({ date: a.date, startsAt: a.startsAt, dayOffset: a.dayOffset }).localeCompare(
+      getStudyEntrySortKey({ date: b.date, startsAt: b.startsAt, dayOffset: b.dayOffset }),
+    ),
+  )
+  .map((b) => b.id)
+assert(
+  sortedEntryIds[0] === "english1-2028-2026-12-24-1000"
+    && sortedEntryIds[4] === "english1-2028-2026-12-24-0030",
+  "getStudyEntrySortKey must never move dayOffset=1 (00:30) before morning/evening slots",
+)
+
+// 3. durationMinutes aggregation (distinguished from endsAt - startsAt)
+const weekdaySummary = summarizeStudyBlocksDuration(englishOverview.todayBlocks)
+const sundaySummary = summarizeStudyBlocksDuration(englishOverview.todayBlocks.slice(2))
+const withSkippedSummary = summarizeStudyBlocksDuration([
+  ...englishOverview.todayBlocks.slice(0, 4),
+  { ...englishOverview.todayBlocks[4]!, status: "skipped" },
+])
+assert(
+  weekdaySummary.scheduledBlocks === 5
+    && weekdaySummary.plannedMinutes === 185
+    && weekdaySummary.doneBlocks === 1
+    && weekdaySummary.doneMinutes === 30
+    && sundaySummary.scheduledBlocks === 3
+    && sundaySummary.plannedMinutes === 95
+    && withSkippedSummary.scheduledBlocks === 4
+    && withSkippedSummary.plannedMinutes === 175,
+  "summarizeStudyBlocksDuration must sum durationMinutes (185m weekday / 95m Sunday) rather than endsAt-startsAt wall-clock spans",
+)
+
+// 4. MaiMemo 4 states (ok / stale / unconfigured / error+rate_limited+unauthorized), zero "0/0", and ?refresh=1 path
+const maimemoOk = normalizeMaimemoResponse({
+  configured: true,
+  status: "ok",
+  source: "env",
+  progress: {
+    finished: 41,
+    total: 100,
+    remaining: 59,
+    completionPercent: 41,
+    studyTimeMs: 386109,
+    studyMinutes: 6,
+  },
+  fetchedAt: "2026-12-24T09:54:55.177Z",
+  cached: false,
+  stale: false,
+  errorMessage: null,
+})
+const maimemoOkDisplay = resolveMaimemoDisplay(maimemoOk)
+assert(
+  maimemoOk !== null
+    && maimemoOkDisplay.mode === "ok"
+    && maimemoOkDisplay.headline === "墨墨 41/100 词（41%）· 6 分钟"
+    && maimemoOkDisplay.percent === 41
+    && maimemoOkDisplay.remainingWords === 59
+    && !maimemoOkDisplay.showRetry,
+  "MaiMemo ok state must render 墨墨 41/100 词（41%）· 6 分钟 with 41% progress",
+)
+
+const maimemoStale = normalizeMaimemoResponse({
+  configured: true,
+  status: "rate_limited",
+  source: "env",
+  progress: {
+    finished: 41,
+    total: 100,
+    remaining: 59,
+    completionPercent: 41,
+    studyTimeMs: 386109,
+    studyMinutes: 6,
+  },
+  fetchedAt: "2026-12-24T09:54:55.177Z",
+  cached: true,
+  stale: true,
+  errorMessage: "墨墨请求过于频繁，请稍后重试",
+})
+const maimemoStaleDisplay = resolveMaimemoDisplay(maimemoStale)
+assert(
+  maimemoStaleDisplay.mode === "stale"
+    && maimemoStaleDisplay.headline === "墨墨 41/100 词（41%）· 6 分钟"
+    && maimemoStaleDisplay.badge === "缓存"
+    && Boolean(maimemoStaleDisplay.fetchedTimeLabel)
+    && maimemoStaleDisplay.detail === "墨墨请求过于频繁，请稍后重试"
+    && maimemoStaleDisplay.percent === 41,
+  "MaiMemo stale state must preserve progress numbers with 缓存 badge, timestamp, and sanitized error detail",
+)
+
+const maimemoUnconfigured = normalizeMaimemoResponse({
+  configured: false,
+  status: "unconfigured",
+  source: "none",
+  progress: null,
+  fetchedAt: null,
+  cached: false,
+  stale: false,
+  errorMessage: null,
+})
+const maimemoUnconfiguredDisplay = resolveMaimemoDisplay(maimemoUnconfigured)
+assert(
+  maimemoUnconfiguredDisplay.mode === "unconfigured"
+    && maimemoUnconfiguredDisplay.headline === "墨墨未配置"
+    && !maimemoUnconfiguredDisplay.headline.includes("0/0")
+    && maimemoUnconfiguredDisplay.percent === null,
+  "MaiMemo unconfigured state must display 墨墨未配置 and never render 0/0",
+)
+
+for (const errCase of [
+  { status: "error", msg: "墨墨进度暂时不可用，请稍后重试", badge: "异常" },
+  { status: "rate_limited", msg: "墨墨请求过于频繁，请稍后重试", badge: "限流" },
+  { status: "unauthorized", msg: "墨墨授权失效，请检查服务端配置", badge: "授权失效" },
+] as const) {
+  const normalizedErr = normalizeMaimemoResponse({
+    configured: true,
+    status: errCase.status,
+    source: "env",
+    progress: null,
+    fetchedAt: null,
+    cached: false,
+    stale: false,
+    errorMessage: errCase.msg,
+  })
+  const errDisplay = resolveMaimemoDisplay(normalizedErr)
+  assert(
+    errDisplay.mode === "error"
+      && errDisplay.headline === errCase.msg
+      && errDisplay.badge === errCase.badge
+      && errDisplay.showRetry === true
+      && errDisplay.percent === null
+      && !errDisplay.headline.includes("0/0"),
+    `MaiMemo ${errCase.status} state without progress must display sanitized Chinese message + retry and never render 0/0`,
+  )
+}
+
+const loadingDisplay = resolveMaimemoDisplay(null, { loading: true })
+assert(
+  loadingDisplay.mode === "loading"
+    && loadingDisplay.headline !== "墨墨未配置"
+    && !loadingDisplay.headline.includes("0/0"),
+  "Cold-start loading (overview.maimemo missing/null) must not misclassify MaiMemo as unconfigured or 0/0",
+)
+
+// ?refresh=1 trigger path & desktop IPC forwarding
+const requestedMaimemoPaths: string[] = []
+await fetchMaimemoProgress({
+  refresh: false,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    requestedMaimemoPaths.push(path)
+    return { configured: true, status: "ok", source: "env", progress: { finished: 41, total: 100, remaining: 59, completionPercent: 41, studyTimeMs: 386109, studyMinutes: 6 }, fetchedAt: "2026-12-24T09:54:55.177Z", cached: false, stale: false, errorMessage: null } as T
+  },
+})
+await fetchMaimemoProgress({
+  refresh: true,
+  fetcher: async <T,>(path: string): Promise<T> => {
+    requestedMaimemoPaths.push(path)
+    return { configured: true, status: "ok", source: "env", progress: { finished: 45, total: 100, remaining: 55, completionPercent: 45, studyTimeMs: 420000, studyMinutes: 7 }, fetchedAt: "2026-12-24T09:56:00.000Z", cached: false, stale: false, errorMessage: null } as T
+  },
+})
+assert(
+  requestedMaimemoPaths[0] === "/api/study/maimemo"
+    && requestedMaimemoPaths[1] === "/api/study/maimemo?refresh=1",
+  "fetchMaimemoProgress must request /api/study/maimemo by default and /api/study/maimemo?refresh=1 on manual refresh",
+)
+
+let capturedDesktopMaimemoInvoke: Record<string, unknown> | null = null
+const mockMaimemoDesktopHost: TauriDesktopHostLike = {
+  location: { protocol: "http:", hostname: "tauri.localhost" },
+  __TAURI__: {
+    core: {
+      invoke: async <T,>(_cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        capturedDesktopMaimemoInvoke = args ?? null
+        return {
+          status: 200,
+          contentType: "application/json",
+          bodyText: JSON.stringify({ configured: true, status: "ok", source: "env", progress: null, fetchedAt: null, cached: false, stale: false, errorMessage: null }),
+          headers: {},
+        } as T
+      },
+    },
+  },
+}
+await desktopApiRequest(
+  {
+    method: mappedMaimemoRefresh.method,
+    path: mappedMaimemoRefresh.path,
+    query: mappedMaimemoRefresh.query,
+  },
+  mockMaimemoDesktopHost,
+)
+assert(
+  capturedDesktopMaimemoInvoke !== null
+    && (capturedDesktopMaimemoInvoke as { path?: string }).path === "/api/mobile/v1/study/maimemo"
+    && (capturedDesktopMaimemoInvoke as { query?: Record<string, string> }).query?.refresh === "1",
+  "desktopApiRequest must forward /api/mobile/v1/study/maimemo and query.refresh=1 to Rust IPC",
+)
+
+// 5. Verify Today, /study, and /calendar all wire overnight formatting, duration summary, and independent MaiMemo fetch
+assert(
+  overview.includes("fetchMaimemoProgress")
+    && overview.includes("MaimemoProgressStrip")
+    && overview.includes("formatStudyBlockTimeRange")
+    && overview.includes("summarizeStudyBlocksDuration")
+    && studyPageSource.includes("fetchMaimemoProgress")
+    && studyPageSource.includes("MaimemoProgressStrip")
+    && studyPageSource.includes("formatStudyBlockTimeRange")
+    && studyPageSource.includes("summarizeStudyBlocksDuration")
+    && studyPageSource.includes("getStudyEntrySortKey")
+    && calendarWorkspace.includes("formatStudyBlockTimeRange")
+    && calendarWorkspace.includes("summarizeStudyBlocksDuration")
+    && calendarWorkspace.includes("getStudyEntrySortKey")
+    && calendarWorkspace.includes("calendar-overnight-row"),
+  "Today, /study, and /calendar must all wire overnight dayOffset labels, durationMinutes summaries, and independent MaiMemo progress",
 )
 
 function assert(condition: unknown, message: string): asserts condition {

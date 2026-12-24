@@ -24,11 +24,14 @@ import {
   deleteStudyBlock,
   describeStudyConflict,
   extractStudyBlockConflicts,
+  fetchMaimemoProgress,
   fetchStudyBlocks,
   fetchStudyOverview,
-  formatIsoTimeHm,
+  formatStudyBlockTimeRange,
+  formatStudyClockHm,
   formatStudyMinutes,
   generateStudySchedule,
+  getStudyEntrySortKey,
   getWeekEndSunday,
   getWeekStartMonday,
   patchStudyBlock,
@@ -37,8 +40,10 @@ import {
   STUDY_DATA_CHANGED_EVENT,
   STUDY_STAGE_OPTIONS,
   studySlotLabel,
+  summarizeStudyBlocksDuration,
   type CreateStudyBlockInput,
   type GenerateStudyScheduleInput,
+  type MaimemoProgressResponse,
   type StudyBlock,
   type StudyConflictItem,
   type StudyCourseOccurrence,
@@ -48,14 +53,15 @@ import {
   type StudyStage,
   type StudySubject,
 } from "./studyApi"
+import { MaimemoProgressStrip } from "./MaimemoProgressStrip"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
 
 type StudyViewMode = "day" | "week"
 
 type TimelineEntry =
-  | { kind: "course"; sortKey: string; date: string; course: StudyCourseOccurrence }
-  | { kind: "block"; sortKey: string; date: string; block: StudyBlock }
+  | { kind: "course"; sortKey: string; orderIndex: number; date: string; course: StudyCourseOccurrence }
+  | { kind: "block"; sortKey: string; orderIndex: number; date: string; block: StudyBlock }
 
 interface PlanDraft {
   targetSchool: string
@@ -135,6 +141,9 @@ export function StudyWorkspacePage() {
 
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
   const [reopenConflict, setReopenConflict] = useState<{ blockId: string; conflicts: StudyConflictItem[] } | null>(null)
+  const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
+  const [maimemoLoading, setMaimemoLoading] = useState(true)
+  const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
 
   const requestSeqRef = useRef(0)
 
@@ -142,6 +151,41 @@ export function StudyWorkspacePage() {
   const weekEnd = useMemo(() => getWeekEndSunday(anchorDate), [anchorDate])
   const rangeStart = viewMode === "week" ? weekStart : anchorDate
   const rangeEnd = viewMode === "week" ? weekEnd : anchorDate
+
+  const loadMaimemo = useCallback(async (refresh: boolean) => {
+    if (refresh) {
+      setMaimemoRefreshing(true)
+    } else {
+      setMaimemoLoading(true)
+    }
+    try {
+      const next = await fetchMaimemoProgress({ refresh })
+      setMaimemo(next)
+    } catch {
+      setMaimemo((prev) =>
+        prev && prev.progress
+          ? {
+              ...prev,
+              stale: true,
+              cached: true,
+              errorMessage: "墨墨进度暂时不可用，请稍后重试",
+            }
+          : {
+              configured: true,
+              status: "error",
+              source: "none",
+              progress: null,
+              fetchedAt: null,
+              cached: false,
+              stale: false,
+              errorMessage: "墨墨进度暂时不可用，请稍后重试",
+            },
+      )
+    } finally {
+      setMaimemoLoading(false)
+      setMaimemoRefreshing(false)
+    }
+  }, [])
 
   const loadData = useCallback(async () => {
     const seq = ++requestSeqRef.current
@@ -152,6 +196,9 @@ export function StudyWorkspacePage() {
       const nextRange = await fetchStudyBlocks({ startDate: rangeStart, endDate: rangeEnd })
       if (seq !== requestSeqRef.current) return
       setOverview(nextOverview)
+      if (nextOverview.maimemo && nextOverview.maimemo.configured) {
+        setMaimemo((prev) => prev ?? nextOverview.maimemo)
+      }
       setBlocks(nextRange.blocks)
       setCourses(nextRange.courses)
       setFreeSlots(nextRange.freeSlots)
@@ -169,6 +216,10 @@ export function StudyWorkspacePage() {
   useEffect(() => {
     void loadData()
   }, [loadData])
+
+  useEffect(() => {
+    void loadMaimemo(false)
+  }, [loadMaimemo, todayKey])
 
   useEffect(() => {
     const onChanged = () => {
@@ -201,23 +252,48 @@ export function StudyWorkspacePage() {
     for (const date of visibleDates) {
       grouped.set(date, [])
     }
-    for (const course of courses) {
+    courses.forEach((course, index) => {
       const bucket = grouped.get(course.date)
       if (bucket) {
-        bucket.push({ kind: "course", sortKey: course.startsAt, date: course.date, course })
+        bucket.push({
+          kind: "course",
+          sortKey: getStudyEntrySortKey({ date: course.date, startsAt: course.startsAt, dayOffset: 0 }),
+          orderIndex: index,
+          date: course.date,
+          course,
+        })
       }
-    }
-    for (const block of blocks) {
+    })
+    blocks.forEach((block, index) => {
       const bucket = grouped.get(block.date)
       if (bucket) {
-        bucket.push({ kind: "block", sortKey: block.startsAt, date: block.date, block })
+        bucket.push({
+          kind: "block",
+          sortKey: getStudyEntrySortKey({
+            date: block.date,
+            startsAt: block.startsAt,
+            dayOffset: block.dayOffset,
+          }),
+          orderIndex: courses.length + index,
+          date: block.date,
+          block,
+        })
       }
-    }
+    })
     for (const entries of grouped.values()) {
-      entries.sort((left, right) => left.sortKey.localeCompare(right.sortKey))
+      entries.sort((left, right) => left.sortKey.localeCompare(right.sortKey) || left.orderIndex - right.orderIndex)
     }
     return grouped
   }, [visibleDates, courses, blocks])
+
+  const dayDurationSummaryByDate = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof summarizeStudyBlocksDuration>>()
+    for (const date of visibleDates) {
+      const dayBlocks = blocks.filter((block) => block.date === date)
+      map.set(date, summarizeStudyBlocksDuration(dayBlocks))
+    }
+    return map
+  }, [visibleDates, blocks])
 
   const activeFreeSlots = useMemo(
     () => freeSlots.filter((slot) => (viewMode === "day" ? slot.date === anchorDate : true)),
@@ -615,12 +691,23 @@ export function StudyWorkspacePage() {
             aria-label="刷新考研计划"
             title="刷新"
             disabled={loading}
-            onClick={() => void loadData()}
+            onClick={() => {
+              void loadData()
+              void loadMaimemo(true)
+            }}
           >
             <RefreshCw size={12.5} aria-hidden="true" />
           </button>
         </div>
       </header>
+
+      <MaimemoProgressStrip
+        data={maimemo}
+        loading={maimemoLoading}
+        refreshing={maimemoRefreshing}
+        onRefresh={() => void loadMaimemo(true)}
+        variant="study"
+      />
 
       {planEditing ? (
         <form className="study-inline-form study-plan-editor" onSubmit={(event) => void handleSavePlan(event)}>
@@ -934,7 +1021,7 @@ export function StudyWorkspacePage() {
                         aria-hidden="true"
                       />
                       <span className="tabular-nums study-preview-time">
-                        {item.date.slice(5)} {formatIsoTimeHm(item.startsAt)}–{formatIsoTimeHm(item.endsAt)}
+                        {item.date.slice(5)} {formatStudyClockHm(item.startsAt)}–{formatStudyClockHm(item.endsAt)}
                       </span>
                       <strong>{item.title}</strong>
                       <span className="tabular-nums study-preview-dur">{formatStudyMinutes(item.durationMinutes)}</span>
@@ -1106,12 +1193,12 @@ export function StudyWorkspacePage() {
                   title="点击此空档新建学习块"
                   onClick={() => openBlockForm({
                     date: slot.date,
-                    startTime: formatIsoTimeHm(slot.startsAt),
-                    endTime: formatIsoTimeHm(slot.endsAt),
+                    startTime: formatStudyClockHm(slot.startsAt),
+                    endTime: formatStudyClockHm(slot.endsAt),
                   })}
                 >
                   {viewMode === "week" ? `${slot.date.slice(5)} ` : ""}
-                  {formatIsoTimeHm(slot.startsAt)}–{formatIsoTimeHm(slot.endsAt)}
+                  {formatStudyClockHm(slot.startsAt)}–{formatStudyClockHm(slot.endsAt)}
                   <small>{formatStudyMinutes(slot.durationMinutes)}</small>
                 </button>
               ))}
@@ -1133,13 +1220,29 @@ export function StudyWorkspacePage() {
           ) : (
             visibleDates.map((date) => {
               const entries = timelineByDate.get(date) ?? []
+              const daySummary = dayDurationSummaryByDate.get(date)
               const isToday = date === todayKey
               return (
                 <div key={date} className={`study-day-group${isToday ? " is-today" : ""}`}>
-                  {viewMode === "week" ? (
+                  {viewMode === "week" || (daySummary && daySummary.scheduledBlocks > 0) ? (
                     <div className="study-day-group-head">
-                      <strong>{formatDateWithWeekday(date)}</strong>
-                      {isToday ? <span className="study-today-badge">今天</span> : null}
+                      {viewMode === "week" ? (
+                        <>
+                          <strong>{formatDateWithWeekday(date)}</strong>
+                          {isToday ? <span className="study-today-badge">今天</span> : null}
+                        </>
+                      ) : (
+                        <strong>{isToday ? "今日计划" : formatDateWithWeekday(date)}</strong>
+                      )}
+                      {daySummary && daySummary.scheduledBlocks > 0 ? (
+                        <span className="study-day-duration-pill tabular-nums">
+                          {daySummary.doneMinutes > 0
+                            ? `已完成 ${daySummary.doneMinutes} / ${daySummary.plannedMinutes} 分钟`
+                            : `计划 ${daySummary.plannedMinutes} 分钟`}
+                          {" · "}
+                          {daySummary.doneBlocks}/{daySummary.scheduledBlocks} 块
+                        </span>
+                      ) : null}
                       <span className="study-day-count tabular-nums">{entries.length} 项</span>
                     </div>
                   ) : null}
@@ -1160,7 +1263,7 @@ export function StudyWorkspacePage() {
                             >
                               <span className="study-item-bar" aria-hidden="true" />
                               <time className="study-item-time tabular-nums">
-                                {formatIsoTimeHm(course.startsAt)}–{formatIsoTimeHm(course.endsAt)}
+                                {formatStudyClockHm(course.startsAt)}–{formatStudyClockHm(course.endsAt)}
                               </time>
                               <div className="study-item-main">
                                 <div className="study-item-title-row">
@@ -1187,13 +1290,14 @@ export function StudyWorkspacePage() {
                         return (
                           <li
                             key={`block-${block.id}`}
-                            className={`study-timeline-item is-block status-${block.status}`}
+                            className={`study-timeline-item is-block status-${block.status}${block.dayOffset > 0 ? " is-overnight" : ""}`}
                             style={{ "--item-color": subject?.color ?? "#4A6349" } as React.CSSProperties}
                             data-study-block-id={block.id}
+                            data-study-day-offset={block.dayOffset}
                           >
                             <span className="study-item-bar" aria-hidden="true" />
                             <time className="study-item-time tabular-nums">
-                              {formatIsoTimeHm(block.startsAt)}–{formatIsoTimeHm(block.endsAt)}
+                              {formatStudyBlockTimeRange(block)}
                             </time>
                             <div className="study-item-main">
                               <div className="study-item-title-row">
