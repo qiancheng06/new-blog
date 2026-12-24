@@ -297,7 +297,7 @@ export function createWebCaptureEventId(requestId: string): string {
 }
 
 export function createMemoryEditEvent(
-  type: "memory_profile_pin" | "memory_topic_pin" | "memory_topic_edit" | "memory_timeline_added" | "memory_timeline_state",
+  type: "memory_profile_pin" | "memory_topic_pin" | "memory_topic_edit" | "memory_timeline_added" | "memory_timeline_edit" | "memory_timeline_pin" | "memory_timeline_state",
   payload: Record<string, unknown>,
 ): Event {
   return { source: "web", type, payload, timestamp: new Date().toISOString(),
@@ -444,6 +444,8 @@ export function createProjectStateChangeEvent(payload: ProjectStateChangePayload
 }
 
 export interface WorkingStateUpdatedPayload {
+  state?: "active" | "suppressed" | "archived"
+  pinned?: boolean
   current_project_id: string | null
   active_topics: string[]
   current_questions: string[]

@@ -190,6 +190,18 @@ async function withHermesConversationTurn<T>(
   }
 }
 
+export function manualRetryAllowed(sourceEventId: string) {
+  const event = getEventById(sourceEventId)
+  if (!event) return false
+  const metadata = parseObject(event.metadata)
+  if (!isUserReadable(metadata) || String(metadata?.conversation_id).startsWith("mobile:")) return false
+  const scope = getEventConversationId(event)
+  if (isPersonalChat(scope)) {
+    try { requireChatConversation(scope, true) } catch { return false }
+  }
+  return true
+}
+
 export function retryConversationJob(
   idValue: string,
   reason: ConversationRetryRequestedPayload["reason"] = "manual",
@@ -200,8 +212,8 @@ export function retryConversationJob(
   const job = getConversationJobById(id)
   if (!job) throw new ConversationJobNotFoundError("conversation job not found")
   const sourceEvent = getEventById(job.source_event_id)
-  const scope = sourceEvent && parseObject(sourceEvent.metadata)?.conversation_id
-  if (!sourceEvent || (reason === "manual" && typeof scope === "string" && scope.startsWith("mobile:"))) {
+  const metadata = sourceEvent && parseObject(sourceEvent.metadata)
+  if (!sourceEvent || (reason === "manual" && (!isUserReadable(metadata) || String(metadata?.conversation_id).startsWith("mobile:")))) {
     throw new ConversationJobNotFoundError("conversation source event not found")
   }
   if (job.status !== "failed") throw new ConversationJobConflictError("conversation job is not retryable")

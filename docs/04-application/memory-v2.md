@@ -26,6 +26,8 @@
 
 ## 手动维护
 
+四层计数、Timeline 置顶与按 ID 编辑、Working State 列表和清理见[四层记忆治理](management.md)。
+
 响应的 eventId 指向本次审计事件，profile、topic、timeline 为上表对应行。写入布尔字段用 true 或 false。每次仅更新一个实体。内容编辑保留原状态，恢复必须显式调用 state。可选 reason 传入时必须非空，最多 1000 字符。状态变更必须填写 reason。
 
 | POST | 请求示例与可选字段 | 成功响应 |
@@ -34,7 +36,7 @@
 | `/memory/profile/pin` | `{"key":"work_style","pinned":false}`，可加 reason | `{eventId,profile}` |
 | `/memory/topics` | `{"name":"论文","summary":"先列提纲"}`，按 name 新增或编辑，支持可选 pinned、reason，不增加消息数 | `{eventId,topic}` |
 | `/memory/topics/pin` | `{"id":"t1","pinned":true}`，也可用 name 代替 id，可加 reason | `{eventId,topic}` |
-| `/memory/timeline` | `{"date":"2026-12-19","type":"milestone","summary":"完成初稿"}`，可加 reason。type 取 insight、shift、milestone | `{eventId,timeline}` |
+| `/memory/timeline` | `{"date":"2026-12-19","type":"milestone","summary":"完成初稿"}`，可加 reason、pinned。type 取 insight、shift、milestone | `{eventId,timeline}` |
 | `/memory/profile/state`、`/memory/topics/state`、`/memory/timeline/state` | `{"id":"t1","state":"archived","reason":"项目结束"}`，state 取 active、archived、suppressed | 分别为 `{eventId,profile}`、`{eventId,topic}`、`{eventId,timeline}` |
 
 key 最多 255 字符，以字母、数字或下划线开头，后续也可含点、空格和短横线。value 传实际 JSON 值，最长序列化 16000 字符，最多 12 层，拒绝 null、空文本、空容器及可识别凭据。confidence 范围 0–1。主题名最多 255 字符，摘要非空且最多 4000 字符。日期为真实 YYYY-MM-DD。

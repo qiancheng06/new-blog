@@ -64,6 +64,11 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
   }
 
   const empty = { configured: false, stale: false, staleAfterSeconds: 900, receivedAt: null, snapshot: null }
+  const topology = async () => {
+    const response = await fetch("http://127.0.0.1:" + port + "/api/status")
+    return (await response.json() as any).topology.orca
+  }
+  assert.equal((await topology()).status, "unconfigured")
   const before = businessRows()
   assert.deepEqual(await request(200), empty)
   try {
@@ -82,6 +87,7 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     // 16 UTF-8 bytes, including a continuation byte that looks like a Latin-1 space.
     const multibyte = "你".repeat(5) + "x"
     configure(multibyte)
+    assert.equal((await topology()).status, "unsynced")
     await post(200, sample, { Authorization: "Bearer " + Buffer.from(multibyte).toString("latin1") })
     configure(token, "60")
     const start = Date.now()
@@ -93,6 +99,8 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     initializeDb()
     const current = { configured: true, stale: false, staleAfterSeconds: 60, receivedAt, snapshot: sample }
     assert.deepEqual(await request(200, { headers: { Origin: trusted } }), current)
+    assert.deepEqual(await topology(), { status: "fresh", configured: true, lastSyncAt: receivedAt,
+      staleAfterSeconds: 60, needsYou: 1, inProgress: 0, activeWorkers: 1, errorMessage: null })
     assert.deepEqual(getOrcaSnapshot(received + 59_999), current)
     assert.deepEqual(getOrcaSnapshot(received + 60_000), { ...current, stale: true })
     assert.deepEqual(queryOne("SELECT * FROM orca_snapshot"), {
@@ -185,6 +193,7 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     run("UPDATE orca_snapshot SET received_at = ?", [aged])
     assert.deepEqual(await request(200), { ...current, receivedAt: aged, stale: true, snapshot: next })
 
+    assert.equal((await topology()).status, "stale")
     // A damaged or untrusted stored row must never bypass the public projection.
     for (const bad of [{ ...sample, raw: marker }, { ...sample, sourceHost: token }]) {
       run("UPDATE orca_snapshot SET payload_json = ?", [JSON.stringify(bad)])
@@ -192,6 +201,7 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     }
     run("UPDATE orca_snapshot SET payload_json = ?, received_at = ?", [JSON.stringify(sample), marker])
     assert.deepEqual(await request(500), { error: "internal error" })
+    assert.equal((await topology()).status, "error")
     assert.deepEqual(businessRows(), before)
   } finally {
     Object.assign(config, saved)

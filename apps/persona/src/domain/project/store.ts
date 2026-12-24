@@ -11,6 +11,11 @@ import {
 export type ProjectStatus = "active" | "paused" | "done" | "archived"
 
 interface ProjectRow {
+  allow_bot_auto_progress: number
+  manual_stage: string | null
+  manual_percent: number | null
+  stage_after: number
+  percent_after: number
   id: string
   source_event_id: string | null
   name: string
@@ -25,7 +30,11 @@ interface ProjectRow {
   archived_at: string | null
 }
 
-export interface ProjectRecord extends Omit<ProjectRow, "topics"> {
+export interface ProjectRecord extends Omit<ProjectRow, "topics" | "allow_bot_auto_progress" | "manual_stage" | "manual_percent" | "stage_after" | "percent_after"> {
+  allowBotAutoProgress: boolean
+  stage: string | null
+  progressPercent: number | null
+  latestProgress: { id: string; summary: string; authorType: "bot" | "user"; authorName: string; createdAt: string } | null
   topics: string[]
 }
 
@@ -189,7 +198,18 @@ export function buildActiveProjectContextText(limit = 8, allow: (line: string) =
 
 function toProjectRecord(row: ProjectRow | null): ProjectRecord | null {
   if (!row) return null
-  return { ...row, topics: parseTopics(row.topics) }
+  const { allow_bot_auto_progress, manual_stage, manual_percent, stage_after, percent_after, ...project } = row
+  // Each field has its own manual edit fence. Reverting or editing history
+  // never replays a stale snapshot over another writer.
+  const active = "FROM project_progress_entries WHERE project_id=? AND status='active'"
+  const stage = queryOne(`SELECT stage ${active} AND stage IS NOT NULL AND seq>? ORDER BY seq DESC LIMIT 1`,
+    [row.id, stage_after])?.stage ?? manual_stage
+  const progressPercent = queryOne(`SELECT progress_percent ${active} AND progress_percent IS NOT NULL
+    AND seq>? ORDER BY seq DESC LIMIT 1`, [row.id, percent_after])?.progress_percent ?? manual_percent
+  const latestProgress = queryOne<ProjectRecord["latestProgress"]>(`SELECT id,summary,author_type AS authorType,
+    author_name AS authorName,created_at AS createdAt ${active} ORDER BY seq DESC LIMIT 1`, [row.id])
+  return { ...project, topics: parseTopics(row.topics), allowBotAutoProgress: !!allow_bot_auto_progress,
+    stage, progressPercent, latestProgress }
 }
 
 function parsePayload(value: string): Record<string, unknown> {

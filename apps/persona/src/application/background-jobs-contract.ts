@@ -100,7 +100,7 @@ async function verifyFailedJobApi(portNumber: number, id: string): Promise<void>
   const item = body.items?.find((candidate) => candidate.id === id)
   assert(item, "failed background job must be listed")
   assert(!("payload" in item), "background job API must not expose payload content")
-  assert(item.lastError === "contract failure", "background job API must expose diagnostic error metadata")
+  assert(item.lastError === "analysis_error", "background job API must expose diagnostic error metadata")
 }
 
 async function retryJobApi(portNumber: number, id: string): Promise<void> {

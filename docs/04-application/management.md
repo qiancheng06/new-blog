@@ -1,0 +1,93 @@
+# 服务拓扑、失败队列、四层记忆和项目进展
+
+## 入口与权限
+
+下表路径追加到对应前缀。W 为受现有工作台网关保护的 Web（含桌面壳）`/api`，M 为已配对设备 `/api/mobile/v1`，B 为无浏览器 Origin 的专用 Bot `/api/bot`。
+
+| 能力 | W | M | B |
+| --- | --- | --- | --- |
+| GET /status | 原字段及 topology | 原脱敏视图 | 无 |
+| GET /study/maimemo | 可读和刷新 | 可读和刷新 | 无 |
+| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test | 管理 | 无 | 无 |
+| GET /system/queues/failures，POST /system/queues/:queue/retry、/clear-failed | 管理 | 无 | 无 |
+| 四层记忆、项目详情和开关、进展列表、编辑、撤回 | 用户 | 用户 | 无 |
+| POST /projects/:id/progress | 用户 | 用户 | 仅追加 |
+
+W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可信本机请求，不能把裸服务直接暴露出去。带未授权 Origin 的管理、记忆和项目请求或在 W 使用设备凭据返回 403。状态探针保留原 CORS 行为。M 先验证 Authorization Bearer，缺失、无效或已撤销返回 401，鉴权后未开放的路径返回 404。写请求用 application/json 对象，上限 64 KiB。除标注外成功 200，错误体形如 `{"error":"invalid_progress"}`，非法字段或 JSON 400，目标不存在或不可见 404，冲突 409，超限 413，媒体类型错误 415，内部异常 500。业务写入与审计 Event 在同一事务，原 Event 保留。
+
+## 墨墨和 Orca
+
+W GET /integrations/maimemo/config 的空态如下，W GET /status 新增的 topology.maimemo 使用相同结构。状态、配置、学习概览和复盘均不发起同步。设备状态不含 topology。
+
+```json
+{"configured":false,"source":"none","maskedKey":null,"status":"unconfigured","lastSyncAt":null,"lastStatus":null,"errorMessage":null,"today":null,"book":null,"dailyGoal":null,"cacheSeconds":null}
+```
+
+- 非空 DB Key 优先于 MAIMEMO_API_TOKEN，再回落未配置。source 取 db、env、none。不再读取本机凭据文件。配置后 maskedKey 固定八个星号。status 为 unconfigured、configured（尚无结果）、ok、error。lastSyncAt 是最近完成的上游尝试 UTC ISO 时间，lastStatus 为 null、ok、unauthorized、rate_limited 或 error。错误只用固定提示。today 为当前学习日最近成功的 `{"finished":41,"total":100,"remaining":59,"fetchedAt":"2026-12-24T03:00:00.000Z"}` 或 null，失败时可能保留。状态只表示最近尝试。
+- W PUT /integrations/maimemo/config 传对象，至少一项。apiKey 为去首尾空白后最多 4096 个可打印非空格 ASCII 字符。前端从密码框直接组装 JSON，禁止记录请求体。省略保留，`{"apiKey":""}` 或 `{"clearApiKey":true}` 清除 DB 值并立即回退；同时给非空值和清除标志返回 400 invalid_config。部分更新示例 `{"book":"英语一","dailyGoal":50,"cacheSeconds":90}`。book 为 1–100 字符，dailyGoal 为 1–100000 整数，均仅作本地摘要，不替换上游 total 或改动词书。cacheSeconds 为 15–86400 整数。三者传 null 可清除，TTL 回退 MAIMEMO_CACHE_TTL_SECONDS 或 90 秒。PUT 返回更新后的 GET 结构。保存使旧缓存和在途请求失效，旧请求返回 409 configuration_changed。换钥同时清除同步诊断。按凭据摘要分隔快照，同一凭据恢复时可读取自己的历史。旧库无账户标记的快照在升级时绑定当时环境凭据，缺失则保留在未配置分区，无法推断旧账号。
+- W POST /integrations/maimemo/test 用 `{}` 测有效配置，也可仅传非空 apiKey 作一次性测试。无配置 400 unconfigured，字段非法 400 invalid_config。单进程每 5 秒至多一次，超出 429 rate_limited，5 秒超时，固定服务端地址且禁止重定向。上游成功 `{"ok":true,"status":"ok","errorMessage":null}`，失败仍 200，ok 为 false，status 与同步失败码相同，errorMessage 为固定提示。临时值、进度、错误和测试时间不落库，不替换正式缓存。
+- W/M GET /study/maimemo?refresh=1 沿用[学习日、进度、缓存及昨日余词契约](mobile-api-v1.md#英语一与墨墨今日进度)。仅这个专用 GET 按需向上游取数，常规超时 8 秒，强刷仍受 15 秒冷却限制。无新增定时任务。凭据设置不产生业务 Event，也不进入任务或模型。DB Key 在 SQLite 中以可用明文保存；DB、WAL、备份及其恢复副本必须限制访问并加密保管，清空当前值不会擦除备份。
+- W GET /status 的 topology.orca 示例为 `{"configured":true,"status":"fresh","lastSyncAt":"2026-12-24T03:00:00.000Z","staleAfterSeconds":900,"needsYou":1,"inProgress":2,"activeWorkers":3,"errorMessage":null}`。configured 取决于 ORCA_SYNC_TOKEN。未配置 unconfigured，已配置无快照 unsynced，接收后未满阈值 fresh，达到阈值 stale 并提示 snapshot_expired，快照损坏 error 并提示 invalid_snapshot。阈值由 ORCA_SNAPSHOT_STALE_SECONDS 配置，默认 900。lastSyncAt 为服务端接收时间，计数依次为待确认事项、进行中事项和活跃工作进程，缺快照时均为 null。过期或停用仍可保留上次快照的时间和计数。fresh 只表明近期收过快照，不代表实时探活。
+
+## Web 失败队列
+
+GET /system/queues/failures?queue=all&limit=30 默认全部，queue 可为 background、analysis、conversation 或 all，limit 为 1–100 整数。按更新时间倒序，空态 `{"items":[],"limit":30}`。示例为
+
+```json
+{"items":[{"id":"j1","queue":"background","kind":"memory_analysis","errorMessage":"analysis_error","attempts":4,"createdAt":"2026-12-24 00:00:00","updatedAt":"2026-12-24 00:01:00","retryable":true}],"limit":30}
+```
+
+kind 依次为 memory_analysis、analysis、conversation。错误为受限代码或 failed，不展示源内容和上游文本。移动来源、已归档会话或不可读来源的对话不能从 Web 重试。
+
+POST /system/queues/:queue/retry 和 POST /system/queues/:queue/clear-failed 的 queue 必须是具体队列。只接受 `{"jobId":"j1"}` 或 `{"all":true}`，不能混用，参数错误 400 invalid_queue_request。批量覆盖该队列全部尚未清理的失败项，不受列表 limit 限制。
+
+```json
+{"queue":"analysis","succeeded":1,"skipped":1,"failed":0,"reasons":{"not_failed":1,"restricted":0,"execution_failed":0}}
+```
+
+succeeded 表示已清理、已排队（background）、已调度（analysis）或对话重试执行成功。skipped 为 not_failed（不存在、状态已变或已处理）及 restricted（权限或归档限制）之和。failed 为执行失败数。批量无目标各项为零。重试沿用原任务和抢占逻辑。清理仅记录清理 Event 和关联标记，保留失败事实、业务记录、对话轮次、syncSeq、外键与幂等键。旧 GET /background-jobs、/analysis-jobs（合并后台分析）、/conversation-jobs 及各自 POST /:id/retry 均排除已清理失败，旧 lastError 只返回 analysis_error 或 null。/status 的 queues.*.failed 及原有计数立即同步，清理不更改对话历史中的失败状态。
+
+## W/M 四层记忆
+
+GET /memory/overview 返回 `{"counts":{"profile":0,"topics":0,"timelineEvents":0,"pendingProposals":0,"workingState":0}}`。四层只计来源可见的 active 投影，pendingProposals 独立统计可见待审项。保留 GET /memory 原结构。列表均 GET，先校验来源和状态再分页，私密、隐藏、Telegram 和无权限派生来源不进入个人列表或计数。state 默认 active，支持 archived、suppressed、all。limit 默认 20，限 1–100，offset 默认 0，空页如 `{"items":[],"total":0,"limit":20,"offset":0}`。写响应带 eventId 与表中对应行。pinned 输入布尔，返回 0 或 1。
+
+| 列表与行名 | 新增和就地编辑 | 置顶与状态 |
+| --- | --- | --- |
+| L1 /memory/profile，profile | POST 同路径或 /memory/profile/corrections，按 key 合并单项 `{"key":"style","value":"简洁"}` | POST /memory/profile/pin `{"key":"style","pinned":true}` |
+| L2 /memory/topics，topic | POST 同路径，按 name 合并 `{"name":"阅读","summary":"精读"}` | POST /memory/topics/pin `{"id":"t1","pinned":false}` |
+| L3 /memory/timeline，timeline | POST 同路径 `{"date":"2026-12-24","type":"shift","summary":"进入联调"}`，PATCH /memory/timeline/:id `{"summary":"联调结束"}` | POST /memory/timeline/pin `{"id":"e1","pinned":true}` |
+| L4 /memory/working-state，workingState | POST 或 PATCH 同路径 `{"activeTopics":["阅读"],"reason":"切换重点"}` | PATCH 同路径 `{"pinned":false,"state":"suppressed","reason":"暂停"}`，DELETE 同路径 `{"reason":"清空"}` |
+
+前三层 POST 列表路径加 /state，用 `{"id":"e1","state":"archived","reason":"完成"}` 软归档，换 active 恢复或 suppressed 抑制。新增可传 pinned，默认 false。L3 PATCH 可传 date、type、summary、pinned 的任意非空子集，可另给 reason。日期 YYYY-MM-DD，类型 insight、shift、milestone，摘要 1–4000 字符。保留原 ID 与状态。前三层完整行、过滤、字段上限及 Profile 渐进更新见[多级记忆](memory-v2.md)。
+
+L4 始终只有 primary，列表统计有当前项目、非空主题或问题的当前记录，total 为 0 或 1，历史 Event 不计数。原 GET /working-state 仍返回 {workingState} 单例，POST /working-state 同步部分更新。行示例为
+
+```json
+{"id":"primary","current_project_id":null,"active_topics":["阅读"],"current_questions":[],"mode":"S1","state":"active","pinned":0,"state_event_id":"w1","state_reason":"切换重点","updated_at":"2026-12-24 03:00:00"}
+```
+
+每次写需 reason（1–500 字符）。可改 currentProjectId（null 解除、仅允许 active 或 paused）、activeTopics（最多 12 项，每项 100 字符）、currentQuestions（最多 10 项，每项 500 字符）、mode（仅 S1）、pinned、state。无变化或终态项目 409。项目完成或归档同步解除关联。清空重置 active、取消置顶并移除内容，保留审计。非 active 工作态不用于工作上下文。治理接口不确认聊天动作，不改变默认零业务注入和只读工具边界。
+
+## W/M 项目与 B 写入
+
+GET /projects、GET /projects/:id 的项目增加 `{"allowBotAutoProgress":true,"stage":null,"progressPercent":null,"latestProgress":null}`，新旧项目默认开启。latestProgress 有值时含 id、summary、authorType、authorName、createdAt。PATCH /projects/:id 用 `{"allowBotAutoProgress":false}` 或 `{"stage":"验证","progressPercent":0}`，可合用，可加 reason（1–500 字符），返回 {eventId,project}。原详情和状态 PATCH 仍需 reason，与进展字段分开提交；旧 /details、/state 不变。
+
+- GET /projects/:id/progress?status=active&limit=30&offset=0 默认按写入顺序倒序，status 可改 reverted。limit 1–100，offset 非负。返回 {items,total,limit,offset}，空列表 items 为 []。非法参数 400 invalid_page。
+- POST /projects/:id/progress 最少 `{"summary":"联调通过"}`，201 返回 {eventId,entry,project}。summary 1–2000 字符。可传 stage（1–120）、progressPercent（整数 0–100）、nextStep（1–1000 或 null）、sourceRef（1–255）。省略的阶段或百分比不改变项目。sourceRef 只是来源备注，不能证明身份。W/M 只能作为 user，B 只能作为 bot，authorType 可省略，自报不匹配返回 403 author_forbidden。authorName 由服务器固定为 User 或 Bot。
+- PATCH /projects/:id/progress/:entryId 仅收 summary、stage、progressPercent、nextStep 的非空子集，例如 `{"progressPercent":100,"nextStep":null}`。拒绝修改作者、归属、来源、快照或状态。POST /projects/:id/progress/:entryId/revert 发 `{}`。两者返回 {eventId,entry,project}。重复撤回 200，eventId 为 null。编辑已撤回条目 409 already_reverted。跨项目或不存在 404 entry_not_found，项目不可用 404 project_not_found，非法正文 400 invalid_progress 或 invalid_patch。
+- B 只调用 POST /api/bot/projects/:id/progress。服务端和受信 Bot 独立配置 PROJECT_PROGRESS_BOT_TOKEN（至少 32 字符的高熵随机值），用 HTTPS 的 Authorization Bearer 传递，不带 Origin。禁止与设备、Orca、墨墨等凭据共用，缺失或认证失败 403 bot_forbidden。请求 `{"summary":"完成联调","stage":"验证","progressPercent":80,"authorType":"bot"}`，201 返回 `{"entryId":"p1","status":"active"}`。开关和写入在同一事务，关闭返回 403 `{"error":"bot_auto_progress_disabled"}`，用户仍可新增、编辑和撤回。Bot 无读取和修改权，服务端不主动调用 Bot。每次 POST 新增一条，客户端勿盲目重发。
+
+示例 entry 如下，previousProjectSnapshot 是新增前的两个字段，时间为 UTC ISO。编辑不移动原条目顺序。每个字段独立使用最近一次直接 PATCH 项目该字段之后、仍 active 且提供该字段的最新条目，否则用人工值或初始 null。撤回和编辑旧条目不会覆盖较新的同字段，也不会从快照复活已撤条目。直接人工修改即使值相同也建立新的起点。摘要取最新 active 条目，项目原 summary 和业务状态不变。
+
+```json
+{"id":"p1","projectId":"project1","summary":"完成联调","stage":"验证","progressPercent":80,"nextStep":null,"authorType":"bot","authorName":"Bot","sourceRef":null,"status":"active","previousProjectSnapshot":{"stage":null,"progressPercent":0},"createdAt":"2026-12-24T03:00:00.000Z","updatedAt":"2026-12-24T03:00:00.000Z"}
+```
+
+## 离线验证
+
+`npm.cmd run verify:ci` 和 `npm.cmd run verify:local` 在 API 契约后运行以下两个专项。两者使用临时 SQLite、模拟模型和本机 HTTP。
+
+```powershell
+node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts
+node apps/persona/scripts/run-contract.mjs apps/persona/src/application/management-contract.ts
+```

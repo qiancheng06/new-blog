@@ -271,7 +271,12 @@ export function changeTimelineState(options: { id: string; state: MemoryProjecti
   return getTimelineById(options.id)
 }
 
-export function pinMemory(table: "profile" | "topics", id: string, pinned: boolean) {
+export function editTimeline(row: Pick<TimelineEventRow, "id" | "date" | "type" | "summary">, eventId: string) {
+  run("UPDATE timeline_events SET date=?,type=?,summary=?,source_event_id=? WHERE id=?",
+    [row.date, row.type, row.summary, eventId, row.id])
+}
+
+export function pinMemory(table: "profile" | "topics" | "timeline_events", id: string, pinned: boolean) {
   run(`UPDATE ${table} SET pinned=? WHERE id=?`, [Number(pinned), id])
 }
 

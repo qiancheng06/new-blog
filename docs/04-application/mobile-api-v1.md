@@ -47,7 +47,8 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、PUT、DELETE /profile/avatar | GET、PUT、DELETE /profile/avatar | 共用 user_avatar。GET 默认 {hasAvatar,contentType,updatedAt,dataUrl}，raw=1 取原图，无图 404。PUT {dataUrl} 校验 PNG/JPEG/WebP 文件头、规范 Base64、350 KiB JSON 和 256 KiB 解码上限，DELETE 清空 |
 | GET、POST /projects · GET /projects/:id | GET、POST /projects · GET /projects/:id | status、topic、limit、offset → {items,total,limit,offset}。创建 name、summary?、topics? → 201 {eventId,project}，详情 {project} |
 | POST /projects/:id/details · POST /projects/:id/state | POST /projects/:id/details · POST /projects/:id/state | 必传 reason，详情至少一项 name、summary、topics。状态 status 为 active、paused、done、archived，返回 {eventId,project,workingStateEventId?} |
-| 复用上述两个 POST | PATCH、DELETE /projects/:id | PATCH 传 reason 加详情或 status，禁止混写。DELETE 仅 {reason}，等价于 status=archived，保留记录。有未解决待办或转换非法为 409，完成或归档同步清空当前项目 |
+| PATCH /projects/:id | PATCH、DELETE /projects/:id | PATCH 传 reason 加详情或 status，或单独修改[自动进展开关与阶段](management.md)。DELETE 仅 {reason}，等价于 status=archived，保留记录。有未解决待办或转换非法为 409，完成或归档同步清空当前项目 |
+| GET、POST /projects/:id/progress，PATCH /projects/:id/progress/:entryId，POST 同条目 /revert | 同 Web | [项目进展](management.md)，设备仅以用户身份写入 |
 | GET、POST /working-state | GET、POST /working-state | GET {workingState}。实际写法 POST，reason 加 currentProjectId、activeTopics、currentQuestions、mode 的部分更新，仅 S1，返回 eventId 与 workingState |
 | GET、POST /todos · GET /todos/:id | GET、POST /todos · GET /todos/:id | status、projectId、dueBefore、dueAfter、limit、offset，分页同项目。创建 title、dueDate?、projectId? → 201 {eventId,todo}，详情 {todo} |
 | POST /todos/:id/state · POST /todos/:id/project | POST /todos/:id/state · POST /todos/:id/project | reason 加 status 或 projectId，null 解除项目关联，返回 {eventId,todo} |
@@ -70,7 +71,8 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET /memory/search | GET /memory/search | q、state、limit、offset → {items,total,limit,offset} |
 | POST /memory/profile、/memory/profile/corrections、/memory/profile/pin、/memory/profile/state | 同 Web | key、value、pinned、confidence 或状态变更 → {eventId,profile} |
 | POST /memory/topics、/memory/topics/pin、/memory/topics/state | 同 Web | 名称和摘要、置顶或状态变更 → {eventId,topic} |
-| POST /memory/timeline、/memory/timeline/state | 同 Web | 日期、类型和摘要或状态变更 → {eventId,timeline} |
+| POST /memory/timeline、/memory/timeline/state、/memory/timeline/pin，PATCH /memory/timeline/:id | 同 Web | 日期、类型和摘要或状态与置顶变更 → {eventId,timeline} |
+| GET /memory/overview，GET、POST、PATCH、DELETE /memory/working-state | 同 Web | [四层计数和当前工作态治理](management.md) |
 | GET /memory/proposals · POST /memory/proposals/:id/review | GET /memory/proposals · POST /memory/proposals/:id/review | status、sourceEventId、limit、offset。审核 decision=accept 或 reject，reason 可选，接受时可修订 key 和 proposedValue → {eventId,proposal,profile}，仅接受时增量更新，重复审核 409 |
 | 复用 review | POST /memory/proposals/:id/approve · POST /memory/proposals/:id/reject | 可传 {} 或 {reason}，分别映射 accept、reject，冲突决定 400，隐藏来源 404 |
 | GET /events/:id | GET /events/:id | 仅 {event} 安全投影。M 对私密、不可见父来源、Telegram、独立会话及无权项返回 404，不开放原始 payload、metadata |
@@ -81,7 +83,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、POST /captures · GET /captures/:id | GET、POST /captures | type、source、q、limit、offset。创建 type、text、requestId?，W 新建 202，M 新建 201，重复 200。详情仅 W |
 | GET /releases/latest | GET /releases/latest | W 返回 {android,windows}。M 按单个 platform 查询，默认 android，Windows 更新须显式传 windows，downloadPath 含对应前缀 |
 | GET、HEAD /releases/:platform/download | GET、HEAD /releases/:platform/download | android 或 windows，GET 文件流，HEAD 同响应头，无可用版本 404 |
-| GET /background-jobs · POST /background-jobs/:id/retry | — | Web 系统页实际调用，列表含自由文本 lastError，重试会让后台重新分析历史并可能写回记忆，均保留 Web-only |
+| GET /background-jobs · POST /background-jobs/:id/retry | — | Web 系统页实际调用，列表仅含受限错误码 lastError，重试会让后台重新分析历史并可能写回记忆，均保留 Web-only |
 | GET /analysis-jobs · GET /conversation-jobs · POST /analysis-jobs/:id/retry · POST /conversation-jobs/:id/retry | — | 仅 Web，任务与恢复管理 |
 | GET /events · GET /conversations · GET /conversations/:id | — | 仅 Web，完整查询和历史回放 |
 | POST /archives/obsidian/snapshot | — | 仅 Web，整库快照 |
@@ -379,7 +381,7 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 
 `GET /api/study/maimemo` 与 `GET /api/mobile/v1/study/maimemo` 均支持 `?refresh=1`。概览冷启动时 maimemo 仅有 carryover，不读凭据文件或等待上游，客户端另发专用 GET，刷新后概览附带内存结果。墨墨始终指当前学习日，与概览 date 参数无关。专用 GET 成功和业务降级均 HTTP 200。
 
-- configured 表示读到非空凭据，source 为 env、config_file 或 none。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
+- configured 表示读到非空凭据，source 为 db、env 或 none，优先级及管理权限见[服务拓扑契约](management.md)。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
 - status=ok 时 errorMessage 为 null。finished、total、studyTimeMs 为非负整数，remaining 最低为 0，completionPercent 四舍五入到整数、最高 100、总量为零时为 0。studyMinutes 为毫秒除 60000 后四舍五入。fetchedAt 是最近成功的 UTC ISO 时间。
 - cached 表示复用快照或缓存结果。TTL 默认 90 秒，强刷与失败均有 15 秒冷却。过期或跨日快照 status=stale，stale=true。跨日提示“非今日”，不可当作今日进度。失败时 status 为 unauthorized（上游 401）、rate_limited（429）或 error，errorMessage 为脱敏中文。保留上次进度时 stale=true，无快照时 progress 和 fetchedAt 为 null、stale=false。无服务端凭据下发。
 

@@ -10,7 +10,7 @@ import {
   inspectMemory,
   inspectMemorySources,
   pageMemoryProfile, pageMemoryTimelineEvents, pageMemoryTopics,
-  appendTimelineEvents, getTimelineById, changeTimelineState,
+  appendTimelineEvents, editTimeline, getTimelineById, changeTimelineState,
   getProfileByKey, getTopicByName, pinMemory, upsertTopicUpdates,
   upsertProfileUpdates,
   updateProfileState,
@@ -190,7 +190,7 @@ const profileSchema = z.strictObject({
 const topicSchema = z.strictObject({ name: field(255), summary: field(4000), pinned: pin, reason: reasonField.optional() })
 const timelineSchema = z.strictObject({
   date: z.string().refine(isTodoDueDate), type: z.enum(["insight", "shift", "milestone"]),
-  summary: field(4000), reason: reasonField.optional(),
+  summary: field(4000), pinned: pin, reason: reasonField.optional(),
 })
 const stateSchema = z.strictObject({
   id: field(255), state: z.enum(["active", "archived", "suppressed"]), reason: reasonField,
@@ -229,6 +229,17 @@ export function correctMemoryProfile(input: unknown, directSource?: string): Pro
   })
 }
 
+export function editMemoryTimeline(id: string, body: unknown) {
+  const fields = validate(timelineSchema.partial().refine(v => Object.keys(v).some(k => k !== "reason")), body)
+  return withTransaction(() => {
+    const row = requireVisible(getTimelineById(id))
+    const event = insertEvent(createMemoryEditEvent("memory_timeline_edit", { ...fields, target_id: id }))
+    if (fields.date || fields.summary || fields.type) editTimeline({ ...row, ...fields }, event.id)
+    if (fields.pinned !== undefined) pinMemory("timeline_events", id, fields.pinned)
+    return { eventId: event.id, timeline: requireVisible(getTimelineById(id)) }
+  })
+}
+
 export const memoryWriters = {
   "/memory/profile": (body: unknown) => correctMemoryProfile(body),
   "/memory/profile/corrections": (body: unknown) => correctMemoryProfile(body),
@@ -262,7 +273,15 @@ export const memoryWriters = {
     const fields = validate(timelineSchema, body)
     const event = insertEvent(createMemoryEditEvent("memory_timeline_added", fields))
     const [timeline] = appendTimelineEvents([fields], { sourceEventId: event.id })
-    return { event, timeline }
+    if (fields.pinned) pinMemory("timeline_events", timeline.id, true)
+    return { event, timeline: requireVisible(getTimelineById(timeline.id)) }
+  }),
+  "/memory/timeline/pin": (body: unknown) => withTransaction(() => {
+    const fields = validate(z.strictObject({ id: field(255), pinned: z.boolean(), reason: reasonField.optional() }), body)
+    requireVisible(getTimelineById(fields.id))
+    const event = insertEvent(createMemoryEditEvent("memory_timeline_pin", { ...fields, target_id: fields.id }))
+    pinMemory("timeline_events", fields.id, fields.pinned)
+    return { event, timeline: requireVisible(getTimelineById(fields.id)) }
   }),
   "/memory/timeline/state": (body: unknown) => withTransaction(() => {
     const fields = validate(stateSchema, body)
