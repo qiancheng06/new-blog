@@ -13,6 +13,8 @@ import {
 import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
 import { MaimemoProgressStrip } from "@/features/study/MaimemoProgressStrip"
 import {
+  carryStudyBlock,
+  extractStudyCarryoverErrorMessage,
   fetchMaimemoProgress,
   fetchStudyOverview,
   formatStudyBlockTimeRange,
@@ -21,6 +23,8 @@ import {
   summarizeStudyBlocksDuration,
   type MaimemoProgressResponse,
   type StudyBlock,
+  type StudyCarryoverAction,
+  type StudyCarryoverBlock,
   type StudyOverviewResponse,
 } from "@/features/study/studyApi"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
@@ -419,6 +423,9 @@ function OverviewStudyStrip({
   const [unavailable, setUnavailable] = useState(false)
   const [studyTick, setStudyTick] = useState(0)
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
+  const [carryoverOpen, setCarryoverOpen] = useState(false)
+  const [busyCarryoverId, setBusyCarryoverId] = useState<string | null>(null)
+  const [carryoverError, setCarryoverError] = useState<string | null>(null)
   const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
   const [maimemoLoading, setMaimemoLoading] = useState(true)
   const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
@@ -436,8 +443,12 @@ function OverviewStudyStrip({
         if (!active) return
         setOverview(next)
         setUnavailable(false)
-        // Use overview.maimemo only as an optimistic cached placeholder when configured;
-        // never treat null/missing overview.maimemo as unconfigured.
+        if (next.carryover.unfinishedCount === 0) {
+          setCarryoverOpen(false)
+          setCarryoverError(null)
+        }
+        // Use overview.maimemo only as an optimistic cached placeholder when it carries full status;
+        // cold-start `{ carryover: {...} }` stays null here while `next.maimemoCarryover` seeds the hint.
         if (next.maimemo && next.maimemo.configured) {
           setMaimemo((prev) => prev ?? next.maimemo)
         }
@@ -479,6 +490,7 @@ function OverviewStudyStrip({
                 cached: false,
                 stale: false,
                 errorMessage: "墨墨进度暂时不可用，请稍后重试",
+                carryover: prev?.carryover ?? null,
               },
         )
       })
@@ -514,6 +526,7 @@ function OverviewStudyStrip({
               cached: false,
               stale: false,
               errorMessage: "墨墨进度暂时不可用，请稍后重试",
+              carryover: prev?.carryover ?? null,
             },
       )
     } finally {
@@ -534,6 +547,8 @@ function OverviewStudyStrip({
   const todayBlocks = overview?.todayBlocks ?? []
   const todayCoursesCount = overview?.todayCourses.length ?? 0
   const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
+  const carryover = overview?.carryover ?? null
+  const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
 
   async function handleToggleComplete(block: StudyBlock) {
     if (busyBlockId || block.status === "done") return
@@ -547,6 +562,24 @@ function OverviewStudyStrip({
     }
   }
 
+  async function handleCarryoverAction(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
+    if (busyCarryoverId) return
+    setBusyCarryoverId(block.id)
+    setCarryoverError(null)
+    try {
+      await carryStudyBlock(
+        block.id,
+        action === "reschedule"
+          ? { action, ...(todayKey ? { targetDate: todayKey } : {}) }
+          : { action },
+      )
+    } catch (error) {
+      setCarryoverError(extractStudyCarryoverErrorMessage(error, "补学处理失败，请稍后重试"))
+    } finally {
+      setBusyCarryoverId(null)
+    }
+  }
+
   const titleText = overview
     ? overview.daysUntilExam >= 0
       ? `28 考研 · 距初试 ${overview.daysUntilExam} 天`
@@ -555,7 +588,7 @@ function OverviewStudyStrip({
 
   return (
     <section
-      className={`today-rail-section today-rail-study${collapsed ? " is-collapsed" : ""}`}
+      className={`today-rail-section today-rail-study${collapsed ? " is-collapsed" : ""}${carryoverOpen && hasCarryover ? " has-carryover-open" : ""}`}
       aria-label="28 考研今日条"
     >
       <header className="today-rail-sec-head">
@@ -597,12 +630,97 @@ function OverviewStudyStrip({
         <>
           <MaimemoProgressStrip
             data={maimemo}
+            carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+            date={todayKey}
             loading={maimemoLoading}
             refreshing={maimemoRefreshing}
             onRefresh={() => void handleRefreshMaimemo()}
             variant="rail"
           />
           <div className="today-rail-scroll today-study-scroll">
+            {hasCarryover && carryover ? (
+              <div className="today-study-carryover" data-carryover-count={carryover.unfinishedCount}>
+                <button
+                  type="button"
+                  className="today-study-carryover-toggle tabular-nums"
+                  aria-expanded={carryoverOpen}
+                  onClick={() => setCarryoverOpen((current) => !current)}
+                >
+                  {carryoverOpen ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+                  <span>待弹性补学 · {carryover.unfinishedCount} 项（{carryover.unfinishedMinutes}分）</span>
+                </button>
+                {carryoverOpen ? (
+                  <div className="today-study-carryover-body">
+                    {carryoverError ? (
+                      <div className="today-study-carryover-error" role="alert">
+                        <span>{carryoverError}</span>
+                        <button
+                          type="button"
+                          className="today-study-carryover-dismiss-err"
+                          aria-label="关闭补学提示"
+                          onClick={() => setCarryoverError(null)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : null}
+                    <ul className="today-study-carryover-list">
+                      {carryover.blocks.map((item) => {
+                        const isBusy = busyCarryoverId === item.id
+                        return (
+                          <li
+                            key={item.id}
+                            className="today-study-carryover-item"
+                            data-carryover-block-id={item.id}
+                          >
+                            <div className="today-study-carryover-meta tabular-nums">
+                              <span className="today-study-carryover-date">{item.date.slice(5)}</span>
+                              <span className="today-study-carryover-sub">{item.subjectName}</span>
+                              {item.dayOffset === 1 ? (
+                                <span className="today-study-carryover-overnight">次日</span>
+                              ) : null}
+                              <span className="today-study-carryover-dur">{item.durationMinutes}分</span>
+                            </div>
+                            <div className="today-study-carryover-row">
+                              <span className="today-study-carryover-title" title={item.title}>
+                                {item.title}
+                              </span>
+                              <div className="today-study-carryover-actions">
+                                <button
+                                  type="button"
+                                  className="today-carryover-btn is-primary"
+                                  disabled={Boolean(busyCarryoverId)}
+                                  onClick={() => void handleCarryoverAction(item, "reschedule")}
+                                >
+                                  {isBusy ? "…" : "顺延今日"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="today-carryover-btn"
+                                  disabled={Boolean(busyCarryoverId)}
+                                  onClick={() => void handleCarryoverAction(item, "complete")}
+                                >
+                                  补完
+                                </button>
+                                <button
+                                  type="button"
+                                  className="today-carryover-btn is-quiet"
+                                  disabled={Boolean(busyCarryoverId)}
+                                  onClick={() => void handleCarryoverAction(item, "dismiss")}
+                                >
+                                  放下
+                                </button>
+                              </div>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {todayBlocks.length > 0 ? (
               <ul className="today-study-block-list">
                 {todayBlocks.slice(0, 8).map((block) => {

@@ -22,6 +22,7 @@ import { QUICK_PROPOSAL_REASONS } from "@/features/memory/memoryApi"
 import {
   archiveDailySummaryForDate,
   fetchDailyReview,
+  formatDailyReviewStudyCarryoverLine,
   formatProposalDisplayValue,
   generateDailySummaryForDate,
   reviewDailyMemoryProposal,
@@ -217,12 +218,14 @@ export function AiReviewPage() {
   const proposals = review?.pendingProposals.items ?? []
   const proposalsTotal = review?.pendingProposals.total ?? 0
   const studySummary = review?.studySummary ?? null
+  const studyCarryoverLine = formatDailyReviewStudyCarryoverLine(studySummary?.carryover)
   const showStudySummary = Boolean(
     studySummary
       && (studySummary.scheduledBlocks > 0
         || studySummary.doneBlocks > 0
         || studySummary.doneMinutes > 0
-        || studySummary.bySubject.length > 0),
+        || studySummary.bySubject.length > 0
+        || Boolean(studyCarryoverLine)),
   )
 
   const sourceBreakdown = useMemo(() => {
@@ -337,6 +340,11 @@ export function AiReviewPage() {
                   <small>{formatStudyMinutes(sub.doneMinutes)}</small>
                 </span>
               ))}
+            </div>
+          ) : null}
+          {studyCarryoverLine ? (
+            <div className="review-study-carryover tabular-nums" data-review-study-carryover="true">
+              {studyCarryoverLine}
             </div>
           ) : null}
         </section>

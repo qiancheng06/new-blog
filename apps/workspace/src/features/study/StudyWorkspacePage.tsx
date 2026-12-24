@@ -20,13 +20,16 @@ import {
 } from "lucide-react"
 import {
   buildLocalRfc3339,
+  carryStudyBlock,
   createStudyBlock,
   deleteStudyBlock,
   describeStudyConflict,
   extractStudyBlockConflicts,
+  extractStudyCarryoverErrorMessage,
   fetchMaimemoProgress,
   fetchStudyBlocks,
   fetchStudyOverview,
+  formatCarryoverBatchSummary,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
   formatStudyMinutes,
@@ -37,14 +40,18 @@ import {
   patchStudyBlock,
   patchStudyPlan,
   patchStudySubject,
+  rescheduleStudyCarryoverBatch,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_STAGE_OPTIONS,
   studySlotLabel,
   summarizeStudyBlocksDuration,
+  type CarryoverBatchRescheduleResponse,
   type CreateStudyBlockInput,
   type GenerateStudyScheduleInput,
   type MaimemoProgressResponse,
   type StudyBlock,
+  type StudyCarryoverAction,
+  type StudyCarryoverBlock,
   type StudyConflictItem,
   type StudyCourseOccurrence,
   type StudyFreeSlot,
@@ -141,6 +148,10 @@ export function StudyWorkspacePage() {
 
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
   const [reopenConflict, setReopenConflict] = useState<{ blockId: string; conflicts: StudyConflictItem[] } | null>(null)
+  const [busyCarryoverId, setBusyCarryoverId] = useState<string | null>(null)
+  const [batchCarryoverBusy, setBatchCarryoverBusy] = useState(false)
+  const [carryoverError, setCarryoverError] = useState<string | null>(null)
+  const [batchCarryoverResult, setBatchCarryoverResult] = useState<CarryoverBatchRescheduleResponse | null>(null)
   const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
   const [maimemoLoading, setMaimemoLoading] = useState(true)
   const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
@@ -179,6 +190,7 @@ export function StudyWorkspacePage() {
               cached: false,
               stale: false,
               errorMessage: "墨墨进度暂时不可用，请稍后重试",
+              carryover: prev?.carryover ?? null,
             },
       )
     } finally {
@@ -301,6 +313,75 @@ export function StudyWorkspacePage() {
   )
 
   const hasNoTimetable = Boolean(overview && !overview.activeSemester && courses.length === 0)
+  const carryover = overview?.carryover ?? null
+  const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
+  const carryoverTargetDate = anchorDate >= todayKey ? anchorDate : todayKey
+  const unplacedReasonById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of batchCarryoverResult?.unplaced ?? []) {
+      map.set(item.id, item.reason)
+    }
+    return map
+  }, [batchCarryoverResult])
+  const batchSummary = useMemo(
+    () => (batchCarryoverResult ? formatCarryoverBatchSummary(batchCarryoverResult) : null),
+    [batchCarryoverResult],
+  )
+
+  async function handleCarryoverSingle(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
+    if (busyCarryoverId || batchCarryoverBusy) return
+    setBusyCarryoverId(block.id)
+    setCarryoverError(null)
+    setBanner(null)
+    try {
+      await carryStudyBlock(
+        block.id,
+        action === "reschedule"
+          ? { action, targetDate: carryoverTargetDate }
+          : { action },
+      )
+      setBatchCarryoverResult((prev) => {
+        if (!prev) return null
+        const remainingUnplaced = prev.unplaced.filter((item) => item.id !== block.id)
+        return remainingUnplaced.length > 0
+          ? { ...prev, unplaced: remainingUnplaced, unplacedCount: remainingUnplaced.length }
+          : null
+      })
+      setBanner({
+        tone: "ok",
+        text: action === "reschedule"
+          ? `已顺延「${block.title}」`
+          : action === "complete"
+            ? `已补完「${block.title}」`
+            : `已放下「${block.title}」`,
+      })
+    } catch (error) {
+      setCarryoverError(extractStudyCarryoverErrorMessage(error, "弹性补学处理失败，请重试"))
+    } finally {
+      setBusyCarryoverId(null)
+    }
+  }
+
+  async function handleCarryoverBatchReschedule() {
+    if (batchCarryoverBusy || busyCarryoverId || !hasCarryover) return
+    setBatchCarryoverBusy(true)
+    setCarryoverError(null)
+    setBanner(null)
+    try {
+      const result = await rescheduleStudyCarryoverBatch({ targetDate: carryoverTargetDate })
+      const summary = formatCarryoverBatchSummary(result)
+      if (result.unplacedCount > 0) {
+        setBatchCarryoverResult(result)
+      } else {
+        setBatchCarryoverResult(null)
+        setBanner({ tone: "ok", text: summary.text })
+      }
+    } catch (error) {
+      setCarryoverError(extractStudyCarryoverErrorMessage(error, "批量顺延失败，请稍后重试"))
+    } finally {
+      setBatchCarryoverBusy(false)
+    }
+  }
 
   function openPlanEditor() {
     if (!overview) return
@@ -703,6 +784,8 @@ export function StudyWorkspacePage() {
 
       <MaimemoProgressStrip
         data={maimemo}
+        carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+        date={anchorDate}
         loading={maimemoLoading}
         refreshing={maimemoRefreshing}
         onRefresh={() => void loadMaimemo(true)}
@@ -870,6 +953,142 @@ export function StudyWorkspacePage() {
           )
         })}
       </section>
+
+      {/* 2.5 考研弹性结转区（零未完成时完全隐藏） */}
+      {hasCarryover && carryover ? (
+        <section className="study-carryover-panel" aria-label="待弹性补学">
+          <div className="study-carryover-head">
+            <div className="study-carryover-title-group">
+              <strong className="tabular-nums">
+                待弹性补学 · {carryover.unfinishedCount} 项（{carryover.unfinishedMinutes}分）
+              </strong>
+              {carryover.bySubject.length > 0 ? (
+                <div className="study-carryover-subject-pills tabular-nums">
+                  {carryover.bySubject.map((sub) => (
+                    <span key={sub.subjectId} className="study-carryover-subject-pill">
+                      {sub.subjectName} {sub.unfinishedCount}项
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="study-btn-primary study-carryover-batch-btn"
+              disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+              onClick={() => void handleCarryoverBatchReschedule()}
+            >
+              {batchCarryoverBusy
+                ? "顺延中…"
+                : carryoverTargetDate === todayKey
+                  ? "全部顺延今日"
+                  : `全部顺延至 ${carryoverTargetDate.slice(5)}`}
+            </button>
+          </div>
+
+          {carryoverError ? (
+            <div className="study-carryover-alert is-error" role="alert">
+              <span>{carryoverError}</span>
+              <button
+                type="button"
+                className="study-carryover-alert-close"
+                aria-label="关闭补学错误提示"
+                onClick={() => setCarryoverError(null)}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          {batchCarryoverResult && batchSummary && batchCarryoverResult.unplacedCount > 0 ? (
+            <div className="study-carryover-alert is-warn" role="status">
+              <div className="study-carryover-alert-main">
+                <strong className="tabular-nums">{batchSummary.text}</strong>
+                {batchCarryoverResult.unplaced.some((item) => !carryover.blocks.some((b) => b.id === item.id)) ? (
+                  <ul className="study-carryover-unplaced-summary">
+                    {batchCarryoverResult.unplaced
+                      .filter((item) => !carryover.blocks.some((b) => b.id === item.id))
+                      .map((item) => (
+                        <li key={item.id}>{item.reason}</li>
+                      ))}
+                  </ul>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="study-carryover-alert-close"
+                aria-label="关闭批量顺延提示"
+                onClick={() => setBatchCarryoverResult(null)}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          <ul className="study-carryover-list">
+            {carryover.blocks.map((item) => {
+              const subject = subjectById.get(item.subjectId)
+              const isBusy = busyCarryoverId === item.id
+              const unplacedReason = unplacedReasonById.get(item.id)
+              return (
+                <li
+                  key={item.id}
+                  className={`study-carryover-row${unplacedReason ? " is-unplaced" : ""}`}
+                  data-carryover-block-id={item.id}
+                >
+                  <span
+                    className="study-color-dot"
+                    style={{ backgroundColor: subject?.color ?? "#4A6349" }}
+                    aria-hidden="true"
+                  />
+                  <div className="study-carryover-row-main">
+                    <div className="study-carryover-row-top">
+                      <span className="study-carryover-date tabular-nums">{item.date.slice(5)}</span>
+                      <span className="study-carryover-sub-tag">{item.subjectName}</span>
+                      <strong className="study-carryover-title">{item.title}</strong>
+                      <span className="study-meta-pill tabular-nums">{item.durationMinutes}分</span>
+                      {item.dayOffset === 1 ? (
+                        <span className="study-carryover-overnight-tag">次日</span>
+                      ) : null}
+                    </div>
+                    {unplacedReason ? (
+                      <p className="study-carryover-unplaced-reason" role="status">
+                        {unplacedReason}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="study-carryover-row-actions">
+                    <button
+                      type="button"
+                      className="study-action-chip is-done"
+                      disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+                      onClick={() => void handleCarryoverSingle(item, "reschedule")}
+                    >
+                      {isBusy ? "处理中" : carryoverTargetDate === todayKey ? "顺延今日" : "顺延"}
+                    </button>
+                    <button
+                      type="button"
+                      className="study-action-chip"
+                      disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+                      onClick={() => void handleCarryoverSingle(item, "complete")}
+                    >
+                      补完
+                    </button>
+                    <button
+                      type="button"
+                      className="study-action-chip"
+                      disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+                      onClick={() => void handleCarryoverSingle(item, "dismiss")}
+                    >
+                      放下
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ) : null}
 
       {/* 3. 强时间盒日程与排程区 */}
       <section className="study-schedule-panel" aria-label="强时间盒日程与排程">
