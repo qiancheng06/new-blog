@@ -20,6 +20,8 @@ const {
   changeTodoStatus,
   createTodo,
 } = await import("./todos.js")
+const { buildActiveProjectContextText } = await import("../domain/project/store.js")
+const { buildOpenTodoContextText } = await import("../domain/todo/store.js")
 const { buildPrompts } = await import("../ai-runtime/prompts/prompt-builder.js")
 const { buildTelegramEvent } = await import("../interface/telegram/events.js")
 const { handleConversationEvent } = await import("./conversation.js")
@@ -46,7 +48,7 @@ try {
     "Project list must filter by status and topic",
   )
   assertAuditEvent(created.event.id, "project", created.project.name)
-  assertProjectPromptIncludes(created.project.id, created.project.name)
+  assertProjectProjection(created.project.id, created.project.name)
 
   assertThrows(
     () => createProject({ name: created.project.name.toUpperCase() }),
@@ -84,7 +86,7 @@ try {
   assertProjectPromptExcludes(renamed.project.name)
 
   changeProjectStatus({ id: created.project.id, status: "active", reason: `${contractTag} resume` })
-  assertProjectPromptIncludes(created.project.id, renamed.project.name)
+  assertProjectProjection(created.project.id, renamed.project.name)
 
   const secondary = createProject({ name: `${contractTag} secondary`, topics: ["Delivery"] })
   const todo = createTodo({
@@ -93,7 +95,7 @@ try {
     projectId: created.project.id,
   })
   assert(todo.todo.project_id === created.project.id, "Todo create must retain Project assignment")
-  assertTodoPromptIncludesProject(renamed.project.name, todo.todo.title)
+  assertTodoProjectionIncludesProject(renamed.project.name, todo.todo.title)
   assertThrows(
     () => changeProjectStatus({
       id: created.project.id,
@@ -244,23 +246,21 @@ async function verifyAtomicProjectionRollback(): Promise<void> {
   assert(!queryOne("SELECT 1 FROM events WHERE id = ?", [event.id]), "Project projection failure must roll back source Event")
 }
 
-function assertProjectPromptIncludes(projectId: string, name: string): void {
-  const prompts = buildPrompts({ memoryText: "", recentEvents: [], todoText: "" })
-  assert(prompts.projectText.includes(name), "active Project must enter private prompt context")
-  assert(prompts.companionSystemPrompt.includes(name), "Companion prompt must receive active Project context")
-  assert(prompts.historyText.includes(name), "Analysis context must receive active Project context")
-  assert(!prompts.projectText.includes(projectId), "Project prompt context must not expose internal ids")
+function assertProjectProjection(projectId: string, name: string): void {
+  const prompts = buildPrompts({ conversationId: "personal:main", memoryEnabled: false })
+  assert(buildActiveProjectContextText().includes(name), "active Project must enter read-only projection")
+  assert(!prompts.companionSystemPrompt.includes(name), "Companion prompt must not receive active Project context")
+  assert(!prompts.historyText.includes(name), "Analysis context must not receive active Project context")
+  assert(!buildActiveProjectContextText().includes(projectId), "Project prompt context must not expose internal ids")
 }
 
 function assertProjectPromptExcludes(name: string): void {
-  const prompts = buildPrompts({ memoryText: "", recentEvents: [], todoText: "" })
-  assert(!prompts.projectText.includes(name), "non-active Project must be excluded from private prompt context")
+  assert(!buildActiveProjectContextText().includes(name), "non-active Project must be excluded from private prompt context")
 }
 
-function assertTodoPromptIncludesProject(projectName: string, title: string): void {
-  const prompts = buildPrompts({ memoryText: "", recentEvents: [], projectText: "" })
-  assert(prompts.todoText.includes(`[project ${projectName}]`), "Todo context must include its Project name")
-  assert(prompts.todoText.includes(title), "Todo context must include linked Todo title")
+function assertTodoProjectionIncludesProject(projectName: string, title: string): void {
+  assert(buildOpenTodoContextText().includes(`[project ${projectName}]`), "Todo projection must include its Project name")
+  assert(buildOpenTodoContextText().includes(title), "Todo projection must include linked Todo title")
 }
 
 function assertAuditEvent(eventId: string, type: string, marker: string): void {

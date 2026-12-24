@@ -107,6 +107,7 @@ const HISTORY_SELECT = `
     ON reply.id = job.reply_event_id
    AND reply.source = 'system'
    AND reply.type = 'companion_reply'
+   AND CASE WHEN json_valid(reply.payload) THEN json_extract(reply.payload, '$.in_reply_to') = input.id END
 `
 
 export function getConversationHistoryRecordById(id: string): ConversationHistoryRecord | null {

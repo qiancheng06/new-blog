@@ -13,7 +13,7 @@ import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../
 import { unsafeDisplayText } from "../../application/visible-content.js"
 import { getDailyReview, requireDeviceSummary } from "../../application/daily-review.js"
 import * as study from "../../application/study.js"
-import { EventIdentityConflictError, isPersonalChat, isWebConversationId } from "../../domain/event/store.js"
+import { EventIdentityConflictError, isPersonalChat } from "../../domain/event/store.js"
 import {
   ChatActionConflictError,
   ChatActionNotFoundError,
@@ -251,9 +251,13 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, device?: Au
       "deviceId" in parsed || "mobileDeviceId" in parsed || "metadata" in parsed)) {
     return json(res, 400, { error: "mobile identity requires the mobile chat endpoint" })
   }
-  const chatScope = parseChatScope(parsed.conversationId, Boolean(mobileDeviceId))
+  const chatScope = parseChatScope(parsed.conversationId)
   if (!chatScope) return json(res, 400, { error: "invalid conversationId" })
-  const ai = parseChatAiParameters(mobileDeviceId ? undefined : parsed.ai)
+  // Device clients may narrow context, never select a provider or supply credentials.
+  const deviceAi = parsed.ai as { memoryEnabled?: unknown; historyLimit?: unknown } | undefined
+  const ai = parseChatAiParameters(mobileDeviceId ? {
+    memoryEnabled: deviceAi?.memoryEnabled, historyLimit: deviceAi?.historyLimit,
+  } : parsed.ai)
   if ("error" in ai) return json(res, 400, { error: ai.error })
 
   let requestId: string | undefined
@@ -1555,16 +1559,9 @@ function readMediaType(req: IncomingMessage): string {
 class RequestBodyTooLargeError extends Error {}
 class ChatRequestValidationError extends Error {}
 
-function parseChatScope(input: unknown, mobile: boolean): string | undefined {
+function parseChatScope(input: unknown): string | undefined {
   if (input === undefined) return PERSONAL_CHAT
-  if (typeof input !== "string") return undefined
-  const id = input.trim()
-  if (isPersonalChat(id)) return id
-  // Old mobile callers could supply unrelated namespaces. Ignore those as
-  // before, but never redirect an invalid personal selection to main.
-  if (mobile) return id && !id.startsWith("personal:") ? PERSONAL_CHAT : undefined
-  const workspace = id.startsWith("workspace:") ? id : "workspace:" + id
-  return isWebConversationId(workspace) ? workspace.toLowerCase() : undefined
+  return isPersonalChat(input) ? input.toLowerCase() : undefined
 }
 
 function handleMemoryWriteError(err: unknown, res: ServerResponse): void {

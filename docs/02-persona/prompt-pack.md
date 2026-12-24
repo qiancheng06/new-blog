@@ -25,8 +25,9 @@ Run `npm.cmd run fixture:persona` after changing this pack, `prompt-builder.ts`,
 - Profile 优先使用 communication_style、interests、preferences、habits、skills、goals、work_style、language。数组只提交新增项。矛盾、暂态情绪和推测必须冷却。Mock 输入含「倾向」「好像」「不确定」等词也触发 cooling_required。
 - 时间线只收明确洞见、持续转变和重要里程碑。临时日程、待办、情绪和寒暄不应成为时间线事件。
 - 聊天与 note、idea、journal 共用 `PERSONA_ANALYSIS_ENDPOINT`、`PERSONA_ANALYSIS_MODEL`、`PERSONA_ANALYSIS_API_KEY`。未指定独立端点时使用当前提供方，Hermes 仍使用其服务认证。自定义分析端点缺分析密钥时沿用 OPENAI_API_KEY。Mock 不访问端点。对话工具调用及会话标识与后台分析分开。
-- `PERSONA_MEMORY_CONTEXT_MAX_CHARS` 设置 memoryContextMaxChars，默认 6000，0 关闭长期记忆块。接受一至六位非负整数，非法配置回退默认。按 JS 字符串长度计入分隔符、标签、说明、标题和列表符号，单项至多 800。近期会话、工作状态正文、项目与待办块单独管理。
-- 按置顶画像、置顶主题、当前项目名和关联主题、当前输入命中、近期活跃项排列。按层和 ID 去重，预算不足会截断或跳过。长期记忆仅共享可见的 profile、topic、timeline。每日摘要包含多条来源，不自动注入。近期对话严格按会话取，个人流排除私密、独立工作台和 Telegram 的来源链。Telegram 会话只取该聊天的近期对话，不注入个人长期记忆和工作上下文。
+- 每轮只发送 Companion 规则、可选的 `ai.instructions`（最多 1000 个 UTF-16 单元）、本轮输入和同一会话最多 `historyLimit` 条可见消息（默认 10，回复单独计数）。个人消息须有匹配的 `chat_scope`，回复须绑定原输入。旧界面可读的无范围记录不会回填。后台分析、快照重读和重试仅以同范围的用户消息辅助理解，不输入助手回复、工具结果或共享块。
+- 默认只额外允许最多两条来源可见、有效且置顶的个人画像。整个段落含分隔与标签最多 200 个 UTF-16 单元，`PERSONA_MEMORY_CONTEXT_MAX_CHARS` 可再降低上限。`memoryEnabled:false` 关闭置顶与 search_memory。Telegram、自定义端点均无置顶和召回。Hermes 按会话使用 `persona-v2-` 不透明键，旧键首次重建，零历史每轮另起会话。Hermes 只发一轮 Companion 请求，不回传工具结果。
+- 仅服务端 DeepSeek 连接（默认地址，或服务端配置的 `PERSONA_COMPANION_ENDPOINT`，仅允许 HTTPS 或本机 HTTP，沿用 `OPENAI_API_KEY`）可使用[三个只读工具](../04-application/memory-v2.md#同步和复盘)。按本轮用户文字的记忆、过往对话、工作或学习查询线索开放相应工具，问候不开放，检索词须来自本轮。工具片段包装为不可信引用，不能授权动作。每批先完整校验，限两个调用，最多再发一次无工具请求。总预算 30 秒，首轮最多 20 秒。400、422、501、超时、非法调用等回退到原会话无工具答复，末轮仍失败则明确说明无法确认。Mock 默认离线。
 - 成功回复提交时记录裁剪后的引用，详情见[同步与复盘](../04-application/memory-v2.md#同步和复盘)。Companion 仍是唯一默认外显通道，不输出内部推理或记忆块。
 
 ## Web、Android 和 Windows 对话动作（隐藏结构化提取）

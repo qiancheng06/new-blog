@@ -173,7 +173,7 @@ export function countUnresolvedTodosForProject(projectId: string): number {
   )?.count ?? 0)
 }
 
-export function buildActiveProjectContextText(limit = 8): string {
+export function buildActiveProjectContextText(limit = 8, allow: (line: string) => boolean = () => true): string {
   return listProjects({ status: "active", limit: normalizeLimit(limit) })
     .filter(project => contextSourcesVisible(project.source_event_id, project.state_event_id))
     .map((project) => {
@@ -183,6 +183,7 @@ export function buildActiveProjectContextText(limit = 8): string {
       ].filter(Boolean).join("; ")
       return `- ${project.name}${details ? `: ${details}` : ""}`
     })
+    .filter(allow)
     .join("\n")
 }
 

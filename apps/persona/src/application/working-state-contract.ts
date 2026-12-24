@@ -13,6 +13,7 @@ const {
   getWorkingStateStatus,
 } = await import("./working-state.js")
 const { changeProjectStatus, createProject } = await import("./projects.js")
+const { buildWorkingStateContextText } = await import("../domain/working-state/store.js")
 const { buildPrompts } = await import("../ai-runtime/prompts/prompt-builder.js")
 
 initializeDb()
@@ -43,12 +44,12 @@ try {
   assert(changed.workingState.mode === "S1", "Working State mode must remain S1")
   assertWorkingStateAudit(changed.event.id, "working_state_updated", `${contractTag} establish focus`)
 
-  const prompts = buildPrompts({ memoryText: "", recentEvents: [], todoText: "", projectText: "" })
-  assert(prompts.workingStateText.includes(primary.project.name), "Working State must enter private prompt context")
-  assert(prompts.workingStateText.includes("What closes the MVP?"), "Working State questions must enter prompt context")
-  assert(prompts.companionSystemPrompt.includes("<working_state_context>"), "Companion prompt must wrap Working State")
-  assert(prompts.historyText.includes("Working state:"), "Analysis context must include Working State")
-  assert(!prompts.workingStateText.includes(primary.project.id), "Working State prompt must hide internal Project ids")
+  const prompts = buildPrompts({ conversationId: "personal:main", memoryEnabled: false })
+  assert(buildWorkingStateContextText().includes(primary.project.name), "Working State must enter read-only projection")
+  assert(buildWorkingStateContextText().includes("What closes the MVP?"), "Working State questions must enter read-only projection")
+  assert(!prompts.companionSystemPrompt.includes("<working_state_context>"), "Companion prompt must not wrap Working State")
+  assert(!prompts.historyText.includes("Working state:"), "Analysis context must not include Working State")
+  assert(!buildWorkingStateContextText().includes(primary.project.id), "Working State prompt must hide internal Project ids")
 
   assertThrows(
     () => changeWorkingState({ mode: "S2", reason: `${contractTag} invalid mode` }),

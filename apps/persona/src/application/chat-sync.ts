@@ -5,7 +5,7 @@ import { readableReferences } from "../domain/memory/store.js"
 import { PERSONAL_CHAT } from "../domain/event/types.js"
 import { isPersonalChat } from "../domain/event/store.js"
 import { requireChatConversation } from "./chat-conversations.js"
-import { withImmediateTransaction } from "../infra/db/pool.js"
+import { queryOne, withImmediateTransaction } from "../infra/db/pool.js"
 import { expirePendingChatActions, listChatActions, syncedActionsByReply } from "./chat-actions.js"
 
 export class ChatSyncValidationError extends Error {}
@@ -40,9 +40,10 @@ export function syncChat(params: URLSearchParams, deviceId: string | null = null
   const limit = numberParameter(params.get("limit") ?? "30")
   const before = params.has("before") ? decodeCursor(params.get("before")!) : undefined
   const afterSeq = params.has("afterSeq") ? numberParameter(params.get("afterSeq")!) : undefined
-  const conversationId = params.get("conversationId") ?? PERSONAL_CHAT
+  const raw = params.get("conversationId") ?? PERSONAL_CHAT
   if (limit < 1 || limit > 100 || (before && afterSeq !== undefined) ||
-      !isPersonalChat(conversationId)) throw new ChatSyncValidationError()
+      !isPersonalChat(raw)) throw new ChatSyncValidationError()
+  const conversationId = raw.toLowerCase()
 
   return withImmediateTransaction(() => {
     requireChatConversation(conversationId)
@@ -55,7 +56,7 @@ export function syncChat(params: URLSearchParams, deviceId: string | null = null
     const cards = syncedActionsByReply(rows.flatMap(row => row.replyEventId ? [row.replyEventId] : []), deviceId)
     const turns = rows.map(({ deviceId: owner, mobile, status, injected, ...row }) => ({
       ...row,
-      ...(row.replyEventId && injected ? { injectedMemories: readableReferences(injected) } : {}),
+      injectedMemories: row.replyEventId && injected ? readableReferences(injected) : [],
       conversationId,
       status: status === "pending" ? "queued" : status,
       origin: mobile
@@ -81,6 +82,9 @@ export function chatReceipt(jobId: string, sourceEventId: string, replyEventId: 
     expirePendingChatActions()
     return {
       jobId, sourceEventId, replyEventId, syncSeq: jobSyncSequence(jobId),
+      injectedMemories: replyEventId ? readableReferences(queryOne<{ refs: string }>(
+        "SELECT injected_memories AS refs FROM conversation_jobs WHERE id=? AND source_event_id=? AND reply_event_id=?",
+        [jobId, sourceEventId, replyEventId])?.refs ?? "[]") : [],
       actions: replyEventId ? listChatActions(replyEventId, deviceId) : [],
     }
   })

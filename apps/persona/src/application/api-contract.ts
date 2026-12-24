@@ -105,6 +105,7 @@ try {
   verifyMemoryPolicy()
   const { verifyStudy } = await import("./study-contract.js")
   await verifyStudy(port)
+  await (await import("./recall-contract.js")).verifyRecall(port, fakeProviderPort)
   assert(!leaked, "runtime logs must not contain Orca secrets, chat, provider errors, or memory contents")
   originalLog("api contract ok")
 } finally {

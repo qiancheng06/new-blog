@@ -264,11 +264,12 @@ async function executeClaimedJob(job: BackgroundJobRow): Promise<void> {
   const sourceEvent = getEventById(job.source_event_id)
   if (!sourceEvent) throw new Error("source event no longer exists")
   const payload = parseMemoryAnalysisPayload(job.payload)
-  const recentEvents = getEventsByIds(payload.historyEventIds)
+  const conversationId = getEventConversationId(sourceEvent)
+  const recentEvents = conversationId ? getEventsByIds(payload.historyEventIds) : []
   const prompts = buildPrompts({
-    conversationId: getEventConversationId(sourceEvent),
+    conversationId,
     recentEvents,
-    ...(payload.memoryEnabled ? {} : { memoryText: "" }),
+    memoryEnabled: false,
   })
   const sourcePayload = JSON.parse(sourceEvent.payload) as Record<string, unknown>
   const userText = typeof sourcePayload.text === "string" ? sourcePayload.text : ""
