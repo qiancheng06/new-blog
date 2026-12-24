@@ -631,6 +631,15 @@ AFTER DELETE ON daily_notes BEGIN
   DELETE FROM memory_search WHERE entity_type = 'daily_note' AND entity_id = OLD.id;
 END;
 
+CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots (
+  date TEXT PRIMARY KEY,
+  finished INTEGER NOT NULL,
+  total INTEGER NOT NULL,
+  remaining INTEGER NOT NULL,
+  study_time_ms INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 -- Private study state. Only the overview use case seeds a plan.
 CREATE TABLE IF NOT EXISTS study_plans (
   id TEXT PRIMARY KEY NOT NULL,

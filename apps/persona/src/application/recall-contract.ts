@@ -91,7 +91,7 @@ export async function verifyRecall(port: number, provider: number) {
     const system = records[0].messages[0].content
     assert(!records[0].tools && system.length - COMPANION_PROMPT.length <= 200 && !/\p{Cs}/u.test(system))
     assert.equal(greeting.injectedMemories.length, 2)
-    assert.doesNotMatch(system, /甲会话|甲工程|甲事项|青松云梯|图谱内容|28 考研进度|recall_pin2/)
+    assert.doesNotMatch(system, /甲会话|甲工程|甲事项|青松云梯|图谱内容|28 考研进度|待补学|墨墨昨日余词|recall_pin2/)
     const disabled = await chat("继续", { memoryEnabled: false })
     assert.deepEqual(disabled.injectedMemories, [])
     assert.match(records.at(-1).messages[0].content, /你好/)
@@ -123,6 +123,7 @@ export async function verifyRecall(port: number, provider: number) {
     const workspace = records.at(-1).messages.at(-1).content
     assert(workspace.length <= 1500)
     assert.match(workspace, /28 考研进度/)
+    assert.match(workspace, /近7天待补学\d+块共\d+分钟，墨墨昨日余词\d+/)
     assert.match(workspace, /甲事项/)
     assert.match(workspace, /甲工程/)
     assert.deepEqual(work.injectedMemories.slice(2), [

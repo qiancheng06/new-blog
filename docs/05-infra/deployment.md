@@ -276,4 +276,4 @@ server {
 
 仅 Persona API 进程使用，禁止放入公开前端变量、镜像、命令参数或日志。优先读取非空 `MAIMEMO_API_TOKEN`，否则读取 `MAIMEMO_CONFIG_PATH`（默认运行用户主目录下的 `.config/memo-api.json`）顶层字符串 apiToken。文件仅授权服务用户读取。缺失、不可读、无效均静默视为未配置。仅专用进度 GET 会读取配置。切换账号后重启清空内存缓存。
 
-`MAIMEMO_API_BASE_URL` 默认 `https://open.maimemo.com/open/api/v1`，仅允许运维指向可信服务，生产使用 HTTPS。仅 POST `/study/get_study_progress`，Bearer 鉴权、空 JSON 对象、拒绝重定向、约 8 秒超时。上游限额为 20 次/10 秒、40 次/60 秒、2000 次/5 小时。单进程合并并发，`MAIMEMO_CACHE_TTL_SECONDS` 默认 90 秒，下限 15 秒。失败和强刷同样冷却 15 秒。多副本不共享限流或快照，需考虑同账号其他调用。日期按 `PERSONA_TIME_ZONE`（默认 Asia/Shanghai）。见 [NAS 环境注入与落库](pve-nas-deployment.md#英语一预设与墨墨)。
+`MAIMEMO_API_BASE_URL` 默认 `https://open.maimemo.com/open/api/v1`，仅允许运维指向可信服务，生产使用 HTTPS。仅 POST `/study/get_study_progress`，Bearer 鉴权、空 JSON 对象、拒绝重定向、约 8 秒超时。上游限额为 20 次/10 秒、40 次/60 秒、2000 次/5 小时。单进程合并并发，`MAIMEMO_CACHE_TTL_SECONDS` 默认 90 秒，下限 15 秒。失败和强刷同样冷却 15 秒。多副本不共享进程内限流或缓存，需考虑同账号其他调用。日期按 `PERSONA_TIME_ZONE`（默认 Asia/Shanghai）。学习日从当地 01:00 开始，00:00–00:59 计入前一天。SQLite 按采集时间更新 maimemo_daily_snapshots，仅存日期、已背、总数、余词、学习毫秒与更新时间。缓存命中和失败不写，单词及令牌不入表。切换账号不会清除同库历史。见 [NAS 环境注入](pve-nas-deployment.md#墨墨进度与余词)。

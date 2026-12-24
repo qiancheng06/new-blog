@@ -91,6 +91,22 @@ export async function verifyStudy(port: number, token?: string) {
   const math = initial.subjects[0].id
   await verifyBlocks(call, math, subject.id)
   await verifySchedule(call, math)
+  const paths = ["/study/blocks/missing/carryover", "/study/carryover/reschedule"]
+  for (const path of paths) {
+    await admin(path, "POST", {}, 403, bad)
+    if (token) {
+      await admin(path, "POST", {}, 403, bearer)
+      const anonymous = request(web + "/mobile/v1", {})
+      await anonymous(path, "POST", {}, 401)
+      await anonymous(path, "POST", {}, 401, { Authorization: "Bearer invalid" })
+    }
+  }
+  mock.timers.enable({ apis: ["Date"], now: Date.parse(at("2026-12-24", "00:30")) })
+  try {
+    await verifyCarryover(call, math, token ? "/api/mobile/v1" : "/api")
+  } finally {
+    mock.timers.reset()
+  }
   if (!token) {
     // Server and UTC are both on the previous day. The configured local day is Monday.
     const previous = process.env.TZ
@@ -229,7 +245,7 @@ async function verifyBlocks(call: Call, subjectId: string, archived: string) {
   })
   const count = changes()
   assert.deepEqual((await call("/reviews/daily?date=" + first)).studySummary, {
-    daysUntilExam: 293, stage: "sprint", scheduledBlocks: 1, doneBlocks: 1, doneMinutes: 60, targetMinutes: 300,
+    daysUntilExam: 293, stage: "sprint", carryover: { unfinishedCount: 0, unfinishedMinutes: 0, yesterdayRemaining: 0 }, scheduledBlocks: 1, doneBlocks: 1, doneMinutes: 60, targetMinutes: 300,
     bySubject: [{ subjectId, name: "数学一", scheduledBlocks: 1, doneBlocks: 1, scheduledMinutes: 60, doneMinutes: 60 }],
   })
   assert.equal((await call("/reviews/daily?date=" + second)).studySummary.doneMinutes, 0)
@@ -307,6 +323,96 @@ async function verifySchedule(call: Call, math: string) {
   assert.deepEqual(split.blocks.map((b: Block) => b.date), ["2027-03-08"])
   assert.equal(split.blocks[0].subjectId, math)
   assert.equal(split.generatedMinutes, 60)
+}
+
+async function verifyCarryover(call: Call, subjectId: string, prefix: string) {
+  const date = "2026-12-24"
+  const yesterday = "2026-12-23"
+  const view = "/study/overview?date=" + date
+  const batch = "/study/carryover/reschedule"
+  const add = async (date: string, start: string, end: string, options = {}) =>
+    (await call("/study/blocks", "POST", { subjectId, ...span(date, start, end), ...options }, 201)).block
+  const path = (id: string) => "/study/blocks/" + id + "/carryover"
+  const post = (id: string, action: string, status = 200, options = {}) => call(path(id), "POST", { action, ...options }, status)
+  const empty = { windowDays: 7, unfinishedCount: 0, unfinishedMinutes: 0, blocks: [], bySubject: [] }
+  await add("2026-12-16", "08:00", "09:00")
+  await add(yesterday, "07:00", "08:00", { status: "done" })
+  await add(yesterday, "08:00", "09:00", { status: "skipped" })
+  const current = await add(date, "09:30", "10:00")
+  assert.deepEqual((await call(view)).carryover, empty)
+  const tail = await add(date, "00:30", "00:40", { date: yesterday, dayOffset: 1 })
+  assert.equal(tail.dayOffset, 1)
+  await call("/study/blocks", "POST", { subjectId, ...span(date, "00:35", "00:45") }, 409)
+  await post(tail.id, "complete", 409)
+  await post(current.id, "dismiss", 409)
+  await post("missing", "complete", 404)
+  mock.timers.tick(7.5 * 3600000)
+  const older = await add("2026-12-17", "08:00", "08:30")
+  const move = await add(yesterday, "14:00", "15:00", { title: "高数极限强化", notes: "复习" })
+  const overview = (await call(view)).carryover
+  assert.deepEqual(overview.blocks.map((b: Block) => b.id), [move.id, tail.id, older.id])
+  assert.equal(overview.unfinishedMinutes, 100)
+  assert.deepEqual(overview.bySubject, [{ subjectId, subjectName: "数学一", unfinishedCount: 3, unfinishedMinutes: 100 }])
+  const review = (await call("/reviews/daily?date=" + date)).studySummary.carryover
+  assert.deepEqual(review, { unfinishedCount: 3, unfinishedMinutes: 100, yesterdayRemaining: 0 })
+  const tool = studyRecall()
+  assert.match(tool, /待补学3块共100分钟/)
+  assert.doesNotMatch(tool, /高数极限强化/)
+  await post(move.id, "invalid", 400)
+  await post(move.id, "reschedule", 400, { startsAt: at(date, "12:00") })
+  await post(move.id, "reschedule", 400, { targetDate: yesterday })
+  await post(move.id, "reschedule", 409, { startsAt: at(date, "09:30"), endsAt: at(date, "10:30") })
+  for (const [start, end, type] of [["09:00", "10:00", "course"], ["08:00", "09:00", "calendar"]]) {
+    const conflict = await post(move.id, "reschedule", 409, { targetDate: first, startsAt: at(first, start), endsAt: at(first, end) })
+    assert(conflict.conflicts.some((row: any) => row.type === type))
+  }
+  const count = () => queryOne("SELECT count(*) n FROM study_blocks").n
+  const before = count()
+  run("CREATE TEMP TRIGGER fail_skip BEFORE UPDATE OF status ON study_blocks BEGIN SELECT RAISE(ABORT, 'test'); END")
+  await post(move.id, "reschedule", 500)
+  run("DROP TRIGGER fail_skip")
+  assert.equal(count(), before)
+  assert.deepEqual((await call(view)).carryover, overview)
+  const moved = await post(move.id, "reschedule")
+  assert.equal(moved.block.status, "skipped")
+  assert.equal(moved.block.notes, "复习\n已顺延至 " + date)
+  assert.equal(moved.replacement.startsAt, at(date, "10:15"))
+  assert.equal(moved.replacement.durationMinutes, 60)
+  assert.match(moved.replacement.notes, /复习.*\n顺延自 2026-12-23/)
+  await post(move.id, "reschedule", 409)
+  assert.equal(count(), before + 1)
+  const complete = await post(tail.id, "complete")
+  assert.equal(complete.block.status, "done")
+  assert(complete.block.completedAt)
+  assert.equal(complete.block.dayOffset, 1)
+  assert.equal((await call("/reviews/daily?date=" + yesterday)).studySummary.doneMinutes, 70)
+  await post(tail.id, "complete", 409)
+  const dismiss = await post(older.id, "dismiss")
+  assert.equal(dismiss.block.status, "skipped")
+  assert.equal(dismiss.block.notes, "已弹性跳过")
+  assert.deepEqual((await call(view)).carryover, empty)
+  const targetDate = "2026-12-25"
+  await add(targetDate, "10:45", "23:30")
+  const a = await add(yesterday, "15:00", "16:00")
+  const b = await add(yesterday, "16:00", "17:00")
+  const partial = await call(batch, "POST", { targetDate })
+  assert.equal(partial.rescheduledCount, 1)
+  assert.equal(partial.rescheduled[0].block.id, a.id)
+  assert.equal(partial.unplacedCount, 1)
+  assert.equal(partial.unplaced[0].id, b.id)
+  assert.match(partial.unplaced[0].reason, /空档不足/)
+  await post(b.id, "reschedule", 409, { targetDate })
+  assert.equal((await call(view)).carryover.blocks[0].id, b.id)
+  const manual = await add(yesterday, "17:00", "18:00")
+  const specified = await post(manual.id, "reschedule", 200, { startsAt: at(date, "19:00"), endsAt: at(date, "20:00") })
+  assert.equal(specified.replacement.startsAt, at(date, "19:00"))
+  const concurrent = () => call(batch, "POST", { blockIds: [b.id, b.id] })
+  const results = await Promise.all([concurrent(), concurrent()])
+  assert.equal(results[0].rescheduledCount + results[1].rescheduledCount, 1)
+  assert.deepEqual((await call(view)).carryover, empty)
+  if (process.env.STUDY_CONTRACT_OUTPUT === "1") {
+    process.stdout.write(JSON.stringify({ prefix, view, overview, review, tool, moved, complete, dismiss, batch, partial }) + "\n")
+  }
 }
 
 async function verifyCompanion(call: Call, subjectId: string) {

@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { carryover } from "./carryover.js"
+import { remainingWords } from "./maimemo.js"
 import { query } from "../../infra/db/pool.js"
 import { isReviewableText } from "../event/visibility.js"
 import { type Block, findPlan, listBlocks, requirePlan, subjects } from "./plan.js"
@@ -58,8 +60,13 @@ export function overview({ date, weekStart }: ReturnType<typeof overviewDates>) 
       totalDoneMinutes: totals.find(row => row.subjectId === subject.id)?.minutes ?? 0,
     })),
     activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(date, date, table),
-    weekSummary, streakDays,
+    weekSummary, streakDays, carryover: carryover(plan.id, date),
   }
+}
+
+function carrySummary(planId: string, date: string, wordDate?: string) {
+  const { unfinishedCount, unfinishedMinutes } = carryover(planId, date)
+  return { unfinishedCount, unfinishedMinutes, yesterdayRemaining: remainingWords(wordDate).yesterdayRemaining }
 }
 
 export function studySummary(date: string, safe: (name: string) => boolean) {
@@ -69,7 +76,7 @@ export function studySummary(date: string, safe: (name: string) => boolean) {
   const { scheduledBlocks, doneBlocks, doneMinutes } = summarize(day)
   return {
     daysUntilExam: daysBetween(date, plan.examDate), stage: plan.stage, scheduledBlocks, doneBlocks, doneMinutes,
-    targetMinutes: plan.dailyTargetMinutes,
+    targetMinutes: plan.dailyTargetMinutes, carryover: carrySummary(plan.id, date, date),
     bySubject: subjects(plan.id).flatMap(s => {
       const counts = summarize(day.filter(b => b.subjectId === s.id))
       return counts.scheduledBlocks ? [{ subjectId: s.id, name: safe(s.name) ? s.name : "科目", ...counts }] : []
@@ -105,6 +112,9 @@ export function studyRecall() {
     .map(b => `${b.startsAt} ${b.title} ${b.durationMinutes}分钟 ${b.status}`) : []
   const courses = projectTimetableRange(date, date).filter(c => isReviewableText(c.name))
     .map(c => `${c.startsAt}–${c.endsAt} ${c.name}`)
-  return [studyContext(), blocks.length ? "今日学习块 " + blocks.join("；").slice(0, 450) : "",
+  const summary = plan && carrySummary(plan.id, date)
+  const backlog = summary ? "近7天待补学" + summary.unfinishedCount + "块共" + summary.unfinishedMinutes +
+    "分钟，墨墨昨日余词" + summary.yesterdayRemaining : ""
+  return [backlog, studyContext(), blocks.length ? "今日学习块 " + blocks.join("；").slice(0, 450) : "",
     courses.length ? "今日课次 " + courses.join("；").slice(0, 450) : ""].filter(Boolean).join("\n")
 }

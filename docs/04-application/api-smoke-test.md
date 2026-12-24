@@ -1338,6 +1338,6 @@ npm.cmd run contract:captures
 
 ## 英语一与墨墨离线契约
 
-在仓库根目录另跑 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`。该专项独立于默认门禁。子进程使用临时 HOME、SQLite、假凭据和回环 HTTP，输出两端脱敏 JSON。验证 67 天、并发重跑、学习日统计、实际重叠、次日打卡、重初始化、设备配对、权限和慢上游下的概览。进度测试覆盖配置回退、环境优先、毫秒换算、并发、缓存过期、跨日、失败冷却、401/429/500、断连和超时（测试缩短至 250ms），不验证真实账号或上游可用性。
+在仓库根目录运行 `npm.cmd run contract:api` 和 `npm.cmd run contract:mobile`。共用契约验证鉴权、七日边界、次日收尾、补勾、放下、自动与指定时间冲突、部分顺延、并发重试及故障回滚。可设 `STUDY_CONTRACT_OUTPUT=1` 查看临时库样例。API 契约还检查按需工具与默认对话隔离。
 
-受保护 Web 管理入口 `POST /api/study/schedule/english1-2028` 要求 JSON `{"confirm":"english1-2028"}`。确认字段错误为 400，无有效 2028 计划英语一（key 为 english1 且未归档）为 409，空库允许初始化。设备管理写入被拒绝。并发两次实测返回 `{"inserted":315,"preserved":0,"conflicts":[]}` 和 `{"inserted":0,"preserved":315,"conflicts":[]}`。打卡后重跑仍保留 315 块。删除末块并用手动块占据实际窗口后重跑为 `{"inserted":0,"preserved":314,"conflicts":["english1-2028-2027-02-28-0030"]}`。
+另跑 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`。专项用临时 HOME、SQLite、假凭据和回环 HTTP 验证旧排程入口 404、旧库启动、设备权限、凭据优先级、并发合并、慢请求期间概览、00:30 归属、01:00 切日、七日累计、缓存过期、失败冷却、401/429/500、断连、超时和敏感信息隔离。未验证真实账号与上游可用性。
