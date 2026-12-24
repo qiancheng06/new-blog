@@ -90,6 +90,7 @@ class AppUpdatesTest {
       assertThrows(UpdateFailure::class.java) { AndroidRelease.from(dto.copy(fileName = it)) }
     }
     listOf(dto.copy(versionCode = 0), dto.copy(platform = "windows"), dto.copy(appName = "unknown"),
+      dto.copy(appName = "Today"),
       dto.copy(sizeBytes = 0), dto.copy(sha256 = "f".repeat(63)), dto.copy(sha256 = "z".repeat(64)),
       dto.copy(downloadPath = "https://example.invalid/app.apk"), dto.copy(contentType = "text/html")).forEach {
       assertThrows(UpdateFailure::class.java) { AndroidRelease.from(it) }
@@ -140,6 +141,7 @@ class AppUpdatesTest {
     install()
     state.first { it.downloaded in 1L until bytes.size.toLong() }
     assertEquals(UpdatePhase.Permission, done().phase)
+    assertTrue(state.value.message.orEmpty().contains("允许 Today 安装"))
     val download = server.takeRequest()
     assertEquals("/persona-api/api/mobile/v1/releases/android/download", download.path)
     assertEquals("Bearer rotated", download.getHeader("Authorization"))

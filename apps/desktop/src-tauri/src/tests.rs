@@ -189,6 +189,16 @@ fn bridge_rejects_unsafe_routes_headers_and_bodies_before_network() {
     })
 }
 
+#[test]
+fn session_lock_reports_the_display_name() {
+    let sandbox = Sandbox::new();
+    let _first = crate::storage::Store::open(sandbox.0.clone()).unwrap();
+    assert_eq!(
+        crate::storage::Store::open(sandbox.0.clone()).err(),
+        Some("会话目录正由另一个 Today 实例使用")
+    );
+}
+
 pub struct Sandbox(pub PathBuf);
 impl Sandbox {
     pub fn new() -> Self {

@@ -22,7 +22,7 @@ internal fun UpdateSettings(updates: AppUpdates, paired: Boolean) {
   }
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      Text("today v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+      Text("${context.getString(R.string.app_name)} v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
         modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
       TextButton(onClick = { updates.check() }, enabled = paired && !state.busy) {
         Text(if (state.phase == UpdatePhase.Checking) "检查中…" else "检查更新")

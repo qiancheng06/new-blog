@@ -15,6 +15,8 @@ class PairingQrParserTest {
   private fun parse(text: String) = PairingQrParser.parse(text)
 
   @Test fun protocolAndSingleDecoding() {
+    assertTrue(INVALID_QR.contains("Today 配对二维码"))
+    assertNull(parse(link.replace("today:", "Today:")))
     assertEquals(plain, parse(plain)?.code)
     assertNull(PairingQrParser.parseLink(plain))
     assertNull(parse(plain)?.api)
