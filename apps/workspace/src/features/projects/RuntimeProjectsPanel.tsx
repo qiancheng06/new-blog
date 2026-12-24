@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 import Link from "next/link"
-import { Archive, Check, CirclePause, CirclePlay, ListTodo, Pencil, Plus, RefreshCw } from "lucide-react"
+import { Archive, Bot, Check, CirclePause, CirclePlay, History, ListTodo, Pencil, Plus, RefreshCw } from "lucide-react"
 import { Panel } from "@/shared/ui/Panel"
 import { SkeletonRows, StateBlock } from "@/shared/ui/StateBlock"
 import {
   buildProjectStatusReason,
   changeRuntimeProjectStatus,
   createRuntimeProject,
+  formatProgressAuthorBadge,
   listAllRuntimeProjects,
   listAllRuntimeTodos,
   MAX_RUNTIME_REASON_LENGTH,
@@ -19,6 +20,7 @@ import {
   type RuntimeProjectStatus,
   type RuntimeTodo,
 } from "@/features/workspace/runtimeWorkApi"
+import { ProjectProgressSection } from "./ProjectProgressSection"
 
 interface ProjectDraft {
   name: string
@@ -30,9 +32,11 @@ interface ProjectDraft {
 export function RuntimeProjectsPanel({
   searchQuery = "",
   defaultCreateOpen = false,
+  selectedProjectId = "",
 }: {
   searchQuery?: string
   defaultCreateOpen?: boolean
+  selectedProjectId?: string
 }) {
   const [projects, setProjects] = useState<RuntimeProject[]>([])
   const [projectsTotal, setProjectsTotal] = useState(0)
@@ -46,10 +50,17 @@ export function RuntimeProjectsPanel({
   const [createDraft, setCreateDraft] = useState({ name: "", summary: "", topics: "" })
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState<ProjectDraft | null>(null)
+  const [activeProgressProjectId, setActiveProgressProjectId] = useState<string>(selectedProjectId)
 
   useEffect(() => {
     if (defaultCreateOpen) setCreateOpen(true)
   }, [defaultCreateOpen])
+
+  useEffect(() => {
+    if (selectedProjectId) {
+      setActiveProgressProjectId(selectedProjectId)
+    }
+  }, [selectedProjectId])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -73,15 +84,26 @@ export function RuntimeProjectsPanel({
   const visibleProjects = useMemo(() => {
     if (!normalizedQuery) return projects
     return projects.filter((project) =>
-      `${project.name} ${project.summary} ${project.topics.join(" ")}`.toLowerCase().includes(normalizedQuery),
+      `${project.name} ${project.summary} ${project.stage ?? ""} ${project.latestProgress?.summary ?? ""} ${project.topics.join(" ")}`
+        .toLowerCase()
+        .includes(normalizedQuery),
     )
   }, [projects, normalizedQuery])
 
   const stats = useMemo(() => ({
-    active: projects.filter(project => project.status === "active").length,
-    paused: projects.filter(project => project.status === "paused").length,
-    openTodos: todos.filter(todo => todo.status === "open").length,
+    active: projects.filter((project) => project.status === "active").length,
+    paused: projects.filter((project) => project.status === "paused").length,
+    openTodos: todos.filter((todo) => todo.status === "open").length,
   }), [projects, todos])
+
+  const activeProgressProject = useMemo(
+    () => projects.find((project) => project.id === activeProgressProjectId) ?? null,
+    [projects, activeProgressProjectId],
+  )
+
+  function handleProjectUpdated(updated: RuntimeProject) {
+    setProjects((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+  }
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -159,56 +181,154 @@ export function RuntimeProjectsPanel({
     }
   }
 
-  return <Panel
-    id="runtime-projects"
-    title="项目"
-    stats={<><span>共 {projectsTotal}{projectsTruncated ? "+" : ""}</span><span>进行中 {stats.active}</span><span>暂停 {stats.paused}</span><span>待办 {stats.openTodos}</span></>}
-    actions={<div className="runtime-panel-actions"><button className="compact-button" type="button" onClick={() => void load()} disabled={loading || busyId !== null}><RefreshCw size={13} />刷新</button><button className="compact-button active" type="button" onClick={() => setCreateOpen(open => !open)} aria-expanded={createOpen}><Plus size={13} />新建项目</button></div>}
-  >
-    {createOpen && <form className="runtime-create-form" onSubmit={event => void handleCreate(event)}>
-      <label><span>项目名称</span><input required maxLength={100} value={createDraft.name} onChange={event => setCreateDraft({ ...createDraft, name: event.target.value })} /></label>
-      <label><span>简要说明</span><textarea rows={2} maxLength={1000} value={createDraft.summary} onChange={event => setCreateDraft({ ...createDraft, summary: event.target.value })} /></label>
-      <label><span>主题（逗号分隔）</span><input maxLength={500} value={createDraft.topics} onChange={event => setCreateDraft({ ...createDraft, topics: event.target.value })} /></label>
-      <div className="runtime-form-footer"><span /><button className="compact-button active" type="submit" disabled={busyId !== null}>{busyId === "create" ? "创建中…" : "创建项目"}</button></div>
-    </form>}
-    {error && <StateBlock title="项目暂不可用" message={error} tone="error" />}
-    {notice && <p className="runtime-notice" role="status">{notice}</p>}
-    {loading && projects.length === 0 ? <SkeletonRows rows={3} /> : null}
-    {!loading && !error && visibleProjects.length === 0 ? <StateBlock title={normalizedQuery ? "无匹配项目" : "暂无项目"} message={normalizedQuery ? `未找到「${searchQuery}」` : ""} /> : null}
-    {!error && visibleProjects.length > 0 && <div className="runtime-record-list runtime-projects-grid">{visibleProjects.map(project => {
-      const projectTodos = todos.filter(todo => todo.project_id === project.id)
-      const openCount = projectTodos.filter(todo => todo.status === "open" || todo.status === "waiting").length
-      const actions = availableTransitions(project.status)
-      return <article className="runtime-project-card" key={project.id}>
-        {editingId === project.id && editDraft ? <form className="runtime-edit-form" onSubmit={event => void handleEdit(event, project)}>
-          <div className="runtime-card-heading"><strong>编辑运行项目</strong><button className="runtime-text-button" type="button" onClick={() => { setEditingId(null); setEditDraft(null) }}>取消</button></div>
-          <label><span>项目名称</span><input required maxLength={100} value={editDraft.name} onChange={event => setEditDraft({ ...editDraft, name: event.target.value })} /></label>
-          <label><span>简要说明</span><textarea rows={2} maxLength={1000} value={editDraft.summary} onChange={event => setEditDraft({ ...editDraft, summary: event.target.value })} /></label>
-          <label><span>主题（逗号分隔）</span><input maxLength={500} value={editDraft.topics} onChange={event => setEditDraft({ ...editDraft, topics: event.target.value })} /></label>
-          <label><span>变更原因（必填）</span><input required maxLength={MAX_RUNTIME_REASON_LENGTH} value={editDraft.reason} onChange={event => setEditDraft({ ...editDraft, reason: event.target.value })} /></label>
-          <button className="compact-button active" type="submit" disabled={busyId !== null}>{busyId === project.id ? "保存中…" : "保存变更"}</button>
-        </form> : <>
-          <div className="runtime-card-heading"><span className={`runtime-status ${project.status}`}><span aria-hidden="true" />{projectStatusLabel(project.status)}</span><span className="runtime-card-meta">更新于 {formatDate(project.updated_at)}</span></div>
-          <h3>{project.name}</h3>
-          {project.summary && <p className="runtime-summary">{project.summary}</p>}
-          <div className="runtime-topic-list">{project.topics.map(topic => <span key={topic}>{topic}</span>)}</div>
-          <p className="runtime-card-meta">{projectTodos.length} 项关联行动 · {openCount} 项未完成</p>
-          <div className="runtime-card-actions">
-            <Link href={`/plan?project=${encodeURIComponent(project.id)}`} className="runtime-text-button">
-              <ListTodo size={13} />待办
-            </Link>
-            <button type="button" className="runtime-text-button" onClick={() => beginEdit(project)} disabled={busyId !== null}><Pencil size={13} />编辑</button>
-            {actions.map(action => {
-              const blocked = (action.status === "done" || action.status === "archived") && openCount > 0
-              return <button key={action.status} type="button" className={`runtime-text-button ${action.status === "done" ? "primary" : ""}`} title={blocked ? `先完成 ${openCount} 项关联行动` : undefined} disabled={busyId !== null || blocked} onClick={() => void handleStatus(project, action.status)}>
-                {action.status === "paused" ? <CirclePause size={13} /> : action.status === "active" ? <CirclePlay size={13} /> : action.status === "done" ? <Check size={13} /> : <Archive size={13} />}{action.label}
-              </button>
+  return (
+    <div className="runtime-projects-stack">
+      {activeProgressProject ? (
+        <ProjectProgressSection
+          project={activeProgressProject}
+          onProjectUpdated={handleProjectUpdated}
+          onClose={() => setActiveProgressProjectId("")}
+        />
+      ) : null}
+
+      <Panel
+        id="runtime-projects"
+        title="项目"
+        stats={<><span>共 {projectsTotal}{projectsTruncated ? "+" : ""}</span><span>进行中 {stats.active}</span><span>暂停 {stats.paused}</span><span>待办 {stats.openTodos}</span></>}
+        actions={(
+          <div className="runtime-panel-actions">
+            <button className="compact-button" type="button" onClick={() => void load()} disabled={loading || busyId !== null}>
+              <RefreshCw size={13} />刷新
+            </button>
+            <button className="compact-button active" type="button" onClick={() => setCreateOpen((open) => !open)} aria-expanded={createOpen}>
+              <Plus size={13} />新建项目
+            </button>
+          </div>
+        )}
+      >
+        {createOpen ? (
+          <form className="runtime-create-form" onSubmit={(event) => void handleCreate(event)}>
+            <label><span>项目名称</span><input required maxLength={100} value={createDraft.name} onChange={(event) => setCreateDraft({ ...createDraft, name: event.target.value })} /></label>
+            <label><span>简要说明</span><textarea rows={2} maxLength={1000} value={createDraft.summary} onChange={(event) => setCreateDraft({ ...createDraft, summary: event.target.value })} /></label>
+            <label><span>主题（逗号分隔）</span><input maxLength={500} value={createDraft.topics} onChange={(event) => setCreateDraft({ ...createDraft, topics: event.target.value })} /></label>
+            <div className="runtime-form-footer"><span /><button className="compact-button active" type="submit" disabled={busyId !== null}>{busyId === "create" ? "创建中…" : "创建项目"}</button></div>
+          </form>
+        ) : null}
+        {error ? <StateBlock title="项目暂不可用" message={error} tone="error" /> : null}
+        {notice ? <p className="runtime-notice" role="status">{notice}</p> : null}
+        {loading && projects.length === 0 ? <SkeletonRows rows={3} /> : null}
+        {!loading && !error && visibleProjects.length === 0 ? <StateBlock title={normalizedQuery ? "无匹配项目" : "暂无项目"} message={normalizedQuery ? `未找到「${searchQuery}」` : ""} /> : null}
+        {!error && visibleProjects.length > 0 ? (
+          <div className="runtime-record-list runtime-projects-grid">
+            {visibleProjects.map((project) => {
+              const projectTodos = todos.filter((todo) => todo.project_id === project.id)
+              const openCount = projectTodos.filter((todo) => todo.status === "open" || todo.status === "waiting").length
+              const actions = availableTransitions(project.status)
+              const percent = typeof project.progressPercent === "number" ? project.progressPercent : null
+              const botEnabled = project.allowBotAutoProgress !== false
+              const selectedForProgress = activeProgressProjectId === project.id
+
+              return (
+                <article
+                  className={`runtime-project-card${selectedForProgress ? " is-selected" : ""}`}
+                  key={project.id}
+                  data-project-card-id={project.id}
+                >
+                  {editingId === project.id && editDraft ? (
+                    <form className="runtime-edit-form" onSubmit={(event) => void handleEdit(event, project)}>
+                      <div className="runtime-card-heading">
+                        <strong>编辑运行项目</strong>
+                        <button className="runtime-text-button" type="button" onClick={() => { setEditingId(null); setEditDraft(null) }}>取消</button>
+                      </div>
+                      <label><span>项目名称</span><input required maxLength={100} value={editDraft.name} onChange={(event) => setEditDraft({ ...editDraft, name: event.target.value })} /></label>
+                      <label><span>简要说明</span><textarea rows={2} maxLength={1000} value={editDraft.summary} onChange={(event) => setEditDraft({ ...editDraft, summary: event.target.value })} /></label>
+                      <label><span>主题（逗号分隔）</span><input maxLength={500} value={editDraft.topics} onChange={(event) => setEditDraft({ ...editDraft, topics: event.target.value })} /></label>
+                      <label><span>变更原因（必填）</span><input required maxLength={MAX_RUNTIME_REASON_LENGTH} value={editDraft.reason} onChange={(event) => setEditDraft({ ...editDraft, reason: event.target.value })} /></label>
+                      <button className="compact-button active" type="submit" disabled={busyId !== null}>{busyId === project.id ? "保存中…" : "保存变更"}</button>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="runtime-card-heading">
+                        <div className="runtime-project-badges">
+                          <span className={`runtime-status ${project.status}`}>
+                            <span aria-hidden="true" />
+                            {projectStatusLabel(project.status)}
+                          </span>
+                          {project.stage ? <span className="project-stage-pill">{project.stage}</span> : null}
+                          <span className={`project-bot-chip${botEnabled ? " is-on" : ""}`} title={botEnabled ? "已开启 Bot 自动补全进展" : "已关闭 Bot 自动补全进展"}>
+                            <Bot size={10} aria-hidden="true" />
+                            <span>{botEnabled ? "Bot 自动" : "Bot 已关"}</span>
+                          </span>
+                        </div>
+                        <span className="runtime-card-meta">更新于 {formatDate(project.updated_at)}</span>
+                      </div>
+
+                      <h3>{project.name}</h3>
+                      {project.summary ? <p className="runtime-summary">{project.summary}</p> : null}
+
+                      {percent !== null ? (
+                        <div className="runtime-project-progress-row">
+                          <div className="project-progress-bar-track">
+                            <div className="project-progress-bar-fill" style={{ width: `${percent}%` }} />
+                          </div>
+                          <span className="project-percent-pill tabular-nums">{percent}%</span>
+                        </div>
+                      ) : null}
+
+                      {project.latestProgress ? (
+                        <div className="runtime-project-latest" data-project-latest-progress="true">
+                          <span className={`project-author-badge ${project.latestProgress.authorType}`}>
+                            {formatProgressAuthorBadge(project.latestProgress)}
+                          </span>
+                          <span className="runtime-project-latest-text">{project.latestProgress.summary}</span>
+                        </div>
+                      ) : null}
+
+                      {project.topics.length > 0 ? (
+                        <div className="runtime-topic-list">{project.topics.map((topic) => <span key={topic}>{topic}</span>)}</div>
+                      ) : null}
+                      <p className="runtime-card-meta">{projectTodos.length} 项关联行动 · {openCount} 项未完成</p>
+
+                      <div className="runtime-card-actions">
+                        <button
+                          type="button"
+                          className={`runtime-text-button${selectedForProgress ? " primary" : ""}`}
+                          data-open-project-progress={project.id}
+                          onClick={() => setActiveProgressProjectId(selectedForProgress ? "" : project.id)}
+                        >
+                          <History size={13} />进展
+                        </button>
+                        <Link href={`/plan?project=${encodeURIComponent(project.id)}`} className="runtime-text-button">
+                          <ListTodo size={13} />待办
+                        </Link>
+                        <button type="button" className="runtime-text-button" onClick={() => beginEdit(project)} disabled={busyId !== null}><Pencil size={13} />编辑</button>
+                        {actions.map((action) => {
+                          const blocked = (action.status === "done" || action.status === "archived") && openCount > 0
+                          return (
+                            <button
+                              key={action.status}
+                              type="button"
+                              className={`runtime-text-button ${action.status === "done" ? "primary" : ""}`}
+                              title={blocked ? `先完成 ${openCount} 项关联行动` : undefined}
+                              disabled={busyId !== null || blocked}
+                              onClick={() => void handleStatus(project, action.status)}
+                            >
+                              {action.status === "paused" ? <CirclePause size={13} /> : action.status === "active" ? <CirclePlay size={13} /> : action.status === "done" ? <Check size={13} /> : <Archive size={13} />}
+                              {action.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
+                </article>
+              )
             })}
           </div>
-        </>}
-      </article>
-    })}</div>}
-  </Panel>
+        ) : null}
+      </Panel>
+    </div>
+  )
 }
 
 function availableTransitions(status: RuntimeProjectStatus): { status: RuntimeProjectStatus; label: string }[] {
@@ -218,7 +338,7 @@ function availableTransitions(status: RuntimeProjectStatus): { status: RuntimePr
 }
 
 function splitTopics(value: string): string[] {
-  return value.split(/[，,\n]/).map(topic => topic.trim()).filter(Boolean)
+  return value.split(/[，,\n]/).map((topic) => topic.trim()).filter(Boolean)
 }
 
 function formatDate(value: string): string {

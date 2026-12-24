@@ -9028,3 +9028,807 @@ body {
   flex: 0 0 auto;
   gap: 3px;
 }
+
+/* ===== Item 109: Service Topology (Maimemo + Orca), Queue Troubleshooting, 4-Tier Memory Panorama & Project Bot Progress ===== */
+
+.demo-shell .system-topology-grid-8 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1120px) {
+  .demo-shell .system-topology-grid-8 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .demo-shell .system-topology-grid-8 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.demo-shell .system-node-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.demo-shell .system-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.demo-shell .system-mini-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.demo-shell .system-mini-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.demo-shell .system-mini-btn.active,
+.demo-shell .system-mini-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on, #fcfaf6);
+}
+:root[data-theme="dark"] .demo-shell .system-mini-btn.active,
+:root[data-theme="dark"] .demo-shell .system-mini-btn.primary {
+  color: #161a15;
+}
+.demo-shell .system-mini-btn.danger {
+  color: #b44337;
+  border-color: rgba(180, 67, 55, 0.28);
+}
+:root[data-theme="dark"] .demo-shell .system-mini-btn.danger {
+  color: #e4847a;
+  border-color: rgba(228, 132, 122, 0.3);
+}
+.demo-shell .system-mini-btn.danger.active {
+  background: #b44337;
+  border-color: #b44337;
+  color: #fff;
+}
+
+.demo-shell .system-inline-feedback {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--accent);
+  background: rgba(74, 99, 73, 0.08);
+  border-top: 1px solid var(--line);
+}
+.demo-shell .system-inline-feedback.is-error {
+  color: #b44337;
+  background: rgba(180, 67, 55, 0.08);
+}
+:root[data-theme="dark"] .demo-shell .system-inline-feedback.is-error {
+  color: #e4847a;
+}
+
+.demo-shell .system-maimemo-panel {
+  margin: 0 10px 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.demo-shell .system-maimemo-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-maimemo-panel-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-maimemo-panel-head strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.demo-shell .system-maimemo-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-maimemo-fields {
+  display: grid;
+  grid-template-columns: 2fr 1fr 0.8fr 0.9fr;
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .demo-shell .system-maimemo-fields {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.demo-shell .system-maimemo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.demo-shell .system-maimemo-field span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-maimemo-field input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  min-width: 0;
+}
+.demo-shell .system-maimemo-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-maimemo-feedback-slot {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.demo-shell .system-maimemo-feedback-slot .system-inline-feedback {
+  border-top: 0;
+  border-radius: 6px;
+  padding: 4px 8px;
+  display: inline-block;
+}
+.demo-shell .system-maimemo-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.demo-shell .system-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(180, 67, 55, 0.3);
+  background: rgba(180, 67, 55, 0.07);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.demo-shell .system-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.demo-shell .system-queues-section.has-failures {
+  border-color: rgba(180, 67, 55, 0.32);
+}
+.demo-shell .system-queues-compact-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 10px;
+}
+.demo-shell .system-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-queue-chip strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.demo-shell .system-queue-row-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-queue-failures-box {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.demo-shell .system-queue-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.demo-shell .system-queue-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.demo-shell .system-queue-filter-pill.active {
+  background: rgba(74, 99, 73, 0.14);
+  border-color: rgba(74, 99, 73, 0.32);
+  color: var(--ink);
+  font-weight: 600;
+}
+.demo-shell .system-queue-filter-pill small {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(180, 67, 55, 0.14);
+  color: #b44337;
+}
+.demo-shell .system-queue-empty {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 4px 2px;
+}
+.demo-shell .system-queue-failure-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.demo-shell .system-queue-failure-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .system-queue-failure-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.demo-shell .system-queue-failure-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.demo-shell .system-queue-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.demo-shell .system-queue-error-code {
+  font-size: 11px;
+  color: #b44337;
+}
+:root[data-theme="dark"] .demo-shell .system-queue-error-code {
+  color: #e4847a;
+}
+.demo-shell .system-queue-failure-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-queue-failure-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+/* 4-Tier Memory Panorama Overview Strip */
+.demo-shell .memory-overview-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 8px;
+}
+@media (max-width: 860px) {
+  .demo-shell .memory-overview-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.demo-shell .memory-overview-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 11.5px;
+  text-decoration: none;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.demo-shell .memory-overview-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+}
+.demo-shell .memory-overview-card.active {
+  border-color: var(--accent);
+  background: rgba(74, 99, 73, 0.12);
+}
+.demo-shell .memory-overview-card.highlight {
+  border-color: rgba(74, 99, 73, 0.4);
+}
+.demo-shell .memory-overview-tier-code {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.demo-shell .memory-overview-card.active .memory-overview-tier-code {
+  background: var(--accent);
+  color: var(--accent-on, #fcfaf6);
+}
+:root[data-theme="dark"] .demo-shell .memory-overview-card.active .memory-overview-tier-code {
+  color: #161a15;
+}
+.demo-shell .memory-overview-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.demo-shell .memory-overview-count {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.demo-shell .working-state-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.demo-shell .working-state-summary-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.demo-shell .working-state-controls-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.demo-shell .working-state-inline-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.demo-shell .working-state-inline-select select {
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.demo-shell .working-state-reset-confirm {
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 67, 55, 0.32);
+  background: rgba(180, 67, 55, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.demo-shell .working-state-reset-confirm .memory-v2-confirm-head strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+.demo-shell .working-state-reset-confirm .memory-v2-confirm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.demo-shell .working-state-reset-confirm input {
+  flex: 1 1 200px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .review-proposal-edit-grid {
+  margin: 4px 0 6px;
+}
+
+/* Project Bot Auto Progress & Timeline */
+.demo-shell .runtime-projects-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.demo-shell .runtime-project-card.is-selected {
+  border-color: var(--accent);
+}
+.demo-shell .runtime-project-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(74, 99, 73, 0.12);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.demo-shell .project-percent-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.demo-shell .project-bot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.demo-shell .project-bot-chip.is-on {
+  border-color: rgba(74, 99, 73, 0.3);
+  background: rgba(74, 99, 73, 0.1);
+  color: var(--accent);
+}
+.demo-shell .runtime-project-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+.demo-shell .project-progress-bar-track {
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.demo-shell .project-progress-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.demo-shell .runtime-project-latest {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 11.5px;
+}
+.demo-shell .runtime-project-latest-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+
+.demo-shell .project-progress-panel {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.demo-shell .project-progress-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.demo-shell .project-progress-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-progress-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-progress-title-group h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .project-progress-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.demo-shell .project-bot-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.demo-shell .project-bot-switch.is-on {
+  border-color: rgba(74, 99, 73, 0.36);
+  background: rgba(74, 99, 73, 0.12);
+  color: var(--ink);
+}
+.demo-shell .project-bot-switch-track {
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 0.16s ease;
+}
+.demo-shell .project-bot-switch.is-on .project-bot-switch-track {
+  background: var(--accent);
+}
+.demo-shell .project-bot-switch-track i {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transform: translateX(0);
+  transition: transform 0.16s ease;
+}
+.demo-shell .project-bot-switch.is-on .project-bot-switch-track i {
+  transform: translateX(10px);
+}
+
+.demo-shell .project-progress-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.demo-shell .project-progress-toolbar-left,
+.demo-shell .project-progress-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-progress-timeline-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .project-progress-timeline-title small {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+
+.demo-shell .project-progress-form {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.demo-shell .project-progress-form-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr 0.7fr;
+  gap: 8px;
+}
+.demo-shell .project-progress-field-wide {
+  grid-column: span 3;
+}
+.demo-shell .project-progress-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .project-progress-form input {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .project-progress-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.demo-shell .project-progress-alert {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: rgba(74, 99, 73, 0.1);
+  color: var(--accent);
+}
+.demo-shell .project-progress-alert.is-error {
+  background: rgba(180, 67, 55, 0.1);
+  color: #b44337;
+}
+:root[data-theme="dark"] .demo-shell .project-progress-alert.is-error {
+  color: #e4847a;
+}
+
+.demo-shell .project-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.demo-shell .project-progress-item {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.demo-shell .project-progress-item.is-bot {
+  border-left: 2px solid var(--accent);
+}
+.demo-shell .project-progress-item.is-reverted {
+  opacity: 0.72;
+}
+.demo-shell .project-progress-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-progress-item-badges,
+.demo-shell .project-progress-item-right,
+.demo-shell .project-progress-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-author-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+.demo-shell .project-author-badge.bot {
+  background: rgba(74, 99, 73, 0.16);
+  color: var(--accent);
+}
+:root[data-theme="dark"] .demo-shell .project-author-badge.bot {
+  background: rgba(125, 161, 123, 0.2);
+  color: #c8dfc7;
+}
+.demo-shell .project-author-badge.user {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.demo-shell .project-source-ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.demo-shell .project-progress-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.demo-shell .project-progress-next {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.demo-shell .project-progress-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.demo-shell .project-progress-inline-edit input {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .project-progress-inline-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.demo-shell .project-progress-inline-edit-row input {
+  flex: 1 1 120px;
+  min-width: 90px;
+}
+.demo-shell .project-revert-confirm {
+  margin-top: 2px;
+}
