@@ -3,6 +3,7 @@
 import {
   Archive,
   BrainCircuit,
+  CalendarClock,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -21,7 +22,9 @@ import {
   Tag,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import Link from "next/link"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { PersonaApiError } from "@/shared/api/personaApi"
 import { WorkingStatePage } from "@/features/focus/WorkingStatePage"
 import {
@@ -35,25 +38,30 @@ import {
   formatMemoryJsonValue,
   formatMemoryValueForEdit,
   getMemoryEventSource,
+  getMemoryOverview,
   isMemoryPinned,
   listMemoryProfile,
   listMemoryProposals,
   listMemoryTimeline,
   listMemoryTopics,
+  MEMORY_OVERVIEW_CHANGED_EVENT,
   memoryEntityTypeLabel,
   memoryProposalStatusLabel,
   memoryStateLabel,
   memoryTimelineTypeLabel,
   parseMemoryValueInput,
   pinMemoryProfile,
+  pinMemoryTimeline,
   pinMemoryTopic,
   QUICK_PROPOSAL_REASONS,
   QUICK_STATE_REASONS,
   reviewMemoryProposal,
   saveMemoryTopic,
   searchMemory,
+  updateMemoryTimeline,
   type MemoryEventSource,
   type MemoryGovernanceTarget,
+  type MemoryOverviewCounts,
   type MemoryProfileRow,
   type MemoryProjectionState,
   type MemoryProposalRow,
@@ -63,6 +71,8 @@ import {
   type MemoryTimelineType,
   type MemoryTopicRow,
 } from "@/features/memory/memoryApi"
+import { MemoryOverviewStrip, type MemoryPanoramaTab } from "@/features/memory/MemoryOverviewStrip"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { toLocalDateKey } from "@/features/workspace/dateUtils"
 import { MEMORY_PROPOSALS_CHANGED_EVENT } from "@/features/workspace/followUpApi"
 
@@ -94,10 +104,47 @@ interface ProposalDraft {
   reason: string
 }
 
+function parseMemoryTab(value: string | null | undefined): MemoryTab {
+  if (
+    value === "profile"
+    || value === "topics"
+    || value === "timeline"
+    || value === "proposals"
+    || value === "history"
+    || value === "focus"
+  ) {
+    return value
+  }
+  return "profile"
+}
+
 export function AiMemoryPage() {
-  const [tab, setTab] = useState<MemoryTab>("profile")
+  return (
+    <Suspense fallback={<div className="ai-page ai-memory-page memory-v2-page"><div className="ai-memory-state">正在加载四层记忆…</div></div>}>
+      <AiMemoryPageInner />
+    </Suspense>
+  )
+}
+
+function AiMemoryPageInner() {
+  const router = useRouter()
+  const pathname = normalizeWorkspacePathname(usePathname())
+  const searchParams = useSearchParams()
+  const queryTab = searchParams.get("tab")
+  const [tab, setTab] = useState<MemoryTab>(() => parseMemoryTab(queryTab))
   const [stateFilter, setStateFilter] = useState<MemoryStateFilter>("active")
   const [historyStatus, setHistoryStatus] = useState<"accepted" | "rejected">("accepted")
+
+  // 4-tier panorama overview counts
+  const [overviewCounts, setOverviewCounts] = useState<MemoryOverviewCounts | null>(null)
+  const [overviewDegraded, setOverviewDegraded] = useState(false)
+  const [overviewLoading, setOverviewLoading] = useState(true)
+
+  useEffect(() => {
+    if (queryTab) {
+      setTab(parseMemoryTab(queryTab))
+    }
+  }, [queryTab])
 
   // Server-side debounced search
   const [searchInput, setSearchInput] = useState("")
@@ -157,6 +204,13 @@ export function AiMemoryPage() {
   const [editTopicPinned, setEditTopicPinned] = useState(false)
   const [editTopicReason, setEditTopicReason] = useState("")
 
+  const [editingTimelineId, setEditingTimelineId] = useState<string | null>(null)
+  const [editTimelineDate, setEditTimelineDate] = useState("")
+  const [editTimelineType, setEditTimelineType] = useState<MemoryTimelineType>("insight")
+  const [editTimelineSummary, setEditTimelineSummary] = useState("")
+  const [editTimelinePinned, setEditTimelinePinned] = useState(false)
+  const [editTimelineReason, setEditTimelineReason] = useState("")
+
   const [mutatingId, setMutatingId] = useState<string | null>(null)
 
   // Inline state governance confirmation bar (ZERO window.confirm)
@@ -201,15 +255,24 @@ export function AiMemoryPage() {
     return () => window.clearTimeout(timer)
   }, [searchInput])
 
-  // Always keep pending proposals count fresh for tab badge
-  const refreshPendingBadgeCount = useCallback(async () => {
+  // Always keep 4-tier overview + pending proposals count fresh
+  const refreshOverview = useCallback(async () => {
+    setOverviewLoading(true)
     try {
-      const res = await listMemoryProposals({ status: "pending", limit: 1, offset: 0 })
-      setProposalTotal(res.total)
+      const res = await getMemoryOverview()
+      setOverviewCounts(res.counts)
+      setOverviewDegraded(res.degraded)
+      setProposalTotal(res.counts.pendingProposals)
     } catch {
-      // Ignore badge refresh failures when offline.
+      // Ignore overview refresh failures when offline.
+    } finally {
+      setOverviewLoading(false)
     }
   }, [])
+
+  const refreshPendingBadgeCount = useCallback(async () => {
+    await refreshOverview()
+  }, [refreshOverview])
 
   const loadActiveTab = useCallback(async () => {
     if (tab === "focus") {
@@ -323,17 +386,28 @@ export function AiMemoryPage() {
         void loadActiveTab()
       }
     }
+    const onOverviewChanged = () => {
+      void refreshOverview()
+    }
     window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onProposalsChanged)
-    return () => window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onProposalsChanged)
-  }, [tab, loadActiveTab, refreshPendingBadgeCount])
+    window.addEventListener(MEMORY_OVERVIEW_CHANGED_EVENT, onOverviewChanged)
+    return () => {
+      window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onProposalsChanged)
+      window.removeEventListener(MEMORY_OVERVIEW_CHANGED_EVENT, onOverviewChanged)
+    }
+  }, [tab, loadActiveTab, refreshPendingBadgeCount, refreshOverview])
 
   function handleSelectTab(nextTab: MemoryTab) {
     setTab(nextTab)
     setStateAction(null)
     setEditingProfileId(null)
     setEditingTopicId(null)
+    setEditingTimelineId(null)
     if (nextTab === "profile" || nextTab === "topics" || nextTab === "timeline") {
       setCreateKind(nextTab)
+    }
+    if (pathname === "/ai/memory") {
+      router.replace(`/ai/memory?tab=${nextTab}`, { scroll: false })
     }
   }
 
@@ -435,13 +509,14 @@ export function AiMemoryPage() {
         date: createDate.trim(),
         type: createTimelineType,
         summary,
+        pinned: createPinned,
         reason: createReason.trim() || undefined,
       })
       setCreateOpen(false)
       setTab("timeline")
       setTimelineOffset(0)
       showBanner("已新增时间线记录")
-      await loadActiveTab()
+      await Promise.all([loadActiveTab(), refreshOverview()])
     } catch (error) {
       setCreateError(describeMemoryApiError(error, "新增时间线失败，请检查输入后重试。"))
     } finally {
@@ -537,9 +612,63 @@ export function AiMemoryPage() {
       })
       setEditingTopicId(null)
       showBanner(`已更新主题「${item.name}」`)
-      await loadActiveTab()
+      await Promise.all([loadActiveTab(), refreshOverview()])
     } catch (error) {
       showBanner(describeMemoryApiError(error, "保存主题更新失败。"), "error")
+    } finally {
+      setMutatingId(null)
+    }
+  }
+
+  function startEditTimeline(item: MemoryTimelineRow) {
+    setStateAction(null)
+    setEditingProfileId(null)
+    setEditingTopicId(null)
+    setEditingTimelineId(item.id)
+    setEditTimelineDate(item.date || toLocalDateKey(new Date()))
+    setEditTimelineType(item.type)
+    setEditTimelineSummary(item.summary)
+    setEditTimelinePinned(isMemoryPinned(item.pinned))
+    setEditTimelineReason("")
+  }
+
+  async function handleSaveTimelineEdit(item: MemoryTimelineRow) {
+    if (mutatingId) return
+    const date = editTimelineDate.trim()
+    const summary = editTimelineSummary.trim()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !summary) {
+      showBanner("请填写有效日期（YYYY-MM-DD）与事件摘要。", "error")
+      return
+    }
+    setMutatingId(item.id)
+    try {
+      await updateMemoryTimeline(item.id, {
+        date,
+        type: editTimelineType,
+        summary,
+        pinned: editTimelinePinned,
+        reason: editTimelineReason.trim() || undefined,
+      })
+      setEditingTimelineId(null)
+      showBanner("已更新时间线事件")
+      await Promise.all([loadActiveTab(), refreshOverview()])
+    } catch (error) {
+      showBanner(describeMemoryApiError(error, "保存时间线更新失败。"), "error")
+    } finally {
+      setMutatingId(null)
+    }
+  }
+
+  async function handleToggleTimelinePin(item: MemoryTimelineRow) {
+    if (mutatingId) return
+    setMutatingId(item.id)
+    try {
+      const nextPinned = !isMemoryPinned(item.pinned)
+      await pinMemoryTimeline({ id: item.id, pinned: nextPinned })
+      showBanner(nextPinned ? "已置顶时间线事件" : "已取消时间线置顶")
+      await loadActiveTab()
+    } catch (error) {
+      showBanner(describeMemoryApiError(error, "时间线置顶状态更新失败。"), "error")
     } finally {
       setMutatingId(null)
     }
@@ -548,6 +677,7 @@ export function AiMemoryPage() {
   function openStateAction(target: MemoryGovernanceTarget, id: string, label: string, nextState: MemoryProjectionState) {
     setEditingProfileId(null)
     setEditingTopicId(null)
+    setEditingTimelineId(null)
     setStateAction({ target, id, label, nextState })
     setStateActionReason(QUICK_STATE_REASONS[nextState][0] ?? "")
     setStateActionError("")
@@ -743,6 +873,10 @@ export function AiMemoryPage() {
           </div>
         </div>
         <div className="memory-v2-header-actions">
+          <Link href="/ai/review" className="memory-v2-ghost-btn">
+            <CalendarClock size={12} aria-hidden="true" />
+            <span>每日复盘</span>
+          </Link>
           <button
             type="button"
             className="memory-v2-primary-btn"
@@ -757,7 +891,7 @@ export function AiMemoryPage() {
             disabled={activeBusy}
             onClick={() => {
               void loadActiveTab()
-              void refreshPendingBadgeCount()
+              void refreshOverview()
               if (isSearching) void loadSearch()
             }}
           >
@@ -766,6 +900,14 @@ export function AiMemoryPage() {
           </button>
         </div>
       </header>
+
+      <MemoryOverviewStrip
+        counts={overviewCounts}
+        activeTab={tab}
+        loading={overviewLoading}
+        degraded={overviewDegraded}
+        onSelectTab={(nextTab: MemoryPanoramaTab) => handleSelectTab(nextTab)}
+      />
 
       <section className="ai-memory-browser memory-v2-browser">
         <header className="memory-v2-toolbar">
@@ -972,6 +1114,15 @@ export function AiMemoryPage() {
                   disabled={createSaving}
                   onChange={(event) => setCreateReason(event.target.value)}
                 />
+                <label className="memory-v2-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={createPinned}
+                    disabled={createSaving}
+                    onChange={(event) => setCreatePinned(event.target.checked)}
+                  />
+                  <span>置顶</span>
+                </label>
               </div>
             )}
 
@@ -1324,63 +1475,147 @@ export function AiMemoryPage() {
                 timelineItems.length === 0 ? (
                   <div className="ai-memory-state">暂无{memoryStateLabel(stateFilter)}时间线</div>
                 ) : (
-                  timelineItems.map((item) => (
-                    <article key={item.id} className="memory-v2-item" data-memory-id={item.id}>
-                      <div className="memory-v2-item-main">
-                        <div className="memory-v2-item-head">
-                          <span className="memory-v2-icon timeline"><History size={13} aria-hidden="true" /></span>
-                          <strong className="memory-v2-item-title">{memoryTimelineTypeLabel(item.type)}</strong>
-                          <span className={`ai-memory-badge ${item.state}`}>{memoryStateLabel(item.state)}</span>
-                          {item.reference_count > 0 ? <span className="memory-v2-meta-chip">引用 {item.reference_count}</span> : null}
-                          <time className="memory-v2-time">{item.date || formatShortDate(item.created_at)}</time>
-                        </div>
-                        <p className="memory-v2-item-body">{item.summary}</p>
-                        {item.state !== "active" && item.state_reason ? (
-                          <p className="memory-v2-state-reason">原因：{item.state_reason}</p>
-                        ) : null}
-                        {item.source_event_id && expandedSources[item.source_event_id] ? (
-                          <SourceEventPreview
-                            eventId={item.source_event_id}
-                            event={sourceEvents[item.source_event_id]}
-                            loading={loadingSourceId === item.source_event_id}
-                          />
-                        ) : null}
-                      </div>
+                  timelineItems.map((item) => {
+                    const pinned = isMemoryPinned(item.pinned)
+                    const isEditing = editingTimelineId === item.id
+                    return (
+                      <article key={item.id} className={`memory-v2-item${pinned ? " is-pinned" : ""}`} data-memory-id={item.id}>
+                        <div className="memory-v2-item-main">
+                          <div className="memory-v2-item-head">
+                            <span className="memory-v2-icon timeline"><History size={13} aria-hidden="true" /></span>
+                            <strong className="memory-v2-item-title">{memoryTimelineTypeLabel(item.type)}</strong>
+                            {pinned ? <span className="memory-v2-pin-badge">置顶</span> : null}
+                            <span className={`ai-memory-badge ${item.state}`}>{memoryStateLabel(item.state)}</span>
+                            {item.reference_count > 0 ? <span className="memory-v2-meta-chip">引用 {item.reference_count}</span> : null}
+                            <time className="memory-v2-time">{item.date || formatShortDate(item.created_at)}</time>
+                          </div>
 
-                      <div className="memory-v2-item-actions">
-                        <StateActionTriggers
-                          target="timeline"
-                          id={item.id}
-                          label={`${memoryTimelineTypeLabel(item.type)} ${item.date}`}
-                          state={item.state}
-                          disabled={mutatingId !== null}
-                          onTrigger={openStateAction}
-                        />
-                        {item.source_event_id ? (
+                          {isEditing ? (
+                            <div className="memory-v2-inline-edit">
+                              <div className="memory-v2-inline-edit-row">
+                                <input
+                                  type="date"
+                                  value={editTimelineDate}
+                                  aria-label={`编辑时间线 ${item.id} 日期`}
+                                  disabled={mutatingId === item.id}
+                                  onChange={(event) => setEditTimelineDate(event.target.value)}
+                                />
+                                <select
+                                  value={editTimelineType}
+                                  aria-label={`编辑时间线 ${item.id} 类型`}
+                                  disabled={mutatingId === item.id}
+                                  onChange={(event) => setEditTimelineType(event.target.value as MemoryTimelineType)}
+                                >
+                                  <option value="insight">洞察</option>
+                                  <option value="shift">转变</option>
+                                  <option value="milestone">里程碑</option>
+                                </select>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={editTimelineSummary}
+                                aria-label={`编辑时间线 ${item.id} 摘要`}
+                                maxLength={4000}
+                                disabled={mutatingId === item.id}
+                                onChange={(event) => setEditTimelineSummary(event.target.value)}
+                              />
+                              <div className="memory-v2-inline-edit-row">
+                                <input
+                                  value={editTimelineReason}
+                                  placeholder="编辑原因（可选）"
+                                  aria-label="编辑原因"
+                                  disabled={mutatingId === item.id}
+                                  onChange={(event) => setEditTimelineReason(event.target.value)}
+                                />
+                                <label className="memory-v2-checkbox">
+                                  <input
+                                    type="checkbox"
+                                    checked={editTimelinePinned}
+                                    disabled={mutatingId === item.id}
+                                    onChange={(event) => setEditTimelinePinned(event.target.checked)}
+                                  />
+                                  <span>置顶</span>
+                                </label>
+                                <button type="button" className="memory-v2-ghost-btn" onClick={() => setEditingTimelineId(null)}>取消</button>
+                                <button
+                                  type="button"
+                                  className="memory-v2-primary-btn"
+                                  disabled={mutatingId === item.id}
+                                  onClick={() => void handleSaveTimelineEdit(item)}
+                                >
+                                  {mutatingId === item.id ? "保存中…" : "保存"}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="memory-v2-item-body">{item.summary}</p>
+                          )}
+
+                          {item.state !== "active" && item.state_reason ? (
+                            <p className="memory-v2-state-reason">原因：{item.state_reason}</p>
+                          ) : null}
+                          {item.source_event_id && expandedSources[item.source_event_id] ? (
+                            <SourceEventPreview
+                              eventId={item.source_event_id}
+                              event={sourceEvents[item.source_event_id]}
+                              loading={loadingSourceId === item.source_event_id}
+                            />
+                          ) : null}
+                        </div>
+
+                        <div className="memory-v2-item-actions">
+                          <button
+                            type="button"
+                            className={`memory-v2-action-btn${pinned ? " active" : ""}`}
+                            disabled={mutatingId !== null}
+                            onClick={() => void handleToggleTimelinePin(item)}
+                          >
+                            {pinned ? <PinOff size={11} aria-hidden="true" /> : <Pin size={11} aria-hidden="true" />}
+                            <span>{pinned ? "取消置顶" : "置顶"}</span>
+                          </button>
                           <button
                             type="button"
                             className="memory-v2-action-btn"
-                            onClick={() => void toggleSourceEvent(item.source_event_id!)}
+                            disabled={mutatingId !== null}
+                            onClick={() => (isEditing ? setEditingTimelineId(null) : startEditTimeline(item))}
                           >
-                            <Database size={11} aria-hidden="true" />
-                            <span>{expandedSources[item.source_event_id] ? "收起" : "来源"}</span>
+                            <Pencil size={11} aria-hidden="true" />
+                            <span>编辑</span>
                           </button>
-                        ) : null}
-                      </div>
+                          <StateActionTriggers
+                            target="timeline"
+                            id={item.id}
+                            label={`${memoryTimelineTypeLabel(item.type)} ${item.date}`}
+                            state={item.state}
+                            disabled={mutatingId !== null}
+                            onTrigger={openStateAction}
+                          />
+                          {item.source_event_id ? (
+                            <button
+                              type="button"
+                              className="memory-v2-action-btn"
+                              onClick={() => void toggleSourceEvent(item.source_event_id!)}
+                            >
+                              <Database size={11} aria-hidden="true" />
+                              <span>{expandedSources[item.source_event_id] ? "收起" : "来源"}</span>
+                            </button>
+                          ) : null}
+                        </div>
 
-                      {stateAction && stateAction.target === "timeline" && stateAction.id === item.id ? (
-                        <StateConfirmBar
-                          action={stateAction}
-                          reason={stateActionReason}
-                          error={stateActionError}
-                          busy={mutatingId === item.id}
-                          onReasonChange={(val) => { setStateActionReason(val); setStateActionError("") }}
-                          onCancel={() => setStateAction(null)}
-                          onSubmit={submitStateAction}
-                        />
-                      ) : null}
-                    </article>
-                  ))
+                        {stateAction && stateAction.target === "timeline" && stateAction.id === item.id ? (
+                          <StateConfirmBar
+                            action={stateAction}
+                            reason={stateActionReason}
+                            error={stateActionError}
+                            busy={mutatingId === item.id}
+                            onReasonChange={(val) => { setStateActionReason(val); setStateActionError("") }}
+                            onCancel={() => setStateAction(null)}
+                            onSubmit={submitStateAction}
+                          />
+                        ) : null}
+                      </article>
+                    )
+                  })
                 )
               ) : null}
 

@@ -31,9 +31,9 @@ export interface AiConsoleContextValue {
 const AiConsoleContext = createContext<AiConsoleContextValue | null>(null)
 
 const reviewNavigation = [
-  { href: "/ai", label: "对话", icon: MessageSquareText },
-  { href: "/ai/memory", label: "记忆与提案", icon: Database },
   { href: "/ai/review", label: "每日复盘", icon: CalendarClock },
+  { href: "/ai/memory", label: "四层记忆", icon: Database },
+  { href: "/ai", label: "对话", icon: MessageSquareText },
 ]
 
 export function AiConsoleProvider({ children }: { children: ReactNode }) {

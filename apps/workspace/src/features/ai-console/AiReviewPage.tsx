@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Pencil,
   RefreshCw,
   Sparkles,
   X,
@@ -18,7 +19,16 @@ import {
   captureTypeLabel,
   formatCaptureTimestamp,
 } from "@/features/captures/capturesApi"
-import { QUICK_PROPOSAL_REASONS } from "@/features/memory/memoryApi"
+import {
+  formatMemoryValueForEdit,
+  getMemoryOverview,
+  MEMORY_OVERVIEW_CHANGED_EVENT,
+  parseMemoryValueInput,
+  QUICK_PROPOSAL_REASONS,
+  reviewMemoryProposal,
+  type MemoryOverviewCounts,
+} from "@/features/memory/memoryApi"
+import { MemoryOverviewStrip } from "@/features/memory/MemoryOverviewStrip"
 import {
   archiveDailySummaryForDate,
   fetchDailyReview,
@@ -60,11 +70,29 @@ export function AiReviewPage() {
   const [eventCount, setEventCount] = useState<number | null>(null)
 
   const [proposalReasons, setProposalReasons] = useState<Record<string, string>>({})
+  const [proposalEdits, setProposalEdits] = useState<Record<string, { open: boolean; key: string; valueText: string }>>({})
   const [proposalErrors, setProposalErrors] = useState<Record<string, string>>({})
   const [reviewingProposalId, setReviewingProposalId] = useState<string | null>(null)
   const [proposalBanner, setProposalBanner] = useState("")
 
+  const [overviewCounts, setOverviewCounts] = useState<MemoryOverviewCounts | null>(null)
+  const [overviewDegraded, setOverviewDegraded] = useState(false)
+  const [overviewLoading, setOverviewLoading] = useState(true)
+
   const requestSeqRef = useRef(0)
+
+  const loadOverview = useCallback(async () => {
+    setOverviewLoading(true)
+    try {
+      const next = await getMemoryOverview()
+      setOverviewCounts(next.counts)
+      setOverviewDegraded(next.degraded)
+    } catch {
+      setOverviewCounts(null)
+    } finally {
+      setOverviewLoading(false)
+    }
+  }, [])
 
   const loadReview = useCallback(async (targetDate: string) => {
     const seq = ++requestSeqRef.current
@@ -91,21 +119,25 @@ export function AiReviewPage() {
     setEventCount(null)
     setProposalBanner("")
     void loadReview(selectedDate)
-  }, [selectedDate, loadReview])
+    void loadOverview()
+  }, [selectedDate, loadReview, loadOverview])
 
   useEffect(() => {
     const onExternalRefresh = () => {
       void loadReview(selectedDate)
+      void loadOverview()
     }
     window.addEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
     window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
+    window.addEventListener(MEMORY_OVERVIEW_CHANGED_EVENT, onExternalRefresh)
     window.addEventListener(STUDY_DATA_CHANGED_EVENT, onExternalRefresh)
     return () => {
       window.removeEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
       window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
+      window.removeEventListener(MEMORY_OVERVIEW_CHANGED_EVENT, onExternalRefresh)
       window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onExternalRefresh)
     }
-  }, [selectedDate, loadReview])
+  }, [selectedDate, loadReview, loadOverview])
 
   function selectDate(nextDate: string, pinned: boolean) {
     if (!nextDate) return
@@ -173,11 +205,41 @@ export function AiReviewPage() {
     if (reviewingProposalId) return
     setProposalBanner("")
     const reason = (proposalReasons[proposal.id] ?? "").trim()
+    const editDraft = proposalEdits[proposal.id]
+    const origValueEdit = formatMemoryValueForEdit(proposal.proposed_value)
+    const editedKey = editDraft?.open ? editDraft.key.trim() : proposal.proposal_key
+    const hasKeyChange = Boolean(editDraft?.open && editedKey && editedKey !== proposal.proposal_key)
+    const hasValueChange = Boolean(editDraft?.open && editDraft.valueText.trim() !== origValueEdit.trim())
+
+    let revisedValue: unknown
+    if (decision === "accept" && editDraft?.open) {
+      if (!editedKey) {
+        setProposalErrors((current) => ({ ...current, [proposal.id]: "画像键名不能为空。" }))
+        return
+      }
+      if (hasValueChange) {
+        const parsed = parseMemoryValueInput(editDraft.valueText)
+        if (parsed === "" || (Array.isArray(parsed) && parsed.length === 0)) {
+          setProposalErrors((current) => ({ ...current, [proposal.id]: "拟写入值不能为空。" }))
+          return
+        }
+        revisedValue = parsed
+      }
+    }
 
     setReviewingProposalId(proposal.id)
     setProposalErrors((current) => ({ ...current, [proposal.id]: "" }))
     try {
-      await reviewDailyMemoryProposal(proposal.id, decision, reason || undefined)
+      if (decision === "accept" && (hasKeyChange || hasValueChange)) {
+        await reviewMemoryProposal(proposal.id, {
+          decision: "accept",
+          ...(reason ? { reason } : {}),
+          ...(hasKeyChange ? { key: editedKey } : {}),
+          ...(hasValueChange ? { proposedValue: revisedValue } : {}),
+        })
+      } else {
+        await reviewDailyMemoryProposal(proposal.id, decision, reason || undefined)
+      }
       setProposalBanner(decision === "accept" ? "已接受提案并写入画像。" : "已拒绝提案。")
     } catch (cause) {
       if (!(cause instanceof PersonaApiError) || (cause.status !== 409 && cause.status !== 404)) {
@@ -189,6 +251,11 @@ export function AiReviewPage() {
     }
 
     setProposalReasons((current) => {
+      const next = { ...current }
+      delete next[proposal.id]
+      return next
+    })
+    setProposalEdits((current) => {
       const next = { ...current }
       delete next[proposal.id]
       return next
@@ -206,7 +273,7 @@ export function AiReviewPage() {
       }
     })
     try {
-      await loadReview(selectedDate)
+      await Promise.all([loadReview(selectedDate), loadOverview()])
     } finally {
       setReviewingProposalId(null)
     }
@@ -305,12 +372,21 @@ export function AiReviewPage() {
             aria-label="刷新当日复盘"
             title="刷新"
             disabled={loading}
-            onClick={() => void loadReview(selectedDate)}
+            onClick={() => {
+              void loadReview(selectedDate)
+              void loadOverview()
+            }}
           >
             <RefreshCw size={13} aria-hidden="true" />
           </button>
         </div>
       </header>
+
+      <MemoryOverviewStrip
+        counts={overviewCounts}
+        loading={overviewLoading}
+        degraded={overviewDegraded}
+      />
 
       {showStudySummary && studySummary ? (
         <section className="review-study-strip" aria-label="当日考研复盘摘要">
@@ -508,13 +584,72 @@ export function AiReviewPage() {
                         <span className="review-proposal-conf">
                           {Math.round(proposal.confidence * 100)}%
                         </span>
+                        <button
+                          type="button"
+                          className="memory-v2-quick-pill"
+                          disabled={isBusy}
+                          onClick={() => setProposalEdits((current) => {
+                            const existing = current[proposal.id]
+                            if (existing?.open) {
+                              return { ...current, [proposal.id]: { ...existing, open: false } }
+                            }
+                            return {
+                              ...current,
+                              [proposal.id]: {
+                                open: true,
+                                key: existing?.key ?? proposal.proposal_key,
+                                valueText: existing?.valueText ?? formatMemoryValueForEdit(proposal.proposed_value),
+                              },
+                            }
+                          })}
+                        >
+                          <Pencil size={10} aria-hidden="true" />
+                          <span>{proposalEdits[proposal.id]?.open ? "收起修改" : "审前修改"}</span>
+                        </button>
                         {proposal.created_at ? (
                           <time>{formatCaptureTimestamp(proposal.created_at, selectedDate)}</time>
                         ) : null}
                       </div>
-                      <p className="review-proposal-value" title={proposal.proposed_value}>
-                        {formatProposalDisplayValue(proposal.proposed_value)}
-                      </p>
+                      {proposalEdits[proposal.id]?.open ? (
+                        <div className="memory-v2-proposal-edit-grid review-proposal-edit-grid">
+                          <label>
+                            <span>键名</span>
+                            <input
+                              value={proposalEdits[proposal.id]?.key ?? proposal.proposal_key}
+                              aria-label={`修改提案 ${proposal.id} 键名`}
+                              disabled={isBusy}
+                              onChange={(event) => setProposalEdits((current) => ({
+                                ...current,
+                                [proposal.id]: {
+                                  open: true,
+                                  key: event.target.value,
+                                  valueText: current[proposal.id]?.valueText ?? formatMemoryValueForEdit(proposal.proposed_value),
+                                },
+                              }))}
+                            />
+                          </label>
+                          <label>
+                            <span>拟写入值</span>
+                            <input
+                              value={proposalEdits[proposal.id]?.valueText ?? formatMemoryValueForEdit(proposal.proposed_value)}
+                              aria-label={`修改提案 ${proposal.id} 拟写入值`}
+                              disabled={isBusy}
+                              onChange={(event) => setProposalEdits((current) => ({
+                                ...current,
+                                [proposal.id]: {
+                                  open: true,
+                                  key: current[proposal.id]?.key ?? proposal.proposal_key,
+                                  valueText: event.target.value,
+                                },
+                              }))}
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <p className="review-proposal-value" title={proposal.proposed_value}>
+                          {formatProposalDisplayValue(proposal.proposed_value)}
+                        </p>
+                      )}
                       {proposal.source_text?.trim() ? (
                         <p className="review-proposal-source" title={proposal.source_text}>
                           来源：{proposal.source_text.trim()}
