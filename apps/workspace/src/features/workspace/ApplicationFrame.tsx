@@ -40,7 +40,16 @@ import {
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
 import { isDesktopBundleBuild, isLegacyRemoteDesktopShell } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
-import { parseWorkspaceAppearance, WORKSPACE_APPEARANCE_KEY } from "./appearance"
+import {
+  defaultWorkspaceAppearance,
+  parseWorkspaceAppearance,
+  readWorkspaceAppearance,
+  toggleWorkspaceHomeLayoutValue,
+  updateWorkspaceHomeLayout,
+  WORKSPACE_APPEARANCE_CHANGE_EVENT,
+  WORKSPACE_APPEARANCE_KEY,
+  type WorkspaceHomeLayout,
+} from "./appearance"
 import { DesktopPairingGate, useDesktopSession } from "./DesktopPairingGate"
 import {
   closeWindow,
@@ -66,6 +75,9 @@ export interface WorkspaceShellControls {
   todayRailOpen: boolean
   setTodayRailOpen: (next: boolean | ((current: boolean) => boolean)) => void
   toggleTodayRail: () => void
+  homeLayout: WorkspaceHomeLayout
+  setHomeLayout: (next: WorkspaceHomeLayout) => void
+  toggleHomeLayout: () => void
 }
 
 const WorkspaceShellControlsContext = createContext<WorkspaceShellControls | null>(null)
@@ -78,6 +90,9 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
       todayRailOpen: true,
       setTodayRailOpen: () => {},
       toggleTodayRail: () => {},
+      homeLayout: defaultWorkspaceAppearance.homeLayout,
+      setHomeLayout: () => {},
+      toggleHomeLayout: () => {},
     }
   }
   return ctx
@@ -113,6 +128,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [desktopAssistantOpen, setDesktopAssistantOpen] = useState(false)
   const [todayRailOpen, setTodayRailOpen] = useState(true)
+  const [homeLayout, setHomeLayoutState] = useState<WorkspaceHomeLayout>(defaultWorkspaceAppearance.homeLayout)
   const [widths, setWidths] = useState({ left: DEFAULT_LEFT_WIDTH, right: DEFAULT_RIGHT_WIDTH })
   const [aiSettings, setAiSettings] = useState(defaultAiSettings)
 
@@ -125,6 +141,17 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
 
   const toggleTodayRail = useCallback(() => {
     setTodayRailOpen((current) => !current)
+  }, [])
+
+  const setHomeLayout = useCallback((next: WorkspaceHomeLayout) => {
+    const saved = updateWorkspaceHomeLayout(next)
+    setHomeLayoutState(saved.homeLayout)
+  }, [])
+
+  const toggleHomeLayout = useCallback(() => {
+    const current = readWorkspaceAppearance().homeLayout
+    const saved = updateWorkspaceHomeLayout(toggleWorkspaceHomeLayoutValue(current))
+    setHomeLayoutState(saved.homeLayout)
   }, [])
 
   useEffect(() => {
@@ -183,6 +210,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
           : appearance.theme === "dark"
       document.documentElement.dataset.theme = resolved ? "dark" : "light"
       document.documentElement.dataset.motion = appearance.motion ? "on" : "off"
+      document.documentElement.dataset.homeLayout = appearance.homeLayout
       document.documentElement.style.setProperty("--accent-hue", String(appearance.accentHue))
       document
         .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
@@ -190,6 +218,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
           meta.content = resolved ? "#191816" : "#F2EDE4"
         })
       setDark(resolved)
+      setHomeLayoutState((current) => (current === appearance.homeLayout ? current : appearance.homeLayout))
       setAiSettings({
         ...parseAiSettings(localStorage.getItem(AI_SETTINGS_KEY)),
         apiKey: sessionStorage.getItem(AI_API_KEY_SESSION_KEY) ?? "",
@@ -208,7 +237,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       /* Use Plan B compact defaults when saved dimensions are invalid. */
     }
     const media = matchMedia("(prefers-color-scheme: dark)")
-    const events = ["persona-appearance-change", "persona-ai-settings-change", "storage", "focus"]
+    const events = [WORKSPACE_APPEARANCE_CHANGE_EVENT, "persona-ai-settings-change", "storage", "focus"]
     media.addEventListener("change", sync)
     events.forEach((name) => window.addEventListener(name, sync))
     const shortcuts = (event: KeyboardEvent) => {
@@ -325,8 +354,16 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   )
 
   const shellControls = useMemo<WorkspaceShellControls>(
-    () => ({ aiSettings, todayRailOpen, setTodayRailOpen, toggleTodayRail }),
-    [aiSettings, todayRailOpen, toggleTodayRail],
+    () => ({
+      aiSettings,
+      todayRailOpen,
+      setTodayRailOpen,
+      toggleTodayRail,
+      homeLayout,
+      setHomeLayout,
+      toggleHomeLayout,
+    }),
+    [aiSettings, todayRailOpen, toggleTodayRail, homeLayout, setHomeLayout, toggleHomeLayout],
   )
 
   const handleToggleMaximize = useCallback(async () => {
@@ -409,13 +446,21 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
                   type="button"
                   className={`topbar-pill-toggle today-rail-toggle ${todayRailOpen ? "active" : ""}`}
                   aria-expanded={todayRailOpen}
-                  aria-controls="today-context-rail"
-                  aria-label={todayRailOpen ? "收起今日上下文栏" : "展开今日上下文栏"}
-                  title={todayRailOpen ? "收起今日栏" : "展开今日栏"}
+                  aria-controls={homeLayout === "today-center" ? "today-agent-rail" : "today-context-rail"}
+                  aria-label={
+                    homeLayout === "today-center"
+                      ? (todayRailOpen ? "收起 Agent 栏" : "展开 Agent 栏")
+                      : (todayRailOpen ? "收起今日上下文栏" : "展开今日上下文栏")
+                  }
+                  title={
+                    homeLayout === "today-center"
+                      ? (todayRailOpen ? "收起 Agent 栏" : "展开 Agent 栏")
+                      : (todayRailOpen ? "收起今日栏" : "展开今日栏")
+                  }
                   onClick={toggleTodayRail}
                 >
                   <PanelRight size={13} aria-hidden="true" />
-                  <span>今日栏</span>
+                  <span>{homeLayout === "today-center" ? "Agent 栏" : "今日栏"}</span>
                 </button>
               ) : null}
               {allowRightCompanionDock ? (

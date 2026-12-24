@@ -50,7 +50,8 @@ apps/workspace/
                                desktopWindowControls.ts（Tauri v2 桌面壳安全探测与 5 个授权无参窗口方法封装 + mousedown(detail=1/2) 拖拽/双击最大化分发 + 交互节点隔离）、
                                profileAvatarApi.ts（GET/PUT/DELETE /api/profile/avatar 适配、PNG/JPG/WebP 校验与 SVG 拒绝、Canvas 160×160 居中正方形裁剪与 <128 KiB 压缩、404 本地降级缓存与跨标签同步）、
                                四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / Web 态设备下载与扫码配对或桌面态当前版本号 + 静默「有更新」角标 + 沉底 24px 个人头像含 7px 在线状态点/向上弹出更换菜单与系统单行）、
-                               首页居中 Agent 主画布 TodayAgentCanvas（顶栏当前会话标题/内联重命名/历史/+新对话 + 已归档只读恢复条）、今日总览与右侧可收起上下文栏 WorkspaceOverview（1440×900 零裁切）、
+                               首页双模式布局总览 WorkspaceOverview & 对话画布 TodayAgentCanvas（`appearance.ts` 持久化 `homeLayout: "today-center" | "agent-center"`，默认「今日居中 + 右侧 364px Agent 伴随栏」，一键换位或经 `/system?tab=settings` 实时切换至「Agent 居中 + 右侧 324px 今日上下文栏」，两种模式均满足 1440×900 & 1366×768 零外层滚动与零底沿裁切）、
+                               appearance.ts（`WORKSPACE_APPEARANCE_KEY` 持久化 `theme` / `accentHue` / `motion` / `homeLayout`，旧版缺失或非法 `homeLayout` 安全回退 `"today-center"`，通过 `persona-appearance-change` + `storage` 事件实现组件间与跨标签页实时同步且零 SSR hydration mismatch）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
     captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
@@ -153,6 +154,7 @@ apps/workspace/scripts/sync-projects.js
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
 6. **可逆演进**：桌面端方案 B UI 重构隔离在独立话题分支 `feat/desktop-ui-redesign-plan-b`（基线 `develop` @ `0172632`，原子提交 `1e42303`、`11f5652` 及契约/文档同步提交，未合入 `develop`/`master`、未推送远端、未打 tag），完整规格、视觉 Token、三视口深/浅主题实测数据与一键回退命令见 [dashboard-spec.md](dashboard-spec.md)。
 7. **对外应用显示名统一为 `Today`（`feat/rename-app-today-workspace`，基线 `develop@fde462c`）**：PWA `app/manifest.ts`（`name: "Today 工作台"`、`short_name: "Today"`）、`pwaMetadata.ts`（`applicationName` / `appleWebApp.title`）、三大路由组布局 `app/(workspace)/layout.tsx` / `app/(modules)/layout.tsx` / `app/(ai)/layout.tsx`、离线页 `offline/page.tsx`、移动端导航 `MobileWorkspaceNav.tsx`、侧栏 `WorkspaceSidebar.tsx` 及客户端下载卡片 `ClientDownloadsSection.tsx`（`Android（Today）`、`Windows 桌面端（Today）`）统一使用首字母大写的 **`Today`**；严格保持 `today://pair` 扫码/深度链接协议前缀、`releasesApi.ts` 后端接口协议字段值（`appName: "today"` 与安装包文件名）、`.today-*` CSS 类名、环境变量与 storage key 等全部技术标识符不变以保向后兼容。
+8. **首页双模式布局自由切换（`feat/workspace-home-layout-toggle`，基线 `develop@6d6c567`）**：纯前端改造，不改动后端接口，Web 与 Windows 桌面端本地静态包同时生效。`appearance.ts` 新增 `homeLayout: "today-center" | "agent-center"`（默认 `"today-center"`，旧存储缺失或非法值安全回退 `"today-center"`）；两种模式下中间主视觉区均为 `flex: 1` 宽画布、右侧均为紧凑伴随栏（`today-center` 下中间为 2 列平衡今日总览网格 + 右侧 `364px` 紧凑 Agent 对话栏，`agent-center` 下完整保留原 Agent 居中 + 右侧 `324px` 今日栏），并由首页双栏互换微按钮、`/system?tab=settings`「首页布局」二选一分段控件及首页顶栏自适应收起开关（`Agent 栏` / `今日栏`）实时双向同步。
 
 ## 验证
 

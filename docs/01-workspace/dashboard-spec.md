@@ -642,6 +642,39 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `/study` 浅色 & 深色（`1440×900`） | 浅/深主题卡片层级紧凑一致，结转区位于今日计划正上方 | 墨墨昨日余词胶囊 + 折叠 `参考节奏`（周四显示 5 段、切换至周日显示 3 段纯复习）；点击 `全部顺延今日` 验证部分顺延提示 `已顺延 1 项，2 项空档不足保留待补`、行内 `unplaced[].reason` 与已顺延块即时落入今日计划 | `false` | `0 / 0 / 0` |
 | `/ai/review` 浅色 & 深色（`1440×900`） | 一屏三列紧凑布局完好 | 考研复盘摘要条轻展示单行 `待弹性补学 3 项（100分） · 墨墨昨日余 59 词` | `false` | `0 / 0 / 0` |
 
+## 首页双模式布局切换（「今日居中 / Agent 居中」，`feat/workspace-home-layout-toggle`）
+
+基于本地 `develop@6d6c567bf07369fb0e7e49dba2e8630b1d3f9dc9` 在独立分支 `feat/workspace-home-layout-toggle` 完成首页纯前端双模式布局切换（不改动后端接口，Web 与 Windows 桌面端本地静态包同时生效）。
+
+### 1. 持久化与实时同步（`appearance.ts` + `ApplicationFrame.tsx`）
+- 在 `WORKSPACE_APPEARANCE_KEY`（`persona-workspace-appearance`）新增 `homeLayout: "today-center" | "agent-center"`，**默认值 `"today-center"`**（今日居中 + Agent 在右）。
+- `parseWorkspaceAppearance` / `normalizeWorkspaceHomeLayout` 对缺失、旧版无 `homeLayout` 字段、非法值或损坏 JSON 均安全回退为 `"today-center"`；`saveWorkspaceAppearance` / `updateWorkspaceHomeLayout` 写入后派发 `WORKSPACE_APPEARANCE_CHANGE_EVENT`（`"persona-appearance-change"`），配合 `storage` 事件实现首页 `/` 与 `/system?tab=settings` 组件间与跨标签页即时双向同步。
+- 首帧 SSR 与客户端初始 state 保持一致，在客户端 `useEffect` 中同步 `localStorage`，确保零 React hydration mismatch。
+
+### 2. 双模式真自适配列宽与双入口切换
+- **模式 A（默认：`today-center` — 今日居中 / Agent 在右）**：
+  - **中间宽主画布（`#today-main-stage`，`flex: 1`，内嵌圆角画布 `#FCFAF6` / `#21201D`）**：顶部 `38px` 单行抬头（`今日` + 日期 + `TodayFocus` 胶囊 + 一键换位微按钮 + 刷新）+ 精简快速新建待办条；下方采用 2 列紧凑平衡网格（左列 `今日待办` + `28 考研条` + `待跟进（含 Orca）`，右列 `日程（7 列迷你日历 + 今日/近期日程）` + `每日总结`），全部卡片 `min-height: 0` 与克制卡内轻滚动。
+  - **右侧紧凑 Agent 伴随栏（`#today-agent-rail`，`364px`，`placement="rail"`）**：`38px` 单行会话头（截断标题 + 历史图标 + `+` 新对话微按钮 + 圆点同步状态 + 换位微按钮 + 收起按钮），气泡、来源徽标（`手机`/`桌面`）、`本次引用 N` 轻折叠标签、紧凑动作卡（`compact`，`flex-wrap: wrap` 防止多按钮挤出）及底部圆角输入框均零横向溢出。
+- **模式 B（`agent-center` — Agent 居中 / 今日在右）**：
+  - 100% 完整保留既有布局：中间宽主画布（`#today-agent-center`，`flex: 1`）为 `TodayAgentCanvas(placement="center")`，右侧紧凑伴随栏（`#today-context-rail`，`324px`）为今日总览面板，视觉与零裁切效果零退化。
+- **双入口与顶栏自适应收起开关**：
+  - **首页一键互换**：居中与右侧面板头均提供极简双栏互换 SVG 图标按钮（`HomeLayoutSwapIcon`，`title`/`aria-label` 为「换位：Agent 居中」/「换位：今日居中」），无确认弹窗、无冗余文案；
+  - **`/system?tab=settings` 联动**：外观卡片内新增「首页布局」二选一分段控件（`今日居中` / `Agent 居中`），与首页一键互换实时双向同步；
+  - **首页顶栏右侧栏收起开关**：根据当前模式自动切换为 `Agent 栏`（控制 `#today-agent-rail`）或 `今日栏`（控制 `#today-context-rail`），两种模式收起后中间主画布均自动展宽铺满。
+- **移动端响应式（`≤ 960px` / `390×844`）**：两种模式均自动优雅纵向堆叠，`overflowX = 0`。
+
+### 3. Headless Chrome 多视口实测数据（`feat/workspace-home-layout-toggle`）
+
+| 视口 | 页面 / 模式 / 主题 | 中间主栏宽 / 右侧栏宽 | 收起右侧栏后主栏宽 | 溢出指标（`overflowX / docY / scrollY`） | 关键校验与错误（`console / page / hydration`） |
+| --- | --- | --- | --- | --- | --- |
+| `1440×900` | `/` `today-center` 浅色（默认） | `874px / 364px`（底边差 `0px`） | `1246px` | `0 / 0 / 0` | 顶栏与左栏同色 `rgb(242, 237, 228)`，右侧 Agent 栏头高 `38px` 无溢出，3 张动作卡/`手机`/`桌面`/`本次引用 3` 零裁切，`0 / 0 / 0` |
+| `1440×900` | `/` `today-center` 深色 | `874px / 364px`（底边差 `0px`） | — | `0 / 0 / 0` | 顶栏与左栏同色 `rgb(25, 24, 22)`，温润深色对比清晰，`0 / 0 / 0` |
+| `1366×768` | `/` `today-center` 浅色 | `800px / 364px`（底边差 `0px`） | — | `0 / 0 / 0` | 首屏双列零溢出，右侧 Agent 栏零横向溢出，`0 / 0 / 0` |
+| `1440×900` | `/` `agent-center` 浅色（点击换位并刷新保持） | `914px / 324px`（底边差 `0px`） | `1246px` | `0 / 0 / 0` | `localStorage` 持久化写入且刷新后保持，右侧今日栏含 28 考研条与 Orca 行零底沿裁切，`0 / 0 / 0` |
+| `1366×768` | `/` `agent-center` 浅色 | `840px / 324px`（底边差 `0px`） | — | `0 / 0 / 0` | 既有 Mode B 零退化，`0 / 0 / 0` |
+| `1440×900` | `/system?tab=settings` 浅色 | — | — | `overflowX = 0` | 「首页布局」准确高亮 `Agent 居中`，点击 `今日居中` 即时切回并同步回首页 `/`，`0 / 0 / 0` |
+| `390×844` | `/` 移动端（`today-center` & `agent-center`） | `374px / 374px` & `369px / 369px`（纵向堆叠） | — | `overflowX = 0` | 双模式优雅堆叠，无横向溢出，`0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

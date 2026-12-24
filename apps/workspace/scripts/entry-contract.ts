@@ -229,6 +229,17 @@ import {
   type TauriWindowHostLike,
 } from "../src/features/workspace/desktopWindowControls.js"
 import {
+  defaultWorkspaceAppearance,
+  normalizeWorkspaceHomeLayout,
+  parseWorkspaceAppearance,
+  readWorkspaceAppearance,
+  saveWorkspaceAppearance,
+  toggleWorkspaceHomeLayoutValue,
+  updateWorkspaceHomeLayout,
+  WORKSPACE_APPEARANCE_CHANGE_EVENT,
+  WORKSPACE_APPEARANCE_KEY,
+} from "../src/features/workspace/appearance.js"
+import {
   compressAvatarCanvasToDataUrl,
   computeCenterSquareCrop,
   estimateDataUrlByteLength,
@@ -5606,6 +5617,145 @@ assert(
     && !aiReviewPageSource.includes("window.prompt"),
   "Today, /study, and /ai/review must wire flexible carryover UI with zero english1-2028 preset calls and zero native dialogs",
 )
+
+// Item 106: Home Dual-Mode Layout Toggle (today-center default / agent-center) + /system Appearance Sync
+{
+  assert(
+    defaultWorkspaceAppearance.homeLayout === "today-center",
+    "Workspace appearance must default homeLayout to 'today-center'",
+  )
+  assert(
+    normalizeWorkspaceHomeLayout(undefined) === "today-center"
+      && normalizeWorkspaceHomeLayout(null) === "today-center"
+      && normalizeWorkspaceHomeLayout("") === "today-center"
+      && normalizeWorkspaceHomeLayout("invalid-mode") === "today-center"
+      && normalizeWorkspaceHomeLayout("today-center") === "today-center"
+      && normalizeWorkspaceHomeLayout("agent-center") === "agent-center",
+    "normalizeWorkspaceHomeLayout must accept only 'today-center' | 'agent-center' and safely fallback to 'today-center'",
+  )
+  assert(
+    toggleWorkspaceHomeLayoutValue("today-center") === "agent-center"
+      && toggleWorkspaceHomeLayoutValue("agent-center") === "today-center",
+    "toggleWorkspaceHomeLayoutValue must toggle cleanly between 'today-center' and 'agent-center'",
+  )
+
+  const legacyMissing = parseWorkspaceAppearance(JSON.stringify({ theme: "dark", accentHue: 262, motion: false }))
+  assert(
+    legacyMissing.theme === "dark"
+      && legacyMissing.accentHue === 262
+      && legacyMissing.motion === false
+      && legacyMissing.homeLayout === "today-center",
+    "parseWorkspaceAppearance must preserve legacy fields and fallback missing homeLayout to 'today-center'",
+  )
+  const invalidLayout = parseWorkspaceAppearance(JSON.stringify({ theme: "light", homeLayout: "sidebar-right" }))
+  assert(
+    invalidLayout.homeLayout === "today-center",
+    "parseWorkspaceAppearance must fallback invalid homeLayout values to 'today-center'",
+  )
+  const corrupted = parseWorkspaceAppearance("{broken-json")
+  assert(
+    corrupted.homeLayout === "today-center" && corrupted.theme === "light",
+    "parseWorkspaceAppearance must safely recover from malformed JSON",
+  )
+
+  const backingStore = new Map<string, string>()
+  const dispatchedEvents: string[] = []
+  const fakeStorage = {
+    getItem: (key: string) => backingStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      backingStore.set(key, value)
+    },
+  }
+  const fakeEventTarget = {
+    dispatchEvent: (event: Event) => {
+      dispatchedEvents.push(event.type)
+      return true
+    },
+  }
+
+  assert(
+    readWorkspaceAppearance(fakeStorage).homeLayout === "today-center",
+    "readWorkspaceAppearance must default to 'today-center' when storage is empty",
+  )
+  const switchedToAgent = updateWorkspaceHomeLayout("agent-center", fakeStorage, fakeEventTarget)
+  assert(
+    switchedToAgent.homeLayout === "agent-center"
+      && readWorkspaceAppearance(fakeStorage).homeLayout === "agent-center"
+      && parseWorkspaceAppearance(backingStore.get(WORKSPACE_APPEARANCE_KEY) ?? null).homeLayout === "agent-center"
+      && dispatchedEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspaceHomeLayout('agent-center') must persist to WORKSPACE_APPEARANCE_KEY and dispatch appearance change event",
+  )
+  const savedBackToToday = saveWorkspaceAppearance(
+    { ...switchedToAgent, theme: "dark", homeLayout: "today-center" },
+    fakeStorage,
+    fakeEventTarget,
+  )
+  assert(
+    savedBackToToday.theme === "dark"
+      && savedBackToToday.homeLayout === "today-center"
+      && readWorkspaceAppearance(fakeStorage).homeLayout === "today-center"
+      && readWorkspaceAppearance(fakeStorage).theme === "dark"
+      && dispatchedEvents.length === 2,
+    "saveWorkspaceAppearance must persist combined theme + homeLayout updates and dispatch appearance change event",
+  )
+
+  assert(
+    applicationFrame.includes("homeLayout")
+      && applicationFrame.includes("setHomeLayout")
+      && applicationFrame.includes("toggleHomeLayout")
+      && applicationFrame.includes("WORKSPACE_APPEARANCE_CHANGE_EVENT")
+      && applicationFrame.includes("Agent 栏")
+      && applicationFrame.includes("今日栏")
+      && applicationFrame.includes("today-agent-rail")
+      && applicationFrame.includes("today-context-rail"),
+    "ApplicationFrame must manage homeLayout state, sync appearance events, and adapt topbar right-rail toggle between Agent 栏 and 今日栏",
+  )
+  assert(
+    overview.includes('data-home-layout={homeLayout}')
+      && overview.includes("today-center-stage")
+      && overview.includes("today-center-grid")
+      && overview.includes('placement="rail"')
+      && overview.includes('placement="center"')
+      && overview.includes("HomeLayoutSwapIcon")
+      && overview.includes("换位：Agent 居中")
+      && overview.includes("换位：今日居中")
+      && todayAgentCanvas.includes("HomeLayoutSwapIcon")
+      && todayAgentCanvas.includes("today-agent-rail")
+      && todayAgentCanvas.includes("compact={isRail}")
+      && todayAgentCanvas.includes("换位：Agent 居中")
+      && todayAgentCanvas.includes("换位：今日居中"),
+    "WorkspaceOverview and TodayAgentCanvas must support true wide/rail dual-mode layout with minimal one-click swap controls",
+  )
+  assert(
+    aiSettings.includes("首页布局")
+      && aiSettings.includes("今日居中")
+      && aiSettings.includes("Agent 居中")
+      && aiSettings.includes("data-home-layout-option")
+      && aiSettings.includes("saveWorkspaceAppearance")
+      && aiSettings.includes("readWorkspaceAppearance")
+      && aiSettings.includes("WORKSPACE_APPEARANCE_CHANGE_EVENT"),
+    "AiSettingsPage must expose the two-option '首页布局' control synced bidirectionally via appearance.ts",
+  )
+  assert(
+    compactStyles.includes(".demo-shell .today-center-stage")
+      && compactStyles.includes(".demo-shell .today-center-grid")
+      && compactStyles.includes(".demo-shell .today-agent-canvas.is-rail")
+      && compactStyles.includes(".demo-shell .ai-layout-segments"),
+    "demo-workspace.css must define adaptive center-stage, compact Agent rail, and /system layout segment styles",
+  )
+  for (const [label, src] of [
+    ["appearance.ts", appearance],
+    ["ApplicationFrame.tsx", applicationFrame],
+    ["WorkspaceOverview.tsx", overview],
+    ["TodayAgentCanvas.tsx", todayAgentCanvas],
+    ["AiSettingsPage.tsx", aiSettings],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must not call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)

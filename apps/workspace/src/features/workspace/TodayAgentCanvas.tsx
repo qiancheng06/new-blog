@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import ReactMarkdown from "react-markdown"
-import { Check, History, PanelRightOpen, Plus, RefreshCw, Send, Sparkles, X } from "lucide-react"
+import { Check, History, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Send, Sparkles, X } from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
 import { InjectedMemoriesBadge } from "@/features/chat/InjectedMemoriesBadge"
 import { validateConversationTitle } from "@/features/chat/chatSyncApi"
@@ -16,19 +16,33 @@ const STARTER_PROMPTS = [
   "帮我把刚想到的点子拆成可执行待办",
 ]
 
+export function HomeLayoutSwapIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M8 2.5V13.5" stroke="currentColor" strokeWidth="1.1" strokeDasharray="1.5 1.5" strokeOpacity="0.45" />
+      <path d="M4.5 6.2H11.5M11.5 6.2L9.7 4.6M11.5 6.2L9.7 7.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M11.5 9.8H4.5M4.5 9.8L6.3 8.2M4.5 9.8L6.3 11.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 interface TodayAgentCanvasProps {
   now: Date | null
   runtimeLoading: boolean
   onRefreshAll: () => void
+  placement?: "center" | "rail"
 }
 
-/** Center C-Position Companion Agent canvas for the Plan B Today home workspace. */
+/** Companion Agent canvas for Plan B Today home workspace (supports wide center stage and compact right rail). */
 export function TodayAgentCanvas({
   now,
   runtimeLoading,
   onRefreshAll,
+  placement = "center",
 }: TodayAgentCanvasProps) {
-  const { aiSettings, todayRailOpen, toggleTodayRail } = useWorkspaceShellControls()
+  const { aiSettings, todayRailOpen, toggleTodayRail, toggleHomeLayout } = useWorkspaceShellControls()
+  const isRail = placement === "rail"
   const {
     messages,
     input,
@@ -162,13 +176,25 @@ export function TodayAgentCanvas({
       ? "已同步"
       : "离线"
 
+  const swapLabel = isRail ? "换位：Agent 居中" : "换位：今日居中"
+
   return (
-    <section className="today-agent-canvas" aria-label="Companion 对话主画布" data-conversation-id={activeConversationId}>
+    <section
+      id={isRail ? "today-agent-rail" : "today-agent-center"}
+      className={`today-agent-canvas ${isRail ? "is-rail" : "is-center"}`}
+      aria-label={isRail ? "Companion 对话伴随栏" : "Companion 对话主画布"}
+      data-conversation-id={activeConversationId}
+      data-agent-placement={placement}
+    >
       <header className="today-agent-header">
         <div className="today-agent-header-left">
-          <h1>今日</h1>
-          <span className="today-date">{dateLabel}</span>
-          <span className="agent-header-sep" aria-hidden="true">/</span>
+          {!isRail ? (
+            <>
+              <h1>今日</h1>
+              <span className="today-date">{dateLabel}</span>
+              <span className="agent-header-sep" aria-hidden="true">/</span>
+            </>
+          ) : null}
           {renaming ? (
             <form className="agent-conv-rename-form" onSubmit={(event) => void submitRename(event)}>
               <input
@@ -220,49 +246,103 @@ export function TodayAgentCanvas({
               </button>
             </div>
           )}
-          <TodayFocus />
+          {!isRail ? <TodayFocus /> : null}
         </div>
 
         <div className="today-agent-header-right">
-          <button
-            type="button"
-            className="agent-new-conv-btn"
-            disabled={conversationMutating}
-            onClick={() => void handleNewConversation()}
-            title="新建对话"
-            aria-label="新建对话"
-          >
-            <Plus size={11.5} aria-hidden="true" />
-            <span>新对话</span>
-          </button>
-          <span className={`agent-sync-badge ${online ? "online" : "offline"}`} role="status">
-            <i aria-hidden="true" />
-            <span>{syncLabel}</span>
-          </span>
-          <button
-            type="button"
-            className="today-card-icon-btn"
-            onClick={() => {
-              onRefreshAll()
-              void syncNow()
-            }}
-            disabled={runtimeLoading}
-            title="刷新"
-            aria-label="刷新"
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-          </button>
-          {!todayRailOpen ? (
-            <button
-              type="button"
-              className="agent-expand-rail-btn"
-              onClick={toggleTodayRail}
-              aria-label="展开今日上下文栏"
-            >
-              <PanelRightOpen size={12} aria-hidden="true" />
-              <span>今日栏</span>
-            </button>
-          ) : null}
+          {isRail ? (
+            <>
+              <button
+                type="button"
+                className="today-card-icon-btn agent-rail-new-btn"
+                disabled={conversationMutating}
+                onClick={() => void handleNewConversation()}
+                title="新建对话"
+                aria-label="新建对话"
+              >
+                <Plus size={12} aria-hidden="true" />
+              </button>
+              <span
+                className={`agent-sync-badge dot-only ${online ? "online" : "offline"}`}
+                role="status"
+                title={syncLabel}
+                aria-label={syncLabel}
+              >
+                <i aria-hidden="true" />
+              </span>
+              <button
+                type="button"
+                className="today-card-icon-btn home-layout-swap-btn"
+                data-home-layout-swap="to-agent-center"
+                onClick={toggleHomeLayout}
+                title={swapLabel}
+                aria-label={swapLabel}
+              >
+                <HomeLayoutSwapIcon size={12.5} />
+              </button>
+              <button
+                type="button"
+                className="today-card-icon-btn"
+                onClick={toggleTodayRail}
+                title="收起 Agent 栏"
+                aria-label="收起 Agent 栏"
+              >
+                <PanelRightClose size={12.5} aria-hidden="true" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="agent-new-conv-btn"
+                disabled={conversationMutating}
+                onClick={() => void handleNewConversation()}
+                title="新建对话"
+                aria-label="新建对话"
+              >
+                <Plus size={11.5} aria-hidden="true" />
+                <span>新对话</span>
+              </button>
+              <span className={`agent-sync-badge ${online ? "online" : "offline"}`} role="status">
+                <i aria-hidden="true" />
+                <span>{syncLabel}</span>
+              </span>
+              <button
+                type="button"
+                className="today-card-icon-btn home-layout-swap-btn"
+                data-home-layout-swap="to-today-center"
+                onClick={toggleHomeLayout}
+                title={swapLabel}
+                aria-label={swapLabel}
+              >
+                <HomeLayoutSwapIcon size={13} />
+              </button>
+              <button
+                type="button"
+                className="today-card-icon-btn"
+                onClick={() => {
+                  onRefreshAll()
+                  void syncNow()
+                }}
+                disabled={runtimeLoading}
+                title="刷新"
+                aria-label="刷新"
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+              </button>
+              {!todayRailOpen ? (
+                <button
+                  type="button"
+                  className="agent-expand-rail-btn"
+                  onClick={toggleTodayRail}
+                  aria-label="展开今日上下文栏"
+                >
+                  <PanelRightOpen size={12} aria-hidden="true" />
+                  <span>今日栏</span>
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
       </header>
 
@@ -342,8 +422,8 @@ export function TodayAgentCanvas({
                   <div className="agent-assistant-prose">
                     <ReactMarkdown>{message.text}</ReactMarkdown>
                   </div>
-                  {!message.error ? <InjectedMemoriesBadge memories={message.injectedMemories} /> : null}
-                  {!message.error ? <ChatActionCards actions={message.actions} /> : null}
+                  {!message.error ? <InjectedMemoriesBadge memories={message.injectedMemories} compact={isRail} /> : null}
+                  {!message.error ? <ChatActionCards actions={message.actions} compact={isRail} /> : null}
                 </div>
               )}
             </article>
@@ -369,7 +449,7 @@ export function TodayAgentCanvas({
 
       <div className="today-agent-composer-wrap">
         {isActiveArchived ? (
-          <div className="chat-archived-bar" role="status">
+          <div className={`chat-archived-bar${isRail ? " compact" : ""}`} role="status">
             <span>已归档</span>
             <button
               type="button"

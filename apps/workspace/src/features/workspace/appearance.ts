@@ -1,17 +1,29 @@
 export type WorkspaceTheme = "light" | "dark" | "system"
+export type WorkspaceHomeLayout = "today-center" | "agent-center"
 
 export interface WorkspaceAppearanceConfig {
   theme: WorkspaceTheme
   accentHue: number
   motion: boolean
+  homeLayout: WorkspaceHomeLayout
 }
 
 export const WORKSPACE_APPEARANCE_KEY = "persona-workspace-appearance"
+export const WORKSPACE_APPEARANCE_CHANGE_EVENT = "persona-appearance-change"
 
 export const defaultWorkspaceAppearance: WorkspaceAppearanceConfig = {
   theme: "light",
   accentHue: 260,
   motion: true,
+  homeLayout: "today-center",
+}
+
+export function normalizeWorkspaceHomeLayout(value: unknown): WorkspaceHomeLayout {
+  return value === "agent-center" ? "agent-center" : "today-center"
+}
+
+export function toggleWorkspaceHomeLayoutValue(current: WorkspaceHomeLayout): WorkspaceHomeLayout {
+  return current === "today-center" ? "agent-center" : "today-center"
 }
 
 export function parseWorkspaceAppearance(value: string | null): WorkspaceAppearanceConfig {
@@ -19,14 +31,68 @@ export function parseWorkspaceAppearance(value: string | null): WorkspaceAppeara
 
   try {
     const parsed = JSON.parse(value) as Partial<WorkspaceAppearanceConfig>
+    if (!parsed || typeof parsed !== "object") return defaultWorkspaceAppearance
     return {
       theme: parsed.theme === "dark" || parsed.theme === "system" ? parsed.theme : "light",
       accentHue: clamp(Number(parsed.accentHue) >= 250 ? Number(parsed.accentHue) : defaultWorkspaceAppearance.accentHue, 250, 270),
       motion: parsed.motion !== false,
+      homeLayout: normalizeWorkspaceHomeLayout(parsed.homeLayout),
     }
   } catch {
     return defaultWorkspaceAppearance
   }
+}
+
+export function readWorkspaceAppearance(
+  storage: Pick<Storage, "getItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+): WorkspaceAppearanceConfig {
+  if (!storage) return defaultWorkspaceAppearance
+  try {
+    return parseWorkspaceAppearance(storage.getItem(WORKSPACE_APPEARANCE_KEY))
+  } catch {
+    return defaultWorkspaceAppearance
+  }
+}
+
+export function saveWorkspaceAppearance(
+  config: WorkspaceAppearanceConfig,
+  storage: Pick<Storage, "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const normalized: WorkspaceAppearanceConfig = {
+    theme: config.theme === "dark" || config.theme === "system" ? config.theme : "light",
+    accentHue: clamp(Number(config.accentHue) >= 250 ? Number(config.accentHue) : defaultWorkspaceAppearance.accentHue, 250, 270),
+    motion: config.motion !== false,
+    homeLayout: normalizeWorkspaceHomeLayout(config.homeLayout),
+  }
+  if (storage) {
+    try {
+      storage.setItem(WORKSPACE_APPEARANCE_KEY, JSON.stringify(normalized))
+    } catch {
+      /* Ignore storage write failures in restricted environments. */
+    }
+  }
+  if (eventTarget) {
+    try {
+      eventTarget.dispatchEvent(new Event(WORKSPACE_APPEARANCE_CHANGE_EVENT))
+    } catch {
+      /* Ignore event dispatch errors in non-browser runtimes. */
+    }
+  }
+  return normalized
+}
+
+export function updateWorkspaceHomeLayout(
+  homeLayout: WorkspaceHomeLayout,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  return saveWorkspaceAppearance(
+    { ...current, homeLayout: normalizeWorkspaceHomeLayout(homeLayout) },
+    storage,
+    eventTarget,
+  )
 }
 
 function clamp(value: number, min: number, max: number): number {
