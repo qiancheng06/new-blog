@@ -41,7 +41,7 @@ impl Store {
             .open(dir.join("session.lock"))
             .map_err(|_| IO_ERROR)?;
         lock.try_lock()
-            .map_err(|_| "会话目录正由另一个 today 实例使用")?;
+            .map_err(|_| "会话目录正由另一个 Today 实例使用")?;
         let file = dir.join("session.json");
         let _ = fs::remove_file(file.with_extension("json.tmp"));
         Ok(Self { file, _lock: lock })

@@ -9,5 +9,5 @@ fn main() {
         "desktop_download_and_install_update",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("failed to build today permissions and assets");
+        .expect("failed to build Today permissions and assets");
 }
