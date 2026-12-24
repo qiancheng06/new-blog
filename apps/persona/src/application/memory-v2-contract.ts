@@ -106,7 +106,7 @@ export async function verifyMemoryV2(port: number, token?: string) {
   const other = insertEvent(createWorkspaceEvent({ text: "跨话题原文" }, { chatScope: "personal:" + randomUUID() }))
   const prompt = buildPrompts({ conversationId: "personal:main", recentEvents: [other, tg, derived, source] })
   assert.doesNotMatch(prompt.historyText, /跨话题原文|封闭证据|机密证据/)
-  assert.match(prompt.historyText, /手动设置冲突/)
+  assert.doesNotMatch(prompt.historyText, /手动设置冲突/)
   const telegram = buildPrompts({ conversationId: "telegram:1" })
   assert.deepEqual(telegram.injectedMemories, [])
   assert.doesNotMatch(telegram.companionSystemPrompt, /周报先写结论|织云观测/)
@@ -176,9 +176,10 @@ export async function verifyMemoryV2(port: number, token?: string) {
   const count = () => queryOne("SELECT reference_count AS n FROM profile WHERE id=?", [profile.id]).n
   const before = count()
   const final = await chat("解释一下织云观测", requestId)
-  await chat("解释一下织云观测", requestId)
+  assert.deepEqual((await chat("解释一下织云观测", requestId)).injectedMemories, final.injectedMemories)
   const refs = async () => (await request("/chat/sync?limit=5&afterSeq=" + (final.syncSeq - 1))).turns.find((item: any) => item.jobId === final.jobId).injectedMemories
   const injected = await refs()
+  assert.deepEqual(injected, final.injectedMemories)
   assert.deepEqual(injected[0], { tier: "profile", id: profile.id, label: key })
   assert(!JSON.stringify(injected).includes("泄漏哨兵"))
   assert.equal(count(), before + 1)
@@ -224,7 +225,7 @@ export async function verifyAnalysisV2(port: number, providerPort: number, reque
       assert(messages[0].content.includes(getCurrentDailySummaryDate()))
       assert(messages[0].content.includes(config.timeZone))
       assert(!messages[0].content.includes("2026-06-13"))
-      assert(JSON.parse(messages[1].content).userMessage)
+      assert(messages[1].content.startsWith("{") ? JSON.parse(messages[1].content).userMessage : ["契约日记", "提醒我明天交周报"].includes(messages[1].content))
     }
     config.analysisEndpoint = endpoint
     for (const job of items) {
@@ -272,7 +273,7 @@ export async function verifyAnalysisV2(port: number, providerPort: number, reque
 export function verifyMemoryPolicy() {
   const write = (key: string, value: unknown, confidence: number) => applyMemoryPatch({
     profile_updates: [{ key, value, confidence }], topic_updates: [], timeline_events: [],
-  }, { sourceEventId: insertEvent(createWorkspaceEvent({ text: key })).id })
+  }, { sourceEventId: insertEvent(createWorkspaceEvent({ text: key }, { chatScope: "personal:main" })).id })
   assert.equal(write("uncertain", "低置信", 0.29).profile.length, 0)
   write("interests", ["绘画", "绘画"], 0.6)
   assert.deepEqual(JSON.parse(write("interests", ["绘画", "阅读"], 0.7).profile[0].value), ["绘画", "阅读"])
@@ -293,9 +294,10 @@ export function verifyMemoryPolicy() {
   run("UPDATE working_state SET active_topics='[\"工作聚焦\"]' WHERE id='primary'")
   const noMemory = buildPrompts({ memoryContextMaxChars: 0 })
   assert.deepEqual(noMemory.injectedMemories, [])
-  const full = buildPrompts({ memoryQuery: "星河图谱" })
-  assert.deepEqual(full.injectedMemories.slice(0, 3).map(item => item.id), [pinned.id, topics[1].id, topics[0].id])
-  const small = buildPrompts({ memoryQuery: "星河图谱", memoryContextMaxChars: 380 })
+  const full = buildPrompts({ conversationId: "personal:main" })
+  assert(full.injectedMemories.some(item => item.id === pinned.id))
+  assert(full.injectedMemories.every(item => item.tier === "profile"))
+  const small = buildPrompts({ conversationId: "personal:main", memoryContextMaxChars: 380 })
   assert(small.companionSystemPrompt.length - noMemory.companionSystemPrompt.length <= 380)
   assert(small.memoryText.includes("核心画像"))
   assert(!small.memoryText.includes("星河图谱"))

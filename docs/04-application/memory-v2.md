@@ -49,7 +49,22 @@ key 最多 255 字符，以字母、数字或下划线开头，后续也可含�
 
 ## 同步和复盘
 
-`GET /chat/sync` 的 turns 项可有 `"injectedMemories":[{"tier":"profile","id":"f1","label":"work_style"}]`。tier 为 profile、topic、timeline。成功轮次无注入时为 []，旧轮次可缺字段。只保存预算裁剪后实际渲染的引用，重放和读取不增加计数。同步时重新检查可见性和标签，已抑制、归档或无法安全展示的引用不回传。确认结果 result 可带 directApply。
+Web `/api` 和设备 `/api/mobile/v1` 的 `POST /chat`（含重放）顶层与 `GET /chat/sync` 的每个 `turns[]` 都有 `injectedMemories`。下面只展示相关字段，示例 ID 属于示例会话。
+
+```json
+{"injectedMemories":[{"tier":"profile","id":"f1","label":"work_style"},{"tier":"conversation","id":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","label":"周报修订"},{"tier":"workspace","id":"all","label":"今日待办与项目"},{"tier":"study","id":"study-plan","label":"28 考研进度"}]}
+```
+
+```json
+{"turns":[{"injectedMemories":[{"tier":"topic","id":"t1","label":"系统设计"},{"tier":"timeline","id":"e1","label":"2027-03-01 insight"}]},{"injectedMemories":[]}]}
+```
+
+无命中且无置顶、未完成、旧字段缺失或不可解析时返回 `{"injectedMemories":[]}`。重放不累加。返回前复核三层记忆 active、来源与标签，conversation 必须为存在且未归档的个人会话，返回可审查的实时标题。工作和学习使用固定 ID 与标签。确认结果 result 可带 directApply。
+
+- `search_memory(query,tiers?)` 通过中文 FTS 查 profile、topic、timeline，限 1500 个 UTF-16 单元，`memoryEnabled:false` 禁用。
+- `search_past_conversations(query,limit?)` 仅查本人其他未归档个人对话，重验来源、标题和问答绑定，最多 3 个命中片段，每段最多 300，合计最多 1200。当前对话、旧无范围消息、私密或隐藏记录、Telegram 和不可审查文字不参与。
+- `get_workspace_status(scope?)` 限 1500。`todos`（今日待办，最多 10 个开放项）、`projects`（活跃项目，最多 8 个）、`working_state`（当前工作态）使用 workspace 引用及对应 scope ID。`study` 包括已有的 28 考研进度、今日学习块和课次，只读且不初始化，使用 study 引用。省略或 `all` 表示这四类的紧凑汇总，工作类有内容才记 workspace/all，学习有内容才另记 study/study-plan。所有预算包含引用包装。
+
 
 `GET /reviews/daily?date=2026-12-19&limit=20&captureOffset=0&proposalOffset=0` 的 pendingProposals 按来源日分页，items 示例为 `{"id":"p1","sourceEventId":"e1","key":"work_style","proposedValue":"先写结论","confidence":0.5,"sourceText":"记住偏好：先写结论","createdAt":"2026-12-19 08:00:00"}`。此处 proposedValue 已解码。无法安全展示的来源或值不计入分页。设备不接收 Telegram 复盘原文。
 

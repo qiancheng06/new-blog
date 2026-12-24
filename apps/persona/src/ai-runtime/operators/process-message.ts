@@ -1,3 +1,5 @@
+import { recallCompanion, type MockRecall } from "../recall.js"
+import { uniqueReferences } from "../../domain/memory/store.js"
 import { createHash } from "node:crypto"
 import { callAnalysis, callCompanion } from "../../infra/llm/deepseek.js"
 import type { EventRow } from "../../domain/event/store.js"
@@ -13,6 +15,7 @@ import { getConversationContext } from "../../domain/conversation-job/history.js
 export const CONVERSATION_FALLBACK_REPLY = "嗯，我在的。"
 
 export interface ProcessMessageDependencies {
+  mockRecall?: MockRecall
   callCompanion?: typeof callCompanion
   callAnalysis?: typeof callAnalysis
 }
@@ -53,30 +56,23 @@ export async function processMessage(
   const storedHermesSession = usesHermesSession && conversationId
     ? getHermesConversationSession(conversationId)
     : null
-  const hermesSession = storedHermesSession?.last_event_id === previousInputEventId
+  const hermesSession = options.historyLimit !== 0 && storedHermesSession?.hermes_session_id.startsWith("persona-v2-")
+    && storedHermesSession.last_event_id === previousInputEventId
     ? storedHermesSession
     : null
   // The first input of a transcript provides a stable retry key. A later
   // rebuild starts with a distinct ID and never sends raw chat or device IDs.
   const hermesSessionId = usesHermesSession && conversationId
     ? hermesSession?.hermes_session_id
-      ?? `persona-${createHash("sha256").update(`${conversationId}:${eventRow.id}`).digest("hex").slice(0, 32)}`
+      ?? `persona-v2-${createHash("sha256").update(`${conversationId}:${eventRow.id}`).digest("hex").slice(0, 32)}`
     : undefined
   const prompts = buildPrompts({
     conversationId,
-    includeStudy: !options.endpoint && eventRow.source === "web",
+    memoryEnabled: options.memoryEnabled !== false && !options.endpoint,
     recentEvents,
-    memoryQuery: userText,
-    ...(options.memoryEnabled === false ? { memoryText: "" } : {}),
   })
   const baseCompanionSystemPrompt = hermesSession
-    ? buildCompanionSystemPrompt(
-        prompts.memoryText,
-        "",
-        prompts.todoText,
-        prompts.projectText,
-        prompts.workingStateText,
-      )
+    ? buildCompanionSystemPrompt(prompts.memoryText)
     : prompts.companionSystemPrompt
   const companionSystemPrompt = appendUserInstructions(baseCompanionSystemPrompt, options.instructions)
   const memoryCommit = options.callAnalysis ? reserveOrderedMemoryCommit() : null
@@ -86,7 +82,7 @@ export async function processMessage(
     const suggestions = proposeChatActions(eventRow, options, extraction.signal)
     const reply = options.callCompanion
       ? await options.callCompanion(companionSystemPrompt, userText)
-      : await callCompanion(companionSystemPrompt, userText, {
+      : await recallCompanion(companionSystemPrompt, userText, {
           endpoint: options.endpoint,
           apiKey: options.apiKey,
           model: options.model,
@@ -97,7 +93,7 @@ export async function processMessage(
           ...(usesHermesSession
             ? { idempotencyKey: `persona-event-${eventRow.id}-attempt-${options.hermesAttemptNumber ?? 1}` }
             : {}),
-        })
+        }, conversationId, options.memoryEnabled !== false, prompts.injectedMemories, options.mockRecall)
 
     const actions = await suggestions
     const structured = /^\s*(?:```(?:json)?\s*)?(?:\{|\[\s*\{)|"(?:actions|memory_patch|critic|research)"\s*:/i.test(reply)
@@ -123,7 +119,7 @@ export async function processMessage(
       companionReply,
       actions,
       ...(deferAnalysis ? { finishAnalysis } : {}),
-      injectedMemories: prompts.injectedMemories,
+      injectedMemories: uniqueReferences(prompts.injectedMemories),
       historyEventIds: recentEvents.map((event) => event.id),
       ...(usesHermesSession && conversationId && hermesSessionId
         ? { hermesSession: { conversationId, sessionId: hermesSessionId } }
@@ -138,7 +134,7 @@ export async function processMessage(
 }
 
 function appendUserInstructions(systemPrompt: string, instructions?: string): string {
-  const trimmed = instructions?.trim()
+  const trimmed = instructions?.trim().slice(0, 1000).replace(/[\uD800-\uDBFF]$/, "")
   if (!trimmed) return systemPrompt
 
   return [

@@ -80,13 +80,13 @@ export function clearCurrentProject(options: {
 }
 
 export function buildWorkingStateContextText(): string {
-  const row = queryOne<WorkingStateRow & { project_name: string | null; project_source: string | null }>(
-    `SELECT w.*, p.name AS project_name, p.source_event_id AS project_source
+  const row = queryOne<WorkingStateRow & { project_name: string | null; project_source: string | null; project_state: string | null }>(
+    `SELECT w.*, p.name AS project_name, p.source_event_id AS project_source, p.state_event_id AS project_state
      FROM working_state w
      LEFT JOIN projects p ON p.id = w.current_project_id
      WHERE w.id = 'primary'`,
   )
-  if (!row || !contextSourcesVisible(row.state_event_id, row.project_source)) return ""
+  if (!row || !contextSourcesVisible(row.state_event_id, row.project_source, row.project_state)) return ""
   const topics = parseStringArray(row.active_topics)
   const questions = parseStringArray(row.current_questions)
   const lines = ["Mode: S1 (companion-first)"]

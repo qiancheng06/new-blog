@@ -109,8 +109,9 @@ export async function verifyChatSync(port: number, provider: number, requests: P
       VALUES(?, ?, ?, 'todo', '{"title":"secret-card"}', ?)`, [randomUUID(), source, reply, time])
   }
   const other = randomUUID()
-  const separate = await post("chat", { text: "secret-separate", conversationId: other, ai: { backgroundAnalysis: false } })
-  assert.equal(separate.conversationId, "workspace:" + other)
+  for (const conversationId of [other, "workspace:" + other, "", null, " personal:main", "telegram:1", "personal:invalid"]) {
+    await post("chat", { text: "secret-separate", conversationId }, 400)
+  }
   const legacy = await changes(late.latestSyncSeq)
   assert.deepEqual(legacy.turns.map(t => t.userText), ["legacy-workspace", "legacy-mobile", "legacy-plain", "visible-source"])
   assert(legacy.turns.every(t => t.clientRequestId === null && !t.replyText && !t.replyEventId && !t.actions.length))
@@ -138,7 +139,8 @@ export async function verifyChatSync(port: number, provider: number, requests: P
     const phoneText = "提醒我明天交周报 phone-marker"
     const phone = await post("mobile/v1/chat", { text: phoneText }, 200, session.accessToken)
     const mobilePrompt = systemPrompt(phoneText)
-    for (const marker of ["legacy-workspace", "legacy-mobile", "legacy-plain", web.reply]) assert(mobilePrompt.includes(marker))
+    assert(mobilePrompt.includes(web.reply))
+    assert.doesNotMatch(mobilePrompt, /legacy-workspace|legacy-mobile|legacy-plain/)
     assert.doesNotMatch(mobilePrompt, /secret-(private|telegram|scope|answer|card|note|separate)/)
     await post("chat", { text: "web-follow-up", ai })
     assert(systemPrompt("web-follow-up").includes(phone.reply))
@@ -303,12 +305,17 @@ async function verifyConversations(
   assert.notEqual(second.jobId, first.jobId)
   const bPhone = "提醒我明天交周报 bravo-phone"
   await phone(b, bPhone)
+  const legacy = await fetch(base + "conversations?conversationId=mobile:" + session.deviceId)
+  assert.equal(legacy.status, 200)
+  const oldHistory = await legacy.text()
+  assert.match(oldHistory, /phone-marker/)
+  assert.doesNotMatch(oldHistory, /alpha-phone|bravo-phone/)
   await send(a, "alpha-resume", "resume", hermes)
   await send(a, "alpha-rebuild", "custom")
   const aProvider = providerRequest(aPhone)
   const bProvider = providerRequest(bText)
   assert(aProvider.prompt.includes(first.reply))
-  assert(aProvider.prompt.includes("allowed-global-memory") && bProvider.prompt.includes("allowed-global-memory"))
+  assert.doesNotMatch(aProvider.prompt + bProvider.prompt, /allowed-global-memory/)
   assert.doesNotMatch(aProvider.prompt, /forbidden-multi|secret-private|secret-telegram/)
   assert(!aProvider.prompt.includes(session.deviceId))
   assert.doesNotMatch(bProvider.prompt, /alpha-first|alpha-phone|forbidden-multi/)

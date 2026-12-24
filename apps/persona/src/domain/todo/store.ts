@@ -174,9 +174,9 @@ export function updateTodoProject(options: {
   return result.changes === 1 ? getTodoById(options.id) : null
 }
 
-export function buildOpenTodoContextText(limit = 10): string {
-  const items = query<TodoRow & { project_name: string | null; project_source: string | null }>(
-    `SELECT todos.*, p.name AS project_name, p.source_event_id AS project_source
+export function buildOpenTodoContextText(limit = 10, allow: (line: string) => boolean = () => true): string {
+  const items = query<TodoRow & { project_name: string | null; project_source: string | null; project_state: string | null }>(
+    `SELECT todos.*, p.name AS project_name, p.source_event_id AS project_source, p.state_event_id AS project_state
      FROM todos
      LEFT JOIN projects p ON p.id = todos.project_id
      WHERE todos.status = 'open' AND ${visibleTodo}
@@ -185,13 +185,14 @@ export function buildOpenTodoContextText(limit = 10): string {
     [normalizeLimit(limit)],
   )
   return items
-    .filter(todo => contextSourcesVisible(todo.source_event_id, todo.state_event_id, todo.project_event_id, todo.project_source))
+    .filter(todo => contextSourcesVisible(todo.source_event_id, todo.state_event_id, todo.project_event_id, todo.project_source, todo.project_state))
     .map((todo) => [
       "- ",
       todo.due_date ? `[due ${todo.due_date}] ` : "",
       todo.project_name ? `[project ${todo.project_name}] ` : "",
       todo.title,
     ].join(""))
+    .filter(allow)
     .join("\n")
 }
 

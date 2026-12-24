@@ -268,7 +268,7 @@ export async function verifyChatActions(port: number, providerPort: number, requ
         assert.equal(answer.actions[1].autoApplied, undefined)
       }
     }
-    await verifyActionProtocol(request, ai, requests)
+    await verifyActionProtocol(port, request, ai, requests)
   } finally {
     Object.assign(config, initialConfig)
   }
@@ -436,7 +436,7 @@ async function verifySpokenActions(request: ReturnType<typeof api>) {
   }
 }
 
-async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpoint: string }, records: ProviderRecord[]) {
+async function verifyActionProtocol(port: number, request: ReturnType<typeof api>, ai: { endpoint: string }, records: ProviderRecord[]) {
   const custom = (text: string, status = 200) => request("chat", { text, ai: { ...ai, backgroundAnalysis: true }, requestId: randomUUID() }, status)
   for (const text of ["加待办：异常", "加待办：参数非法", "提醒我交周报被拒绝"]) {
     const empty = await custom(text)
@@ -477,7 +477,7 @@ async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpo
     })
     // The first Workspace reader can claim older unscoped messages.
     await request("conversations?source=web&conversationId=workspace:" + randomUUID())
-    const conversationId = randomUUID()
+    const { conversation: { conversationId } } = await request("chat/conversations", {}, 201)
     const input = { text, conversationId, requestId: randomUUID() }
     const [first, second] = await Promise.all([
       request("chat", input),
@@ -486,11 +486,23 @@ async function verifyActionProtocol(request: ReturnType<typeof api>, ai: { endpo
     assert.deepEqual(first.actions[0].draft, real.actions[0].draft)
     assert.deepEqual(second.actions[0].draft, { title: "交周报", dueDate: "2027-03-02" })
     assert.deepEqual((await request("chat", input)).actions, first.actions)
-    const history = await request("conversations?source=web&conversationId=workspace:" + conversationId)
-    assert.equal(history.items.length, 2)
-    assert.deepEqual(history.items.find((item: { sourceEventId: string }) => item.sourceEventId === first.eventId).actions, first.actions)
+    assert.equal((await request("chat/sync?conversationId=" + conversationId)).turns.length, 2)
+    assert.deepEqual((await request("conversations/" + first.jobId)).conversation.actions, first.actions)
     const pref = await request("chat", { text: "记住偏好：回复简短", conversationId })
     assert.equal(pref.actions[0].kind, "memoryProposal")
+    const undoPath = "chat/actions/" + second.actions[0].actionId + "/undo"
+    const dismissPath = "chat/actions/" + pref.actions[0].actionId + "/dismiss"
+    const confirmPath = "chat/actions/" + first.actions[0].actionId + "/confirm"
+    const undoKey = { requestId: randomUUID() }
+    await request(undoPath, undoKey)
+    const archive = await fetch(`http://127.0.0.1:${port}/api/chat/conversations/${conversationId}`, { method: "DELETE" })
+    assert.equal(archive.status, 200)
+    const before = queryOne("SELECT total_changes() AS n").n
+    for (const route of [undoPath, dismissPath, confirmPath]) {
+      assert.deepEqual(await request(route, route === undoPath ? undoKey : { requestId: randomUUID() }, 409),
+        { error: "conversation_archived" })
+    }
+    assert.equal(queryOne("SELECT total_changes() AS n").n, before)
     const calls = records.slice(from).filter(record => !record.body.response_format || record.body.tools)
     assert.equal(calls.length, 6)
     for (const record of calls) {

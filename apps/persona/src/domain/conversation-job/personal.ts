@@ -50,6 +50,8 @@ const inConversation = `${personalTurns} AND ${scope} = ?`
 export function personalContext(conversationId: string, beforeEventId: string, limit: number) {
   return query<EventRow>(`WITH turns AS (
     SELECT input.id, input.rowid AS position, reply.id AS reply_id ${byInput} ${inConversation}
+      AND json_extract(input.metadata, '$.chat_scope') IS NOT NULL
+      AND (${namespace} = ${scope} OR ${namespace} GLOB 'mobile:${uuid}')
       AND input.rowid < (SELECT rowid FROM events WHERE id = ?)
     ORDER BY input.rowid DESC LIMIT ?
   )

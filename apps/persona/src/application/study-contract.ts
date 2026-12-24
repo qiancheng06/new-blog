@@ -1,3 +1,4 @@
+import { studyContext, studyRecall } from "../domain/study/progress.js"
 import assert from "node:assert/strict"
 import { mock } from "node:test"
 import { processMessage } from "../ai-runtime/operators/process-message.js"
@@ -50,6 +51,7 @@ export async function verifyStudy(port: number, token?: string) {
   assert.equal((await call("/reviews/daily?date=" + first)).studySummary, undefined)
   assert.deepEqual(await call("/study/timetable"), { activeSemester: null, courses: [], overrides: [] })
   await call("/study/schedule/generate", "POST", { dryRun: true }, 409)
+  assert.equal(studyRecall(), "")
   assert.doesNotMatch(buildPrompts({ conversationId: "personal:main" }).companionSystemPrompt, /28 考研进度/)
   assert.equal(changes(), before)
   const view = "/study/overview?date=" + first
@@ -312,17 +314,18 @@ async function verifyCompanion(call: Call, subjectId: string) {
   await call("/study/blocks", "POST", {
     ...span(date, "06:00", "07:00"), subjectId, status: "done", notes: "私密备注", allowOverlap: true,
   }, 201)
-  const context = { conversationId: "personal:main", recentEvents: [], todoText: "", projectText: "", workingStateText: "" }
+  const context = { conversationId: "personal:main", recentEvents: [] }
   const before = changes()
   const baseline = buildPrompts({ ...context, memoryContextMaxChars: 0 }).companionSystemPrompt
   const prompts = buildPrompts({ ...context, memoryContextMaxChars: 600 })
   assert(prompts.companionSystemPrompt.length - baseline.length <= 600)
-  assert.match(prompts.companionSystemPrompt, /28 考研进度.*距初试.*冲刺.*今日时间盒1\/1.*数学一60分.*英语一0分\*/)
-  assert(prompts.memoryText.slice(prompts.memoryText.indexOf("28 考研进度")).length <= 300)
+  assert.doesNotMatch(prompts.companionSystemPrompt, /28 考研进度/)
+  assert.match(studyContext(), /28 考研进度.*距初试.*冲刺.*今日时间盒1\/1.*数学一60分.*英语一0分\*/)
+  assert(studyContext().length <= 300)
   assert.doesNotMatch(prompts.companionSystemPrompt, /私密备注|模拟院校|模拟专业/)
   assert.doesNotMatch(prompts.historyText, /28 考研进度/)
   for (const params of [{ conversationId: "telegram:1" }, { conversationId: undefined },
-    { conversationId: "workspace:00000000-0000-4000-8000-000000000001" }, { memoryContextMaxChars: 100 }, { memoryText: "" }]) {
+    { conversationId: "workspace:00000000-0000-4000-8000-000000000001" }, { memoryContextMaxChars: 100 }, { memoryEnabled: false }]) {
     assert.doesNotMatch(buildPrompts({ ...context, ...params }).companionSystemPrompt, /28 考研进度/)
   }
   assert.equal(changes(), before)
@@ -330,7 +333,7 @@ async function verifyCompanion(call: Call, subjectId: string) {
   let sent = ""
   const callCompanion = async (prompt: string) => { sent = prompt; return "你好" }
   const result = await processMessage(event, { callCompanion })
-  assert.match(sent, /28 考研进度/)
+  assert.doesNotMatch(sent, /28 考研进度/)
   assert.equal(result.companionReply, "你好")
   await processMessage(event, { callCompanion, endpoint: "http://127.0.0.1:1" })
   assert.doesNotMatch(sent, /28 考研进度/)

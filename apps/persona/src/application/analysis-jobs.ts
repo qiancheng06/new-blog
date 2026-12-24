@@ -211,7 +211,7 @@ function buildStoredEventPrompts(event: EventRow): {
   const payload = JSON.parse(event.payload) as Record<string, unknown>
   const userText = typeof payload.text === "string" ? payload.text : ""
   const { conversationId, recentEvents } = getConversationContext(event)
-  const prompts = buildPrompts({ conversationId, recentEvents, memoryQuery: userText })
+  const prompts = buildPrompts({ conversationId, recentEvents, memoryEnabled: false })
   return {
     analysisSystemPrompt: prompts.analysisSystemPrompt,
     historyText: prompts.historyText,
