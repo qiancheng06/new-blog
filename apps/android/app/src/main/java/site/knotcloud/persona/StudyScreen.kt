@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,10 +117,54 @@ internal fun StudyNotice(study: Study, state: StudyState) {
 }
 
 @Composable
-internal fun MaimemoRow(display: MaimemoDisplay, retry: () -> Unit) {
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-    Text(display.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-    if (display.retry) TextButton(onClick = retry) { Text("重试") }
+internal fun MaimemoRow(state: StudyState, retry: () -> Unit) {
+  val day = state.dates?.wordDay ?: return
+  var expanded by rememberSaveable(day) { mutableStateOf(false) }
+  Column(Modifier.fillMaxWidth()) {
+    state.maimemo?.let { display ->
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(display.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (display.retry) TextButton(onClick = retry) { Text("重试") }
+      }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(state.wordHint.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.primary)
+      TextButton(onClick = { expanded = !expanded }) {
+        Text("参考节奏")
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "收起" else "展开")
+      }
+    }
+    if (expanded) referenceRhythm(day).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+  }
+}
+
+@Composable
+internal fun CarryoverCard(pending: BlockCarryover, study: Study, enabled: Boolean, compact: Boolean) {
+  var expanded by rememberSaveable { mutableStateOf(false) }
+  Card(Modifier.fillMaxWidth()) {
+    if (compact) {
+      TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+        Text(pending.summary)
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "收起" else "展开")
+      }
+    } else {
+      Text(pending.summary, Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium)
+      TextButton(onClick = study::carryAll, enabled = enabled) { Text("全部顺延今日") }
+    }
+    if (!compact || expanded) for (block in pending.blocks) {
+      HorizontalDivider()
+      Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)) {
+        Text(block.title, style = MaterialTheme.typography.titleSmall)
+        val date = block.date + if (block.dayOffset == 1) "（次日）" else ""
+        Text("$date · ${block.subjectName} · ${block.durationMinutes} 分", style = MaterialTheme.typography.bodySmall)
+        Row {
+          for (action in CarryAction.entries) {
+            TextButton(onClick = { study.carry(block, action) }, enabled = enabled) { Text(action.label) }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -165,10 +210,13 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
       }
       if (dates.server != dates.device) Text("排程按 ${dates.server} · 今日 ${dates.today}", style = MaterialTheme.typography.bodyMedium)
     }
-    state.maimemo?.let { display ->
+    if (state.showMaimemo) {
       item {
-        Card { Box(Modifier.padding(16.dp)) { MaimemoRow(display, study::retryProgress) } }
+        Card { Box(Modifier.padding(16.dp)) { MaimemoRow(state, study::retryProgress) } }
       }
+    }
+    overview.pending?.let { pending ->
+      item { CarryoverCard(pending, study, state.ready, compact = false) }
     }
     item { Text("今日计划 · ${overview.plannedMinutes} 分钟", style = MaterialTheme.typography.titleMedium) }
     items(overview.todayBlocks, key = { "block-${it.id}" }) { block ->

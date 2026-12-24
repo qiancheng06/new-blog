@@ -10,6 +10,12 @@ interface StudyApi {
   @GET("api/mobile/v1/study/maimemo")
   suspend fun maimemo(@Query("refresh") refresh: Int? = null): MaimemoResponse
 
+  @POST("api/mobile/v1/study/blocks/{id}/carryover")
+  suspend fun carryBlock(@Path("id") id: String, @Body request: CarryRequest): CarryReceipt
+
+  @POST("api/mobile/v1/study/carryover/reschedule")
+  suspend fun carryBatch(@Body request: BatchRequest): BatchReceipt
+
   @PATCH("api/mobile/v1/study/plan")
   suspend fun patchPlan(@Body change: StageChange): PlanResponse
 
@@ -67,11 +73,33 @@ interface StudyApi {
   val plan: StudyPlan, val daysUntilExam: Int, val subjects: List<StudySubject>,
   val todayBlocks: List<StudyBlock>, val todayCourses: List<StudyCourse>, val weekSummary: StudyWeek,
   val streakDays: Int,
+  val maimemo: OverviewMaimemo? = null, val carryover: BlockCarryover? = null,
 ) {
+  val pending get() = carryover?.takeIf { it.unfinishedCount > 0 && it.unfinishedMinutes != null && it.blocks.isNotEmpty() }
   val plannedMinutes get() = todayBlocks.sumOf { it.durationMinutes }
   val capsule get() = "28 考研 · ${daysUntilExam} 天 · 今日 " +
     "${todayBlocks.count { it.status == "done" }}/${todayBlocks.count { it.status != "skipped" }} 块"
 }
+
+@Serializable data class BlockCarryover(
+  val unfinishedCount: Int = 0, val unfinishedMinutes: Int? = null, val blocks: List<PendingBlock> = emptyList(),
+) {
+  val summary get() = "待弹性补学 · $unfinishedCount 项（$unfinishedMinutes 分）"
+}
+
+@Serializable data class PendingBlock(
+  val id: String, val date: String, val subjectName: String, val title: String, val durationMinutes: Int,
+  val dayOffset: Int = 0,
+)
+
+@Serializable data class CarryRequest(val action: String, val targetDate: String? = null)
+@Serializable data class CarryReceipt(val block: StudyBlock, val replacement: StudyBlock? = null)
+@Serializable data class BatchRequest(val targetDate: String? = null, val blockIds: List<String>? = null)
+@Serializable data class Unplaced(val id: String, val reason: String)
+@Serializable data class BatchReceipt(
+  val targetDate: String, val rescheduledCount: Int, val unplacedCount: Int,
+  val rescheduled: List<CarryReceipt>, val unplaced: List<Unplaced>,
+)
 
 @Serializable data class StageChange(val stage: String)
 @Serializable data class UnitChange(val completedUnits: Int)
