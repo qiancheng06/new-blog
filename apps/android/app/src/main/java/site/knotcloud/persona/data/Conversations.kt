@@ -10,7 +10,9 @@ import java.io.File
 import java.time.Instant
 
 internal const val PERSONAL = "personal:main"
-private val personalId = Regex("personal:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}")
+private val personalId = Regex("personal:[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[1-8][a-fA-F0-9]{3}-[89aAbB][a-fA-F0-9]{3}-[a-fA-F0-9]{12}")
+
+internal fun isPersonalConversation(id: String) = id == PERSONAL || personalId.matches(id)
 
 @Serializable
 data class ConversationSummary(
@@ -19,7 +21,7 @@ data class ConversationSummary(
   val createdAt: String, val updatedAt: String, val archivedAt: String? = null, val latestSyncSeq: Long,
 ) {
   init {
-    require(isDefault == (conversationId == PERSONAL) && (isDefault || personalId.matches(conversationId)))
+    require(isDefault == (conversationId == PERSONAL) && isPersonalConversation(conversationId))
   }
 }
 

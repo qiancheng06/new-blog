@@ -170,12 +170,14 @@ internal class ChatHistory(
   private val onTodosChanged: () -> Unit = {},
   private val onMetadataChanged: (archived: Boolean) -> Unit = {},
 ) {
-  // Omission is the v1 main conversation, including on pre-conversation servers.
+  init { require(isPersonalConversation(conversationId)) }
+
+  // Only legacy GET sync may omit the main conversation.
   private val wireId = conversationId.takeUnless { it == PERSONAL }
   private val json = createJson()
   private val ui = MutableStateFlow(ChatState(ChatSnapshot(owner)))
   val state = ui.asStateFlow()
-  val cards = ActionCards()
+  val cards = ActionCards { archivedConflict() }
   private val commits = Mutex()
   private var closed = false
   private var refreshJob: Job? = null
@@ -303,6 +305,13 @@ internal class ChatHistory(
     }
   }
 
+  private fun archivedConflict() {
+    if (closed) return
+    setArchived(true)
+    onMetadataChanged(true)
+    afterWrite()
+  }
+
   fun setArchived(value: Boolean) {
     if (!closed) ui.value = ui.value.copy(archived = value)
   }
@@ -329,6 +338,7 @@ internal class ChatHistory(
   }
 
   suspend fun send(text: String, retry: ChatTurn? = null) {
+    require(retry == null || (retry.conversationId == conversationId && retry.userText == text))
     ready.join()
     if (closed || ui.value.archived || ui.value.sendingId != null) return
     // A timed-out POST can already have succeeded by the time the retained
@@ -348,7 +358,7 @@ internal class ChatHistory(
       if (previous == null) commit { it.merge(listOf(turn), device) }
       if (closed) return
       check(!ui.value.archived && canWrite())
-      val response = api?.chat(ChatRequest(text, id, wireId)) ?: ChatResponse("本地演示，配对后即可对话。")
+      val response = api?.chat(ChatRequest(text, id, conversationId)) ?: ChatResponse("本地演示，配对后即可对话。")
       check(response.reply != null && (response.conversationId ?: PERSONAL) == conversationId)
       receive(turn, response, "succeeded")
       retryId = null
@@ -359,9 +369,8 @@ internal class ChatHistory(
         json.decodeFromString<ChatResponse>(e.response()!!.errorBody()!!.string())
       }.getOrNull() else null
       if (closed) return
-      if (e is HttpException && e.code() == 409 && e.apiErrorCode() == "conversation_archived") {
-        setArchived(true)
-        onMetadataChanged(true)
+      if (e.isArchivedConflict()) {
+        archivedConflict()
         // No job was created. Keep the draft for restoration, without a phantom failed turn.
         if (turn.jobId == null) commit { it.copy(turns = it.turns - turn) }
         throw e

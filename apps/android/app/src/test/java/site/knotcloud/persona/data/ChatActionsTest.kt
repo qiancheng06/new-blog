@@ -175,9 +175,13 @@ class ChatActionsTest {
     val fields = """"injectedMemories":[null, 7, {}, {"tier":"profile","id":"a","label":" 工作 "},
       {"tier":"profile","id":"a","label":"重复"},{"tier":"topic","id":"a","label":"话题"},
       {"tier":"timeline","id":"b","label":"时间线"},{"tier":"profile","id":"b","label":" "},
-      {"tier":"other","id":"b","label":"未知"},{"tier":"topic","id":0,"label":"无效"}]"""
+      {"tier":"conversation","id":"a","label":"上周"},{"tier":"study","id":"a","label":"进度"},
+      {"tier":"workspace","id":"a","label":"周报"},{"tier":"other","id":"b","label":"未知"},{"tier":"topic","id":0,"label":"无效"}]"""
     val expected = listOf(MemoryReference("profile", "a", "工作"), MemoryReference("topic", "a", "话题"),
-      MemoryReference("timeline", "b", "时间线"))
+      MemoryReference("timeline", "b", "时间线"), MemoryReference("conversation", "a", "上周"),
+      MemoryReference("study", "a", "进度"), MemoryReference("workspace", "a", "周报"))
+    assertEquals(listOf("画像 · 工作", "主题 · 话题", "时间线 · 时间线", "对话 · 上周", "考研 · 进度", "工作台 · 周报"),
+      expected.map { it.displayLabel })
     val reply = json.decodeFromString<ChatResponse>("""{"reply":"ok",$fields}""")
     assertEquals(expected, reply.injectedMemories)
     val turn = json.decodeFromString<ChatTurn>("""{"createdAt":"now","status":"succeeded","userText":"x",
@@ -218,7 +222,7 @@ class ChatActionsTest {
     }.build()
     val api = Retrofit.Builder().baseUrl("https://fixture.invalid/persona-api/").client(client)
       .addConverterFactory(json.asConverterFactory("application/json".toMediaType())).build().create(MobileApi::class.java)
-    val card = api.chat(ChatRequest("订票", "id")).suggestions().first()
+    val card = api.chat(ChatRequest("订票", "id", PERSONAL)).suggestions().first()
     val cards = ActionCards()
     var reads = 0
     cards.confirm(card, api::confirm) { fail() }
