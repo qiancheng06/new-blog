@@ -740,6 +740,45 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `/ai/review` → `/ai/memory` 4 层全景与直编 | 点击概览条直达 L3 时间线、就地 `PATCH` 编辑并保存、切 L4 工作态页内确认 `DELETE` 清空重置后概览计数归 `0` | `0` | `0 / 0 / 0` |
 | `/plan?tab=projects&project=proj-109` 项目 Bot 进展 | 开关切换 `allowBotAutoProgress`、展示 `Bot · 架构师` / `Bot · 考研规划师` 与 `sourceRef`、新增进展（95%）→ 编辑（98%）→ 页内确认撤回（回算 80%）→ 切「显示已撤回」可见 | `0` | `0 / 0 / 0` |
 
+## 考研 `/study` 一体化重构（三步大纲树与阶段聚焦 + 墨墨深度诊断，Item 111 + Item 114）
+
+基于基线 `58834dea` 在独立纯前端话题分支 `feat/study-outline-diagnosis-workspace` 严格对齐后端契约（`26c2f930:docs/04-application/study-plan.md`），延续 Plan B 温润鼠尾草风格、紧凑小字层级（`11–12.5px`）与零原生弹窗（严禁 `window.confirm` / `alert` / `prompt`），Web SSR 与 `export:desktop` 双通：
+
+### 1. 去 `+1`、阶段聚焦与可编辑两级大纲树（Item 111）
+- **移除机械 `+1` 计数器**：科目卡片与学习块彻底移除 `0/36 讲 [+1]` 与 `incrementUnits` 交互，改为呈现由大纲树聚合的 `weightedProgressPercent`、听课/刷题/二刷统计（`lectureDoneCount / practiceDoneCount / reviewDoneCount / totalNodes`）与 `needsReviewCount` 薄弱标记。
+- **按 `activationState` 分区聚焦**：
+  - 首屏突出 **`active` 进行中科目**（默认聚焦 `英语一`）；
+  - **`planned` 待开启科目**（数学一 / 政治 / 控制工程）默认收起为单行紧凑条 `待开启科目（3 科 · 数学一 / 政治 / 控制工程）`，展开可预览大纲骨架并一键「开启学习」（`PATCH /api/study/subjects/:id` 传 `{ activationState }`）；
+  - **`completed` 已完成科目**独立折叠分区并支持一键恢复进行。
+- **两级大纲树与薄弱待二刷清单（`StudyOutlinePanel.tsx`）**：
+  - 支持直接新增父模块 / 子章节（`POST /api/study/outline/nodes`）、就地编辑标题与备注（`PATCH /api/study/outline/nodes/:id`）、页内二次确认删除（`DELETE /api/study/outline/nodes/:id`，遇 `409` 有子章节冲突清晰提示中文）；
+  - 每节点提供紧凑三步勾选胶囊 **`听课` / `刷题` / `二刷`** + **`需二刷`** 薄弱标记；`source === 'bot'` 节点展示柔和来源徽标（`规划师 · 考研规划师`）；顶部「薄弱待二刷清单」直接消费 `needsReview[]`，支持点击定位与一键取消薄弱。
+- **学习块大纲绑定与跨页兼容**：
+  - 新建/编辑学习块支持可选绑定同科 `outlineNodeId` 与 `outlineStep`（`lecture | practice | review`），时间轴与补学条目展示绑定徽标，完成打卡后同步刷新大纲树与总览；
+  - 首页 `/` `28 考研` 紧凑条、`/calendar` 与 `/ai/review` 兼容新字段且无旧 `+1` 残留。
+
+### 2. 墨墨深度诊断面板（Item 114）
+- **接入与刷新重试（`MaimemoDiagnosisPanel.tsx` + `studyApi.ts`）**：
+  - 融入 `/study` 英语一主区一体化墨墨卡，对接 `GET /api/study/maimemo/diagnosis` 与 `?refresh=1`；
+  - 遇 `409 configuration_changed` 自动丢弃本地旧诊断状态并**自动重试一次**（最多重试 1 次防死循环）。
+- **严谨状态降级**：
+  - `unconfigured` 简洁引导前往 `/system` 配置墨墨 Key，**绝不渲染 `0` 指标**；
+  - `stale === true` 或 `partial === true` 显示温润提示条并保留原 `asOf` 缓存诊断内容；
+  - `error` / `unauthorized` / `rate_limited` 展示脱敏 `errorMessage` 与重新刷新按钮。
+- **4 块高信息密度诊断视图**：
+  1. **真生词 vs 总词量**：对比 `finished/total · studyMinutes` 与 `trueNewCount` / `knownRate` / `trueNewDensity` 及双色占比条；
+  2. **批次密度对比**：按 `batches[]` 区分 `高熟词快筛批 (screening)` / `高密度生词批 (high_density)` / `混合批 (mixed)` 与熟词率、生词密度；
+  3. **未来 3 天复习负载与预警**：展示 `next3Days`（D+1/D+2/D+3）负载条、`next7dTotal`、`stickingCount` 与分级徽标（`安全` / `控速警戒` / `雪崩红线`）；
+  4. **可展开同根词串记芯片 + 控速建议**：支持点击展开 `cognateClusters` 词族标签详情，并附 `recommendations[]` 分级建议。
+
+### 3. Headless Chrome `1440×900` 实测结果（Item 111 + Item 114）
+
+| 页面 / 主题 | 关键实测验证 | `overflowX` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| `/study` 浅色（大纲主视图） | 英语一激活聚焦（无 `+1` 按钮）、待开启 3 科默认折叠条、两级大纲树（6 节点含 `规划师 · 考研规划师` 徽标）、薄弱待二刷清单（2 项）、学习块大纲绑定徽标（2 项） | `0` | `0 / 0` |
+| `/study` 浅色（墨墨深度诊断展开态） | 4 块诊断视图完整渲染（真生词 48 / 熟词率 63% / 3 批次胶囊 / D+1–D+3 负载条与 `控速警戒` / 可展开同根词芯片 + 3 条控速建议）；实测 `409 configuration_changed` 单次自动重拉恢复（`refreshCalls = 2`）与删父节点 `409` 页内中文冲突提示 | `0` | `0 / 0` |
+| `/study` 深色（`data-theme="dark"`） | 深色鼠尾草对比清晰、大纲与 4 块诊断视图完整无裁切；首页 `/`、`/calendar`、`/ai/review` 跨页回归均零错误 | `0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

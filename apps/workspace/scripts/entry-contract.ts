@@ -154,13 +154,24 @@ import {
   buildLocalRfc3339,
   carryStudyBlock,
   computeStudyBlockDayOffset,
+  createStudyBlock,
+  createStudyOutlineNode,
+  deleteStudyOutlineNode,
   describeStudyConflict,
   extractStudyBlockConflicts,
   extractStudyCarryoverErrorMessage,
+  extractStudyOutlineDeleteErrorMessage,
+  fetchMaimemoDiagnosis,
   fetchMaimemoProgress,
+  fetchStudyOutline,
+  flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
   formatIsoTimeHm,
+  formatMaimemoBatchKindLabel,
   formatMaimemoCarryoverHint,
+  formatMaimemoRatePercent,
+  formatMaimemoRiskBadge,
+  formatOutlineNodeSourceBadge,
   formatStudyBlockStartLabel,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
@@ -171,16 +182,25 @@ import {
   getWeekEndSunday,
   getWeekStartMonday,
   hasMaimemoStatusPayload,
+  isMaimemoConfigurationChangedError,
+  isStudyOutlineChildrenConflictError,
   normalizeCarryoverBatchRescheduleResponse,
   normalizeMaimemoCarryover,
+  normalizeMaimemoDiagnosisResponse,
   normalizeMaimemoResponse,
+  normalizeStudyBlock,
   normalizeStudyBlocksResponse,
   normalizeStudyCarryoverQueue,
+  normalizeStudyOutlineResponse,
   normalizeStudyOverview,
   normalizeStudyScheduleGenerateResponse,
+  partitionSubjectsByActivation,
+  patchStudyBlock,
+  patchStudyOutlineNode,
   rescheduleStudyCarryoverBatch,
   resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
+  studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
 } from "../src/features/study/studyApi.js"
 import {
@@ -6548,6 +6568,483 @@ assert(
   ]) {
     assert(
       !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== Item 111 & 114: Study 3-Step Outline Tree, Phased Focus & MaiMemo Deep Diagnosis =====
+{
+  // 1. Desktop 1:1 Mobile API v1 route mapping for outline & diagnosis
+  const outlineAndDiagRoutes: Array<[string, string, string]> = [
+    ["GET", "/api/study/outline?subjectId=s2", "/api/mobile/v1/study/outline"],
+    ["POST", "/api/study/outline/nodes", "/api/mobile/v1/study/outline/nodes"],
+    ["PATCH", "/api/study/outline/nodes/n1", "/api/mobile/v1/study/outline/nodes/n1"],
+    ["DELETE", "/api/study/outline/nodes/n1", "/api/mobile/v1/study/outline/nodes/n1"],
+    ["GET", "/api/study/maimemo/diagnosis", "/api/mobile/v1/study/maimemo/diagnosis"],
+    ["GET", "/api/study/maimemo/diagnosis?refresh=1", "/api/mobile/v1/study/maimemo/diagnosis"],
+  ]
+  for (const [method, webPath, expectedMobilePath] of outlineAndDiagRoutes) {
+    const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath)
+    assert(
+      mapped.method === method && mapped.path === expectedMobilePath && !isWebOnlyDesktopApiPath(webPath),
+      `Desktop proxy must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+    )
+  }
+  const mappedOutlineQuery = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/outline?subjectId=s2")
+  const mappedDiagRefresh = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/maimemo/diagnosis?refresh=1")
+  assert(
+    mappedOutlineQuery.query?.subjectId === "s2" && mappedDiagRefresh.query?.refresh === "1",
+    "Desktop proxy must preserve subjectId and refresh=1 query params for outline & diagnosis",
+  )
+
+  // 2. Item 111: activationState partitioning & 3-step subject aggregation
+  const phasedOverview = normalizeStudyOverview({
+    plan: {
+      id: "p",
+      title: "2028 考研",
+      examYear: 2028,
+      examDate: "2027-12-18",
+      targetSchool: null,
+      targetMajor: null,
+      stage: "foundation",
+      dailyTargetMinutes: 360,
+      createdAt: "2027-03-01T00:00:00.000Z",
+      updatedAt: "2027-03-01T00:00:00.000Z",
+    },
+    daysUntilExam: 292,
+    subjects: [
+      { id: "s1", planId: "p", key: "math1", activationState: "planned", totalNodes: 3, lectureDoneCount: 0, practiceDoneCount: 0, reviewDoneCount: 0, needsReviewCount: 0, weightedProgressPercent: 0, name: "数学一", color: "#4A6349", weeklyTargetMinutes: 900, preferredSlot: "morning", unitLabel: "讲", totalUnits: 36, completedUnits: 0, currentFocus: "", sortOrder: 0, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+      { id: "s2", planId: "p", key: "english1", activationState: "active", totalNodes: 4, lectureDoneCount: 3, practiceDoneCount: 2, reviewDoneCount: 1, needsReviewCount: 2, weightedProgressPercent: 50, name: "英语一", color: "#3F6F8C", weeklyTargetMinutes: 420, preferredSlot: "afternoon", unitLabel: "单元", totalUnits: 30, completedUnits: 0, currentFocus: "", sortOrder: 1, archived: false, updatedAt: "", weekScheduledMinutes: 120, weekDoneMinutes: 60, totalDoneMinutes: 60 },
+      { id: "s3", planId: "p", key: "politics", activationState: "planned", totalNodes: 3, lectureDoneCount: 0, practiceDoneCount: 0, reviewDoneCount: 0, needsReviewCount: 0, weightedProgressPercent: 0, name: "政治", color: "#A25E44", weeklyTargetMinutes: 240, preferredSlot: "evening", unitLabel: "章", totalUnits: 20, completedUnits: 0, currentFocus: "", sortOrder: 2, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+      { id: "s4", planId: "p", key: "control_eng", activationState: "completed", totalNodes: 3, lectureDoneCount: 3, practiceDoneCount: 3, reviewDoneCount: 3, needsReviewCount: 0, weightedProgressPercent: 100, name: "控制工程", color: "#6F5B8E", weeklyTargetMinutes: 720, preferredSlot: "afternoon", unitLabel: "章", totalUnits: 12, completedUnits: 0, currentFocus: "", sortOrder: 3, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+    ],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2027-03-01", weekEnd: "2027-03-07", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 0,
+  })
+  assert(phasedOverview !== null, "phasedOverview must normalize cleanly")
+  const partitioned = partitionSubjectsByActivation(phasedOverview.subjects)
+  assert(
+    partitioned.active.length === 1
+      && partitioned.active[0]?.key === "english1"
+      && partitioned.active[0]?.weightedProgressPercent === 50
+      && partitioned.active[0]?.needsReviewCount === 2
+      && partitioned.planned.length === 2
+      && partitioned.completed.length === 1
+      && partitioned.completed[0]?.key === "control_eng",
+    "partitionSubjectsByActivation must split subjects into active / planned / completed and keep 3-step counts",
+  )
+
+  // 3. Item 111: 2-level outline tree, Bot badge, CRUD & 409 children conflict
+  const sampleOutline = normalizeStudyOutlineResponse({
+    subjectId: "s2",
+    activationState: "active",
+    nodes: [
+      {
+        id: "m1",
+        subjectId: "s2",
+        parentId: null,
+        title: "语法与长难句",
+        sortOrder: 0,
+        lectureDone: true,
+        practiceDone: false,
+        reviewDone: false,
+        needsReview: false,
+        notes: "重点拆解定语从句与倒装",
+        source: "bot",
+        sourceAuthor: "考研规划师",
+        createdAt: "2027-01-01T00:00:00.000Z",
+        updatedAt: "2027-01-01T00:00:00.000Z",
+        children: [
+          {
+            id: "n1",
+            subjectId: "s2",
+            parentId: "m1",
+            title: "三大从句拆分",
+            sortOrder: 1,
+            lectureDone: true,
+            practiceDone: true,
+            reviewDone: false,
+            needsReview: true,
+            notes: null,
+            source: "user",
+            sourceAuthor: null,
+            createdAt: "2027-01-01T00:00:00.000Z",
+            updatedAt: "2027-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    ],
+    progress: {
+      totalNodes: 2,
+      lectureDoneCount: 2,
+      practiceDoneCount: 1,
+      reviewDoneCount: 0,
+      needsReviewCount: 1,
+      weightedProgressPercent: 50,
+    },
+    needsReview: [
+      {
+        id: "n1",
+        subjectId: "s2",
+        parentId: "m1",
+        title: "三大从句拆分",
+        sortOrder: 1,
+        lectureDone: true,
+        practiceDone: true,
+        reviewDone: false,
+        needsReview: true,
+        notes: null,
+        source: "user",
+        sourceAuthor: null,
+        createdAt: "2027-01-01T00:00:00.000Z",
+        updatedAt: "2027-01-01T00:00:00.000Z",
+      },
+    ],
+  })
+  assert(
+    sampleOutline !== null
+      && sampleOutline.nodes.length === 1
+      && sampleOutline.nodes[0]?.children.length === 1
+      && sampleOutline.progress.weightedProgressPercent === 50
+      && sampleOutline.needsReview.length === 1
+      && flattenStudyOutlineNodes(sampleOutline.nodes).length === 2
+      && formatOutlineNodeSourceBadge(sampleOutline.nodes[0]!) === "规划师 · 考研规划师"
+      && formatOutlineNodeSourceBadge(sampleOutline.nodes[0]!.children[0]!) === null,
+    "normalizeStudyOutlineResponse must preserve 2-level tree, progress, needsReview, and bot author badge",
+  )
+
+  const outlineCalls: Array<{ path: string; body?: unknown }> = []
+  const fetchedOutline = await fetchStudyOutline("s2", {
+    fetcher: async <T,>(path: string): Promise<T> => {
+      outlineCalls.push({ path })
+      return sampleOutline as T
+    },
+  })
+  const createdNode = await createStudyOutlineNode(
+    { subjectId: "s2", parentId: "m1", title: "非谓语动词" },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        outlineCalls.push({ path, body })
+        return {
+          node: {
+            id: "n2",
+            subjectId: "s2",
+            parentId: "m1",
+            title: "非谓语动词",
+            sortOrder: 2,
+            lectureDone: false,
+            practiceDone: false,
+            reviewDone: false,
+            needsReview: false,
+            notes: null,
+            source: "user",
+            sourceAuthor: null,
+            createdAt: "2027-01-02T00:00:00.000Z",
+            updatedAt: "2027-01-02T00:00:00.000Z",
+          },
+        } as T
+      },
+    },
+  )
+  const patchedNode = await patchStudyOutlineNode(
+    "n2",
+    { lectureDone: true, needsReview: true },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        outlineCalls.push({ path, body })
+        return { node: { ...createdNode, lectureDone: true, needsReview: true } } as T
+      },
+    },
+  )
+  const deletedNode = await deleteStudyOutlineNode("n2", {
+    deleter: async <T,>(path: string): Promise<T> => {
+      outlineCalls.push({ path })
+      return { id: "n2", deleted: true } as T
+    },
+  })
+  const childrenConflict409 = new PersonaApiError("node has children", 409, { error: "node has children" })
+  assert(
+    fetchedOutline.subjectId === "s2"
+      && outlineCalls[0]?.path === "/api/study/outline?subjectId=s2"
+      && outlineCalls[1]?.path === "/api/study/outline/nodes"
+      && outlineCalls[2]?.path === "/api/study/outline/nodes/n2"
+      && patchedNode.lectureDone === true
+      && patchedNode.needsReview === true
+      && outlineCalls[3]?.path === "/api/study/outline/nodes/n2"
+      && deletedNode.deleted === true
+      && isStudyOutlineChildrenConflictError(childrenConflict409)
+      && extractStudyOutlineDeleteErrorMessage(childrenConflict409).includes("子章节"),
+    "Outline CRUD endpoints and 409 children conflict error extraction must match study-plan.md",
+  )
+
+  // 4. Item 111: Study block outlineNodeId & outlineStep binding
+  const boundBlock = normalizeStudyBlock({
+    id: "b-bound",
+    planId: "p",
+    subjectId: "s2",
+    title: "长难句听课",
+    date: "2027-03-01",
+    startsAt: "2027-03-01T14:00:00+08:00",
+    endsAt: "2027-03-01T15:30:00+08:00",
+    durationMinutes: 90,
+    status: "scheduled",
+    notes: "",
+    source: "manual",
+    outlineNodeId: "n1",
+    outlineStep: "practice",
+    dayOffset: 0,
+    completedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  })
+  const blockMutCalls: Array<{ path: string; body: unknown }> = []
+  await createStudyBlock(
+    {
+      subjectId: "s2",
+      date: "2027-03-01",
+      startsAt: "2027-03-01T14:00:00+08:00",
+      endsAt: "2027-03-01T15:30:00+08:00",
+      outlineNodeId: "n1",
+      outlineStep: "practice",
+    },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        blockMutCalls.push({ path, body })
+        return { block: boundBlock } as T
+      },
+    },
+  )
+  await patchStudyBlock(
+    "b-bound",
+    { outlineNodeId: null, outlineStep: null },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        blockMutCalls.push({ path, body })
+        return { block: { ...boundBlock, outlineNodeId: null, outlineStep: null } } as T
+      },
+    },
+  )
+  assert(
+    boundBlock?.outlineNodeId === "n1"
+      && boundBlock?.outlineStep === "practice"
+      && studyOutlineStepLabel("lecture") === "听课"
+      && studyOutlineStepLabel("practice") === "刷题"
+      && studyOutlineStepLabel("review") === "二刷"
+      && (blockMutCalls[0]?.body as { outlineNodeId?: string; outlineStep?: string })?.outlineNodeId === "n1"
+      && (blockMutCalls[1]?.body as { outlineNodeId?: null; outlineStep?: null })?.outlineNodeId === null,
+    "Study block outline binding and unbinding must conform to study-plan.md",
+  )
+
+  // 5. Item 114: MaiMemo deep diagnosis normalization, degradation & 409 configuration_changed single retry
+  const fullDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "ok",
+    cached: false,
+    stale: false,
+    errorMessage: null,
+    asOf: "2026-12-24T12:00:00.000Z",
+    partial: false,
+    summary: {
+      finished: 96,
+      total: 150,
+      studyMinutes: 54,
+      newCount: 110,
+      reviewCount: 40,
+      unstartedCount: 30,
+      inProgressCount: 24,
+      trueNewCount: 48,
+      knownRate: 0.6,
+      trueNewDensity: 0.4,
+    },
+    batches: [
+      { addedAt: "2026-12-24T02:00:00.000Z", total: 90, finished: 84, wellFamiliar: 40, familiar: 26, vague: 12, forget: 6, unstarted: 6, knownRate: 0.7857, trueNewDensity: 0.2143, kind: "screening" },
+      { addedAt: "2026-12-24T06:30:00.000Z", total: 60, finished: 12, wellFamiliar: 1, familiar: 5, vague: 20, forget: 10, unstarted: 24, knownRate: 0.1667, trueNewDensity: 0.8333, kind: "high_density" },
+    ],
+    forecast: {
+      next3Days: [
+        { date: "2026-12-25", due: 185 },
+        { date: "2026-12-26", due: 140 },
+        { date: "2026-12-27", due: 110 },
+      ],
+      next3dTotal: 435,
+      next7dTotal: 780,
+      stickingCount: 19,
+      riskLevel: "watch",
+    },
+    cognateClusters: [
+      ["generate", "generation"],
+      ["history", "historian", "historical"],
+    ],
+    recommendations: [
+      { code: "cap", level: "watch", title: "按真生词控量", detail: "两轨合计每天以模糊和忘记 80–100 词为上限，达到上限就停新。" },
+    ],
+  })
+  const unconfiguredDiag = normalizeMaimemoDiagnosisResponse({
+    configured: false,
+    status: "unconfigured",
+    cached: false,
+    stale: false,
+    errorMessage: "尚未配置墨墨凭据",
+  })
+  const staleDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "rate_limited",
+    cached: true,
+    stale: true,
+    errorMessage: "墨墨请求过于频繁，请稍后重试",
+    asOf: "2026-12-24T11:30:00.000Z",
+    partial: false,
+    summary: fullDiag?.summary,
+    batches: fullDiag?.batches,
+    forecast: fullDiag?.forecast,
+    cognateClusters: fullDiag?.cognateClusters,
+    recommendations: fullDiag?.recommendations,
+  })
+  const partialDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "partial",
+    cached: false,
+    stale: false,
+    errorMessage: "墨墨数据不完整，仅供参考",
+    asOf: "2026-12-24T12:00:00.000Z",
+    partial: true,
+    summary: fullDiag?.summary,
+    batches: [],
+    forecast: fullDiag?.forecast,
+    cognateClusters: [],
+    recommendations: [],
+  })
+  const leakedErrDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "error",
+    cached: false,
+    stale: false,
+    errorMessage: "Bearer secret_token failed on open.maimemo.com",
+  })
+  assert(
+    fullDiag !== null
+      && fullDiag.summary?.trueNewCount === 48
+      && fullDiag.batches.length === 2
+      && fullDiag.forecast?.riskLevel === "watch"
+      && fullDiag.cognateClusters.length === 2
+      && formatMaimemoRatePercent(0.7857) === "79%"
+      && formatMaimemoBatchKindLabel("screening") === "高熟词快筛批"
+      && formatMaimemoBatchKindLabel("high_density") === "高密度生词批"
+      && formatMaimemoBatchKindLabel("mixed") === "混合批"
+      && formatMaimemoRiskBadge("safe").label === "安全"
+      && formatMaimemoRiskBadge("watch").label === "控速警戒"
+      && formatMaimemoRiskBadge("avalanche_risk").label === "雪崩红线"
+      && unconfiguredDiag?.status === "unconfigured"
+      && unconfiguredDiag.summary === null
+      && unconfiguredDiag.forecast === null
+      && unconfiguredDiag.batches.length === 0
+      && staleDiag?.stale === true
+      && staleDiag.asOf === "2026-12-24T11:30:00.000Z"
+      && staleDiag.summary?.trueNewCount === 48
+      && partialDiag?.partial === true
+      && partialDiag.status === "partial"
+      && leakedErrDiag?.errorMessage !== null
+      && !leakedErrDiag.errorMessage.includes("Bearer")
+      && !leakedErrDiag.errorMessage.includes("open.maimemo.com"),
+    "MaiMemo diagnosis normalizer must preserve 5 sections, never fabricate 0 metrics when unconfigured, and sanitize errors",
+  )
+
+  // 409 configuration_changed auto-discards state and retries exactly ONCE
+  let diagCalls = 0
+  let clearedCount = 0
+  const retriedDiag = await fetchMaimemoDiagnosis({
+    refresh: true,
+    onConfigurationChanged: () => {
+      clearedCount += 1
+    },
+    fetcher: async <T,>(path: string): Promise<T> => {
+      diagCalls += 1
+      assert(path === "/api/study/maimemo/diagnosis?refresh=1", "Diagnosis refresh must pass ?refresh=1")
+      if (diagCalls === 1) {
+        throw new PersonaApiError("configuration_changed", 409, { error: "configuration_changed" })
+      }
+      return fullDiag as T
+    },
+  })
+  assert(
+    diagCalls === 2
+      && clearedCount === 1
+      && retriedDiag.status === "ok"
+      && isMaimemoConfigurationChangedError(new PersonaApiError("configuration_changed", 409, { code: "configuration_changed" })),
+    "fetchMaimemoDiagnosis must discard local state and retry exactly once on 409 configuration_changed",
+  )
+
+  // Repeated 409 must NOT loop infinitely (max 1 retry = 2 total attempts)
+  let loopCalls = 0
+  let threwSecond409 = false
+  try {
+    await fetchMaimemoDiagnosis({
+      fetcher: async () => {
+        loopCalls += 1
+        throw new PersonaApiError("configuration_changed", 409, { error: "configuration_changed" })
+      },
+    })
+  } catch (err) {
+    threwSecond409 = isMaimemoConfigurationChangedError(err)
+  }
+  assert(
+    loopCalls === 2 && threwSecond409,
+    "fetchMaimemoDiagnosis must cap 409 configuration_changed retry to at most 1 attempt",
+  )
+
+  // 6. UI wiring assertions: zero +1 remnants, zero native dialogs, full outline & diagnosis components
+  const studyOutlinePanelSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "StudyOutlinePanel.tsx"),
+    "utf-8",
+  )
+  const maimemoDiagnosisPanelSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "MaimemoDiagnosisPanel.tsx"),
+    "utf-8",
+  )
+  const maimemoStripSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "MaimemoProgressStrip.tsx"),
+    "utf-8",
+  )
+  assert(
+    !studyPageSource.includes("handleStepSubjectUnit")
+      && !studyPageSource.includes("study-unit-step-btn")
+      && !studyPageSource.includes("incrementUnits")
+      && studyPageSource.includes("partitionSubjectsByActivation")
+      && studyPageSource.includes("待开启科目")
+      && studyPageSource.includes("已完成科目")
+      && studyPageSource.includes("StudyOutlinePanel")
+      && studyPageSource.includes("MaimemoDiagnosisPanel")
+      && studyPageSource.includes("outlineNodeId")
+      && studyPageSource.includes("outlineStep")
+      && studyOutlinePanelSource.includes("听课")
+      && studyOutlinePanelSource.includes("刷题")
+      && studyOutlinePanelSource.includes("二刷")
+      && studyOutlinePanelSource.includes("需二刷")
+      && studyOutlinePanelSource.includes("薄弱待二刷")
+      && studyOutlinePanelSource.includes("确认删除")
+      && studyOutlinePanelSource.includes("extractStudyOutlineDeleteErrorMessage")
+      && studyOutlinePanelSource.includes("formatOutlineNodeSourceBadge")
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="summary"')
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="batches"')
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="forecast"')
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="clusters-recommendations"')
+      && maimemoDiagnosisPanelSource.includes('href="/system"')
+      && maimemoDiagnosisPanelSource.includes("data-expanded-cluster"),
+    "Item 111 & 114 UI surfaces must remove +1 blind counters and wire phased focus, 3-step outline tree, block bindings, and 4-block MaiMemo diagnosis",
+  )
+  for (const [label, src] of [
+    ["StudyWorkspacePage.tsx", studyPageSource],
+    ["StudyOutlinePanel.tsx", studyOutlinePanelSource],
+    ["MaimemoDiagnosisPanel.tsx", maimemoDiagnosisPanelSource],
+    ["MaimemoProgressStrip.tsx", maimemoStripSource],
+    ["studyApi.ts", studyApiSource],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
       `${label} must never call native window.confirm/alert/prompt dialogs`,
     )
   }
