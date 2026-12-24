@@ -6181,6 +6181,30 @@ body {
   background: color-mix(in srgb, var(--amber) 14%, var(--surface));
   color: var(--amber);
 }
+.demo-shell .chat-injected-tier.tier-conversation {
+  background: color-mix(in srgb, #3F6F8C 13%, var(--surface));
+  color: #3D627A;
+}
+:root[data-theme=dark] .demo-shell .chat-injected-tier.tier-conversation {
+  background: color-mix(in srgb, #84B1CC 16%, var(--surface));
+  color: #96BDD4;
+}
+.demo-shell .chat-injected-tier.tier-study {
+  background: color-mix(in srgb, #6D628E 13%, var(--surface));
+  color: #625782;
+}
+:root[data-theme=dark] .demo-shell .chat-injected-tier.tier-study {
+  background: color-mix(in srgb, #9B90BE 16%, var(--surface));
+  color: #B4ABD1;
+}
+.demo-shell .chat-injected-tier.tier-workspace {
+  background: color-mix(in srgb, #8F5842 13%, var(--surface));
+  color: #8A543E;
+}
+:root[data-theme=dark] .demo-shell .chat-injected-tier.tier-workspace {
+  background: color-mix(in srgb, #D49B84 16%, var(--surface));
+  color: #D9A791;
+}
 .demo-shell .chat-injected-label {
   color: var(--ink);
   overflow: hidden;
