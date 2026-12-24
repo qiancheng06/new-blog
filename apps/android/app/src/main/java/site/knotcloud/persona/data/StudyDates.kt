@@ -5,6 +5,7 @@ import java.time.format.DateTimeFormatter
 
 internal data class StudyDates(
   val today: LocalDate, val selected: LocalDate, val server: ZoneId, val device: ZoneId,
+  val wordDay: LocalDate = today,
 ) {
   val monday get() = today.with(DayOfWeek.MONDAY)
   // Query the server dates that cover the device's visible day, including DST changes.

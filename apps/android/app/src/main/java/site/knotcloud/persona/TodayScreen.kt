@@ -43,7 +43,8 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study
   val server = remember(snapshot.timeZone, cache.timeZone) {
     runCatching { ZoneId.of(snapshot.timeZone ?: cache.timeZone ?: "Asia/Shanghai") }.getOrDefault(zone)
   }
-  val dates = StudyDates(now.atZone(server).toLocalDate(), page.date, server, zone)
+  val local = now.atZone(server)
+  val dates = StudyDates(local.toLocalDate(), page.date, server, zone, local.wordDay())
   val plan by study.state.collectAsState()
   LaunchedEffect(study, demo, dates) { if (!demo) study.show(dates) }
   val overview = plan.overview?.takeIf { !demo && plan.dates?.today == dates.today }
@@ -102,7 +103,12 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study
         }
       }
     }
-    if (!demo) plan.maimemo?.let { item { MaimemoRow(it, study::retryProgress) } }
+    if (!demo && plan.dates?.wordDay == dates.wordDay && plan.showMaimemo) {
+      item { MaimemoRow(plan, study::retryProgress) }
+    }
+    overview?.pending?.let { pending ->
+      item { CarryoverCard(pending, study, plan.ready, compact = true) }
+    }
     item { CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show) }
     state.error?.let { error ->
       item {
