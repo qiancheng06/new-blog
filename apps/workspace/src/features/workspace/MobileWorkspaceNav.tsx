@@ -47,7 +47,7 @@ export function MobileWorkspaceNav({ compact = false }: { compact?: boolean }) {
       {compact ? <button ref={triggerRef} type="button" className="mobile-menu" aria-label="打开导航" aria-controls="mobile-workspace-drawer" aria-expanded={open} onClick={() => setOpen(true)}><Menu size={19} /></button> : <header className="mobile-workspace-nav">
         <Link className="mobile-workspace-home" href="/" aria-label="返回工作台首页">
           <span className="mobile-workspace-mark" aria-hidden="true"><Sparkles size={17} /></span>
-          <span><strong>Persona</strong><small>工作台</small></span>
+          <span><strong>Today</strong><small>工作台</small></span>
         </Link>
         <button
           ref={triggerRef}

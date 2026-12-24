@@ -11,10 +11,10 @@ import "../demo-workspace.css"
 export const metadata: Metadata = {
   ...pwaMetadata,
   title: {
-    default: "AI 中心 | Persona",
-    template: "%s | Persona AI",
+    default: "AI 中心 | Today",
+    template: "%s | Today AI",
   },
-  description: "Persona 的 AI 对话、模型连接与记忆管理模块。",
+  description: "Today 的 AI 对话、模型连接与记忆管理模块。",
 }
 export const viewport = pwaViewport
 

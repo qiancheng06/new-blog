@@ -7,8 +7,8 @@ import "../demo-workspace.css"
 
 export const metadata: Metadata = {
   ...pwaMetadata,
-  title: "Persona 工作台",
-  description: "汇聚项目、待办、知识、记忆与 Companion 的本地工作台。",
+  title: "Today 工作台",
+  description: "汇聚项目、待办、知识、记忆与 Companion 的 Today 工作台。",
 }
 export const viewport = pwaViewport
 
