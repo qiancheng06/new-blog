@@ -29,6 +29,7 @@ import {
   applyLocalSendReceipt,
   applyOlderSyncPage,
   archiveChatConversation,
+  buildTurnFromPostChatResponse,
   createChatConversation,
   createEmptyConversationSyncState,
   DEFAULT_CHAT_SYNC_LIMIT,
@@ -42,7 +43,6 @@ import {
   isConversationNotFoundError,
   isProtectedDefaultConversation,
   mergeSyncedTurns,
-  normalizeInjectedMemories,
   patchTurnActionStatus,
   removeOptimisticTurn,
   resolveActiveConversationId,
@@ -55,11 +55,14 @@ import {
   type ChatMessage,
   type ChatSyncStatus,
   type ConversationSyncState,
+  type PostChatReceiptPayload,
   type SyncedChatTurn,
 } from "./chatSyncApi"
 import {
   createChatRequest,
   createChatRequestId,
+  isValidPersonalConversationId,
+  normalizePersonalConversationId,
   PERSONAL_CONVERSATION_ID,
   type WorkspaceChatRequest,
 } from "./conversationId"
@@ -109,6 +112,7 @@ export interface WorkspaceChatContextValue {
     result?: ChatActionResult,
     meta?: { undone?: boolean; canUndo?: boolean },
   ) => void
+  handleConversationArchived: (conversationId?: string) => Promise<void>
   // Multi-conversation management
   conversations: ChatConversationSummary[]
   defaultConversationId: string
@@ -138,17 +142,7 @@ const WorkspaceChatContext = createContext<WorkspaceChatContextValue | null>(nul
 
 class EmptyChatReplyError extends Error {}
 
-interface PostChatResponse {
-  reply?: unknown
-  eventId?: unknown
-  sourceEventId?: unknown
-  replyEventId?: unknown
-  jobId?: unknown
-  conversationJobId?: unknown
-  syncSeq?: unknown
-  actions?: unknown
-  injectedMemories?: unknown
-}
+type PostChatResponse = PostChatReceiptPayload
 
 function buildFallbackConversationSummary(
   conversationId: string,
@@ -174,7 +168,7 @@ function buildFallbackConversationSummary(
 function readStoredConversationPreference(): string | null {
   try {
     const raw = window.localStorage.getItem(ACTIVE_CONVERSATION_STORAGE_KEY)?.trim()
-    return raw || null
+    return isValidPersonalConversationId(raw) ? raw.toLowerCase() : null
   } catch {
     return null
   }
@@ -182,7 +176,10 @@ function readStoredConversationPreference(): string | null {
 
 function persistConversationPreference(conversationId: string): void {
   try {
-    window.localStorage.setItem(ACTIVE_CONVERSATION_STORAGE_KEY, conversationId)
+    window.localStorage.setItem(
+      ACTIVE_CONVERSATION_STORAGE_KEY,
+      normalizePersonalConversationId(conversationId, PERSONAL_CONVERSATION_ID),
+    )
   } catch {
     // Ignore restricted storage.
   }
@@ -461,8 +458,14 @@ export function WorkspaceChatProvider({
 
   const selectConversation = useCallback(
     (conversationId: string, summary?: ChatConversationSummary) => {
-      const targetId = conversationId.trim() || defaultConversationIdRef.current || PERSONAL_CONVERSATION_ID
-      if (summary) {
+      const fallbackId = normalizePersonalConversationId(
+        defaultConversationIdRef.current,
+        PERSONAL_CONVERSATION_ID,
+      )
+      const targetId = isValidPersonalConversationId(conversationId)
+        ? conversationId.trim().toLowerCase()
+        : fallbackId
+      if (summary && isValidPersonalConversationId(summary.conversationId)) {
         cacheConversationMeta([summary])
       }
       activeConversationIdRef.current = targetId
@@ -775,6 +778,35 @@ export function WorkspaceChatProvider({
     [broadcastSyncPing, syncDeltaForConversation, updateSyncState],
   )
 
+  const handleConversationArchived = useCallback(
+    async (conversationId?: string) => {
+      const targetId = normalizePersonalConversationId(
+        conversationId ?? activeConversationIdRef.current,
+        defaultConversationIdRef.current,
+      )
+      if (!isProtectedDefaultConversation(targetId, conversationMetaMapRef.current[targetId])) {
+        const prevMeta = conversationMetaMapRef.current[targetId]
+          ?? buildFallbackConversationSummary(targetId, defaultConversationIdRef.current)
+        cacheConversationMeta([
+          { ...prevMeta, archivedAt: prevMeta.archivedAt ?? new Date().toISOString() },
+        ])
+        setConversations((current) =>
+          current.filter((item) => item.conversationId !== targetId),
+        )
+      }
+      setOnline(true)
+      broadcastSyncPing("conversation_archived", targetId)
+      await Promise.all([
+        refreshConversations(),
+        fetchChatConversations({ includeArchived: true, limit: 100 })
+          .then((res) => cacheConversationMeta(res.items))
+          .catch(() => {}),
+        syncDeltaForConversation(targetId),
+      ])
+    },
+    [broadcastSyncPing, cacheConversationMeta, refreshConversations, syncDeltaForConversation],
+  )
+
   const clearMessages = useCallback(() => {
     const currentId = activeConversationIdRef.current
     updateSyncState(currentId, (current) => ({ ...current, localAlerts: [] }))
@@ -801,7 +833,10 @@ export function WorkspaceChatProvider({
   const send = useCallback(
     async (event: FormEvent, settingsOverride?: AiSettingsConfig) => {
       event.preventDefault()
-      const targetConversationId = activeConversationIdRef.current
+      const targetConversationId = normalizePersonalConversationId(
+        activeConversationIdRef.current,
+        defaultConversationIdRef.current,
+      )
       const text = (inputsMap[targetConversationId] ?? "").trim()
       if (!text || activeSendControllersRef.current.get(targetConversationId)) return
 
@@ -897,53 +932,25 @@ export function WorkspaceChatProvider({
         },
       )
         if (activeSendControllersRef.current.get(targetConversationId) !== controller) return
-        const reply = data?.reply
-        if (typeof reply !== "string" || !reply.trim()) throw new EmptyChatReplyError()
-
-        const jobId = typeof data.jobId === "string" && data.jobId.trim()
-          ? data.jobId.trim()
-          : typeof data.conversationJobId === "string" && data.conversationJobId.trim()
-            ? data.conversationJobId.trim()
-            : optimisticJobId
-        const sourceEventId = typeof data.sourceEventId === "string" && data.sourceEventId.trim()
-          ? data.sourceEventId.trim()
-          : typeof data.eventId === "string" && data.eventId.trim()
-            ? data.eventId.trim()
-            : jobId
-        const replyEventId = typeof data.replyEventId === "string" && data.replyEventId.trim()
-          ? data.replyEventId.trim()
-          : null
-        const syncSeq = typeof data.syncSeq === "number" && Number.isSafeInteger(data.syncSeq) && data.syncSeq >= 0
-          ? data.syncSeq
-          : 0
-        const actions = normalizeChatActions(data.actions, sourceEventId)
-        const injectedMemories = normalizeInjectedMemories(data.injectedMemories)
-
-        const resolvedTurn: SyncedChatTurn = {
-          jobId,
-          sourceEventId,
-          replyEventId,
-          clientRequestId: request.requestId,
-          syncSeq,
-          createdAt: nowIso,
-          updatedAt: new Date().toISOString(),
+        const resolvedTurn = buildTurnFromPostChatResponse(data, {
           conversationId: targetConversationId,
-          status: "succeeded",
-          origin: localOrigin,
+          clientRequestId: request.requestId,
+          optimisticJobId,
           userText: text,
-          replyText: reply,
-          errorMessage: null,
-          actions,
-          ...(injectedMemories.length > 0 ? { injectedMemories } : {}),
-        }
+          origin: localOrigin,
+          createdAt: nowIso,
+          normalizeActions: normalizeChatActions,
+        })
+        if (!resolvedTurn) throw new EmptyChatReplyError()
 
         const hasNewAutoAppliedTodo =
-          collectUnseenAutoAppliedTodoActionIds(actions, seenAutoAppliedTodoIdsRef.current).length > 0
+          collectUnseenAutoAppliedTodoActionIds(resolvedTurn.actions, seenAutoAppliedTodoIdsRef.current).length > 0
 
         retryRequestMapRef.current.set(targetConversationId, null)
         setOnline(true)
-        // Do NOT advance latestSyncSeq from POST /api/chat — reconcile turn locally,
-        // then run incremental delta sync AND refresh conversation list (for auto title).
+        // Do NOT advance latestSyncSeq from POST /api/chat — reconcile turn locally
+        // (immediately mounting top-level injectedMemories & actions), then run incremental
+        // delta sync AND refresh conversation list (for auto title).
         updateSyncState(targetConversationId, (current) => applyLocalSendReceipt(current, resolvedTurn))
         if (hasNewAutoAppliedTodo) {
           notifyRuntimeWorkChanged()
@@ -956,21 +963,12 @@ export function WorkspaceChatProvider({
 
         if (isConversationArchivedError(error)) {
           retryRequestMapRef.current.set(targetConversationId, null)
-          setOnline(true)
           setInputsMap((prev) => ({
             ...prev,
             [targetConversationId]: (prev[targetConversationId] ?? "").trim()
               ? prev[targetConversationId]
               : text,
           }))
-          const prevMeta = conversationMetaMapRef.current[targetConversationId]
-            ?? buildFallbackConversationSummary(targetConversationId, defaultConversationIdRef.current)
-          cacheConversationMeta([
-            { ...prevMeta, archivedAt: prevMeta.archivedAt ?? new Date().toISOString() },
-          ])
-          setConversations((current) =>
-            current.filter((item) => item.conversationId !== targetConversationId),
-          )
           updateSyncState(targetConversationId, (current) => ({
             ...removeOptimisticTurn(current, request.requestId),
             localAlerts: [
@@ -984,7 +982,7 @@ export function WorkspaceChatProvider({
               },
             ],
           }))
-          void refreshConversations()
+          void handleConversationArchived(targetConversationId)
           return
         }
 
@@ -1028,7 +1026,7 @@ export function WorkspaceChatProvider({
     },
     [
       broadcastSyncPing,
-      cacheConversationMeta,
+      handleConversationArchived,
       inputsMap,
       refreshConversations,
       syncDeltaForConversation,
@@ -1070,6 +1068,7 @@ export function WorkspaceChatProvider({
       clearMessages,
       send,
       markActionStatus,
+      handleConversationArchived,
       conversations,
       defaultConversationId,
       activeConversationId,
@@ -1105,6 +1104,7 @@ export function WorkspaceChatProvider({
       clearMessages,
       send,
       markActionStatus,
+      handleConversationArchived,
       conversations,
       defaultConversationId,
       activeConversationId,

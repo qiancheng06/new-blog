@@ -479,7 +479,7 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 ### 3. 对话动作卡 `directApply` 与 `injectedMemories` 引用记忆可解释性
 - **`ChatActionCards.tsx` + `chatActionsApi.ts`**：仅对 `kind === "memoryProposal"` 在 `pending` 可操作态展示 **`直接记住`**（`{ requestId, directApply: true }`）与 **`加入待审`**（`{ requestId, directApply: false }`）+ **`忽略`**；成功后分别展示 **`已记住`** / **`已加入待审`** 回执并触发 `notifyMemoryProposalsChanged()`；`todo` / `calendar` 严格只传 `{ requestId }` 并保持原有「确认 / 忽略」与「已添加」态不变。
-- **`InjectedMemoriesBadge.tsx` + `chatSyncApi.ts` + `WorkspaceChatProvider.tsx`**：归一化透传 `GET /api/chat/sync`（及 `POST /api/chat`）轮次中的 `injectedMemories: [{ tier, id, label }]`，在首页 `TodayAgentCanvas`、`/ai`（`AiChatPage`）与 `ChatDock` 的助手回复下方渲染轻巧折叠标签 **`引用记忆 N`**（点击原地展开层级标签 `画像` / `主题` / `时间线` 与 `label`；无引用时零占位）。
+- **`InjectedMemoriesBadge.tsx` + `chatSyncApi.ts` + `WorkspaceChatProvider.tsx`**：白名单归一化 6 类引用来源（`profile` 画像、`topic` 主题、`timeline` 时间线、`conversation` 对话、`study` 考研、`workspace` 工作台），在 `POST /api/chat`（及桌面 `/api/mobile/v1/chat`）首发响应即挂载至当轮助手气泡并与 `GET /api/chat/sync` 合并保持同构，在首页 `TodayAgentCanvas`、`/ai`（`AiChatPage`）与 `ChatDock` 渲染轻巧折叠标签 **`本次引用 N`**（空数组或未返回时零占位）。
 
 ### 4. `/system` Web-only 随手记分析失败任务重试
 - Web 模式下（`!isDesktop && !isDesktopBundle()`）自动读取 `GET /api/analysis-jobs?status=failed&limit=20&offset=0`，在「运行总览」展示紧凑单行「随手记分析失败」列表（含本地化错误摘要、尝试次数与时间），点击「重试」提交 `POST /api/analysis-jobs/:id/retry`（正文 `{}`，兼容 `202` 响应后刷新）；
@@ -544,6 +544,23 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 首页 `/` 右侧上下文栏 | 浅色 | 全部 5 区块完整落于视口：`rail 42→892 (850px)`、`todos 110→210`、`calendar 210→388`、`study 388→486 (98px)`、`summary 492→625 (133px)`、`followup 630→885 (255px)`、`orcaRow 802→822`、`orcaHint 844→856`（距底沿留白 `29px`，`followupScrollOverflow = 0`、`orcaBottomClipped = false`） | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
 | `/calendar` 月/周视图叠加 | 浅色 | 议程与周视图同时展示只读课次（`agendaCourses = 2`、`agendaCourseButtons = 0`、`timeCourses = 2`）与学习块（`agendaBlocks = 5`、`timeBlocks = 5`） | `overflowX = 0` | `0 / 0 / 0` |
 | `/ai/review` `studySummary` 联动 | 浅色 | 有 `studySummary` 时展示单行紧凑摘要条与 4 科明细；省略 `studySummary` 时 `stripPresent = false` 零占位 | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
+
+## 会话严格隔离、POST 即时引用与 6 类引用来源徽标（`feat/chat-isolation-workspace`）
+
+基于核心后端 `feat/chat-isolation-ondemand-recall`（`4553929d`）完成工作台 Web 与 Windows 桌面端对接：
+
+### 1. 显式 `personal:*` `conversationId` 校验与防越界收口（`conversationId.ts`、`chatSyncApi.ts`、`WorkspaceChatProvider.tsx`）
+- 新增 `isValidPersonalConversationId` 与 `normalizePersonalConversationId`，严格限定会话标识仅为 `personal:main` 或 `personal:<uuid>`，拒绝并兜底收口空值、裸 UUID、`workspace:*`、`mobile:*`、`telegram:*` 等非个人命名空间；
+- 覆盖本地存储恢复（`readStoredConversationPreference` / `persistConversationPreference`）、会话切换（`selectConversation`）、列表归一化（`normalizeConversationSummary` / `resolveActiveConversationId`）、请求构造（`createChatRequest`、`buildChatSyncPath`、`updateChatConversation`、`archiveChatConversation`）及 `POST /api/chat`（桌面端 1:1 映射 `POST /api/mobile/v1/chat`），确保发送与同步始终显式携带合法 `personal:*`。
+
+### 2. 动作卡片 `409 conversation_archived` 归档只读联动（`chatActionsApi.ts`、`ChatActionCards.tsx`、`WorkspaceChatProvider.tsx`）
+- `classifyChatActionError` 对 `confirm`、`dismiss`、`undo` 任一操作收到的 `409 conversation_archived`（兼容 `message` 与 `payload.error`）统一归类为 `conversationArchived: true` 并展示清晰中文提示 **「当前对话已归档，请先恢复后再操作」**（`memoryProposal` 直接记住亦优先保留该归档提示，不被覆盖为不支持直接记住）；
+- `ChatActionCards.tsx` 在三类操作命中 `409 conversation_archived` 时统一触发 `WorkspaceChatProvider.handleConversationArchived()`：立即将该会话标记为已归档只读态（显示底部「已归档 · 恢复对话」条并禁用输入框）、广播跨标签页同步，并刷新活跃会话列表、含归档会话元数据及当前会话增量同步，全程零 `window.confirm` / `window.alert` / `window.prompt`。
+
+### 3. 6 类 `injectedMemories` 来源徽标与 `POST /api/chat` 首发即渲染（`chatSyncApi.ts`、`InjectedMemoriesBadge.tsx`、`demo-workspace.css`、`WorkspaceChatProvider.tsx`）
+- **`chatSyncApi.ts`**：`InjectedMemoryTier` 扩展为 `"profile" | "topic" | "timeline" | "conversation" | "study" | "workspace"`，白名单严格解析并去重（过滤未知或残缺 tier）；`injectedMemoryTierLabel` 精确映射为 `画像` / `主题` / `时间线` / `对话` / `考研` / `工作台`。
+- **`InjectedMemoriesBadge.tsx` & `demo-workspace.css`**：折叠按钮文案升级为 **「本次引用 N」**；空数组 `[]` 或未返回时返回 `null` 零占位；为新增 `conversation`（温润灰蓝）、`study`（温润灰紫）、`workspace`（温润陶褐）补齐方案 B 浅/深色低饱和胶囊样式，与既有 `profile` / `topic` / `timeline` 协调统一。
+- **`WorkspaceChatProvider.tsx`**：新增 `buildTurnFromPostChatResponse`，发送 `POST /api/chat`（含桌面 `/api/mobile/v1/chat`）收到顶层 `injectedMemories` 后立即归一化并挂载至当轮助手回复气泡（无需等待下一次 `GET /api/chat/sync`，且不提前推进 `latestSyncSeq` 水位线），后续 `GET /api/chat/sync` 增量合并保持同构一致，`TodayAgentCanvas`、`/ai` 与 `ChatDock` 均即时呈现。
 
 ## 回退基线与一键回退记录
 

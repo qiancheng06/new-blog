@@ -27,11 +27,11 @@ export function InjectedMemoriesBadge({ memories, compact = false }: InjectedMem
         onClick={() => setOpen((current) => !current)}
       >
         <BookMarked size={11} aria-hidden="true" />
-        <span>引用记忆 {memories.length}</span>
+        <span>本次引用 {memories.length}</span>
         {open ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
       </button>
       {open ? (
-        <ul className="chat-injected-list" aria-label="本轮引用的记忆">
+        <ul className="chat-injected-list" aria-label="本次引用来源">
           {memories.map((mem) => (
             <li key={`${mem.tier}-${mem.id}`} className="chat-injected-item">
               <span className={`chat-injected-tier tier-${mem.tier}`}>

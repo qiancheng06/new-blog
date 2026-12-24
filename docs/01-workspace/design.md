@@ -65,10 +65,10 @@ apps/workspace/
     ai-console/                复盘与记忆外壳 AiConsoleShell、单栏对话+二级参数抽屉 AiChatPage、
                                六标签全生命周期记忆治理页 AiMemoryPage（画像/主题/时间线/待审核/已审历史/短期专注 + 服务端防抖搜索 + 状态筛选 + 置顶/编辑/软治理/分页 + 审前修订与快捷原因胶囊）、一屏三列晚间复盘 AiReviewPage（真实 confidence/sourceText + 快捷原因胶囊与可选 reason）、模型连接与设置页、
                                移动设备管理 MobileDevicesPanel（含 100% 本地 ISO/IEC 18004 QR 编码器 qrCodeEncoder.ts 与配对 URI/倒计时纯函数 mobilePairingQr.ts）
-    chat/                      多会话全局状态 WorkspaceChatProvider（按 conversationId 独立隔离 syncStateMap 水位线 + 跨标签页广播 + 409 已归档保护 + 新增/增量同步自动待办自动触发 notifyRuntimeWorkChanged）、
-                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉含 injectedMemories 归一化 + 水位线隔离纯函数 + formatOriginBadge 精准区分 Windows 桌面端「桌面」与 Android「手机」）、
-                               引用记忆轻折叠标签 InjectedMemoriesBadge.tsx（TodayAgentCanvas / AiChatPage / ChatDock 共用，无引用零占位）、
-                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略/一键撤销 API chatActionsApi.ts（todo 自动生效 autoApplied / canUndo / undone 与 POST /api/chat/actions/:actionId/undo、memoryProposal 专属 directApply 一步生效/入待审）、多态确认与撤销卡片 ChatActionCards.tsx
+    chat/                      多会话全局状态 WorkspaceChatProvider（按 conversationId 独立隔离 syncStateMap 水位线 + 显式 personal:main / personal:<uuid> 校验收口 + POST /api/chat 顶层 injectedMemories 首发即挂载 + 跨标签页广播 + 409 conversation_archived 归档保护覆盖发送与动作 confirm/dismiss/undo + 新增/增量同步自动待办自动触发 notifyRuntimeWorkChanged）、
+                               多会话与水位线同步适配 chatSyncApi.ts（/api/chat/conversations CRUD/搜索 + /api/chat/sync 翻页/增量续拉 + 6 类 injectedMemories 白名单归一化 profile/topic/timeline/conversation/study/workspace 与 buildTurnFromPostChatResponse + 水位线隔离纯函数 + formatOriginBadge 精准区分 Windows 桌面端「桌面」与 Android「手机」）、
+                               本次引用来源轻折叠标签 InjectedMemoriesBadge.tsx（折叠文案「本次引用 N」，6 类温润克制浅/深胶囊配色，TodayAgentCanvas / AiChatPage / ChatDock 共用，空数组零占位）、
+                               历史搜索/归档/恢复弹窗 ConversationHistoryModal.tsx、薄消费 Hook useWorkspaceChat、右侧常驻 Companion ChatDock、动作归一化与确认/忽略/一键撤销 API chatActionsApi.ts（todo 自动生效 autoApplied / canUndo / undone 与 POST /api/chat/actions/:actionId/undo、memoryProposal 专属 directApply 一步生效/入待审、confirm/dismiss/undo 遇 409 conversation_archived 中文提示与归档态刷新）、多态确认与撤销卡片 ChatActionCards.tsx
     daily-summary/             每日总结与 Obsidian 归档面板 DailySummaryPanel
     projects/                  RuntimeProjectsPanel（+ 保留冻结的 ProjectsPanel）
     todos/                     RuntimeTodosPanel（+ 保留冻结的 TodosPanel）
@@ -108,8 +108,8 @@ WorkspaceOverview / TodayFocus / WorkspaceSidebar / PlanWorkspacePage / Calendar
   +-- WorkspaceDataProvider (监听 RUNTIME_WORK_CHANGED_EVENT + focus/visibilitychange)
   +-- runtimeWorkApi.ts (fetchAllRuntimePages 全量分页 + 500 字安全审计原因)
   +-- capturesApi.ts & followUpApi.ts (GET/POST /api/captures 幂等重试 + CAPTURES_CHANGED_EVENT、GET /api/memory/proposals?status=pending + MEMORY_PROPOSALS_CHANGED_EVENT)
-  +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、按 conversationId 独立隔离的 syncStateMap、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、409 已归档只读保护、新增/增量自动待办去重触发 notifyRuntimeWorkChanged、formatOriginBadge 区分「桌面 / 手机 / Telegram」、BroadcastChannel 跨标签同步)
-  +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化含 autoApplied/canUndo/undone、POST /api/chat/actions/:actionId/confirm & /dismiss & /undo 幂等重试与桌面态 1:1 映射 /api/mobile/v1/chat/actions/:actionId/undo)
+  +-- chatSyncApi.ts & WorkspaceChatProvider.tsx (多会话 GET/POST/PATCH/DELETE /api/chat/conversations、显式 personal:main / personal:<uuid> 校验与防非法前缀回退、按 conversationId 独立隔离的 syncStateMap、POST /api/chat 顶层 6 类 injectedMemories 首发即挂载、GET /api/chat/sync 首屏/before 翻页/afterSeq 增量循环续拉、jobId 高 syncSeq 合并、发送与动作 409 conversation_archived 归档只读态自动刷新、新增/增量自动待办去重触发 notifyRuntimeWorkChanged、formatOriginBadge 区分「桌面 / 手机 / Telegram」、BroadcastChannel 跨标签同步)
+  +-- chatActionsApi.ts (POST /api/chat 与 /api/chat/sync actions[] 归一化含 autoApplied/canUndo/undone、POST /api/chat/actions/:actionId/confirm & /dismiss & /undo 幂等重试、409 conversation_archived 统一中文提示与归档态刷新、桌面态 1:1 映射 /api/mobile/v1/chat/actions/:actionId/*)
   +-- memoryApi.ts (/api/memory/profile|topics|timeline|search|proposals 分页/服务端搜索/增改/置顶/软治理/审前编辑审核)
   +-- dailyReviewApi.ts (GET /api/reviews/daily?date=... 真实 confidence/sourceText 与可选 studySummary 归一化、404 并行降级拼装)
   +-- studyApi.ts (GET /api/study/overview、PATCH /api/study/plan|subjects/:id、GET/POST/PATCH/DELETE /api/study/blocks、POST /api/study/schedule/generate dryRun 预览与落库、409 conflicts 解析与 STUDY_DATA_CHANGED_EVENT 联动，桌面态 1:1 透传 /api/mobile/v1/study/*)

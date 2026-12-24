@@ -1,6 +1,12 @@
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
-import { createChatRequest, getWorkspaceConversationId, PERSONAL_CONVERSATION_ID } from "../src/features/chat/conversationId.js"
+import {
+  createChatRequest,
+  getWorkspaceConversationId,
+  isValidPersonalConversationId,
+  normalizePersonalConversationId,
+  PERSONAL_CONVERSATION_ID,
+} from "../src/features/chat/conversationId.js"
 import {
   applyDeltaSyncResult,
   applyInitialSyncPage,
@@ -9,16 +15,21 @@ import {
   archiveChatConversation,
   buildChatConversationsPath,
   buildChatSyncPath,
+  buildTurnFromPostChatResponse,
   createChatConversation,
   createEmptyConversationSyncState,
   fetchAllChatSyncDeltas,
   fetchChatConversations,
   fetchChatSyncInitial,
   formatOriginBadge,
+  INJECTED_MEMORY_TIERS,
+  injectedMemoryTierLabel,
   isConversationArchivedError,
   isConversationNotFoundError,
+  isInjectedMemoryTier,
   isProtectedDefaultConversation,
   mergeSyncedTurns,
+  normalizeConversationSummary,
   normalizeInjectedMemories,
   normalizeSyncedTurn,
   patchTurnActionStatus,
@@ -28,6 +39,7 @@ import {
   updateChatConversation,
   validateConversationTitle,
   type ChatConversationSummary,
+  type InjectedMemoryTier,
   type SyncedChatTurn,
 } from "../src/features/chat/chatSyncApi.js"
 import {
@@ -64,9 +76,11 @@ import {
   collectUnseenAutoAppliedTodoActionIds,
   collectUnseenUndoneTodoActionIds,
   confirmChatAction,
+  CONVERSATION_ARCHIVED_ACTION_MESSAGE,
   getOrCreateActionConfirmRequestId,
   getOrCreateActionRequestId,
   getSharedChatActionState,
+  isChatActionConversationArchivedError,
   normalizeChatActions,
   resolveChatActionDisplayState,
   setSharedChatActionState,
@@ -3680,7 +3694,7 @@ assert(
 const injectedBadgeSource = readFileSync(join(workspaceRoot, "src", "features", "chat", "InjectedMemoriesBadge.tsx"), "utf-8")
 assert(
   injectedBadgeSource.includes("if (!memories || memories.length === 0) return null")
-    && injectedBadgeSource.includes("引用记忆 {memories.length}")
+    && injectedBadgeSource.includes("本次引用 {memories.length}")
     && todayAgentCanvas.includes("<InjectedMemoriesBadge")
     && aiChat.includes("<InjectedMemoriesBadge")
     && chatDock.includes("<InjectedMemoriesBadge"),
@@ -4391,6 +4405,320 @@ assert(
     && aiReviewStudySource.includes("showStudySummary")
     && aiReviewStudySource.includes("STUDY_DATA_CHANGED_EVENT"),
   "AiReviewPage must render compact studySummary strip when present and hide cleanly when absent",
+)
+
+// ===== Item 91: Chat Isolation, Immediate POST injectedMemories & 6-Tier Reference Badge =====
+
+// 1. 6-tier injectedMemories whitelist parsing, deduplication & exact Chinese labels
+assert(
+  INJECTED_MEMORY_TIERS.length === 6
+    && isInjectedMemoryTier("profile")
+    && isInjectedMemoryTier("topic")
+    && isInjectedMemoryTier("timeline")
+    && isInjectedMemoryTier("conversation")
+    && isInjectedMemoryTier("study")
+    && isInjectedMemoryTier("workspace")
+    && !isInjectedMemoryTier("daily_note")
+    && !isInjectedMemoryTier("unknown")
+    && !isInjectedMemoryTier(""),
+  "INJECTED_MEMORY_TIERS must whitelist strictly the 6 supported tiers and reject unknown tiers",
+)
+
+const expectedTierLabels: Record<InjectedMemoryTier, string> = {
+  profile: "画像",
+  topic: "主题",
+  timeline: "时间线",
+  conversation: "对话",
+  study: "考研",
+  workspace: "工作台",
+}
+for (const tier of INJECTED_MEMORY_TIERS) {
+  assert(
+    injectedMemoryTierLabel(tier) === expectedTierLabels[tier],
+    `injectedMemoryTierLabel(${tier}) must map to ${expectedTierLabels[tier]}`,
+  )
+}
+
+const sixTierRefs = normalizeInjectedMemories([
+  { tier: "profile", id: "p-1", label: "work_style" },
+  { tier: "topic", id: "t-1", label: "自动化" },
+  { tier: "timeline", id: "tl-1", label: "2026-12-20 milestone" },
+  { tier: "conversation", id: "personal:11111111-2222-4333-8444-555555555555", label: "周报讨论" },
+  { tier: "study", id: "study-plan", label: "28 考研进度" },
+  { tier: "workspace", id: "todos", label: "今日待办" },
+  { tier: "workspace", id: "todos", label: "duplicate should drop" },
+  { tier: "daily_note", id: "dn-1", label: "invalid tier should drop" },
+  { tier: "system", id: "sys-1", label: "invalid tier should drop" },
+  { tier: "study", id: "", label: "missing id should drop" },
+  { tier: "conversation", id: "personal:11111111-2222-4333-8444-555555555555", label: "  " },
+])
+assert(
+  sixTierRefs.length === 6
+    && sixTierRefs[0]?.tier === "profile"
+    && sixTierRefs[1]?.tier === "topic"
+    && sixTierRefs[2]?.tier === "timeline"
+    && sixTierRefs[3]?.tier === "conversation"
+    && sixTierRefs[4]?.tier === "study"
+    && sixTierRefs[5]?.tier === "workspace"
+    && normalizeInjectedMemories([]).length === 0
+    && normalizeInjectedMemories(undefined).length === 0,
+  "normalizeInjectedMemories must parse and deduplicate all 6 valid tiers while filtering unknown/malformed entries",
+)
+
+// 2. Badge toggle label ("本次引用 N"), zero-placeholder empty guard & 3 new Plan B pill styles
+assert(
+  injectedBadgeSource.includes("if (!memories || memories.length === 0) return null")
+    && injectedBadgeSource.includes("本次引用 {memories.length}")
+    && !injectedBadgeSource.includes("引用记忆 {memories.length}")
+    && compactStyles.includes(".chat-injected-tier.tier-conversation")
+    && compactStyles.includes(":root[data-theme=dark] .demo-shell .chat-injected-tier.tier-conversation")
+    && compactStyles.includes(".chat-injected-tier.tier-study")
+    && compactStyles.includes(":root[data-theme=dark] .demo-shell .chat-injected-tier.tier-study")
+    && compactStyles.includes(".chat-injected-tier.tier-workspace")
+    && compactStyles.includes(":root[data-theme=dark] .demo-shell .chat-injected-tier.tier-workspace"),
+  "InjectedMemoriesBadge must display 本次引用 N, render null when empty, and define Plan B light/dark styles for conversation, study, and workspace tiers",
+)
+
+// 3. Immediate POST /api/chat (and desktop /api/mobile/v1/chat) top-level injectedMemories mounting
+const isoConvId = "personal:fcf21813-1d40-4e11-8a36-cc86b5136181"
+const mappedDesktopChatPost = mapWorkspacePathToDesktopMobilePath("POST", "/api/chat", {
+  conversationId: isoConvId,
+  requestId: "req-iso-1",
+  text: "我今天考研和待办进度如何？",
+  page: "/",
+})
+assert(
+  mappedDesktopChatPost.method === "POST"
+    && mappedDesktopChatPost.path === "/api/mobile/v1/chat"
+    && (mappedDesktopChatPost.body as { conversationId?: string })?.conversationId === isoConvId,
+  "Desktop proxy must map POST /api/chat 1:1 to POST /api/mobile/v1/chat preserving explicit personal:* conversationId",
+)
+
+let isoState = applyInitialSyncPage(createEmptyConversationSyncState(isoConvId), {
+  turns: [],
+  latestSyncSeq: 10,
+  hasMoreBefore: false,
+  nextBeforeCursor: null,
+})
+const optimisticIsoTurn: SyncedChatTurn = {
+  jobId: "optimistic:req-iso-1",
+  sourceEventId: "optimistic:req-iso-1",
+  replyEventId: null,
+  clientRequestId: "req-iso-1",
+  syncSeq: 0,
+  createdAt: "2026-12-24T09:00:00.000Z",
+  updatedAt: "2026-12-24T09:00:00.000Z",
+  conversationId: isoConvId,
+  status: "queued",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "我今天考研和待办进度如何？",
+  replyText: null,
+  errorMessage: null,
+  actions: [],
+  optimistic: true,
+}
+isoState = { ...isoState, turns: mergeSyncedTurns(isoState.turns, [optimisticIsoTurn]) }
+
+const postReceiptTurn = buildTurnFromPostChatResponse(
+  {
+    reply: "今天还有 2 项待办，28 考研已完成 1 个学习块。",
+    eventId: "ev-iso-1",
+    sourceEventId: "ev-iso-1",
+    replyEventId: "rep-iso-1",
+    jobId: "job-iso-1",
+    conversationJobId: "job-iso-1",
+    conversationId: isoConvId,
+    syncSeq: 41,
+    actions: [],
+    injectedMemories: [
+      { tier: "study", id: "study-plan", label: "28 考研进度" },
+      { tier: "workspace", id: "todos", label: "今日待办" },
+      { tier: "conversation", id: "personal:main", label: "默认对话" },
+      { tier: "bogus", id: "bad", label: "should drop" },
+    ],
+  },
+  {
+    conversationId: isoConvId,
+    clientRequestId: "req-iso-1",
+    optimisticJobId: "optimistic:req-iso-1",
+    userText: "我今天考研和待办进度如何？",
+    origin: { channel: "web", label: "Workspace" },
+    createdAt: "2026-12-24T09:00:00.000Z",
+    updatedAt: "2026-12-24T09:00:01.000Z",
+  },
+)
+assert(postReceiptTurn !== null, "buildTurnFromPostChatResponse must build a valid turn from POST /api/chat receipt")
+isoState = applyLocalSendReceipt(isoState, postReceiptTurn!)
+const immediateMsgs = turnsToChatMessages(isoState.turns)
+assert(
+  isoState.latestSyncSeq === 10
+    && immediateMsgs.length === 2
+    && immediateMsgs[1]?.role === "assistant"
+    && immediateMsgs[1]?.injectedMemories?.length === 3
+    && immediateMsgs[1]?.injectedMemories?.[0]?.tier === "study"
+    && immediateMsgs[1]?.injectedMemories?.[1]?.tier === "workspace"
+    && immediateMsgs[1]?.injectedMemories?.[2]?.tier === "conversation",
+  "POST /api/chat top-level injectedMemories must immediately mount on the assistant bubble without waiting for GET /api/chat/sync and without advancing latestSyncSeq",
+)
+
+// Empty injectedMemories from POST /api/chat must omit injectedMemories (zero placeholder)
+const postEmptyRefsTurn = buildTurnFromPostChatResponse(
+  {
+    reply: "你好！",
+    jobId: "job-iso-2",
+    sourceEventId: "ev-iso-2",
+    replyEventId: "rep-iso-2",
+    conversationId: isoConvId,
+    syncSeq: 42,
+    injectedMemories: [],
+    actions: [],
+  },
+  {
+    conversationId: isoConvId,
+    clientRequestId: "req-iso-2",
+    optimisticJobId: "optimistic:req-iso-2",
+    userText: "你好",
+    origin: { channel: "web", label: "Workspace" },
+    createdAt: "2026-12-24T09:01:00.000Z",
+  },
+)
+const emptyRefsMsgs = turnsToChatMessages(postEmptyRefsTurn ? [postEmptyRefsTurn] : [])
+assert(
+  postEmptyRefsTurn !== null
+    && postEmptyRefsTurn.injectedMemories === undefined
+    && emptyRefsMsgs[1]?.injectedMemories === undefined,
+  "Empty injectedMemories [] from POST /api/chat must remain undefined on assistant message for zero placeholder",
+)
+
+// Delta sync merge afterward keeps injectedMemories isomorphic across TodayAgentCanvas / AiChatPage / ChatDock
+const syncedIsoTurn = normalizeSyncedTurn({
+  jobId: "job-iso-1",
+  sourceEventId: "ev-iso-1",
+  replyEventId: "rep-iso-1",
+  clientRequestId: "req-iso-1",
+  syncSeq: 41,
+  createdAt: "2026-12-24T09:00:00.000Z",
+  updatedAt: "2026-12-24T09:00:01.000Z",
+  conversationId: isoConvId,
+  status: "succeeded",
+  origin: { channel: "web", label: "Workspace" },
+  userText: "我今天考研和待办进度如何？",
+  replyText: "今天还有 2 项待办，28 考研已完成 1 个学习块。",
+  actions: [],
+  injectedMemories: [
+    { tier: "study", id: "study-plan", label: "28 考研进度" },
+    { tier: "workspace", id: "todos", label: "今日待办" },
+    { tier: "conversation", id: "personal:main", label: "默认对话" },
+  ],
+})
+isoState = applyDeltaSyncResult(isoState, {
+  turns: syncedIsoTurn ? [syncedIsoTurn] : [],
+  latestSyncSeq: 41,
+})
+const mergedMsgs = turnsToChatMessages(isoState.turns)
+assert(
+  isoState.latestSyncSeq === 41
+    && mergedMsgs.length === 2
+    && mergedMsgs[1]?.injectedMemories?.length === 3
+    && workspaceChatProvider.includes("buildTurnFromPostChatResponse"),
+  "GET /api/chat/sync merge must stay isomorphic with immediate POST /api/chat injectedMemories",
+)
+
+// 4. Explicit personal:* conversationId validation (reject bare UUID / workspace:* / mobile:* / empty)
+const invalidConversationIds = [
+  "",
+  "   ",
+  "fcf21813-1d40-4e11-8a36-cc86b5136181",
+  "workspace:fcf21813-1d40-4e11-8a36-cc86b5136181",
+  "mobile:dev-1",
+  "telegram:12345",
+  "personal:not-a-uuid",
+  "PERSONAL:main",
+]
+assert(
+  isValidPersonalConversationId("personal:main")
+    && isValidPersonalConversationId(isoConvId)
+    && isValidPersonalConversationId("personal:FCF21813-1D40-4E11-8A36-CC86B5136181"),
+  "isValidPersonalConversationId must accept personal:main and personal:<uuid>",
+)
+for (const badId of invalidConversationIds) {
+  assert(
+    !isValidPersonalConversationId(badId)
+      && normalizePersonalConversationId(badId) === "personal:main"
+      && createChatRequest("hi", "/", badId, null).conversationId === "personal:main"
+      && buildChatSyncPath({ conversationId: badId, limit: 30 }).includes("conversationId=personal%3Amain")
+      && normalizeConversationSummary({ conversationId: badId, title: "bad" }) === null
+      && resolveActiveConversationId(badId, fetchedConvs.items, "personal:main") === "personal:main",
+    `Invalid non-personal conversationId must be rejected and safely normalized to personal:main: ${JSON.stringify(badId)}`,
+  )
+}
+const explicitUuidReq = createChatRequest("继续写周报", "/", isoConvId, null)
+assert(
+  explicitUuidReq.conversationId === isoConvId
+    && buildChatSyncPath({ conversationId: isoConvId, limit: 30 }).includes(
+      `conversationId=${encodeURIComponent(isoConvId)}`,
+    ),
+  "Valid personal:<uuid> conversationId must be preserved verbatim in POST /api/chat and GET /api/chat/sync",
+)
+
+let rejectedInvalidPatch = false
+try {
+  await updateChatConversation("workspace:fcf21813-1d40-4e11-8a36-cc86b5136181", { title: "x" })
+} catch (err) {
+  rejectedInvalidPatch = err instanceof PersonaApiError && err.status === 400
+}
+let rejectedInvalidArchive = false
+try {
+  await archiveChatConversation("fcf21813-1d40-4e11-8a36-cc86b5136181")
+} catch (err) {
+  rejectedInvalidArchive = err instanceof PersonaApiError && err.status === 400
+}
+assert(
+  rejectedInvalidPatch && rejectedInvalidArchive,
+  "updateChatConversation and archiveChatConversation must reject bare UUID and workspace:* IDs client-side",
+)
+assert(
+  workspaceChatProvider.includes("isValidPersonalConversationId")
+    && workspaceChatProvider.includes("normalizePersonalConversationId"),
+  "WorkspaceChatProvider must guard stored preference, selectConversation, and send with explicit personal:* validation",
+)
+
+// 5. 409 conversation_archived on confirm / dismiss / undo -> Chinese hint + archived state refresh
+const archived409Error = new PersonaApiError("conversation_archived", 409, {
+  error: "conversation_archived",
+})
+const archived409PayloadOnly = new PersonaApiError("Persona API request failed", 409, {
+  error: "conversation_archived",
+})
+const generic409Error = new PersonaApiError("action conflict", 409, { error: "action conflict" })
+assert(
+  isConversationArchivedError(archived409Error)
+    && isConversationArchivedError(archived409PayloadOnly)
+    && !isConversationArchivedError(generic409Error)
+    && isChatActionConversationArchivedError(archived409Error)
+    && isChatActionConversationArchivedError(archived409PayloadOnly)
+    && !isChatActionConversationArchivedError(generic409Error),
+  "409 conversation_archived classifiers must match both message and payload error and ignore generic 409",
+)
+for (const op of ["confirm", "dismiss", "undo"] as const) {
+  const classified = classifyChatActionError(archived409Error, op)
+  assert(
+    classified.status === "conflict"
+      && classified.conversationArchived === true
+      && classified.message === CONVERSATION_ARCHIVED_ACTION_MESSAGE
+      && classified.message.includes("当前对话已归档"),
+    `classifyChatActionError(${op}) must surface clear Chinese archived hint on 409 conversation_archived`,
+  )
+}
+assert(
+  chatActionCardsSource.includes("classified.conversationArchived")
+    && (chatActionCardsSource.match(/handleConversationArchived\(\)/g)?.length ?? 0) >= 3
+    && workspaceChatProvider.includes("handleConversationArchived")
+    && workspaceChatProvider.includes("includeArchived: true")
+    && !/window\.(?:confirm|alert|prompt)\s*\(/.test(chatActionCardsSource)
+    && !/window\.(?:confirm|alert|prompt)\s*\(/.test(chatActionsApiSource)
+    && !/window\.(?:confirm|alert|prompt)\s*\(/.test(workspaceChatProvider),
+  "ChatActionCards and WorkspaceChatProvider must handle 409 conversation_archived on confirm/dismiss/undo by refreshing archived read-only state with zero native dialogs",
 )
 
 function assert(condition: unknown, message: string): asserts condition {

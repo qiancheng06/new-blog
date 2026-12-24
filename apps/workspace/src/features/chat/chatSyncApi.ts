@@ -11,7 +11,11 @@ import {
   type ChatActionResult,
   type ChatActionStatus,
 } from "./chatActionsApi"
-import { PERSONAL_CONVERSATION_ID } from "./conversationId"
+import {
+  isValidPersonalConversationId,
+  normalizePersonalConversationId,
+  PERSONAL_CONVERSATION_ID,
+} from "./conversationId"
 
 export const DEFAULT_CHAT_SYNC_LIMIT = 30
 export const MAX_CHAT_DELTA_PAGES = 20
@@ -58,7 +62,22 @@ export interface ArchiveConversationResponse {
   archivedAt: string | null
 }
 
-export type InjectedMemoryTier = "profile" | "topic" | "timeline"
+export const INJECTED_MEMORY_TIERS = [
+  "profile",
+  "topic",
+  "timeline",
+  "conversation",
+  "study",
+  "workspace",
+] as const
+
+export type InjectedMemoryTier = (typeof INJECTED_MEMORY_TIERS)[number]
+
+const INJECTED_MEMORY_TIER_SET: ReadonlySet<string> = new Set(INJECTED_MEMORY_TIERS)
+
+export function isInjectedMemoryTier(value: unknown): value is InjectedMemoryTier {
+  return typeof value === "string" && INJECTED_MEMORY_TIER_SET.has(value)
+}
 
 export interface InjectedMemoryRef {
   tier: InjectedMemoryTier
@@ -168,8 +187,9 @@ function normalizeOrigin(raw: unknown): ChatTurnOrigin {
 export function normalizeConversationSummary(raw: unknown): ChatConversationSummary | null {
   if (!raw || typeof raw !== "object") return null
   const record = raw as Record<string, unknown>
-  const conversationId = readString(record.conversationId).trim()
-  if (!conversationId) return null
+  const rawConversationId = readString(record.conversationId).trim()
+  if (!isValidPersonalConversationId(rawConversationId)) return null
+  const conversationId = rawConversationId.toLowerCase()
 
   const isDefault = Boolean(record.isDefault) || conversationId === PERSONAL_CONVERSATION_ID
   const rawTitle = readString(record.title).trim()
@@ -206,7 +226,10 @@ export function normalizeConversationsResponse(raw: unknown): ChatConversationsR
     return { defaultConversationId: PERSONAL_CONVERSATION_ID, items: [] }
   }
   const obj = raw as Record<string, unknown>
-  const defaultConversationId = readString(obj.defaultConversationId).trim() || PERSONAL_CONVERSATION_ID
+  const defaultConversationId = normalizePersonalConversationId(
+    obj.defaultConversationId,
+    PERSONAL_CONVERSATION_ID,
+  )
   const items = Array.isArray(obj.items)
     ? obj.items
         .map(normalizeConversationSummary)
@@ -241,11 +264,13 @@ export function isProtectedDefaultConversation(
 }
 
 export function isConversationArchivedError(error: unknown): boolean {
-  return (
-    error instanceof PersonaApiError
-    && error.status === 409
-    && error.message.trim().toLowerCase() === "conversation_archived"
-  )
+  if (!(error instanceof PersonaApiError) || error.status !== 409) return false
+  if (error.message.trim().toLowerCase() === "conversation_archived") return true
+  const payloadError =
+    error.payload && typeof error.payload === "object" && "error" in error.payload
+      ? (error.payload as { error?: unknown }).error
+      : undefined
+  return typeof payloadError === "string" && payloadError.trim().toLowerCase() === "conversation_archived"
 }
 
 export function isConversationNotFoundError(error: unknown): boolean {
@@ -274,9 +299,11 @@ export function resolveActiveConversationId(
   defaultConversationId: string = PERSONAL_CONVERSATION_ID,
   knownById?: Record<string, ChatConversationSummary>,
 ): string {
-  const candidate = typeof preferredId === "string" ? preferredId.trim() : ""
-  if (!candidate) return defaultConversationId
-  if (candidate === defaultConversationId || candidate === PERSONAL_CONVERSATION_ID) {
+  const safeDefault = normalizePersonalConversationId(defaultConversationId, PERSONAL_CONVERSATION_ID)
+  const rawCandidate = typeof preferredId === "string" ? preferredId.trim() : ""
+  if (!isValidPersonalConversationId(rawCandidate)) return safeDefault
+  const candidate = rawCandidate.toLowerCase()
+  if (candidate === safeDefault || candidate === PERSONAL_CONVERSATION_ID) {
     return candidate
   }
   if (conversations.some((item) => item.conversationId === candidate)) {
@@ -285,7 +312,7 @@ export function resolveActiveConversationId(
   if (knownById?.[candidate]) {
     return candidate
   }
-  return defaultConversationId
+  return safeDefault
 }
 
 export function buildChatConversationsPath(params: {
@@ -346,7 +373,11 @@ export async function updateChatConversation(
   patch: { title?: string; archived?: boolean },
   options: { signal?: AbortSignal; mutator?: ChatPatchMutator } = {},
 ): Promise<ChatConversationSummary> {
-  if (conversationId === PERSONAL_CONVERSATION_ID && patch.archived === true) {
+  if (!isValidPersonalConversationId(conversationId)) {
+    throw new PersonaApiError("invalid conversationId", 400)
+  }
+  const safeConversationId = conversationId.trim().toLowerCase()
+  if (safeConversationId === PERSONAL_CONVERSATION_ID && patch.archived === true) {
     throw new PersonaApiError("default_conversation_protected", 400)
   }
   const mutator = options.mutator ?? patchPersonaJson
@@ -361,7 +392,7 @@ export async function updateChatConversation(
   if (patch.archived !== undefined) {
     body.archived = patch.archived
   }
-  const path = `/api/chat/conversations/${encodeURIComponent(conversationId)}`
+  const path = `/api/chat/conversations/${encodeURIComponent(safeConversationId)}`
   const raw = await mutator<{ conversation?: unknown }>(path, body, { signal: options.signal })
   const normalized = normalizeConversationSummary(raw?.conversation)
   if (!normalized) {
@@ -374,11 +405,15 @@ export async function archiveChatConversation(
   conversationId: string,
   options: { signal?: AbortSignal; deleter?: ChatDeleteMutator } = {},
 ): Promise<ArchiveConversationResponse> {
-  if (conversationId === PERSONAL_CONVERSATION_ID) {
+  if (!isValidPersonalConversationId(conversationId)) {
+    throw new PersonaApiError("invalid conversationId", 400)
+  }
+  const safeConversationId = conversationId.trim().toLowerCase()
+  if (safeConversationId === PERSONAL_CONVERSATION_ID) {
     throw new PersonaApiError("default_conversation_protected", 400)
   }
   const deleter = options.deleter ?? deletePersonaJson
-  const path = `/api/chat/conversations/${encodeURIComponent(conversationId)}`
+  const path = `/api/chat/conversations/${encodeURIComponent(safeConversationId)}`
   const raw = await deleter<{ ok?: unknown; conversationId?: unknown; archivedAt?: unknown }>(
     path,
     undefined,
@@ -386,7 +421,7 @@ export async function archiveChatConversation(
   )
   return {
     ok: Boolean(raw?.ok ?? true),
-    conversationId: readString(raw?.conversationId).trim() || conversationId,
+    conversationId: normalizePersonalConversationId(raw?.conversationId, safeConversationId),
     archivedAt: typeof raw?.archivedAt === "string" && raw.archivedAt.trim()
       ? raw.archivedAt.trim()
       : new Date().toISOString(),
@@ -394,9 +429,20 @@ export async function archiveChatConversation(
 }
 
 export function injectedMemoryTierLabel(tier: InjectedMemoryTier): string {
-  if (tier === "profile") return "画像"
-  if (tier === "topic") return "主题"
-  return "时间线"
+  switch (tier) {
+    case "profile":
+      return "画像"
+    case "topic":
+      return "主题"
+    case "timeline":
+      return "时间线"
+    case "conversation":
+      return "对话"
+    case "study":
+      return "考研"
+    case "workspace":
+      return "工作台"
+  }
 }
 
 export function normalizeInjectedMemories(raw: unknown): InjectedMemoryRef[] {
@@ -407,7 +453,7 @@ export function normalizeInjectedMemories(raw: unknown): InjectedMemoryRef[] {
     if (!item || typeof item !== "object") continue
     const record = item as Record<string, unknown>
     const tier = record.tier
-    if (tier !== "profile" && tier !== "topic" && tier !== "timeline") continue
+    if (!isInjectedMemoryTier(tier)) continue
     const id = readString(record.id).trim()
     const label = readString(record.label).trim()
     if (!id || !label) continue
@@ -417,6 +463,76 @@ export function normalizeInjectedMemories(raw: unknown): InjectedMemoryRef[] {
     out.push({ tier, id, label })
   }
   return out
+}
+
+export interface PostChatReceiptPayload {
+  reply?: unknown
+  eventId?: unknown
+  sourceEventId?: unknown
+  replyEventId?: unknown
+  jobId?: unknown
+  conversationJobId?: unknown
+  conversationId?: unknown
+  syncSeq?: unknown
+  actions?: unknown
+  injectedMemories?: unknown
+}
+
+/**
+ * Builds a normalized local `SyncedChatTurn` directly from a `POST /api/chat`
+ * (or desktop `/api/mobile/v1/chat`) response so `reply`, `actions`, and top-level
+ * `injectedMemories` render immediately without waiting for `GET /api/chat/sync`.
+ */
+export function buildTurnFromPostChatResponse(
+  data: PostChatReceiptPayload,
+  context: {
+    conversationId: string
+    clientRequestId: string
+    optimisticJobId: string
+    userText: string
+    origin: ChatTurnOrigin
+    createdAt: string
+    updatedAt?: string
+    normalizeActions?: typeof normalizeChatActions
+  },
+): SyncedChatTurn | null {
+  const reply = typeof data?.reply === "string" ? data.reply : ""
+  if (!reply.trim()) return null
+
+  const jobId = readString(data.jobId).trim()
+    || readString(data.conversationJobId).trim()
+    || context.optimisticJobId
+  const sourceEventId = readString(data.sourceEventId).trim()
+    || readString(data.eventId).trim()
+    || jobId
+  const replyEventId = typeof data.replyEventId === "string" && data.replyEventId.trim()
+    ? data.replyEventId.trim()
+    : null
+  const syncSeq = readSafeNonNegativeInt(data.syncSeq, 0)
+  const actions = (context.normalizeActions ?? normalizeChatActions)(data.actions, sourceEventId)
+  const injectedMemories = normalizeInjectedMemories(data.injectedMemories)
+  const conversationId = normalizePersonalConversationId(
+    data.conversationId,
+    normalizePersonalConversationId(context.conversationId, PERSONAL_CONVERSATION_ID),
+  )
+
+  return {
+    jobId,
+    sourceEventId,
+    replyEventId,
+    clientRequestId: context.clientRequestId,
+    syncSeq,
+    createdAt: context.createdAt,
+    updatedAt: context.updatedAt ?? new Date().toISOString(),
+    conversationId,
+    status: "succeeded",
+    origin: context.origin,
+    userText: context.userText,
+    replyText: reply,
+    errorMessage: null,
+    actions,
+    ...(injectedMemories.length > 0 ? { injectedMemories } : {}),
+  }
 }
 
 export function normalizeSyncedTurn(raw: unknown): SyncedChatTurn | null {
@@ -447,7 +563,7 @@ export function normalizeSyncedTurn(raw: unknown): SyncedChatTurn | null {
     syncSeq: readSafeNonNegativeInt(record.syncSeq, 0),
     createdAt: readString(record.createdAt).trim() || new Date().toISOString(),
     updatedAt: readString(record.updatedAt).trim() || readString(record.createdAt).trim() || new Date().toISOString(),
-    conversationId: readString(record.conversationId).trim() || PERSONAL_CONVERSATION_ID,
+    conversationId: normalizePersonalConversationId(record.conversationId, PERSONAL_CONVERSATION_ID),
     status: normalizeStatus(record.status),
     origin: normalizeOrigin(record.origin),
     userText,
@@ -502,7 +618,7 @@ export function buildChatSyncPath(params: {
   afterSeq?: number
 }): string {
   const query = new URLSearchParams()
-  query.set("conversationId", params.conversationId ?? PERSONAL_CONVERSATION_ID)
+  query.set("conversationId", normalizePersonalConversationId(params.conversationId, PERSONAL_CONVERSATION_ID))
   if (typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit > 0) {
     query.set("limit", String(Math.min(100, params.limit)))
   }
