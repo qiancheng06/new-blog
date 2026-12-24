@@ -658,6 +658,10 @@ AFTER DELETE ON daily_notes BEGIN
   DELETE FROM memory_search WHERE entity_type = 'daily_note' AND entity_id = OLD.id;
 END;
 
+CREATE TABLE IF NOT EXISTS maimemo_requests (account TEXT NOT NULL, at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS maimemo_requests_time ON maimemo_requests(at_ms);
+CREATE INDEX IF NOT EXISTS maimemo_requests_account ON maimemo_requests(account,at_ms);
+
 CREATE TABLE IF NOT EXISTS maimemo_config (
   id INTEGER PRIMARY KEY CHECK(id=1),
   api_key TEXT, book TEXT, daily_goal INTEGER, cache_seconds INTEGER,

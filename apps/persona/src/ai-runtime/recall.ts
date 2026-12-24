@@ -6,21 +6,24 @@ import { getEventById, isPersonalChat } from "../domain/event/store.js"
 import { deviceEventVisible, isReviewableText } from "../domain/event/visibility.js"
 import { searchMemory } from "../domain/memory/search.js"
 import {
-  conversationTitle, personalEvidence, studyReference, workspaceLabels, type InjectedMemory,
+  conversationTitle, diagnosisReference, personalEvidence, studyReference, workspaceLabels, type InjectedMemory,
 } from "../domain/memory/store.js"
 import { buildOpenTodoContextText } from "../domain/todo/store.js"
 import { buildActiveProjectContextText } from "../domain/project/store.js"
 import { buildWorkingStateContextText } from "../domain/working-state/store.js"
+import { getDiagnosis } from "../domain/study/maimemo.js"
 import { studyRecall } from "../domain/study/progress.js"
 
 const query = z.string().trim().min(1).max(100)
 const schemas = {
+  get_maimemo_diagnosis: z.strictObject({}),
   search_memory: z.strictObject({ query, tiers: z.array(z.enum(["profile", "topic", "timeline"])).min(1).max(3).optional() }),
   search_past_conversations: z.strictObject({ query, limit: z.number().int().min(1).max(3).optional() }),
   get_workspace_status: z.strictObject({ scope: z.enum(["todos", "projects", "study", "working_state", "all"]).optional() }),
 }
 type Name = keyof typeof schemas
 const descriptions = {
+  get_maimemo_diagnosis: "只读查看墨墨今日背词速度、真生词密度、同根词和未来七天复习压力。",
   search_memory: "查询个人画像、主题和时间线。query 取本轮原词。",
   search_past_conversations: "查找其他个人对话的原文片段。query 取本轮原词。",
   get_workspace_status: "只读查看待办、项目、考研、补学、墨墨昨日余词与今日课次、工作态。all 包含四类。",
@@ -29,6 +32,9 @@ const descriptions = {
 function recallTools(text: string, memory: boolean) {
   const names: Name[] = []
   if (/不要查|别查|禁止检索|无需检索|不用查|do not search/i.test(text)) return []
+  if (/(墨墨|maimemo|背(?:单)?词|真生词|词汇).*(慢|快|进度|密度|分析|诊断|多少|用时|效率|压力|负担|同根|复习|速度)|(?:分析|诊断|查|看看).*(墨墨|背(?:单)?词)|复习(?:量|压力|负担|负载|积压|雪崩).*(大吗|几天|多少|怎样|如何|[?？])|(?:未来|明天|接下来|之后).*复习(?:量|压力|负担|负载|积压)/i.test(text)) {
+    names.push("get_maimemo_diagnosis")
+  }
   const inquiry = /[?？]|搜|查|找|看|列|读|回忆|还记得|聊过|总结|回顾|哪些|什么|多少|如何|怎么样|告诉我|remember|search|find|show|list/i.test(text)
   if (inquiry && memory && /记得|记忆|偏好|画像|我喜欢|我的习惯|时间线|主题|remember|memor(y|ies)|preferences?/i.test(text)) names.push("search_memory")
   if (inquiry && /之前|上次|其他对话|别的对话|历史对话|以往对话|会话|聊天记录|聊过|以前|过去的对话|past chats?|previous|last time/i.test(text)) names.push("search_past_conversations")
@@ -84,7 +90,23 @@ function workspace(scope: keyof typeof workspaceLabels | "study" = "all"): Hit[]
   })
 }
 
-function prepare(name: Name, args: unknown, current: string, text: string): () => Hit[] {
+async function diagnosis(): Promise<Hit[]> {
+  const result = await getDiagnosis()
+  if (!("summary" in result) || !result.summary || !result.forecast || !result.batches || !result.cognateClusters) throw Error("unavailable")
+  const { asOf, summary, forecast, stale, partial } = result
+  const batches = result.batches.slice(-4).map(({ total, kind, trueNewDensity }) => [total, kind, trueNewDensity])
+  const clusters = result.cognateClusters.slice(0, 4).map(group => group.slice(0, 2))
+  const text = "墨墨背词诊断 " + JSON.stringify({ asOf, stale, partial, summary, forecast, batches, clusters },
+    (_, value) => typeof value === "number" ? Number(value.toFixed(3)) : value)
+  if (!isReviewableText(text)) throw Error("unavailable")
+  return [{ text, ref: diagnosisReference }]
+}
+
+function prepare(name: Name, args: unknown, current: string, text: string): () => Hit[] | Promise<Hit[]> {
+  if (name === "get_maimemo_diagnosis") {
+    schemas[name].parse(args)
+    return diagnosis
+  }
   const parsed = schemas[name].parse(args)
   if (!("query" in parsed)) return () => workspace(parsed.scope)
   const needle = parsed.query
@@ -155,7 +177,7 @@ export async function recallCompanion(system: string, text: string, options: Com
     final = [...base, { role: "assistant", content: message.content, tool_calls: batch }]
     for (const [i, call] of batch.entries()) {
       const max = call.function.name === "search_past_conversations" ? 1200 : 1500
-      final.push({ role: "tool", tool_call_id: call.id, content: pack(reads[i](), max, refs) })
+      final.push({ role: "tool", tool_call_id: call.id, content: pack(await reads[i](), max, refs) })
     }
   } catch {
     refs.length = 0

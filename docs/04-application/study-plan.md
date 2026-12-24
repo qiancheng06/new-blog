@@ -22,6 +22,7 @@
 | POST /study/schedule/generate | W、M | 200 预览或提交结果 |
 | POST /study/blocks/:id/carryover | W、M | 200 原块 block 和可选新块 replacement |
 | POST /study/carryover/reschedule | W、M | 200 批量顺延明细 |
+| GET /study/maimemo/diagnosis | W、M | 200 [墨墨深度诊断](#墨墨深度诊断) |
 | GET /study/maimemo | W、M | 200 [实时进度与昨日余词](mobile-api-v1.md#英语一与墨墨今日进度) |
 | GET /study/timetable | W、M | 200 `{activeSemester,courses,overrides}`，这里的 courses 为规则 |
 | PUT /study/timetable | 仅 W | 200 与 GET 相同，整体写入指定学期 |
@@ -312,3 +313,57 @@ targetDate 默认当地今天，不能早于今天。可成对指定 startsAt �
 错误体一般为 `{"error":"invalid study request"}` 这样的对象。客户端按 HTTP 状态和可选 conflicts 数组处理，不依赖文案。输入字段、日期、节次、单位和归属校验失败返回 400。未知块、科目或非激活课程返回 404。未初始化就修改计划、科目、时间盒或请求生成返回 409（`{"error":"open study overview first"}`）。重复科目 key、改绑已计入单位的块和时段冲突也返回 409。内容过大为 413，错误媒体类型为 415。认证与来源错误见接入入口。
 
 离线验证使用 `npm.cmd run contract:api`、`npm.cmd run contract:mobile` 和 `npm.cmd run contract:db-schema`。测试只使用临时 SQLite、模拟输入和回环服务。
+
+## 墨墨深度诊断
+
+按[墨墨深度诊断 Skill](skills/maimemo-study-diagnosis/SKILL.md)计算。Web 使用 `GET /api/study/maimemo/diagnosis`，Mobile 使用 `GET /api/mobile/v1/study/maimemo/diagnosis`。均支持 `?refresh=1`，返回 `Cache-Control: no-store`。Web 沿用网关和来源限制，携带设备凭据返回 403。Mobile 先验配对 Bearer，缺失、错误、过期或撤销均返回 401 `{"error":"valid mobile bearer token is required"}`。来源不允许返回 403。诊断不写学习计划或聊天事件，不修改墨墨数据。
+
+### 响应与降级
+
+以下为完整的 HTTP 200 示例。asOf 为 UTC 采样时间。
+
+```json
+{
+  "configured": true,
+  "status": "ok",
+  "cached": false,
+  "stale": false,
+  "errorMessage": null,
+  "asOf": "2026-12-24T12:00:00.000Z",
+  "partial": false,
+  "summary": {"finished":0,"total":2,"studyMinutes":2,"newCount":2,"reviewCount":0,"unstartedCount":1,"inProgressCount":1,"trueNewCount":1,"knownRate":0,"trueNewDensity":1},
+  "batches": [{"addedAt":"2026-12-24T08:00:00.000Z","total":2,"finished":0,"wellFamiliar":0,"familiar":0,"vague":1,"forget":0,"unstarted":1,"knownRate":0,"trueNewDensity":1,"kind":"high_density"}],
+  "forecast": {"next3Days":[{"date":"2026-12-25","due":2},
+    {"date":"2026-12-26","due":0},
+    {"date":"2026-12-27","due":0}],"next3dTotal":2,"next7dTotal":2,"stickingCount":1,"riskLevel":"safe"},
+  "cognateClusters": [["generate","generation"]],
+  "recommendations": [{"code":"cap","level":"info","title":"按真生词控量","detail":"两轨合计每天以模糊和忘记 80–100 词为上限，达到上限就停新。"},
+    {"code":"screen","level":"info","title":"熟词筛选","detail":"每天限时 45–60 分钟，熟词快速标记太简单或认识。筛选时每分钟 3–4 词不能外推到密集批次。"},
+    {"code":"dense","level":"info","title":"密集轨轻量首轮","detail":"纯生词每词 1–2.5 分钟属常见节奏。每天 60 分钟、30–50 新词，首轮每词 40–60 秒，只记发音和一个核心考义，拼写与偏义留给复习。"},
+    {"code":"sleep","level":"info","title":"守住就寝时间","detail":"按作息截止，最后 10 分钟回忆薄弱词，未开始的词移到明天。"}]
+}
+```
+
+未配置与上游失败且无可用快照也返回 HTTP 200，省略 asOf、partial 和五段数据。
+
+```json
+{"configured":false,"status":"unconfigured","cached":false,"stale":false,"errorMessage":"尚未配置墨墨凭据"}
+```
+
+```json
+{"configured":true,"status":"error","cached":false,"stale":false,"errorMessage":"墨墨进度暂时不可用，请稍后重试"}
+```
+
+超时、传输或格式错误使用 error。上游 401 使用 unauthorized（墨墨授权失效，请检查服务端配置），上游 429 或本地超限使用 rate_limited（墨墨请求过于频繁，请稍后重试）。同配置当天有完整快照时，在上述失败状态下返回原 asOf、partial=false 和原五段，cached 与 stale 均为 true。须展示旧数据提示，不能按当前安全状态解释。请求中切换配置或跨上海日界返回 HTTP 409 `{"error":"configuration_changed"}`，重新读取。
+
+### 落地口径
+
+- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海日期隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 01:00 余词口径。诊断明细不落盘。
+- OpenAPI v1 仅读 GET /study/progress 的 progress，/study/today?limit=1000 的 today_items 和 /study/records?limit=1000 的 records。tags 全有时直接计 STICKING，有缺失才补 /study/records?tag=STICKING&limit=1000。后续页 offset 每次加 1000，按 total 校验，无 total 时参考大于页长的 count，未知总数读到短页。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
+- 按 voc_id 去重，保留首条有效记录。重复、无效行、缺页、页数截断、总量或完成数不一致、今日词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
+- finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
+- next_study_date 以 Asia/Shanghai 零点切日，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
+- 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
+- 仅可信个人会话按本轮墨墨速度、背词进度或复习压力等线索开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据，普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
+
+离线验收使用 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts` 与 `npm.cmd run contract:api`。

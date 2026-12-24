@@ -1476,6 +1476,7 @@ async function handleSharedRoutes(
     const params = Object.fromEntries(url.searchParams)
     if (method === "GET") {
       if (route === "/study/outline") return json(res, 200, study.getOutline(params))
+      if (route === "/study/maimemo/diagnosis") return json(res, 200, await study.getDiagnosis(params.refresh === "1"))
       if (route === "/study/maimemo") return json(res, 200, await study.getMaimemo(params.refresh === "1"))
       if (route === "/study/overview") return json(res, 200, {
         ...study.getStudyOverview(params), maimemo: study.cachedMaimemo(),

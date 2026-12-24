@@ -31,8 +31,8 @@ const upstream = createServer(async (req, res) => {
   calls++
   let body = ""
   for await (const chunk of req) body += chunk
-  if (req.method !== "POST" || req.url !== "/open/api/v1/study/get_study_progress" ||
-      req.headers.authorization !== "Bearer " + expected || body !== "{}") invalid++
+  if (req.method !== "GET" || req.url !== "/open/api/v1/study/progress" ||
+      req.headers.authorization !== "Bearer " + expected || body !== "") invalid++
   if (mode === "timeout") return
   if (mode === "disconnect") return res.destroy()
   if (mode === "slow") {
@@ -257,6 +257,7 @@ try {
   mock.timers.tick(16000)
   assert.equal((await rollover.get(false)).cached, false)
   assert.equal(invalid, 0)
+  await (await import("./diagnosis-contract.js")).verifyDiagnosis(call, token)
   console.log("Maimemo contract passed")
 } finally {
   mock.timers.reset()
