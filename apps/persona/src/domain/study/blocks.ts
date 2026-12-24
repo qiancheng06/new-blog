@@ -29,10 +29,9 @@ const blockInput = z.strictObject({
   status: z.enum(["scheduled", "done", "skipped"]), allowOverlap: z.boolean(), incrementUnits: z.int().min(1).max(100),
 }).partial().refine(value => Object.keys(value).some(key => key !== "allowOverlap"))
 
-export type NewBlock = Omit<Block, "id" | "createdAt" | "updatedAt">
+export type NewBlock = Omit<Block, "dayOffset" | "id" | "createdAt" | "updatedAt">
 
-export function insertBlock(b: NewBlock) {
-  const id = randomUUID()
+export function insertBlock(b: NewBlock, id: string = randomUUID()) {
   run(`INSERT INTO study_blocks(id,plan_id,subject_id,title,date,starts_at,ends_at,duration_minutes,status,notes,source,completed_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [id, b.planId, b.subjectId, b.title, b.date, b.startsAt, b.endsAt,
     b.durationMinutes, b.status, b.notes, b.source, b.completedAt])
@@ -49,8 +48,12 @@ export function saveBlock(input: unknown, id?: string) {
   if (!subject || (subject.archived && old?.subjectId !== subjectId)) throw new StudyError("invalid subject")
   const start = Date.parse(startsAt)
   const end = Date.parse(endsAt)
-  const durationMinutes = (end - start) / minute
-  if (timestamp(start).slice(0, 10) !== date || timestamp(end).slice(0, 10) !== date ||
+  const changed = !old || old.date !== date || Date.parse(old.startsAt) !== start || Date.parse(old.endsAt) !== end
+  // Metadata and check-ins preserve a preset's shorter planned effort and overnight ownership.
+  const durationMinutes = changed ? (end - start) / minute : old.durationMinutes
+  const physicalDate = timestamp(start).slice(0, 10)
+  if ((changed && (physicalDate !== date || (timestamp(end).slice(0, 10) !== date &&
+      end !== instant(addDays(date, 1), "00:00")))) ||
       durationMinutes <= 0 || durationMinutes > 1500 || !Number.isInteger(durationMinutes) ||
       (patch.durationMinutes !== undefined && patch.durationMinutes !== durationMinutes)) {
     throw new StudyError("invalid local date or duration")
@@ -58,9 +61,8 @@ export function saveBlock(input: unknown, id?: string) {
   if (patch.incrementUnits !== undefined && patch.status !== "done") throw new StudyError("incrementUnits requires done")
   const credited = old ? queryOne<{ units: number }>("SELECT credited_units AS units FROM study_blocks WHERE id=?", [old.id])!.units : 0
   if (credited && old?.subjectId !== subjectId) throw new StudyError("credited subject cannot change", 409)
-  const changed = !old || old.date !== date || Date.parse(old.startsAt) !== start || Date.parse(old.endsAt) !== end
   if (!patch.allowOverlap && (changed || (old?.status === "skipped" && status !== "skipped"))) {
-    const { intervals } = occupied(date, date, listBlocks(planId, date, date).filter(b => b.id !== id))
+    const { intervals } = occupied(physicalDate, physicalDate, listBlocks(planId, addDays(physicalDate, -1), physicalDate).filter(b => b.id !== id))
     const conflicts = intervals.filter(c => Date.parse(c.startsAt) < end && Date.parse(c.endsAt) > start)
     if (conflicts.length) throw new StudyError("study block overlaps existing time", 409, conflicts)
   }

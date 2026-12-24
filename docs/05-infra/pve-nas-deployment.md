@@ -406,3 +406,25 @@ docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/n
 - `deploy/nas/Caddyfile`
 - `deploy/nas/.env.example`
 - `.github/workflows/ci.yml`
+
+## 英语一预设与墨墨
+
+现有 Compose 显式列出环境变量。只写宿主 .env 不会自动透传。将以下内容放在 NAS 受保护、未跟踪的 Compose 覆盖文件中，在现有部署命令最后一个 -f 后继续追加该文件的 -f 参数，并在后续重建中保留。由部署环境的密钥管理注入 MAIMEMO_API_TOKEN，仅重建 persona-api 即可生效。不要输出展开的 Compose 配置，不要挂载个人 HOME。未注入时仍可排程。
+
+```yaml
+services:
+  persona-api:
+    environment:
+      MAIMEMO_API_TOKEN: ${MAIMEMO_API_TOKEN:-}
+```
+
+确认备份可恢复、运行实例为目标库、时区正确且 API 已就绪。管理员在 NAS 仓库根目录使用下列命令一次写入。使用受控容器内回环，沿用 Web 管理边界，不开放 3001，不传设备凭据。若部署项目名不同，使用实际项目名。
+
+```sh
+docker compose --project-name persona-nas --env-file deploy/nas/.env -f deploy/nas/compose.yaml exec -T persona-api node -e '
+fetch("http://127.0.0.1:3001/api/study/schedule/english1-2028", {
+  method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({confirm:"english1-2028"})
+}).then(async r => { if (!r.ok) throw Error("HTTP " + r.status); console.log(await r.json()) })'
+```
+
+标准首次 inserted=315，重复 inserted=0、preserved=315，conflicts 为空。应用在立即事务中追加审计事件，按固定块主键保留用户编辑、已完成及跳过状态。已删除项可在重跑时补回。与现有有效学习块、课次或定时日历冲突的缺项不强写，conflicts 列出未插入的预设 ID。核对后再决定是否调整重跑。沿用 study_blocks，无需手改表。受保护 Web 下用 `GET /api/study/blocks?startDate=2026-12-24&endDate=2027-02-28` 按 ID 前缀 english1-2028- 核对，末项应落到 3 月 1 日 00:40。用 `GET /api/study/maimemo` 核对 configured 和 status，勿打印环境变量。

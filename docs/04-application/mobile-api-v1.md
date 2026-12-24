@@ -372,3 +372,170 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 - 待办没有客户端 `version`、`requestId` 或幂等键协议。每次 POST 都创建新项，网络结果不明时先回读，避免盲目重发。PATCH 不接受改标题、日期或同时改状态和项目。无效输入返回 `400`，找不到待办或项目返回 `404`，重复状态、非法转换及项目状态冲突返回 `409`。
 
 仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
+
+## 英语一与墨墨今日进度
+
+Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile v1 必须使用单个有效设备 Bearer，缺失、无效、撤销均返回 401，不回退 Web。两端学习接口 no-store。预设仅允许 [Web 管理写入](api-smoke-test.md#英语一与墨墨离线契约)，设备 POST 同路径返回 403。概览保留原首次初始化四科行为，不应用预设。
+
+学习日按 PERSONA_TIME_ZONE，从 2026-12-24 到 2027-02-28，09:30 起床，次日 01:00 睡。57 个周一至周六各 5 块共 185 分钟/日，10 个周日仅最后三块共 95 分钟/日，前两项改为「高中基础词抗遗忘复习（封顶 150 词 · 周日纯复习）」「考研核心词复习（封顶 250 词）+ 遮中文快刷 · 周日纯复习」。词书和自动去重由墨墨负责。预设 source 为 manual，避免 replaceAuto 清除。date 用于归属、排序分组与统计，组内按实际 startsAt 排序。dayOffset 为开始日期相对学习日的天数，0 当日、1 次日，旧响应缺省按带偏移时间戳判断。收尾归前一学习日，末日到 2027-03-01 00:40。冲突看完整实际窗口，19:30–20:00 的 durationMinutes 仅 25。PATCH 块提交 `{"status":"done"}` 保留计划分钟和跨日归属。
+
+`GET /api/study/maimemo` 与 `GET /api/mobile/v1/study/maimemo` 均支持 `?refresh=1`。概览冷启动省略 maimemo，不读文件或等待上游，客户端另发专用 GET，刷新后概览只附带内存结果。墨墨始终指当地今天，与概览 date 参数无关。专用 GET 成功和业务降级均 HTTP 200。
+
+- configured 表示读到非空凭据，source 为 env、config_file 或 none。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
+- status=ok 时 errorMessage 为 null。finished、total、studyTimeMs 为非负整数，remaining 最低为 0，completionPercent 四舍五入到整数、最高 100、总量为零时为 0。studyMinutes 为毫秒除 60000 后四舍五入。fetchedAt 是最近成功的 UTC ISO 时间。
+- cached 表示复用快照或缓存结果。TTL 默认 90 秒，强刷与失败均有 15 秒冷却。过期或跨日快照 status=stale，stale=true。跨日提示“非今日”，不可当作今日进度。失败时 status 为 unauthorized（上游 401）、rate_limited（429）或 error，errorMessage 为脱敏中文。保留上次进度时 stale=true，无快照时 progress 和 fetchedAt 为 null、stale=false。无服务端凭据下发。
+
+以下为同一临时库与本机模拟上游实测。Web 首次配置环境凭据后强刷返回
+
+```json
+{
+  "configured": true,
+  "status": "ok",
+  "source": "env",
+  "progress": {
+    "finished": 41,
+    "total": 100,
+    "remaining": 59,
+    "completionPercent": 41,
+    "studyTimeMs": 386109,
+    "studyMinutes": 6
+  },
+  "fetchedAt": "2026-12-24T09:53:08.430Z",
+  "cached": false,
+  "stale": false,
+  "errorMessage": null
+}
+```
+
+Mobile v1 冷却内强刷返回
+
+```json
+{
+  "configured": true,
+  "status": "ok",
+  "source": "env",
+  "progress": {
+    "finished": 41,
+    "total": 100,
+    "remaining": 59,
+    "completionPercent": 41,
+    "studyTimeMs": 386109,
+    "studyMinutes": 6
+  },
+  "fetchedAt": "2026-12-24T09:53:08.430Z",
+  "cached": true,
+  "stale": false,
+  "errorMessage": null
+}
+```
+
+GET /api/study/overview?date=2026-12-24 与 GET /api/mobile/v1/study/overview?date=2026-12-24 整体响应逐字段相同，以下摘录完整 todayBlocks 与 maimemo。测试先打卡了复习和收尾。
+
+```json
+{
+  "todayBlocks": [
+    {
+      "id": "english1-2028-2026-12-24-1000",
+      "planId": "88a7a55e-a222-47ae-909d-c713ba9a09a2",
+      "subjectId": "200c0903-338a-44d2-ac38-be2ffde4d5b8",
+      "title": "高中基础词新学（45 词）",
+      "date": "2026-12-24",
+      "startsAt": "2026-12-24T10:00:00+08:00",
+      "dayOffset": 0,
+      "endsAt": "2026-12-24T10:30:00+08:00",
+      "durationMinutes": 30,
+      "status": "scheduled",
+      "notes": "墨墨高中英语 3500 词乱序版",
+      "source": "manual",
+      "completedAt": null,
+      "createdAt": "2026-12-24T09:53:08.179Z",
+      "updatedAt": "2026-12-24T09:53:08.179Z"
+    },
+    {
+      "id": "english1-2028-2026-12-24-1430",
+      "planId": "88a7a55e-a222-47ae-909d-c713ba9a09a2",
+      "subjectId": "200c0903-338a-44d2-ac38-be2ffde4d5b8",
+      "title": "考研核心词新学（60–80 词）",
+      "date": "2026-12-24",
+      "startsAt": "2026-12-24T14:30:00+08:00",
+      "dayOffset": 0,
+      "endsAt": "2026-12-24T15:30:00+08:00",
+      "durationMinutes": 60,
+      "status": "scheduled",
+      "notes": "考研词汇闪过高频/中频词 · 2×25min",
+      "source": "manual",
+      "completedAt": null,
+      "createdAt": "2026-12-24T09:53:08.180Z",
+      "updatedAt": "2026-12-24T09:53:08.180Z"
+    },
+    {
+      "id": "english1-2028-2026-12-24-1930",
+      "planId": "88a7a55e-a222-47ae-909d-c713ba9a09a2",
+      "subjectId": "200c0903-338a-44d2-ac38-be2ffde4d5b8",
+      "title": "高中基础词抗遗忘复习（封顶 150 词）",
+      "date": "2026-12-24",
+      "startsAt": "2026-12-24T19:30:00+08:00",
+      "dayOffset": 0,
+      "endsAt": "2026-12-24T20:00:00+08:00",
+      "durationMinutes": 25,
+      "status": "done",
+      "notes": "墨墨高中英语 3500 词乱序版",
+      "source": "manual",
+      "completedAt": "2026-12-24T09:53:08.332Z",
+      "createdAt": "2026-12-24T09:53:08.180Z",
+      "updatedAt": "2026-12-24T09:53:08.332Z"
+    },
+    {
+      "id": "english1-2028-2026-12-24-2130",
+      "planId": "88a7a55e-a222-47ae-909d-c713ba9a09a2",
+      "subjectId": "200c0903-338a-44d2-ac38-be2ffde4d5b8",
+      "title": "考研核心词复习（封顶 250 词）+ 遮中文快刷",
+      "date": "2026-12-24",
+      "startsAt": "2026-12-24T21:30:00+08:00",
+      "dayOffset": 0,
+      "endsAt": "2026-12-24T22:30:00+08:00",
+      "durationMinutes": 60,
+      "status": "scheduled",
+      "notes": "考研词汇闪过高频/中频词 · 2×25min",
+      "source": "manual",
+      "completedAt": null,
+      "createdAt": "2026-12-24T09:53:08.181Z",
+      "updatedAt": "2026-12-24T09:53:08.181Z"
+    },
+    {
+      "id": "english1-2028-2026-12-24-0030",
+      "planId": "88a7a55e-a222-47ae-909d-c713ba9a09a2",
+      "subjectId": "200c0903-338a-44d2-ac38-be2ffde4d5b8",
+      "title": "全天错词快刷（01:00 准时睡）",
+      "date": "2026-12-24",
+      "startsAt": "2026-12-25T00:30:00+08:00",
+      "dayOffset": 1,
+      "endsAt": "2026-12-25T00:40:00+08:00",
+      "durationMinutes": 10,
+      "status": "done",
+      "notes": "次日收尾 · 09:30 起床",
+      "source": "manual",
+      "completedAt": "2026-12-24T09:53:08.339Z",
+      "createdAt": "2026-12-24T09:53:08.181Z",
+      "updatedAt": "2026-12-24T09:53:08.339Z"
+    }
+  ],
+  "maimemo": {
+    "configured": true,
+    "status": "ok",
+    "source": "env",
+    "progress": {
+      "finished": 41,
+      "total": 100,
+      "remaining": 59,
+      "completionPercent": 41,
+      "studyTimeMs": 386109,
+      "studyMinutes": 6
+    },
+    "fetchedAt": "2026-12-24T09:53:08.430Z",
+    "cached": true,
+    "stale": false,
+    "errorMessage": null
+  }
+}
+```
