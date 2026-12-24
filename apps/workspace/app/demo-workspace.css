@@ -8776,3 +8776,255 @@ body {
     height: auto;
   }
 }
+
+/* ==========================================================================
+   Sidebar Direction A: Minimal Collapsible Rail (180px <-> 56px Icon Rail),
+   Collapsible Projects Section, Desktop Update Micro Dot & ChatDock Multi-Session Header
+   ========================================================================== */
+.demo-shell .sidebar-brand-row {
+  height: 42px;
+  min-height: 42px;
+  flex: 0 0 42px;
+  padding: 0 6px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.demo-shell .sidebar-brand-row .brand-mark {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+}
+.demo-shell .sidebar-collapse-btn {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .sidebar-collapse-btn:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-collapse-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.demo-shell .sidebar-expand-topbar-btn {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+.demo-shell .sidebar-expand-topbar-btn:hover {
+  color: var(--ink);
+}
+@media (max-width: 900px) {
+  .demo-shell .sidebar-expand-topbar-btn {
+    display: none;
+  }
+}
+
+/* Collapsible Projects Group Header */
+.demo-shell .sidebar-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  line-height: 1.2;
+  transition: color .14s ease;
+}
+.demo-shell .sidebar-section-toggle:hover {
+  color: var(--ink);
+}
+.demo-shell .sidebar-section-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.demo-shell .sidebar-section-chevron {
+  flex: 0 0 auto;
+  transition: transform .15s ease;
+}
+.demo-shell .sidebar-section-chevron.is-open {
+  transform: rotate(90deg);
+}
+.demo-shell .sidebar-projects-section.is-collapsed .sidebar-section-head {
+  padding-bottom: 0;
+}
+
+/* Subtle Sage Update Micro Dot on Bottom System Entry (Desktop Local Bundle) */
+.demo-shell .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link {
+  position: relative;
+}
+.demo-shell .sidebar-system-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--shell-bg);
+  pointer-events: none;
+}
+
+/* Desktop 56px Collapsed Icon Rail */
+@media (min-width: 901px) {
+  .demo-shell[class]:not(.is-resizing) {
+    transition: grid-template-columns .18s cubic-bezier(.22, 1, .36, 1);
+  }
+  :root[data-motion="off"] .demo-shell[class] {
+    transition: none;
+  }
+  .demo-shell[class].sidebar-collapsed {
+    --left-width: 56px;
+  }
+  .demo-shell .resize-handle.left-handle.is-disabled {
+    cursor: default;
+    pointer-events: none;
+  }
+}
+
+.demo-shell .left-sidebar.is-collapsed {
+  overflow: visible;
+  position: relative;
+  z-index: 30;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-brand-row {
+  padding: 0;
+  justify-content: center;
+}
+.demo-shell .left-sidebar.is-collapsed .brand-mark {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  flex: 0 0 auto;
+  justify-content: center;
+  gap: 0;
+  border-radius: 8px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-scroll {
+  padding: 4px 0 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-group {
+  justify-items: center;
+  gap: 4px;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-item {
+  position: relative;
+  width: 34px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  border-radius: 8px;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-count-compact {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 12%, var(--shell-bg));
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--shell-bg);
+  pointer-events: none;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-count-compact.nav-count-accent {
+  background: var(--accent);
+  color: var(--accent-on);
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-projects-collapsed-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  margin-inline: 10px;
+  display: flex;
+  justify-content: center;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-footer.sidebar-bottom-row {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 6px 8px;
+  padding: 8px 0 2px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link {
+  width: 32px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  border-radius: 7px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link .sidebar-system-update-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-avatar-popover {
+  left: calc(100% + 10px);
+  right: auto;
+  bottom: 0;
+  width: 176px;
+}
+
+/* Inline ChatDock Header Multi-Session Parity */
+.demo-shell .assistant-header {
+  gap: 6px;
+  padding: 0 8px 0 10px;
+}
+.demo-shell .assistant-title-row {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 5px;
+  overflow: hidden;
+}
+.demo-shell .assistant-title-row .agent-conv-title-group {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  gap: 3px;
+}
+.demo-shell .assistant-title-row .agent-conv-title-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 5px;
+  font-size: 12px;
+}
+.demo-shell .assistant-title-row .agent-conv-rename-form {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.demo-shell .assistant-title-row .agent-conv-rename-form input {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.demo-shell .assistant-header-actions {
+  flex: 0 0 auto;
+  gap: 3px;
+}

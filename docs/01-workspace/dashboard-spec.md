@@ -675,6 +675,40 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `1440×900` | `/system?tab=settings` 浅色 | — | — | `overflowX = 0` | 「首页布局」准确高亮 `Agent 居中`，点击 `今日居中` 即时切回并同步回首页 `/`，`0 / 0 / 0` |
 | `390×844` | `/` 移动端（`today-center` & `agent-center`） | `374px / 374px` & `369px / 369px`（纵向堆叠） | — | `overflowX = 0` | 双模式优雅堆叠，无横向溢出，`0 / 0 / 0` |
 
+## 左栏方向 A 极简改造（去设备与对话列表 + 可折叠项目 + 一键 `56px` 图标窄栏，`feat/workspace-home-layout-toggle`）
+
+在分支 `feat/workspace-home-layout-toggle`（增量于 `8c1e880`）上完成左栏方向 A（极致干净 + 可收窄）纯前端改造，延续方案 B 暖灰米色顶栏与左栏一体化同色（浅 `#F2EDE4` / 深 `#191816`），零原生弹窗、零 React hydration mismatch：
+
+### 1. 左栏结构精简与功能 0 损失保障
+- **彻底移除左栏「设备」整组**：移除左栏 `客户端下载`、`扫码配对` 与独立 `设备` 分组；Web 顶栏右上下载图标、`/system#client-downloads` 下载卡片与 `/system?tab=settings#mobile-pairing` 移动设备配对卡片全部完整可达；Windows 桌面本地包模式下检测到有新版本时，仅在底部 `系统` 入口叠加 `6×6px` 鼠尾草微圆点（`title="系统 · 有新版本"`），点击直达 `/system#desktop-update` 并派发 `DESKTOP_UPDATE_FOCUS_EVENT`。
+- **彻底移除左栏「对话」列表**：左栏不再渲染会话列表、`日常主对话`、`历史` 或会话搜索/新建按钮；同时保障 `TodayAgentCanvas`（宽中栏与 `364px` 窄右侧栏）、`/ai`（`AiChatPage`）与非首页内联 `ChatDock` 顶部均完整提供 **历史会话弹窗（含搜索/切换/归档/恢复/重命名）** + **`+` 新建对话** + **内联重命名当前会话**，实现多会话操作零损失。
+- **保留极致干净的主干结构**：
+  - **顶部品牌行（`42px`）**：`Today` 几何图标与字标 + 右侧一键收起按钮（`title="收起侧栏"`）；
+  - **5 个核心主导航**：`今日`（`/`）、`计划`（`/plan`，含未完成待办计数角标）、`日历`（`/calendar`）、`考研`（`/study`）、`复盘与记忆`（`/ai/review`，含待审提案鼠尾草角标）；
+  - **可折叠「项目」组**：分组头带极简折叠箭头（点击折叠/展开活跃 SQLite 项目列表，持久化至 `appearance.ts` 的 `sidebarProjectsCollapsed`）+ `+` 新建项目按钮（直达 `/plan?tab=projects&new=1`）；
+  - **底部固定区**：`我`（`24×24px` 个人头像 + `7×7px` 在线点 + 头像弹出菜单）+ `系统`（`/system` 或桌面更新态 `/system#desktop-update`）。
+
+### 2. 一键收起为 `56px` 极简图标窄栏与状态持久化
+- **`appearance.ts` 扩展**：新增 `sidebarCollapsed: boolean`（默认 `false`）与 `sidebarProjectsCollapsed: boolean`（默认 `false`），兼容缺失或非法字段的旧本地存储，支持跨标签同步（`WORKSPACE_APPEARANCE_CHANGE_EVENT` + `storage`）且 SSR 首帧与客户端同步零 hydration mismatch；移动端抽屉经 `SidebarExpandedScope` 强制保持展开态，互不干扰。
+- **`56px` 图标窄栏视觉细节**：
+  - 顶栏严格保持 `42px` 同色一体化：窄栏顶部仅居中显示 `Today` 几何图标，紧邻其右的顶栏左端呈现克制的展开图标按钮（`title="展开侧栏"`）；
+  - 5 个核心主导航全部以 `34×32px` 居中图标呈现，保留鼠尾草激活高亮、`title`/`aria-label` tooltip 及右上角紧凑微型数字角标（不撑宽、不截断）；
+  - 「项目」收敛为居中项目文件夹图标（点击直达 `/plan?tab=projects`，`title="项目"`）；
+  - 底部 `我` 头像与 `系统` 齿轮图标垂直居中堆叠对齐；点击头像时弹出菜单向右展开（`left: calc(100% + 10px)`、`width: 176px`），零裁切；
+  - 收起左栏后中间主画布平滑展宽 **`+124px`**（`180px → 56px`）。
+
+### 3. Headless Chrome 实测数据（左栏方向 A，浅/深主题 × `1440×900` & `1366×768`）
+
+| 视口 | 模式 / 主题 / 左栏态 | 左栏宽 / 顶栏高 | 中间主画布宽 / 右侧栏宽 | 溢出与对齐（`overflowX / docY / scrollY / bottomDiff`） | 关键校验与错误（`console / page / hydration`） |
+| --- | --- | --- | --- | --- | --- |
+| `1440×900` | `today-center` 浅色 展开态 | `180px / 42px` | `874px / 364px` | `0 / 0 / 0 / 0` | 顶栏/左栏同色 `rgb(242, 237, 228)`，无设备组/无对话列表，项目组折叠跨刷新保持，Agent 顶栏历史弹窗/切换/新建/重命名全通，`0 / 0 / 0` |
+| `1440×900` | `today-center` 浅色 窄栏态 | `56px / 42px` | `998px`（`+124px`）`/ 364px` | `0 / 0 / 0 / 0` | 跨刷新保持 `56px`，项目收敛为 `/plan?tab=projects` 图标，头像弹出菜单 `left=60..236, top=795..892` 视口内零裁切，`0 / 0 / 0` |
+| `1440×900` | `today-center` 深色 展开态 | `180px / 42px` | `874px / 364px` | `0 / 0 / 0 / 0` | 顶栏/左栏同色 `rgb(25, 24, 22)`，鼠尾草高亮清晰，`0 / 0 / 0` |
+| `1440×900` | `agent-center` 浅色 展开 / 窄栏 | `180px → 56px` | `914px → 1038px`（`+124px`）`/ 324px` | `0 / 0 / 0 / 0` | 双态平滑展宽，零溢出，`0 / 0 / 0` |
+| `1366×768` | `today-center` 浅色 展开 / 窄栏 | `180px → 56px` | `800px → 924px`（`+124px`）`/ 364px` | `0 / 0 / 0 / 0` | 首屏双列零溢出，`0 / 0 / 0` |
+| `1366×768` | `agent-center` 浅色 展开 / 窄栏 | `180px → 56px` | `840px → 964px`（`+124px`）`/ 324px` | `0 / 0 / 0 / 0` | 首屏零溢出，`0 / 0 / 0` |
+| `1440×900` | `/plan` `ChatDock` + `/system` 锚点 | `56px / 42px` | — | `overflowX = 0` | `ChatDock` 顶栏完整具备重命名/历史/新建按钮，Web 顶栏下载图标直达 `/system#client-downloads`，`/system?tab=settings#mobile-pairing` 可达，`0 / 0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

@@ -20,6 +20,7 @@ import {
   GripVertical,
   MessageCircle,
   Moon,
+  PanelLeftOpen,
   PanelRight,
   Search,
   Sparkles,
@@ -46,6 +47,8 @@ import {
   readWorkspaceAppearance,
   toggleWorkspaceHomeLayoutValue,
   updateWorkspaceHomeLayout,
+  updateWorkspaceSidebarCollapsed,
+  updateWorkspaceSidebarProjectsCollapsed,
   WORKSPACE_APPEARANCE_CHANGE_EVENT,
   WORKSPACE_APPEARANCE_KEY,
   type WorkspaceHomeLayout,
@@ -78,6 +81,12 @@ export interface WorkspaceShellControls {
   homeLayout: WorkspaceHomeLayout
   setHomeLayout: (next: WorkspaceHomeLayout) => void
   toggleHomeLayout: () => void
+  sidebarCollapsed: boolean
+  setSidebarCollapsed: (next: boolean) => void
+  toggleSidebarCollapsed: () => void
+  sidebarProjectsCollapsed: boolean
+  setSidebarProjectsCollapsed: (next: boolean) => void
+  toggleSidebarProjectsCollapsed: () => void
 }
 
 const WorkspaceShellControlsContext = createContext<WorkspaceShellControls | null>(null)
@@ -93,6 +102,12 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
       homeLayout: defaultWorkspaceAppearance.homeLayout,
       setHomeLayout: () => {},
       toggleHomeLayout: () => {},
+      sidebarCollapsed: defaultWorkspaceAppearance.sidebarCollapsed,
+      setSidebarCollapsed: () => {},
+      toggleSidebarCollapsed: () => {},
+      sidebarProjectsCollapsed: defaultWorkspaceAppearance.sidebarProjectsCollapsed,
+      setSidebarProjectsCollapsed: () => {},
+      toggleSidebarProjectsCollapsed: () => {},
     }
   }
   return ctx
@@ -101,6 +116,7 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
 const WIDTHS_STORAGE_KEY = "persona-panel-widths-v3"
 const LEGACY_DESKTOP_BANNER_DISMISSED_KEY = "persona.workspace.legacyDesktopBannerDismissed"
 const DEFAULT_LEFT_WIDTH = 180
+const COLLAPSED_LEFT_WIDTH = 56
 const DEFAULT_RIGHT_WIDTH = 324
 
 export function ApplicationFrame(props: ApplicationFrameProps) {
@@ -129,6 +145,11 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const [desktopAssistantOpen, setDesktopAssistantOpen] = useState(false)
   const [todayRailOpen, setTodayRailOpen] = useState(true)
   const [homeLayout, setHomeLayoutState] = useState<WorkspaceHomeLayout>(defaultWorkspaceAppearance.homeLayout)
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(defaultWorkspaceAppearance.sidebarCollapsed)
+  const [sidebarProjectsCollapsed, setSidebarProjectsCollapsedState] = useState<boolean>(
+    defaultWorkspaceAppearance.sidebarProjectsCollapsed,
+  )
+  const [isResizing, setIsResizing] = useState(false)
   const [widths, setWidths] = useState({ left: DEFAULT_LEFT_WIDTH, right: DEFAULT_RIGHT_WIDTH })
   const [aiSettings, setAiSettings] = useState(defaultAiSettings)
 
@@ -152,6 +173,28 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     const current = readWorkspaceAppearance().homeLayout
     const saved = updateWorkspaceHomeLayout(toggleWorkspaceHomeLayoutValue(current))
     setHomeLayoutState(saved.homeLayout)
+  }, [])
+
+  const setSidebarCollapsed = useCallback((next: boolean) => {
+    const saved = updateWorkspaceSidebarCollapsed(next)
+    setSidebarCollapsedState(saved.sidebarCollapsed)
+  }, [])
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    const current = readWorkspaceAppearance().sidebarCollapsed
+    const saved = updateWorkspaceSidebarCollapsed(!current)
+    setSidebarCollapsedState(saved.sidebarCollapsed)
+  }, [])
+
+  const setSidebarProjectsCollapsed = useCallback((next: boolean) => {
+    const saved = updateWorkspaceSidebarProjectsCollapsed(next)
+    setSidebarProjectsCollapsedState(saved.sidebarProjectsCollapsed)
+  }, [])
+
+  const toggleSidebarProjectsCollapsed = useCallback(() => {
+    const current = readWorkspaceAppearance().sidebarProjectsCollapsed
+    const saved = updateWorkspaceSidebarProjectsCollapsed(!current)
+    setSidebarProjectsCollapsedState(saved.sidebarProjectsCollapsed)
   }, [])
 
   useEffect(() => {
@@ -211,6 +254,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       document.documentElement.dataset.theme = resolved ? "dark" : "light"
       document.documentElement.dataset.motion = appearance.motion ? "on" : "off"
       document.documentElement.dataset.homeLayout = appearance.homeLayout
+      document.documentElement.dataset.sidebarCollapsed = appearance.sidebarCollapsed ? "1" : "0"
       document.documentElement.style.setProperty("--accent-hue", String(appearance.accentHue))
       document
         .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
@@ -219,6 +263,12 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         })
       setDark(resolved)
       setHomeLayoutState((current) => (current === appearance.homeLayout ? current : appearance.homeLayout))
+      setSidebarCollapsedState((current) =>
+        current === appearance.sidebarCollapsed ? current : appearance.sidebarCollapsed,
+      )
+      setSidebarProjectsCollapsedState((current) =>
+        current === appearance.sidebarProjectsCollapsed ? current : appearance.sidebarProjectsCollapsed,
+      )
       setAiSettings({
         ...parseAiSettings(localStorage.getItem(AI_SETTINGS_KEY)),
         apiKey: sessionStorage.getItem(AI_API_KEY_SESSION_KEY) ?? "",
@@ -333,6 +383,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       }}
       onPointerDown={(event) => {
         event.preventDefault()
+        setIsResizing(true)
         event.currentTarget.setPointerCapture(event.pointerId)
       }}
       onPointerMove={(event) => {
@@ -344,6 +395,13 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         }
       }}
       onPointerUp={(event) => {
+        setIsResizing(false)
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      }}
+      onPointerCancel={(event) => {
+        setIsResizing(false)
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId)
         }
@@ -362,8 +420,27 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       homeLayout,
       setHomeLayout,
       toggleHomeLayout,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      toggleSidebarCollapsed,
+      sidebarProjectsCollapsed,
+      setSidebarProjectsCollapsed,
+      toggleSidebarProjectsCollapsed,
     }),
-    [aiSettings, todayRailOpen, toggleTodayRail, homeLayout, setHomeLayout, toggleHomeLayout],
+    [
+      aiSettings,
+      todayRailOpen,
+      toggleTodayRail,
+      homeLayout,
+      setHomeLayout,
+      toggleHomeLayout,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      toggleSidebarCollapsed,
+      sidebarProjectsCollapsed,
+      setSidebarProjectsCollapsed,
+      toggleSidebarProjectsCollapsed,
+    ],
   )
 
   const handleToggleMaximize = useCallback(async () => {
@@ -374,18 +451,20 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
 
   const showDesktopDock = allowRightCompanionDock && desktopAssistantOpen
   const showLegacyDesktopBanner = !isDesktop && legacyRemoteDesktopBannerOpen
+  const effectiveLeftWidth = sidebarCollapsed ? COLLAPSED_LEFT_WIDTH : widths.left
 
   return (
     <WorkspaceShellControlsContext.Provider value={shellControls}>
       <WorkspaceChatProvider aiSettings={aiSettings}>
         <div
           ref={shellRef}
-          className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"} ${className}`}
+          className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"}${sidebarCollapsed ? " sidebar-collapsed" : ""}${isResizing ? " is-resizing" : ""} ${className}`}
           data-desktop-shell={tauriDesktop ? "tauri" : undefined}
-          style={{ "--left-width": `${widths.left}px`, "--right-width": `${widths.right}px` } as CSSProperties}
+          data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
+          style={{ "--left-width": `${effectiveLeftWidth}px`, "--right-width": `${widths.right}px` } as CSSProperties}
         >
         <WorkspaceSidebar />
-        {separator("left")}
+        {sidebarCollapsed ? <div className="resize-handle left-handle is-disabled" aria-hidden="true" /> : separator("left")}
         <section
           className={`workspace-content${showLegacyDesktopBanner ? " has-legacy-desktop-banner" : ""}`}
           aria-label="工作区内容"
@@ -404,6 +483,19 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
             }}
           >
             <MobileWorkspaceNav compact />
+            {sidebarCollapsed ? (
+              <button
+                type="button"
+                className="icon-button sidebar-expand-topbar-btn"
+                data-sidebar-toggle="expand"
+                title="展开侧栏"
+                aria-label="展开侧栏"
+                aria-expanded={false}
+                onClick={toggleSidebarCollapsed}
+              >
+                <PanelLeftOpen size={14} aria-hidden="true" />
+              </button>
+            ) : null}
             <form className="command-bar" action="/plan" method="get" data-no-drag="true">
               <Search size={13} aria-hidden="true" />
               <input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" />

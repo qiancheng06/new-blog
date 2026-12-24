@@ -1,12 +1,13 @@
 "use client"
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import ReactMarkdown from "react-markdown"
-import { BookOpen, Check, ChevronDown, FolderKanban, Layers3, MessageCircle, PanelRightClose, Send, X } from "lucide-react"
+import { BookOpen, Check, ChevronDown, FolderKanban, History, Layers3, MessageCircle, PanelRightClose, Plus, Send, X } from "lucide-react"
 import Link from "next/link"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { defaultAiSettings, type AiSettingsConfig } from "./aiSettings"
 import { ChatActionCards } from "./ChatActionCards"
+import { validateConversationTitle } from "./chatSyncApi"
 import { InjectedMemoriesBadge } from "./InjectedMemoriesBadge"
 import { useWorkspaceChat } from "./useWorkspaceChat"
 
@@ -42,14 +43,35 @@ export function ChatDock({
     activeConversation,
     isActiveArchived,
     conversationMutating,
+    openHistoryModal,
+    createConversation,
+    renameConversation,
     restoreConversation,
   } = useWorkspaceChat(aiSettings, setOnline)
   const [contextOpen, setContextOpen] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState("")
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const lastTailIdRef = useRef<string>("")
+
+  useEffect(() => {
+    lastTailIdRef.current = ""
+    prependAnchorRef.current = null
+    setRenaming(false)
+  }, [activeConversationId])
+
+  useEffect(() => {
+    if (!renaming) return
+    const frame = window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [renaming])
 
   useEffect(() => {
     let cancelled = false
@@ -117,6 +139,29 @@ export function ChatDock({
     window.requestAnimationFrame(() => previousFocusRef.current?.focus())
   }
 
+  function startRename() {
+    setRenameDraft(activeConversation.title)
+    setRenaming(true)
+  }
+
+  async function submitRename(event: FormEvent) {
+    event.preventDefault()
+    const validation = validateConversationTitle(renameDraft)
+    if (!validation.valid) {
+      setRenaming(false)
+      return
+    }
+    await renameConversation(activeConversationId, validation.title)
+    setRenaming(false)
+  }
+
+  async function handleNewConversation() {
+    const created = await createConversation()
+    if (created) {
+      window.requestAnimationFrame(() => inputRef.current?.focus())
+    }
+  }
+
   if (!open && !inline) {
     return (
       <div className="chat-dock">
@@ -129,14 +174,77 @@ export function ChatDock({
   }
 
   if (inline) return (
-    <aside className="assistant-sidebar" aria-label="Companion 助手">
+    <aside className="assistant-sidebar" aria-label="Companion 助手" data-conversation-id={activeConversationId}>
       <div className="assistant-header">
         <div className="assistant-title-row">
-          <span className={`context-pulse ${online ? "" : "offline"}`} aria-hidden="true" />
-          <h2 title={activeConversation.title}>{activeConversation.isDefault ? "Companion" : activeConversation.title}</h2>
-          <span className="assistant-state-badge">{isActiveArchived ? "已归档" : online ? "在线" : "离线"}</span>
+          <span
+            className={`context-pulse ${online ? "" : "offline"}`}
+            title={online ? "在线" : "离线"}
+            aria-hidden="true"
+          />
+          {renaming ? (
+            <form className="agent-conv-rename-form" onSubmit={(event) => void submitRename(event)}>
+              <input
+                ref={renameInputRef}
+                type="text"
+                maxLength={60}
+                value={renameDraft}
+                aria-label="重命名当前对话"
+                onChange={(event) => setRenameDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault()
+                    setRenaming(false)
+                  }
+                }}
+              />
+              <button type="submit" className="today-card-icon-btn" aria-label="保存标题" title="保存">
+                <Check size={11} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="today-card-icon-btn"
+                aria-label="取消重命名"
+                title="取消"
+                onClick={() => setRenaming(false)}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            </form>
+          ) : (
+            <div className="agent-conv-title-group">
+              <button
+                type="button"
+                className="agent-conv-title-btn"
+                title={`${activeConversation.title}（点击重命名）`}
+                onClick={startRename}
+              >
+                <span>{activeConversation.title}</span>
+              </button>
+              {isActiveArchived ? <span className="agent-conv-archived-tag">已归档</span> : null}
+              <button
+                type="button"
+                className="today-card-icon-btn"
+                title="历史对话"
+                aria-label="历史对话"
+                onClick={openHistoryModal}
+              >
+                <History size={12} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
         <div className="assistant-header-actions">
+          <button
+            type="button"
+            className="today-card-icon-btn"
+            disabled={conversationMutating}
+            onClick={() => void handleNewConversation()}
+            title="新建对话"
+            aria-label="新建对话"
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
           <Link href="/system?tab=models" className="icon-button" title="模型与连接设置" aria-label="系统与连接设置">
             <ChevronDown size={13} aria-hidden="true" />
           </Link>

@@ -6,6 +6,8 @@ export interface WorkspaceAppearanceConfig {
   accentHue: number
   motion: boolean
   homeLayout: WorkspaceHomeLayout
+  sidebarCollapsed: boolean
+  sidebarProjectsCollapsed: boolean
 }
 
 export const WORKSPACE_APPEARANCE_KEY = "persona-workspace-appearance"
@@ -16,6 +18,8 @@ export const defaultWorkspaceAppearance: WorkspaceAppearanceConfig = {
   accentHue: 260,
   motion: true,
   homeLayout: "today-center",
+  sidebarCollapsed: false,
+  sidebarProjectsCollapsed: false,
 }
 
 export function normalizeWorkspaceHomeLayout(value: unknown): WorkspaceHomeLayout {
@@ -24,6 +28,10 @@ export function normalizeWorkspaceHomeLayout(value: unknown): WorkspaceHomeLayou
 
 export function toggleWorkspaceHomeLayoutValue(current: WorkspaceHomeLayout): WorkspaceHomeLayout {
   return current === "today-center" ? "agent-center" : "today-center"
+}
+
+export function normalizeWorkspaceBoolean(value: unknown, fallback = false): boolean {
+  return typeof value === "boolean" ? value : fallback
 }
 
 export function parseWorkspaceAppearance(value: string | null): WorkspaceAppearanceConfig {
@@ -37,6 +45,11 @@ export function parseWorkspaceAppearance(value: string | null): WorkspaceAppeara
       accentHue: clamp(Number(parsed.accentHue) >= 250 ? Number(parsed.accentHue) : defaultWorkspaceAppearance.accentHue, 250, 270),
       motion: parsed.motion !== false,
       homeLayout: normalizeWorkspaceHomeLayout(parsed.homeLayout),
+      sidebarCollapsed: normalizeWorkspaceBoolean(parsed.sidebarCollapsed, defaultWorkspaceAppearance.sidebarCollapsed),
+      sidebarProjectsCollapsed: normalizeWorkspaceBoolean(
+        parsed.sidebarProjectsCollapsed,
+        defaultWorkspaceAppearance.sidebarProjectsCollapsed,
+      ),
     }
   } catch {
     return defaultWorkspaceAppearance
@@ -64,6 +77,11 @@ export function saveWorkspaceAppearance(
     accentHue: clamp(Number(config.accentHue) >= 250 ? Number(config.accentHue) : defaultWorkspaceAppearance.accentHue, 250, 270),
     motion: config.motion !== false,
     homeLayout: normalizeWorkspaceHomeLayout(config.homeLayout),
+    sidebarCollapsed: normalizeWorkspaceBoolean(config.sidebarCollapsed, defaultWorkspaceAppearance.sidebarCollapsed),
+    sidebarProjectsCollapsed: normalizeWorkspaceBoolean(
+      config.sidebarProjectsCollapsed,
+      defaultWorkspaceAppearance.sidebarProjectsCollapsed,
+    ),
   }
   if (storage) {
     try {
@@ -90,6 +108,32 @@ export function updateWorkspaceHomeLayout(
   const current = readWorkspaceAppearance(storage)
   return saveWorkspaceAppearance(
     { ...current, homeLayout: normalizeWorkspaceHomeLayout(homeLayout) },
+    storage,
+    eventTarget,
+  )
+}
+
+export function updateWorkspaceSidebarCollapsed(
+  sidebarCollapsed: boolean,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  return saveWorkspaceAppearance(
+    { ...current, sidebarCollapsed: normalizeWorkspaceBoolean(sidebarCollapsed) },
+    storage,
+    eventTarget,
+  )
+}
+
+export function updateWorkspaceSidebarProjectsCollapsed(
+  sidebarProjectsCollapsed: boolean,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  return saveWorkspaceAppearance(
+    { ...current, sidebarProjectsCollapsed: normalizeWorkspaceBoolean(sidebarProjectsCollapsed) },
     storage,
     eventTarget,
   )
