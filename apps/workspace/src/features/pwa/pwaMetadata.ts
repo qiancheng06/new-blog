@@ -1,12 +1,12 @@
 import type { Metadata, Viewport } from "next"
 
 export const pwaMetadata: Metadata = {
-  applicationName: "Persona",
+  applicationName: "Today",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Persona",
+    title: "Today",
   },
   icons: {
     icon: [

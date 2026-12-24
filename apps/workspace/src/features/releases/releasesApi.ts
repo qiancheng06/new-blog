@@ -145,6 +145,15 @@ export function getReleaseDownloadUrl(
 }
 
 /**
+ * Formats user-facing client app display name while keeping raw protocol appName values (e.g. "today") compatible.
+ */
+export function formatReleaseAppName(appName: string | null | undefined): string {
+  const clean = toCleanString(appName)
+  if (!clean || clean.toLowerCase() === "today") return "Today"
+  return clean
+}
+
+/**
  * Formats a version string with a single leading `v` prefix without duplicating `vv`.
  */
 export function formatReleaseVersion(version: string | null | undefined): string {

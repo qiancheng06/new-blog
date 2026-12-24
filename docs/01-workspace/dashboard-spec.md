@@ -142,7 +142,7 @@
 
 ## 客户端下载入口（`/system#client-downloads` 与顶栏快捷入口）
 
-为支持 Android 与 Windows 桌面端（`today`）从工作台网站直接下载安装包（配合 Cloudflare Access 登录态直链附件下载，不依赖 GitHub 外链），在不新增第 6 个侧边栏入口、维持 `44px` 顶栏高度与首页 `/` 三视口 `overflowY = 0` 基线的前提下，新增以下前台能力：
+为支持 Android 与 Windows 桌面端（`Today`）从工作台网站直接下载安装包（配合 Cloudflare Access 登录态直链附件下载，不依赖 GitHub 外链），在不新增第 6 个侧边栏入口、维持 `44px` 顶栏高度与首页 `/` 三视口 `overflowY = 0` 基线的前提下，新增以下前台能力：
 
 ### 1. 顶栏快捷入口（`ApplicationFrame.tsx`）
 
@@ -152,7 +152,7 @@
 ### 2. `/system#client-downloads`「客户端下载」区块（`ClientDownloadsSection.tsx`）
 
 - 位于 `/system`「运行总览」顶部首屏（锚点 `#client-downloads`），区块头提供标题 **「客户端下载」** 与手动 **「刷新版本」** 轻量按钮（带加载中状态）。
-- 桌面端双列并排展示 **Android（today）** 与 **Windows 桌面端（today）** 卡片，窄屏（`≤ 720px`）自动单列堆叠：
+- 桌面端双列并排展示 **Android（Today）** 与 **Windows 桌面端（Today）** 卡片（`ClientDownloadsSection.tsx` 经 `formatReleaseAppName` 对外统一展示 `Today`，同时向下兼容后端协议值 `appName: "today"`），窄屏（`≤ 720px`）自动单列堆叠：
   - **已上架（`available: true`）**：展示版本号（单前缀 `v1.0.9`，不重复 `vv`）、体积（MB/KB）、发布时间；长更新说明默认 2 行折叠并提供「展开 / 收起」切换；展示 SHA256 短指纹（前 8 + `…` + 后 8）与一键复制完整 64 位小写 hex 按钮（含 Clipboard API 不可用时的 `execCommand` 安全回退与「已复制」状态反馈）；主按钮「下载安装包」使用 `<a href={personaUrl(item.downloadPath)} download={item.fileName}>` 触发直链下载；Android 卡片附注「安装后可在 App 设置页内直接检查并覆盖更新」。
   - **未上架（`available: false`）**：展示占位文案「尚未上架安装包，将在下次发版构建后自动可用」，下载按钮置灰禁用（`<button type="button" disabled>`）。
 
@@ -176,7 +176,7 @@
 
 ## 移动设备扫码快速配对（`/system?tab=settings`，100% 前端本地生成）
 
-为支持手机 `today` App 扫码快速配对（无需手动抄录 12 位配对码与服务端基址），在 `/system` →「外观与服务」→「移动设备」（`MobileDevicesPanel.tsx`）保留既有「生成配对码」与手动复制能力的基础上，新增 **100% 前端本地生成** 的高对比度配对二维码：
+为支持手机 `Today` App 扫码快速配对（无需手动抄录 12 位配对码与服务端基址），在 `/system` →「外观与服务」→「移动设备」（`MobileDevicesPanel.tsx`）保留既有「生成配对码」与手动复制能力的基础上，新增 **100% 前端本地生成** 的高对比度配对二维码：
 
 ### 1. 统一二维码 URI 契约（`mobilePairingQr.ts`）
 
@@ -195,7 +195,7 @@ today://pair?v=1&code=<PAIRING_CODE>&api=<URL_ENCODED_API_BASE_URL>
 
 - **零依赖、零外链本地编码**：`apps/workspace/src/features/ai-console/qrCodeEncoder.ts` 实现零外部依赖的 ISO/IEC 18004 QR Code Model 2 编码器（Byte Mode，纠错等级 M，支持 Version 1–12，覆盖长域名与编码参数载荷），直接渲染内联 `<svg>`（`<rect fill="#ffffff" />` + 单路径 `<path fill="#000000" />`），严禁任何外部二维码服务请求或 `<img>` 外链。
 - **白底黑码 + 充足静区（深/浅主题一致）**：QR SVG 固定渲染为 `180×180px`（外框 `.mobile-pairing-qr-frame` 为 `188×188px`，落在 `168–192px` 紧凑区间内），内置 `≥ 4 modules` 纯白静区并叠加 `4px` 纯白边框留白；无论浅色或深色主题（`data-theme="dark"`），外框强制保持 `background: #ffffff`（`rgb(255, 255, 255)`）与纯黑 `#000000` 模块，绝不反色或变灰。
-- **紧凑并排信息区与实时倒计时**：二维码旁清晰展示简短提示 **「打开手机 `today` App → 设置 → 扫码快速配对」**、可读等宽配对码、基于 `expiresAt` 每秒实时刷新的倒计时（`MM:SS`），以及「复制配对码」（含 Clipboard API 与安全回退）和「重新生成」按钮。
+- **紧凑并排信息区与实时倒计时**：二维码旁清晰展示可读等宽配对码、基于 `expiresAt` 每秒实时刷新的倒计时（`MM:SS`），以及「复制配对码」（含 Clipboard API 与安全回退）和「重新生成」按钮（配套手机 `Today` App 扫码快速配对，`today://pair` 协议前缀保持小写以兼容已发布客户端）。
 - **过期遮罩防误扫**：到达 `expiresAt` 后，二维码区域自动叠加温和清晰的 **「二维码已过期」** 遮罩并突出主按钮 **「重新生成」**，同时禁用旧配对码复制，防止用户扫过期码失败；点击「重新生成」即可重新请求 `POST /api/mobile/pairing-code` 并立即恢复新鲜二维码与倒计时。
 
 ### 3. 契约单测与 Headless Chrome 三视口 + 深/浅主题实测结果
@@ -223,7 +223,7 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 ## 桌面端 UI 方案 B 重构规范（温润鼠尾草 + 同色一体化外壳 + Agent C 位 + 小字紧凑）
 
-基于最新 `develop` 基线 `0172632`，在独立话题分支 `feat/desktop-ui-redesign-plan-b` 上落地桌面端工作台 **方案 B（Claude 温润现代风 × 手机端 `today` 同源鼠尾草绿 + 顶栏左栏同色一体化外壳 + Agent 放中间 C 位 + 小字紧凑排版）**。
+基于最新 `develop` 基线 `0172632`，在独立话题分支 `feat/desktop-ui-redesign-plan-b` 上落地桌面端工作台 **方案 B（Claude 温润现代风 × 手机端 `Today` 同源鼠尾草绿 + 顶栏左栏同色一体化外壳 + Agent 放中间 C 位 + 小字紧凑排版）**。
 
 ### 1. 视觉 Token 规范（浅色默认 / 深色一键切换）
 
@@ -234,7 +234,7 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 柔和次级表面 `--surface-2` / `--surface-3` | `#F7F3EB` / `#EFEAE0` | `#272521` / `#2E2C27` | 卡片、输入框与次级容器背景，去重阴影与深蓝底色 |
 | 极细分割线 `--line` / 强边框 `--line-strong` | `rgba(66, 58, 45, 0.09)` / `0.15` | `rgba(244, 236, 222, 0.08)` / `0.14` | 1px hairline border |
 | 文本层级 `--ink` / `--muted` / `--faint` | `#26231D` / `#6C665A` / `#9A9386` | `#EFEAE1` / `#A8A093` / `#756E63` | 温润低对比刺眼度，正文清晰耐看 |
-| 克制点缀色 `--accent`（鼠尾草绿） | `#4A6349`（柔和底 `rgba(74, 99, 73, 0.12)`，选中字色 `#2D422C`） | `#7DA17B`（柔和底 `rgba(125, 161, 123, 0.16)`，选中字色 `#C8DFC7`） | 与手机端 `today` 同源；深色主按钮字色 `#161A15` 保持高对比 |
+| 克制点缀色 `--accent`（鼠尾草绿） | `#4A6349`（柔和底 `rgba(74, 99, 73, 0.12)`，选中字色 `#2D422C`） | `#7DA17B`（柔和底 `rgba(125, 161, 123, 0.16)`，选中字色 `#C8DFC7`） | 与手机端 `Today` 同源；深色主按钮字色 `#161A15` 保持高对比 |
 | 紧凑尺寸与排版 | 顶栏 `42px`、左栏 `168px`、正文 `12–12.5px`、辅助/计数/时间 `11px`（`tabular-nums`）、页面标题 `14.5–15px` | 同左 | 所有顶栏控件垂直居中不撑高，左栏 `Today` 几何品牌图标 + 5 主导航 + 底部连接状态 |
 
 ### 2. 核心空间架构（「Agent 放中间 C 位」与非首页收起策略）
@@ -544,6 +544,15 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 首页 `/` 右侧上下文栏 | 浅色 | 全部 5 区块完整落于视口：`rail 42→892 (850px)`、`todos 110→210`、`calendar 210→388`、`study 388→486 (98px)`、`summary 492→625 (133px)`、`followup 630→885 (255px)`、`orcaRow 802→822`、`orcaHint 844→856`（距底沿留白 `29px`，`followupScrollOverflow = 0`、`orcaBottomClipped = false`） | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
 | `/calendar` 月/周视图叠加 | 浅色 | 议程与周视图同时展示只读课次（`agendaCourses = 2`、`agendaCourseButtons = 0`、`timeCourses = 2`）与学习块（`agendaBlocks = 5`、`timeBlocks = 5`） | `overflowX = 0` | `0 / 0 / 0` |
 | `/ai/review` `studySummary` 联动 | 浅色 | 有 `studySummary` 时展示单行紧凑摘要条与 4 科明细；省略 `studySummary` 时 `stripPresent = false` 零占位 | `docOverflowY = 0`、`scrollOverflowY = 0`、`overflowX = 0` | `0 / 0 / 0` |
+
+## Web 工作台对外应用显示名统一为 `Today`（`feat/rename-app-today-workspace`）
+
+基于本地 `develop` 基线 `fde462c`，在独立话题分支 `feat/rename-app-today-workspace` 完成工作台全部面向用户应用显示名统一为首字母大写的 **`Today`**，同时严格保持协议与技术标识符向后兼容：
+
+- **PWA 与路由元数据**：`apps/workspace/app/manifest.ts`（`name: "Today 工作台"`、`short_name: "Today"`、`description`）、`apps/workspace/src/features/pwa/pwaMetadata.ts`（`applicationName: "Today"`、`appleWebApp.title: "Today"`）、三大路由组布局 `app/(workspace)/layout.tsx` / `app/(modules)/layout.tsx` / `app/(ai)/layout.tsx` 与 `app/(modules)/system/page.tsx` 统一采用 `Today` 品牌标题与描述。
+- **品牌标识与离线页**：`WorkspaceSidebar.tsx`、`MobileWorkspaceNav.tsx`（`Today 工作台`）与 `app/(workspace)/offline/page.tsx`（`Today`）统一展示 `Today`。
+- **客户端下载卡片兼容渲染**：`releasesApi.ts` 新增纯函数 `formatReleaseAppName()`，在 `ClientDownloadsSection.tsx` 中将未上架兜底与后端返回的大小写 `today` 均统一展示为 **Android（Today）** 与 **Windows 桌面端（Today）**，同时保留 `releasesApi.ts` 协议层 `appName` 字段解析与既有测试契约不变。
+- **严格保兼容边界（零改动）**：`today://pair` 扫码与深度链接协议前缀（`mobilePairingQr.ts`、`desktopPairingHelpers.ts`、`DesktopPairingGate.tsx`）、后端 API 路径与字段值、`.today-*` CSS 类名、环境变量、storage key 与路由路径均原样保留；相关断言已纳入 `apps/workspace/scripts/entry-contract.ts`。
 
 ## 回退基线与一键回退记录
 
