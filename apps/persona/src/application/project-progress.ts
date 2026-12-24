@@ -6,17 +6,40 @@ import { contextSourcesVisible, unsafeDisplayText } from "../domain/event/visibi
 import { getProjectById } from "../domain/project/store.js"
 import { query, queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 
+const botIdentity = z.strictObject({
+  name: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u)
+    .refine(name => !unsafeDisplayText(name) && name.toLowerCase() !== "user"),
+  token: z.string().trim().min(32).max(4096).regex(/^[!-~]+$/),
+})
+
+// A roster replaces the single credential. Never fall back to the previous
+// token on a malformed or ambiguous configuration.
+function botIdentities() {
+  const roster = process.env.PROJECT_PROGRESS_BOTS
+  try {
+    const result = z.array(botIdentity).min(1).max(64).safeParse(roster === undefined
+      ? [{ name: process.env.PROJECT_PROGRESS_BOT_NAME ?? "Bot", token: process.env.PROJECT_PROGRESS_BOT_TOKEN }]
+      : JSON.parse(roster))
+    if (result.success && new Set(result.data.map(bot => bot.token)).size === result.data.length &&
+        new Set(result.data.map(bot => bot.name)).size === result.data.length) return result.data
+  } catch {
+    // Never log configuration or parser errors containing credentials.
+  }
+  return []
+}
+
 export function authorizeProgressBot(supplied: string | undefined) {
-  const expected = process.env.PROJECT_PROGRESS_BOT_TOKEN?.trim()
-  if (!supplied || !expected || expected.length < 32) return false
+  if (!supplied) return null
   const digest = createHash("sha256").update(supplied).digest()
-  if (!timingSafeEqual(digest, createHash("sha256").update(expected).digest())) return false
+  const match = botIdentities().find(bot => timingSafeEqual(digest, createHash("sha256").update(bot.token).digest()))
+  if (!match) return null
   if ([config.orcaSyncToken, process.env.MAIMEMO_API_TOKEN?.trim(), config.telegramToken, config.analysisApiKey,
-      config.hermesApiKey, config.openaiApiKey].includes(supplied)) return false
+      config.hermesApiKey, config.openaiApiKey].includes(supplied)) return null
   const hash = digest.toString("hex")
-  return !queryOne(`SELECT 1 FROM mobile_access_tokens WHERE token_hash=?
+  if (queryOne(`SELECT 1 FROM mobile_access_tokens WHERE token_hash=?
     UNION ALL SELECT 1 FROM mobile_refresh_tokens WHERE token_hash=?
-    UNION ALL SELECT 1 FROM maimemo_config WHERE api_key=?`, [hash, hash, supplied])
+    UNION ALL SELECT 1 FROM maimemo_config WHERE api_key=?`, [hash, hash, supplied])) return null
+  return { name: match.name }
 }
 
 export class ProgressError extends Error {
@@ -29,7 +52,11 @@ const fields = {
   progressPercent: z.int().min(0).max(100).optional(),
 }
 const edit = z.strictObject({ ...fields, summary: text(2000).optional(), nextStep: text(1000).nullish() })
-const create = edit.extend({ summary: text(2000), sourceRef: text(255).optional(), authorType: z.enum(["user","bot"]).optional() })
+const create = edit.extend({
+  summary: text(2000),
+  sourceRef: text(255).refine(v => !/[\p{Cc}\p{Cf}]|(?:^|\s)\/|(?:^|\/)\.\.(?:\/|$)|[?#].*=/u.test(v.normalize("NFKC"))).optional(),
+  authorType: z.enum(["user", "bot"]).optional(),
+})
 const patch = z.strictObject({ ...fields, allowBotAutoProgress: z.boolean().optional(), reason: text(500).optional() })
 
 function project(id: string) {
@@ -49,6 +76,7 @@ export function patchProgressSettings(id: string, body: unknown) {
   const data = parsed.data
   return withImmediateTransaction(() => {
     project(id)
+    rejectSecrets(data)
     const eventId = audit(id, "project_progress_settings", data)
     const fence = queryOne("SELECT coalesce(max(seq),0) AS seq FROM project_progress_entries WHERE project_id=?", [id]).seq
     run(`UPDATE projects SET allow_bot_auto_progress=coalesce(?,allow_bot_auto_progress),
@@ -103,22 +131,39 @@ export function listProgress(id: string, params: URLSearchParams) {
   return { items: rows.map(decode), total, limit, offset }
 }
 
-export function writeProgress(id: string, body: unknown, bot = false) {
+function rejectSecrets(fields: object) {
+  const secrets = [process.env.MAIMEMO_API_TOKEN?.trim(), queryOne("SELECT api_key FROM maimemo_config WHERE id=1")?.api_key,
+    ...botIdentities().map(bot => bot.token)]
+  for (const value of Object.values(fields)) {
+    if (typeof value !== "string") continue
+    if (secrets.some(secret => secret && value.includes(secret))) throw new ProgressError(400, "invalid_progress")
+    for (const token of value.match(/[A-Za-z0-9_-]{43}/g) ?? []) {
+      const hash = createHash("sha256").update(token).digest("hex")
+      if (queryOne('SELECT 1 FROM mobile_access_tokens WHERE token_hash=? UNION ALL SELECT 1 FROM mobile_refresh_tokens WHERE token_hash=?',
+        [hash, hash])) throw new ProgressError(400, "invalid_progress")
+    }
+  }
+}
+
+export function writeProgress(id: string, body: unknown, identity?: { name: string }) {
   const parsed = create.safeParse(body)
   if (!parsed.success) throw new ProgressError(400, "invalid_progress")
   const data = parsed.data
+  const bot = !!identity
+  const authorName = identity?.name ?? "User"
   const authorType = bot ? "bot" : "user"
   if (data.authorType && data.authorType !== authorType) throw new ProgressError(403, "author_forbidden")
   return withImmediateTransaction(() => {
     const before = project(id)
     if (bot && !before.allowBotAutoProgress) throw new ProgressError(403, "bot_auto_progress_disabled")
+    rejectSecrets({ summary: data.summary, stage: data.stage, nextStep: data.nextStep, sourceRef: data.sourceRef, name: identity?.name })
     const entryId = randomUUID()
-    const eventId = audit(id, "project_progress_added", { ...data, entryId, authorType }, bot)
+    const eventId = audit(id, "project_progress_added", { ...data, entryId, authorType, authorName }, bot)
     const timestamp = new Date().toISOString()
     run(`INSERT INTO project_progress_entries(id,project_id,summary,stage,progress_percent,next_step,
       author_type,author_name,source_ref,previous_project_snapshot,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [entryId, id, data.summary, data.stage ?? null, data.progressPercent ?? null,
-      data.nextStep ?? null, authorType, bot ? "Bot" : "User", data.sourceRef ?? null,
+      data.nextStep ?? null, authorType, authorName, data.sourceRef ?? null,
       JSON.stringify({ stage: before.stage, progressPercent: before.progressPercent }), timestamp, timestamp])
     run("UPDATE projects SET updated_at=datetime('now') WHERE id=?", [id])
     return bot ? { entryId, status: "active" } : { eventId, entry: entry(id, entryId), project: project(id) }
@@ -136,6 +181,7 @@ export function changeProgress(id: string, entryId: string, body: unknown, rever
       if (!revert) throw new ProgressError(409, "already_reverted")
       return { eventId: null, entry: old, project: before }
     }
+    rejectSecrets(data)
     const eventId = audit(id, revert ? "project_progress_reverted" : "project_progress_edited", { entryId, ...data })
     run(`UPDATE project_progress_entries SET summary=?,stage=?,progress_percent=?,next_step=?,status=?,updated_at=?
       WHERE project_id=? AND id=? AND status='active'`, [data.summary ?? old.summary, data.stage ?? old.stage,

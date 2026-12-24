@@ -2,7 +2,7 @@
 
 ## 入口与权限
 
-下表路径追加到对应前缀。W 为受现有工作台网关保护的 Web（含桌面壳）`/api`，M 为已配对设备 `/api/mobile/v1`，B 为无浏览器 Origin 的专用 Bot `/api/bot`。
+下表路径追加到对应前缀。W 为受现有工作台网关保护的 Web（含桌面壳）`/api`，M 为已配对设备 `/api/mobile/v1`，B 为无浏览器 Origin 的专用 Bot，使用 `/api` 下的进展 POST，兼容 `/api/bot` 别名。
 
 | 能力 | W | M | B |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@
 | 四层记忆、项目详情和开关、进展列表、编辑、撤回 | 用户 | 用户 | 无 |
 | POST /projects/:id/progress | 用户 | 用户 | 仅追加 |
 
-W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可信本机请求，不能把裸服务直接暴露出去。带未授权 Origin 的管理、记忆和项目请求或在 W 使用设备凭据返回 403。状态探针保留原 CORS 行为。M 先验证 Authorization Bearer，缺失、无效或已撤销返回 401，鉴权后未开放的路径返回 404。写请求用 application/json 对象，上限 64 KiB。除标注外成功 200，错误体形如 `{"error":"invalid_progress"}`，非法字段或 JSON 400，目标不存在或不可见 404，冲突 409，超限 413，媒体类型错误 415，内部异常 500。业务写入与审计 Event 在同一事务，原 Event 保留。
+W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可信本机请求，不能把裸服务直接暴露出去。带未授权 Origin 的管理、记忆和项目请求或在 W 使用设备凭据返回 403。标准进展 POST 只有不带 Authorization 才按 W 用户处理，带该头时必须通过 B 校验，失败不回退用户身份。状态探针保留原 CORS 行为。M 先验证 Authorization Bearer，缺失、无效或已撤销返回 401，鉴权后未开放的路径返回 404。写请求用 application/json 对象，上限 64 KiB。除标注外成功 200，错误体形如 `{"error":"invalid_progress"}`，非法字段或 JSON 400，目标不存在或不可见 404，冲突 409，超限 413，媒体类型错误 415，内部异常 500。业务写入与审计 Event 在同一事务，原 Event 保留。
 
 ## 墨墨和 Orca
 
@@ -73,14 +73,39 @@ L4 始终只有 primary，列表统计有当前项目、非空主题或问题的
 GET /projects、GET /projects/:id 的项目增加 `{"allowBotAutoProgress":true,"stage":null,"progressPercent":null,"latestProgress":null}`，新旧项目默认开启。latestProgress 有值时含 id、summary、authorType、authorName、createdAt。PATCH /projects/:id 用 `{"allowBotAutoProgress":false}` 或 `{"stage":"验证","progressPercent":0}`，可合用，可加 reason（1–500 字符），返回 {eventId,project}。原详情和状态 PATCH 仍需 reason，与进展字段分开提交；旧 /details、/state 不变。
 
 - GET /projects/:id/progress?status=active&limit=30&offset=0 默认按写入顺序倒序，status 可改 reverted。limit 1–100，offset 非负。返回 {items,total,limit,offset}，空列表 items 为 []。非法参数 400 invalid_page。
-- POST /projects/:id/progress 最少 `{"summary":"联调通过"}`，201 返回 {eventId,entry,project}。summary 1–2000 字符。可传 stage（1–120）、progressPercent（整数 0–100）、nextStep（1–1000 或 null）、sourceRef（1–255）。省略的阶段或百分比不改变项目。sourceRef 只是来源备注，不能证明身份。W/M 只能作为 user，B 只能作为 bot，authorType 可省略，自报不匹配返回 403 author_forbidden。authorName 由服务器固定为 User 或 Bot。
+- POST /projects/:id/progress 最少 `{"summary":"联调通过"}`，201 返回 {eventId,entry,project}。summary 1–2000 字符。可传 stage（1–120）、progressPercent（整数 0–100）、nextStep（1–1000 或 null）、sourceRef（1–255）。省略的阶段或百分比不改变项目。sourceRef 为可选来源引用（例如 `orca:item:106`），省略时回读 null。不要提交本机路径、凭据、带敏感参数的 URL 或控制字符。它不能证明身份，展示时作为文本处理。W/M 只能作为 user，B 只能作为 bot，authorType 可省略，自报不匹配返回 403 author_forbidden。authorName 只由服务端生成，W/M 为 User，B 按认证令牌获取名称。请求携带 authorName 返回 400 invalid_progress。
 - PATCH /projects/:id/progress/:entryId 仅收 summary、stage、progressPercent、nextStep 的非空子集，例如 `{"progressPercent":100,"nextStep":null}`。拒绝修改作者、归属、来源、快照或状态。POST /projects/:id/progress/:entryId/revert 发 `{}`。两者返回 {eventId,entry,project}。重复撤回 200，eventId 为 null。编辑已撤回条目 409 already_reverted。跨项目或不存在 404 entry_not_found，项目不可用 404 project_not_found，非法正文 400 invalid_progress 或 invalid_patch。
-- B 只调用 POST /api/bot/projects/:id/progress。服务端和受信 Bot 独立配置 PROJECT_PROGRESS_BOT_TOKEN（至少 32 字符的高熵随机值），用 HTTPS 的 Authorization Bearer 传递，不带 Origin。禁止与设备、Orca、墨墨等凭据共用，缺失或认证失败 403 bot_forbidden。请求 `{"summary":"完成联调","stage":"验证","progressPercent":80,"authorType":"bot"}`，201 返回 `{"entryId":"p1","status":"active"}`。开关和写入在同一事务，关闭返回 403 `{"error":"bot_auto_progress_disabled"}`，用户仍可新增、编辑和撤回。Bot 无读取和修改权，服务端不主动调用 Bot。每次 POST 新增一条，客户端勿盲目重发。
+### Bot 鉴权与来源
+
+B 使用 POST `/api/projects/:id/progress`，兼容别名 POST `/api/bot/projects/:id/progress`。两条路径使用同一处理器，要求单个 Authorization Bearer 且无 Origin。通过 HTTPS 调用，网关鉴权仍需独立满足。未配置、令牌错误、携带 Origin 或别名缺凭据返回 403 bot_forbidden。标准路径不带令牌自报 bot 返回 403 author_forbidden。Bot 无读取、修改、撤回或管理权。服务端不主动调用 Bot。
+
+- 单一身份在服务端设置 `PROJECT_PROGRESS_BOT_TOKEN` 与可选 `PROJECT_PROGRESS_BOT_NAME`（例如 架构师，省略默认 Bot）。名称为 1–64 字符，字母或数字开头，可含中文、空格、下划线、点和连字符，不允许 User 或敏感内容。
+- 多身份用服务端 `PROJECT_PROGRESS_BOTS` 替代单一配置。它是 1–64 个对象组成的 JSON 数组，每项只含 name 与 token 两个字符串，如下方 PowerShell 生成方式。名称和令牌分别唯一。设置后忽略单一配置，解析失败或重复时禁用 Bot 写入。每个令牌使用独立高熵随机值，32–4096 个非空格可打印 ASCII 字符。禁止复用设备、Orca 同步、墨墨等凭据。仅将各自令牌交给对应 Bot，不向调用者分发整个名单。
+
+服务端启动前可用安全注入的两个环境变量生成配置，勿打印变量或把值提交到仓库。
+
+```powershell
+$env:PROJECT_PROGRESS_BOTS = ConvertTo-Json -Compress -InputObject @(
+  @{name='架构师'; token=$env:ARCHITECT_PROGRESS_TOKEN}
+  @{name='考研规划师'; token=$env:PLANNER_PROGRESS_TOKEN}
+)
+```
+
+调用端只需预先注入自己的 PROGRESS_TOKEN、PROJECT_ID 和指向受保护 Persona 服务根地址（不含 /api）的 PERSONA_BASE_URL。以下 PowerShell 7 示例用标准路径。
+
+```powershell
+$uri = "$env:PERSONA_BASE_URL/api/projects/$env:PROJECT_ID/progress"
+$headers = @{Authorization = "Bearer $env:PROGRESS_TOKEN"}
+$body = '{"authorType":"bot","summary":"完成联调","stage":"验证","progressPercent":80,"sourceRef":"orca:item:106"}'
+Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body
+```
+
+开启时立即写入，B 仅收到 201 `{"entryId":"p1","status":"active"}`。事务内检查开关，关闭时返回 403 `{"error":"bot_auto_progress_disabled"}`，用户仍可新增、编辑和撤回。每次 POST 新增一条，客户端勿盲目重发。用户在项目 latestProgress 看到 authorType 与 authorName，在进展列表 items 中另可读取 sourceRef。编辑、撤回或后续改名都保留原始来源。
 
 示例 entry 如下，previousProjectSnapshot 是新增前的两个字段，时间为 UTC ISO。编辑不移动原条目顺序。每个字段独立使用最近一次直接 PATCH 项目该字段之后、仍 active 且提供该字段的最新条目，否则用人工值或初始 null。撤回和编辑旧条目不会覆盖较新的同字段，也不会从快照复活已撤条目。直接人工修改即使值相同也建立新的起点。摘要取最新 active 条目，项目原 summary 和业务状态不变。
 
 ```json
-{"id":"p1","projectId":"project1","summary":"完成联调","stage":"验证","progressPercent":80,"nextStep":null,"authorType":"bot","authorName":"Bot","sourceRef":null,"status":"active","previousProjectSnapshot":{"stage":null,"progressPercent":0},"createdAt":"2026-12-24T03:00:00.000Z","updatedAt":"2026-12-24T03:00:00.000Z"}
+{"id":"p1","projectId":"project1","summary":"完成联调","stage":"验证","progressPercent":80,"nextStep":null,"authorType":"bot","authorName":"架构师","sourceRef":"orca:item:106","status":"active","previousProjectSnapshot":{"stage":null,"progressPercent":0},"createdAt":"2026-12-24T03:00:00.000Z","updatedAt":"2026-12-24T03:00:00.000Z"}
 ```
 
 ## 离线验证

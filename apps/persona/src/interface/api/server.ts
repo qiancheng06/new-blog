@@ -1313,16 +1313,17 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     }
 
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl, apiListening)
-    const bot = /^\/api\/bot\/projects\/([^/]+)\/progress$/.exec(url)
-    if (bot && req.method === "POST") {
+    const bot = /^\/api\/(bot\/)?projects\/([^/]+)\/progress$/.exec(url)
+    if (bot && req.method === "POST" && (bot[1] || req.headersDistinct.authorization)) {
       res.setHeader("Cache-Control", "no-store")
       const supplied = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
-      if (req.headers.origin !== undefined || req.headersDistinct.authorization?.length !== 1 ||
-          !progress.authorizeProgressBot(supplied)) {
+      const identity = req.headers.origin === undefined && req.headersDistinct.authorization?.length === 1
+        ? progress.authorizeProgressBot(supplied) : null
+      if (!identity) {
         return json(res, 403, { error: "bot_forbidden" })
       }
       const body = await readJsonObject(req, res)
-      if (body) json(res, 201, progress.writeProgress(bot[1], body, true))
+      if (body) json(res, 201, progress.writeProgress(bot[2], body, identity))
       return
     }
     // A device credential never grants Workspace access. Snapshot uploads have their own bearer.
