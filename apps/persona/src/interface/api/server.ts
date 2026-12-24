@@ -1407,7 +1407,10 @@ async function handleSharedRoutes(
     }
     const params = Object.fromEntries(url.searchParams)
     if (method === "GET") {
-      if (route === "/study/overview") return json(res, 200, study.getStudyOverview(params))
+      if (route === "/study/maimemo") return json(res, 200, await study.getMaimemo(params.refresh === "1"))
+      if (route === "/study/overview") return json(res, 200, {
+        ...study.getStudyOverview(params), maimemo: study.cachedMaimemo(),
+      })
       if (route === "/study/blocks") return json(res, 200, study.getStudyBlocks(params))
       if (route === "/study/timetable") return json(res, 200, study.getTimetable())
     }
@@ -1415,7 +1418,7 @@ async function handleSharedRoutes(
     const subject = /^\/study\/subjects\/([^/]+)$/.exec(route)
     if (method === "DELETE" && block) return json(res, 200, study.deleteStudyBlock(block[1]))
     if (device && ((method === "PUT" && route === "/study/timetable") ||
-        (method === "POST" && route === "/study/timetable/overrides"))) {
+        (method === "POST" && (route === "/study/timetable/overrides" || route === "/study/schedule/english1-2028")))) {
       return json(res, 403, { error: "workspace access required" })
     }
     if (method === "POST" || method === "PATCH" || method === "PUT") {
@@ -1429,6 +1432,7 @@ async function handleSharedRoutes(
       if (method === "POST") {
         if (route === "/study/subjects") return json(res, 201, { subject: study.writeStudySubject(input) })
         if (route === "/study/blocks") return json(res, 201, { block: study.writeStudyBlock(input) })
+        if (!device && route === "/study/schedule/english1-2028") return json(res, 200, study.applyEnglishSchedule(input))
         if (route === "/study/schedule/generate") return json(res, 200, study.generateStudySchedule(input))
         if (!device && route === "/study/timetable/overrides") return json(res, 201, { override: study.postOverride(input) })
       }

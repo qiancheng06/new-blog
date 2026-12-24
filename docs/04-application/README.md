@@ -152,3 +152,7 @@ npm.cmd run contract:runtime-health
 npm.cmd run smoke:api
 npm.cmd run verify:local
 ```
+
+## 英语一双轨背词
+
+2028 考研英语一可由 Web 管理员[一次应用 67 天预设](../05-infra/pve-nas-deployment.md#英语一预设与墨墨)。学习块沿用四科计划、打卡、周统计与每日复盘。预设与墨墨进度独立，未配置墨墨也可排程。墨墨负责词书选择及跨书自动去重，请在墨墨中启用并确认。Persona 只对排程块去重，不拉取单词，不验证或修改词书，不自动打卡。见[双端实测与状态约定](mobile-api-v1.md#英语一与墨墨今日进度)和[离线验收](api-smoke-test.md#英语一与墨墨离线契约)。

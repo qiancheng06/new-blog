@@ -271,3 +271,9 @@ server {
 - [ ] `data/` 未被发布到任何静态服务器、CDN 或公网端口。
 - [ ] `.env`、API Key、Hermes Key、Telegram Token 未进入镜像或构建产物。
 - [ ] 已验证 SQLite 定时备份与恢复回滚预案（见 [sqlite-backup-restore.md](./sqlite-backup-restore.md)）。
+
+## 墨墨可选环境变量
+
+仅 Persona API 进程使用，禁止放入公开前端变量、镜像、命令参数或日志。优先读取非空 `MAIMEMO_API_TOKEN`，否则读取 `MAIMEMO_CONFIG_PATH`（默认运行用户主目录下的 `.config/memo-api.json`）顶层字符串 apiToken。文件仅授权服务用户读取。缺失、不可读、无效均静默视为未配置。仅专用进度 GET 会读取配置。切换账号后重启清空内存缓存。
+
+`MAIMEMO_API_BASE_URL` 默认 `https://open.maimemo.com/open/api/v1`，仅允许运维指向可信服务，生产使用 HTTPS。仅 POST `/study/get_study_progress`，Bearer 鉴权、空 JSON 对象、拒绝重定向、约 8 秒超时。上游限额为 20 次/10 秒、40 次/60 秒、2000 次/5 小时。单进程合并并发，`MAIMEMO_CACHE_TTL_SECONDS` 默认 90 秒，下限 15 秒。失败和强刷同样冷却 15 秒。多副本不共享限流或快照，需考虑同账号其他调用。日期按 `PERSONA_TIME_ZONE`（默认 Asia/Shanghai）。见 [NAS 环境注入与落库](pve-nas-deployment.md#英语一预设与墨墨)。
