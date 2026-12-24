@@ -9,6 +9,7 @@ import java.time.OffsetDateTime
 internal data class StudyState(
   val dates: StudyDates? = null,
   val overview: StudyOverview? = null,
+  val maimemo: MaimemoDisplay? = null,
   val day: StudyDay? = null,
   val unsupported: Boolean = false,
   val loading: Boolean = false,
@@ -26,6 +27,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   private val ui = MutableStateFlow(StudyState())
   val state = ui.asStateFlow()
   private var read: Job? = null
+  private var progressRead: Job? = null
   private var action: Job? = null
   private var overlapping: BlockWrite? = null
 
@@ -36,12 +38,15 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
 
   private fun reset(unsupported: Boolean = false) {
     read?.cancel()
+    progressRead?.cancel()
     action?.cancel()
     overlapping = null
     ui.value = StudyState(unsupported = unsupported)
   }
 
-  fun show(dates: StudyDates, refresh: Boolean = false) {
+  fun show(dates: StudyDates, refresh: Boolean = false) = load(dates, refresh, manual = refresh)
+
+  private fun load(dates: StudyDates, refresh: Boolean, manual: Boolean) {
     val client = api ?: return
     val previous = ui.value
     if (!refresh && (previous.unsupported || dates == previous.dates)) return
@@ -50,23 +55,26 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     val sameSelection = dates == previous.dates
     ui.value = previous.copy(
       dates = dates, overview = previous.overview.takeIf { sameToday },
+      maimemo = previous.maimemo.takeIf { sameToday },
       day = previous.day.takeIf { sameSelection }, unsupported = false,
       preview = previous.preview.takeIf { sameToday }, loading = true, readError = null,
       message = previous.message.takeIf { sameSelection || previous.draft != null },
     )
+    if (!sameToday || manual) loadProgress(manual)
     // A write refreshes the latest selection, even if the user changed days in flight.
     if (previous.writing) return
     read = scope.launch {
       try {
         val overview = ui.value.overview?.takeUnless { refresh || previous.loading || previous.readError != null }
-          ?: client.studyOverview(dates.today.toString(), dates.monday.toString())
+          ?: client.studyOverview(dates.today.toString())
         ensureActive()
-        val range = dates.range
-        val day = client.studyBlocks(range.first.toString(), range.last.toString())
+        val today = StudyDay(overview.todayBlocks, overview.todayCourses).validated()
+        val day = if (dates.selected == dates.today) today else {
+          ui.value = ui.value.copy(overview = overview)
+          val range = dates.range
+          client.studyBlocks(range.first.toString(), range.last.toString()).validated()
+        }
         ensureActive()
-        // Validate before Compose formats or keys the received intervals.
-        require(day.blocks.all { it.id != null && validInterval(it.startsAt, it.endsAt) })
-        require(day.courses.all { validInterval(it.startsAt, it.endsAt) })
         ui.value = ui.value.copy(overview = overview, day = day, loading = false)
       } catch (error: Exception) {
         ensureActive()
@@ -74,6 +82,32 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         else ui.value = ui.value.copy(loading = false, readError = error.apiMessage())
       }
     }
+  }
+
+  fun retryProgress() = loadProgress(true)
+
+  private fun loadProgress(force: Boolean) {
+    val client = api ?: return
+    progressRead?.cancel()
+    progressRead = scope.launch {
+      val display = try {
+        client.maimemo(if (force) 1 else null).display()
+      } catch (error: Exception) {
+        ensureActive()
+        when ((error as? HttpException)?.code()) {
+          404 -> null
+          429 -> progressFailure("rate_limited")
+          401, 403 -> progressFailure("unauthorized")
+          else -> progressFailure("error")
+        }
+      }
+      ensureActive()
+      ui.value = ui.value.copy(maimemo = display)
+    }
+  }
+
+  private fun reloadPlan() {
+    ui.value.dates?.let { load(it, refresh = true, manual = false) }
   }
 
   fun refresh() {
@@ -133,7 +167,8 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   }
 
   fun status(block: StudyBlock, status: String) {
-    if (block.id == null || block.status == status || ui.value.day?.blocks?.contains(block) != true) return
+    if (block.id == null || block.status == status || (ui.value.day?.blocks?.contains(block) != true &&
+        ui.value.overview?.todayBlocks?.contains(block) != true)) return
     val request = BlockWrite(status = status)
     if (block.status == "skipped" && status == "scheduled") saveBlock(BlockDraft.edit(block, reopen = true), request)
     else perform(record = true) { patchBlock(block.id, request); null }
@@ -169,7 +204,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         val message = client.work()
         ensureActive()
         ui.value = ui.value.copy(writing = false, draft = null, message = message)
-        if (!preview || ui.value.loading) refresh()
+        if (!preview || ui.value.loading) reloadPlan()
       } catch (error: Exception) {
         ensureActive()
         val code = (error as? HttpException)?.code()
@@ -197,10 +232,15 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
             else -> ui.value.draft
           },
         )
-        if (ui.value.loading || uncertain || code == 404 || (code == 409 && conflicts.isEmpty())) refresh()
+        if (ui.value.loading || uncertain || code == 404 || (code == 409 && conflicts.isEmpty())) reloadPlan()
       }
     }
   }
+}
+
+private fun StudyDay.validated() = apply {
+  require(blocks.all { it.id != null && validInterval(it.startsAt, it.endsAt) })
+  require(courses.all { validInterval(it.startsAt, it.endsAt) })
 }
 
 private fun validInterval(from: String, to: String) = OffsetDateTime.parse(to).isAfter(OffsetDateTime.parse(from))

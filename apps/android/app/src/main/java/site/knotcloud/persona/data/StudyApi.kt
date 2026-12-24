@@ -5,7 +5,10 @@ import retrofit2.http.*
 
 interface StudyApi {
   @GET("api/mobile/v1/study/overview")
-  suspend fun studyOverview(@Query("date") date: String, @Query("weekStart") weekStart: String): StudyOverview
+  suspend fun studyOverview(@Query("date") date: String): StudyOverview
+
+  @GET("api/mobile/v1/study/maimemo")
+  suspend fun maimemo(@Query("refresh") refresh: Int? = null): MaimemoResponse
 
   @PATCH("api/mobile/v1/study/plan")
   suspend fun patchPlan(@Body change: StageChange): PlanResponse
@@ -45,6 +48,7 @@ interface StudyApi {
   val id: String?, val subjectId: String, val title: String, val date: String,
   val startsAt: String, val endsAt: String, val durationMinutes: Int, val status: String, val source: String,
   val completedAt: String? = null, val createdAt: String? = null, val updatedAt: String? = null,
+  val dayOffset: Int = 0,
 )
 
 @Serializable data class StudyCourse(
@@ -64,6 +68,7 @@ interface StudyApi {
   val todayBlocks: List<StudyBlock>, val todayCourses: List<StudyCourse>, val weekSummary: StudyWeek,
   val streakDays: Int,
 ) {
+  val plannedMinutes get() = todayBlocks.sumOf { it.durationMinutes }
   val capsule get() = "28 考研 · ${daysUntilExam} 天 · 今日 " +
     "${todayBlocks.count { it.status == "done" }}/${todayBlocks.count { it.status != "skipped" }} 块"
 }
