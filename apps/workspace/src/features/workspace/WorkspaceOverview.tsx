@@ -18,8 +18,10 @@ import {
   fetchMaimemoProgress,
   fetchStudyOverview,
   formatStudyBlockTimeRange,
+  partitionSubjectsByActivation,
   patchStudyBlock,
   STUDY_DATA_CHANGED_EVENT,
+  studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
   type MaimemoProgressResponse,
   type StudyBlock,
@@ -732,6 +734,21 @@ function OverviewStudyStrip({
   const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
   const carryover = overview?.carryover ?? null
   const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
+  const activeFocusSummary = useMemo(() => {
+    const active = partitionSubjectsByActivation(overview?.subjects ?? []).active
+    if (active.length === 0) return null
+    const primary = active[0]!
+    const totalNeedsReview = active.reduce((sum, sub) => sum + sub.needsReviewCount, 0)
+    return {
+      label: active.length === 1
+        ? `${primary.name} ${primary.weightedProgressPercent}%`
+        : `${active.length}科在学`,
+      title: active
+        .map((sub) => `${sub.name} 三步进度 ${sub.weightedProgressPercent}%${sub.needsReviewCount > 0 ? `（薄弱 ${sub.needsReviewCount}）` : ""}`)
+        .join(" · "),
+      needsReview: totalNeedsReview,
+    }
+  }, [overview?.subjects])
 
   async function handleToggleComplete(block: StudyBlock) {
     if (busyBlockId || block.status === "done") return
@@ -792,6 +809,11 @@ function OverviewStudyStrip({
         <div className="today-study-head-pills tabular-nums">
           {overview ? (
             <>
+              {activeFocusSummary ? (
+                <span className="today-count-pill" title={activeFocusSummary.title}>
+                  {activeFocusSummary.label}
+                </span>
+              ) : null}
               {todayCoursesCount > 0 ? <span className="today-count-pill">课 {todayCoursesCount}</span> : null}
               {durationSummary.plannedMinutes > 0 ? (
                 <span
@@ -930,8 +952,12 @@ function OverviewStudyStrip({
                         aria-hidden="true"
                       />
                       <time className="tabular-nums">{formatStudyBlockTimeRange(block)}</time>
-                      <Link href="/study" title={`${block.title}（${block.durationMinutes} 分钟）`}>
+                      <Link
+                        href="/study"
+                        title={`${block.title}（${block.durationMinutes} 分钟${block.outlineStep ? ` · ${studyOutlineStepLabel(block.outlineStep)}` : ""}）`}
+                      >
                         {block.title}
+                        {block.outlineStep ? ` · ${studyOutlineStepLabel(block.outlineStep)}` : ""}
                       </Link>
                     </li>
                   )

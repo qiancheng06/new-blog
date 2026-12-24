@@ -31,6 +31,7 @@ import {
   getStudyEntrySortKey,
   patchStudyBlock,
   STUDY_DATA_CHANGED_EVENT,
+  studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
   type StudyBlock,
   type StudyCourseOccurrence,
@@ -726,7 +727,10 @@ export function CalendarWorkspace() {
                       <span>
                         {agendaAll ? `${block.date.slice(5).replace("-", "月")}日 · ` : ""}
                         {block.dayOffset > 0 ? `${formatStudyBlockTimeRange(block)} · ` : ""}
-                        {formatStudyMinutes(block.durationMinutes)} · {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "考研"}
+                        {formatStudyMinutes(block.durationMinutes)}
+                        {block.outlineStep ? ` · ${studyOutlineStepLabel(block.outlineStep)}` : ""}
+                        {" · "}
+                        {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "考研"}
                       </span>
                     </div>
                     <div className="agenda-study-actions">
