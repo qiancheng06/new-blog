@@ -73,6 +73,7 @@ export interface StudyBlock {
   date: string
   startsAt: string
   endsAt: string
+  dayOffset: number
   durationMinutes: number
   status: StudyBlockStatus
   notes: string
@@ -80,6 +81,54 @@ export interface StudyBlock {
   completedAt: string | null
   createdAt: string
   updatedAt: string
+}
+
+export type MaimemoStatus =
+  | "ok"
+  | "unconfigured"
+  | "stale"
+  | "error"
+  | "rate_limited"
+  | "unauthorized"
+
+export type MaimemoSource = "env" | "config_file" | "none"
+
+export interface MaimemoProgress {
+  finished: number
+  total: number
+  remaining: number
+  completionPercent: number
+  studyTimeMs: number
+  studyMinutes: number
+}
+
+export interface MaimemoProgressResponse {
+  configured: boolean
+  status: MaimemoStatus
+  source: MaimemoSource
+  progress: MaimemoProgress | null
+  fetchedAt: string | null
+  cached: boolean
+  stale: boolean
+  errorMessage: string | null
+}
+
+export interface MaimemoDisplayModel {
+  mode: "loading" | "ok" | "stale" | "unconfigured" | "error"
+  headline: string
+  badge: string | null
+  fetchedTimeLabel: string | null
+  detail: string | null
+  percent: number | null
+  remainingWords: number | null
+  showRetry: boolean
+}
+
+export interface StudyDayMinutesSummary {
+  scheduledBlocks: number
+  doneBlocks: number
+  plannedMinutes: number
+  doneMinutes: number
 }
 
 export interface StudyCourseOccurrence {
@@ -121,6 +170,7 @@ export interface StudyOverviewResponse {
   todayCourses: StudyCourseOccurrence[]
   weekSummary: StudyWeekSummary
   streakDays: number
+  maimemo: MaimemoProgressResponse | null
 }
 
 export interface StudyBlocksRangeResponse {
@@ -277,6 +327,105 @@ export function formatIsoTimeHm(iso: string): string {
   }
   const match = iso.match(/T(\d{2}:\d{2})/)
   return match ? match[1] : "--:--"
+}
+
+/**
+ * Formats a study schedule RFC3339 timestamp to HH:MM, preserving the explicit
+ * offset clock time (e.g. +08:00) so overnight blocks display deterministically
+ * regardless of the host runtime timezone.
+ */
+export function formatStudyClockHm(iso: string): string {
+  if (typeof iso !== "string" || !iso.trim()) return "--:--"
+  const explicitOffsetMatch = iso.trim().match(/T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?[+-]\d{2}:\d{2}$/)
+  if (explicitOffsetMatch) {
+    return explicitOffsetMatch[1]
+  }
+  return formatIsoTimeHm(iso)
+}
+
+export function computeStudyBlockDayOffset(date: string, startsAt: string): number {
+  const cleanDate = typeof date === "string" ? date.slice(0, 10) : ""
+  const startDate = typeof startsAt === "string" ? startsAt.slice(0, 10) : ""
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate) || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    return 0
+  }
+  const [dy, dm, dd] = cleanDate.split("-").map(Number)
+  const [sy, sm, sd] = startDate.split("-").map(Number)
+  const diffDays = Math.round((Date.UTC(sy, sm - 1, sd) - Date.UTC(dy, dm - 1, dd)) / 86_400_000)
+  return Number.isFinite(diffDays) ? diffDays : 0
+}
+
+export function formatStudyBlockTimeRange(
+  block: Pick<StudyBlock, "startsAt" | "endsAt" | "dayOffset">,
+): string {
+  const range = `${formatStudyClockHm(block.startsAt)}–${formatStudyClockHm(block.endsAt)}`
+  if (block.dayOffset === 1) {
+    return `次日 ${range}`
+  }
+  if (block.dayOffset > 1) {
+    return `+${block.dayOffset}日 ${range}`
+  }
+  return range
+}
+
+export function formatStudyBlockStartLabel(
+  block: Pick<StudyBlock, "startsAt" | "dayOffset">,
+): string {
+  const start = formatStudyClockHm(block.startsAt)
+  if (block.dayOffset === 1) {
+    return `次日 ${start}`
+  }
+  if (block.dayOffset > 1) {
+    return `+${block.dayOffset}日 ${start}`
+  }
+  return start
+}
+
+/**
+ * Builds a deterministic chronological sort key within a study date that keeps
+ * overnight blocks (`dayOffset >= 1`, e.g. 次日 00:30–00:40) strictly after
+ * same-day evening items and never moves them into morning slots.
+ */
+export function getStudyEntrySortKey(input: {
+  date: string
+  startsAt: string
+  dayOffset?: number
+}): string {
+  const offset = typeof input.dayOffset === "number" && Number.isFinite(input.dayOffset)
+    ? Math.max(0, Math.trunc(input.dayOffset))
+    : 0
+  const offsetBucket = String(Math.min(9, offset))
+  const clockHm = formatStudyClockHm(input.startsAt)
+  return `${input.date.slice(0, 10)}|${offsetBucket}|${clockHm}`
+}
+
+/**
+ * Summarizes planned and completed study minutes strictly from `durationMinutes`
+ * (excluding skipped blocks), never recalculating from `endsAt - startsAt`.
+ */
+export function summarizeStudyBlocksDuration(
+  blocks: readonly Pick<StudyBlock, "durationMinutes" | "status">[],
+): StudyDayMinutesSummary {
+  let scheduledBlocks = 0
+  let doneBlocks = 0
+  let plannedMinutes = 0
+  let doneMinutes = 0
+  for (const block of blocks) {
+    if (block.status === "skipped") continue
+    const minutes = Math.max(0, Math.trunc(block.durationMinutes))
+    scheduledBlocks += 1
+    plannedMinutes += minutes
+    if (block.status === "done") {
+      doneBlocks += 1
+      doneMinutes += minutes
+    }
+  }
+  return {
+    scheduledBlocks,
+    doneBlocks,
+    plannedMinutes,
+    doneMinutes,
+  }
 }
 
 export function buildLocalRfc3339(dateKey: string, hhmm: string): string {
@@ -436,14 +585,19 @@ export function normalizeStudyBlock(raw: unknown): StudyBlock | null {
   const startsAt = readString(row.startsAt)
   const endsAt = readString(row.endsAt)
   if (!id || !subjectId || !startsAt || !endsAt) return null
+  const date = readString(row.date) || startsAt.slice(0, 10)
+  const dayOffset = typeof row.dayOffset === "number" && Number.isFinite(row.dayOffset)
+    ? Math.trunc(row.dayOffset)
+    : computeStudyBlockDayOffset(date, startsAt)
   return {
     id,
     planId: readString(row.planId),
     subjectId,
     title: readString(row.title) || "学习块",
-    date: readString(row.date) || startsAt.slice(0, 10),
+    date,
     startsAt,
     endsAt,
+    dayOffset,
     durationMinutes: readNonNegativeInt(row.durationMinutes, 60),
     status: readBlockStatus(row.status),
     notes: typeof row.notes === "string" ? row.notes : "",
@@ -451,6 +605,200 @@ export function normalizeStudyBlock(raw: unknown): StudyBlock | null {
     completedAt: readNullableString(row.completedAt),
     createdAt: readString(row.createdAt),
     updatedAt: readString(row.updatedAt),
+  }
+}
+
+const MAIMEMO_FALLBACK_MESSAGES: Record<"error" | "rate_limited" | "unauthorized", string> = {
+  unauthorized: "墨墨授权失效，请检查服务端配置",
+  rate_limited: "墨墨请求过于频繁，请稍后重试",
+  error: "墨墨进度暂时不可用，请稍后重试",
+}
+
+function readMaimemoStatus(value: unknown, configured: boolean): MaimemoStatus {
+  if (
+    value === "ok"
+    || value === "unconfigured"
+    || value === "stale"
+    || value === "error"
+    || value === "rate_limited"
+    || value === "unauthorized"
+  ) {
+    return value
+  }
+  return configured ? "error" : "unconfigured"
+}
+
+function readMaimemoSource(value: unknown): MaimemoSource {
+  if (value === "env" || value === "config_file" || value === "none") {
+    return value
+  }
+  return "none"
+}
+
+export function sanitizeMaimemoErrorMessage(message: string | null | undefined): string | null {
+  if (typeof message !== "string") return null
+  const trimmed = message.trim()
+  if (!trimmed) return null
+  if (/bearer\s+\S+|memo-api\.json|open\.maimemo\.com|apiToken|MAIMEMO_API_TOKEN/i.test(trimmed)) {
+    return MAIMEMO_FALLBACK_MESSAGES.error
+  }
+  return trimmed.slice(0, 120)
+}
+
+export function normalizeMaimemoProgress(raw: unknown): MaimemoProgress | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  if (
+    typeof row.finished !== "number"
+    || !Number.isFinite(row.finished)
+    || row.finished < 0
+    || typeof row.total !== "number"
+    || !Number.isFinite(row.total)
+    || row.total < 0
+  ) {
+    return null
+  }
+  const finished = Math.trunc(row.finished)
+  const total = Math.trunc(row.total)
+  const remaining = typeof row.remaining === "number" && Number.isFinite(row.remaining) && row.remaining >= 0
+    ? Math.trunc(row.remaining)
+    : Math.max(0, total - finished)
+  const completionPercent = typeof row.completionPercent === "number" && Number.isFinite(row.completionPercent)
+    ? Math.max(0, Math.min(100, Math.round(row.completionPercent)))
+    : total > 0
+      ? Math.min(100, Math.round((100 * finished) / total))
+      : 0
+  const studyTimeMs = readNonNegativeInt(row.studyTimeMs, 0)
+  const studyMinutes = typeof row.studyMinutes === "number" && Number.isFinite(row.studyMinutes) && row.studyMinutes >= 0
+    ? Math.trunc(row.studyMinutes)
+    : Math.round(studyTimeMs / 60000)
+  return {
+    finished,
+    total,
+    remaining,
+    completionPercent,
+    studyTimeMs,
+    studyMinutes,
+  }
+}
+
+export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  const configured = row.configured === true
+  const status = readMaimemoStatus(row.status, configured)
+  const source = readMaimemoSource(row.source)
+  const progress = configured && status !== "unconfigured"
+    ? normalizeMaimemoProgress(row.progress)
+    : null
+  const fetchedAt = readNullableString(row.fetchedAt)
+  const cached = row.cached === true
+  const stale = row.stale === true || status === "stale"
+  const errorMessage = sanitizeMaimemoErrorMessage(readNullableString(row.errorMessage))
+  return {
+    configured,
+    status,
+    source,
+    progress,
+    fetchedAt,
+    cached,
+    stale,
+    errorMessage,
+  }
+}
+
+export function resolveMaimemoDisplay(
+  data: MaimemoProgressResponse | null,
+  options: { loading?: boolean } = {},
+): MaimemoDisplayModel {
+  if (!data) {
+    if (options.loading) {
+      return {
+        mode: "loading",
+        headline: "墨墨同步中…",
+        badge: null,
+        fetchedTimeLabel: null,
+        detail: null,
+        percent: null,
+        remainingWords: null,
+        showRetry: false,
+      }
+    }
+    return {
+      mode: "error",
+      headline: MAIMEMO_FALLBACK_MESSAGES.error,
+      badge: "异常",
+      fetchedTimeLabel: null,
+      detail: null,
+      percent: null,
+      remainingWords: null,
+      showRetry: true,
+    }
+  }
+
+  if (!data.configured || data.status === "unconfigured") {
+    return {
+      mode: "unconfigured",
+      headline: "墨墨未配置",
+      badge: null,
+      fetchedTimeLabel: null,
+      detail: null,
+      percent: null,
+      remainingWords: null,
+      showRetry: false,
+    }
+  }
+
+  const fetchedTimeLabel = data.fetchedAt ? `更新 ${formatIsoTimeHm(data.fetchedAt)}` : null
+
+  if (data.progress && (data.stale || data.status === "stale")) {
+    const p = data.progress
+    return {
+      mode: "stale",
+      headline: `墨墨 ${p.finished}/${p.total} 词（${p.completionPercent}%）· ${p.studyMinutes} 分钟`,
+      badge: "缓存",
+      fetchedTimeLabel,
+      detail: data.errorMessage || "进度为缓存快照",
+      percent: p.completionPercent,
+      remainingWords: p.remaining,
+      showRetry: false,
+    }
+  }
+
+  if (data.status === "ok" && data.progress) {
+    const p = data.progress
+    return {
+      mode: "ok",
+      headline: `墨墨 ${p.finished}/${p.total} 词（${p.completionPercent}%）· ${p.studyMinutes} 分钟`,
+      badge: null,
+      fetchedTimeLabel,
+      detail: null,
+      percent: p.completionPercent,
+      remainingWords: p.remaining,
+      showRetry: false,
+    }
+  }
+
+  const fallback = data.status === "unauthorized"
+    ? MAIMEMO_FALLBACK_MESSAGES.unauthorized
+    : data.status === "rate_limited"
+      ? MAIMEMO_FALLBACK_MESSAGES.rate_limited
+      : MAIMEMO_FALLBACK_MESSAGES.error
+  const badge = data.status === "unauthorized"
+    ? "授权失效"
+    : data.status === "rate_limited"
+      ? "限流"
+      : "异常"
+
+  return {
+    mode: "error",
+    headline: data.errorMessage || fallback,
+    badge,
+    fetchedTimeLabel,
+    detail: null,
+    percent: null,
+    remainingWords: null,
+    showRetry: true,
   }
 }
 
@@ -502,10 +850,11 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     .filter((item): item is StudySubject => item !== null)
     .sort((a, b) => a.sortOrder - b.sortOrder)
 
+  // Preserve exact backend order so overnight blocks (dayOffset === 1, e.g. 次日 00:30–00:40)
+  // stay anchored after same-day evening slots on their owning study date.
   const todayBlocks = (Array.isArray(obj.todayBlocks) ? obj.todayBlocks : [])
     .map(normalizeStudyBlock)
     .filter((item): item is StudyBlock => item !== null)
-    .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
 
   const todayCourses = (Array.isArray(obj.todayCourses) ? obj.todayCourses : [])
     .map(normalizeStudyCourseOccurrence)
@@ -534,6 +883,9 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     todayCourses,
     weekSummary,
     streakDays: readNonNegativeInt(obj.streakDays, 0),
+    maimemo: obj.maimemo !== undefined && obj.maimemo !== null
+      ? normalizeMaimemoResponse(obj.maimemo)
+      : null,
   }
 }
 
@@ -542,10 +894,10 @@ export function normalizeStudyBlocksResponse(raw: unknown): StudyBlocksRangeResp
     return { blocks: [], courses: [], freeSlots: [] }
   }
   const obj = raw as Record<string, unknown>
+  // Preserve exact backend order (date, julianday(starts_at), id) for overnight dayOffset fidelity.
   const blocks = (Array.isArray(obj.blocks) ? obj.blocks : [])
     .map(normalizeStudyBlock)
     .filter((item): item is StudyBlock => item !== null)
-    .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
 
   const courses = (Array.isArray(obj.courses) ? obj.courses : [])
     .map(normalizeStudyCourseOccurrence)
@@ -690,6 +1042,31 @@ export function describeStudyConflict(
     name: matched?.title || "已有学习块",
     timeRange,
   }
+}
+
+export async function fetchMaimemoProgress(
+  options: {
+    refresh?: boolean
+    fetcher?: <T>(path: string) => Promise<T>
+  } = {},
+): Promise<MaimemoProgressResponse> {
+  const fetcher = options.fetcher ?? (<T,>(path: string) => getPersonaJson<T>(path))
+  const path = options.refresh ? "/api/study/maimemo?refresh=1" : "/api/study/maimemo"
+  const raw = await fetcher<unknown>(path)
+  const normalized = normalizeMaimemoResponse(raw)
+  if (!normalized) {
+    return {
+      configured: true,
+      status: "error",
+      source: "none",
+      progress: null,
+      fetchedAt: null,
+      cached: false,
+      stale: false,
+      errorMessage: MAIMEMO_FALLBACK_MESSAGES.error,
+    }
+  }
+  return normalized
 }
 
 export async function fetchStudyOverview(

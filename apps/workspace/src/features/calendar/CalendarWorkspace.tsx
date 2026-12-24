@@ -24,10 +24,14 @@ import {
   deleteStudyBlock,
   fetchStudyBlocks,
   fetchStudyOverview,
-  formatIsoTimeHm,
+  formatStudyBlockStartLabel,
+  formatStudyBlockTimeRange,
+  formatStudyClockHm,
   formatStudyMinutes,
+  getStudyEntrySortKey,
   patchStudyBlock,
   STUDY_DATA_CHANGED_EVENT,
+  summarizeStudyBlocksDuration,
   type StudyBlock,
   type StudyCourseOccurrence,
 } from "@/features/study/studyApi"
@@ -228,40 +232,54 @@ export function CalendarWorkspace() {
     [studyBlocks, normalizedQuery],
   )
   const selectedDateStr = dateKey(selectedDate)
+  const scopedStudyBlocks = useMemo(
+    () => (agendaAll
+      ? visibleStudyBlocks.filter((block) => block.date >= periodStartKey && block.date <= periodEndKey)
+      : visibleStudyBlocks.filter((block) => block.date === selectedDateStr)),
+    [agendaAll, visibleStudyBlocks, periodStartKey, periodEndKey, selectedDateStr],
+  )
+  const agendaStudyDuration = useMemo(
+    () => summarizeStudyBlocksDuration(scopedStudyBlocks),
+    [scopedStudyBlocks],
+  )
   const agendaItems = useMemo(() => {
     type MergedAgendaItem =
-      | { kind: "event"; sortKey: string; event: CalendarEvent }
-      | { kind: "course"; sortKey: string; course: StudyCourseOccurrence }
-      | { kind: "block"; sortKey: string; block: StudyBlock }
+      | { kind: "event"; sortKey: string; orderIndex: number; event: CalendarEvent }
+      | { kind: "course"; sortKey: string; orderIndex: number; course: StudyCourseOccurrence }
+      | { kind: "block"; sortKey: string; orderIndex: number; block: StudyBlock }
 
-    const items: MergedAgendaItem[] = agendaEvents.map((event) => ({
+    const items: MergedAgendaItem[] = agendaEvents.map((event, index) => ({
       kind: "event",
-      sortKey: event.allDay ? `${event.start.slice(0, 10)}T00:00` : event.start,
+      sortKey: `${event.start.slice(0, 10)}|0|${event.allDay ? "00:00" : event.start.slice(11, 16)}`,
+      orderIndex: index,
       event,
     }))
     const scopedCourses = agendaAll
       ? visibleStudyCourses.filter((course) => course.date >= periodStartKey && course.date <= periodEndKey)
       : visibleStudyCourses.filter((course) => course.date === selectedDateStr)
-    const scopedBlocks = agendaAll
-      ? visibleStudyBlocks.filter((block) => block.date >= periodStartKey && block.date <= periodEndKey)
-      : visibleStudyBlocks.filter((block) => block.date === selectedDateStr)
 
-    for (const course of scopedCourses) {
+    scopedCourses.forEach((course, index) => {
       items.push({
         kind: "course",
-        sortKey: `${course.date}T${formatIsoTimeHm(course.startsAt)}`,
+        sortKey: getStudyEntrySortKey({ date: course.date, startsAt: course.startsAt, dayOffset: 0 }),
+        orderIndex: agendaEvents.length + index,
         course,
       })
-    }
-    for (const block of scopedBlocks) {
+    })
+    scopedStudyBlocks.forEach((block, index) => {
       items.push({
         kind: "block",
-        sortKey: `${block.date}T${formatIsoTimeHm(block.startsAt)}`,
+        sortKey: getStudyEntrySortKey({
+          date: block.date,
+          startsAt: block.startsAt,
+          dayOffset: block.dayOffset,
+        }),
+        orderIndex: agendaEvents.length + scopedCourses.length + index,
         block,
       })
-    }
-    return items.sort((left, right) => left.sortKey.localeCompare(right.sortKey))
-  }, [agendaEvents, agendaAll, visibleStudyCourses, visibleStudyBlocks, periodStartKey, periodEndKey, selectedDateStr])
+    })
+    return items.sort((left, right) => left.sortKey.localeCompare(right.sortKey) || left.orderIndex - right.orderIndex)
+  }, [agendaEvents, agendaAll, visibleStudyCourses, scopedStudyBlocks, periodStartKey, periodEndKey, selectedDateStr])
 
   const focusedStudyBlock = useMemo(
     () => (focusedStudyBlockId ? visibleStudyBlocks.find((item) => item.id === focusedStudyBlockId) ?? null : null),
@@ -584,6 +602,12 @@ export function CalendarWorkspace() {
             <h3>{agendaAll ? "全部日程" : `${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日${sameDay(selectedDate, today) ? " · 今天" : ""}`}</h3>
             <button type="button" className="text-button" aria-pressed={agendaAll} onClick={() => setAgendaAll(current => !current)}>{agendaAll ? "选中日期" : "全部"}<ChevronRight size={13} /></button>
           </div>
+          {agendaStudyDuration.scheduledBlocks > 0 ? (
+            <div className="calendar-agenda-study-summary tabular-nums">
+              <span>考研计划 {agendaStudyDuration.plannedMinutes} 分钟</span>
+              <span>已完成 {agendaStudyDuration.doneBlocks}/{agendaStudyDuration.scheduledBlocks} 块</span>
+            </div>
+          ) : null}
           {focusedStudyBlock ? (
             <div className="calendar-study-quickbar" role="region" aria-label="学习块快捷操作">
               <div className="calendar-study-quickbar-head">
@@ -594,7 +618,7 @@ export function CalendarWorkspace() {
                 />
                 <strong>{focusedStudyBlock.title}</strong>
                 <span className="tabular-nums">
-                  {formatIsoTimeHm(focusedStudyBlock.startsAt)}–{formatIsoTimeHm(focusedStudyBlock.endsAt)}
+                  {formatStudyBlockTimeRange(focusedStudyBlock)}
                 </span>
                 <button
                   type="button"
@@ -670,7 +694,7 @@ export function CalendarWorkspace() {
                       data-calendar-course-id={course.occurrenceId}
                     >
                       <span className="agenda-dot" style={{ backgroundColor: course.color }} aria-hidden="true" />
-                      <time className="tabular-nums">{formatIsoTimeHm(course.startsAt)}</time>
+                      <time className="tabular-nums">{formatStudyClockHm(course.startsAt)}</time>
                       <div>
                         <strong className="agenda-study-title">
                           <span className="study-course-badge">课程</span>
@@ -678,7 +702,7 @@ export function CalendarWorkspace() {
                         </strong>
                         <span>
                           {agendaAll ? `${course.date.slice(5).replace("-", "月")}日 · ` : ""}
-                          {formatIsoTimeHm(course.startsAt)}–{formatIsoTimeHm(course.endsAt)}
+                          {formatStudyClockHm(course.startsAt)}–{formatStudyClockHm(course.endsAt)}
                           {course.location ? ` · ${course.location}` : ""}
                         </span>
                       </div>
@@ -691,15 +715,17 @@ export function CalendarWorkspace() {
                 return (
                   <div
                     key={`block-${block.id}`}
-                    className={`agenda-row agenda-study-block status-${block.status}${focusedStudyBlockId === block.id ? " is-focused" : ""}`}
+                    className={`agenda-row agenda-study-block status-${block.status}${block.dayOffset > 0 ? " is-overnight" : ""}${focusedStudyBlockId === block.id ? " is-focused" : ""}`}
                     data-calendar-study-block-id={block.id}
+                    data-study-day-offset={block.dayOffset}
                   >
                     <span className="agenda-dot" style={{ backgroundColor: color }} aria-hidden="true" />
-                    <time className="tabular-nums">{formatIsoTimeHm(block.startsAt)}</time>
+                    <time className="tabular-nums">{formatStudyBlockStartLabel(block)}</time>
                     <div>
                       <strong>{block.title}</strong>
                       <span>
                         {agendaAll ? `${block.date.slice(5).replace("-", "月")}日 · ` : ""}
+                        {block.dayOffset > 0 ? `${formatStudyBlockTimeRange(block)} · ` : ""}
                         {formatStudyMinutes(block.durationMinutes)} · {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "考研"}
                       </span>
                     </div>
@@ -886,6 +912,10 @@ function TimeView({ dates, today, events, studyCourses, studyBlocks, studySubjec
     }
     return map
   }, [studyBlocks])
+  const hasOvernightBlocks = useMemo(
+    () => dates.some((date) => (blocksByDay.get(dateKey(date)) ?? []).some((block) => block.dayOffset > 0)),
+    [dates, blocksByDay],
+  )
   const columns = `54px repeat(${dates.length}, minmax(${dates.length === 1 ? "0" : "116px"}, 1fr))`
   return (
     <div className={`calendar-time-view ${dates.length === 1 ? "single" : "week"}`}>
@@ -907,7 +937,7 @@ function TimeView({ dates, today, events, studyCourses, studyBlocks, studySubjec
           const key = dateKey(date)
           const timedEvents = (byDay.get(key) ?? []).filter((event) => !event.allDay)
           const dayCourses = coursesByDay.get(key) ?? []
-          const dayBlocks = blocksByDay.get(key) ?? []
+          const dayBlocks = (blocksByDay.get(key) ?? []).filter((block) => block.dayOffset <= 0)
           return (
             <div key={key} className={`calendar-time-column ${sameDay(date, today) ? "today" : ""}`}>
               {HOURS.map((hour) => <button key={hour} type="button" title={`${hour}:00 新建日程`} aria-label={`${date.toLocaleDateString("zh-CN")} ${hour}:00`} onDoubleClick={() => onCreate(date, hour)} onClick={() => onSelect(date)} />)}
@@ -927,11 +957,11 @@ function TimeView({ dates, today, events, studyCourses, studyBlocks, studySubjec
                     key={`course-${course.occurrenceId}`}
                     className="calendar-time-event calendar-time-study-course"
                     style={{ top: position.top, height: position.height, "--item-color": course.color } as CSSProperties}
-                    title={`${course.name} ${formatIsoTimeHm(course.startsAt)}-${formatIsoTimeHm(course.endsAt)}${course.location ? ` · ${course.location}` : ""}`}
+                    title={`${course.name} ${formatStudyClockHm(course.startsAt)}-${formatStudyClockHm(course.endsAt)}${course.location ? ` · ${course.location}` : ""}`}
                     onClick={() => onSelectDate(date)}
                   >
                     <strong><em className="study-course-badge">课程</em> {course.name}</strong>
-                    <span>{formatIsoTimeHm(course.startsAt)}-{formatIsoTimeHm(course.endsAt)}</span>
+                    <span>{formatStudyClockHm(course.startsAt)}-{formatStudyClockHm(course.endsAt)}</span>
                   </div>
                 )
               })}
@@ -950,7 +980,7 @@ function TimeView({ dates, today, events, studyCourses, studyBlocks, studySubjec
                       <i className="study-color-dot" style={{ backgroundColor: color }} aria-hidden="true" />
                       {block.title}
                     </strong>
-                    <span>{formatIsoTimeHm(block.startsAt)}-{formatIsoTimeHm(block.endsAt)}</span>
+                    <span>{formatStudyBlockTimeRange(block)}</span>
                   </button>
                 )
               })}
@@ -958,6 +988,34 @@ function TimeView({ dates, today, events, studyCourses, studyBlocks, studySubjec
           )
         })}
       </div>
+      {hasOvernightBlocks ? (
+        <div className="calendar-overnight-row" style={{ gridTemplateColumns: columns }}>
+          <span>次日</span>
+          {dates.map((date) => {
+            const overnightBlocks = (blocksByDay.get(dateKey(date)) ?? []).filter((block) => block.dayOffset > 0)
+            return (
+              <div key={dateKey(date)}>
+                {overnightBlocks.map((block) => {
+                  const color = studySubjectColors[block.subjectId] ?? "#4A6349"
+                  return (
+                    <button
+                      key={`overnight-${block.id}`}
+                      type="button"
+                      className={`calendar-overnight-chip status-${block.status}`}
+                      style={{ "--item-color": color } as CSSProperties}
+                      onClick={() => onSelectStudyBlock(block)}
+                    >
+                      <span className="study-color-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                      <time className="tabular-nums">{formatStudyBlockTimeRange(block)}</time>
+                      <strong>{block.title}</strong>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -1363,8 +1421,8 @@ function timePosition(event: CalendarEvent): { top: string; height: string } {
 }
 
 function isoTimePosition(startsAt: string, endsAt: string): { top: string; height: string } {
-  const startHm = formatIsoTimeHm(startsAt)
-  const endHm = formatIsoTimeHm(endsAt)
+  const startHm = formatStudyClockHm(startsAt)
+  const endHm = formatStudyClockHm(endsAt)
   const [sh, sm] = startHm.split(":").map(Number)
   const [eh, em] = endHm.split(":").map(Number)
   const startMinutes = (sh || 0) * 60 + (sm || 0)
