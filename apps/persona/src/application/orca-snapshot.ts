@@ -74,3 +74,20 @@ export function getOrcaSnapshot(now = Date.now()) {
   const stale = now - Date.parse(receivedAt) >= staleAfterSeconds * 1000
   return { configured, stale, staleAfterSeconds, receivedAt, snapshot }
 }
+
+export function orcaTopology() {
+  try {
+    const { configured, receivedAt, stale, staleAfterSeconds, snapshot } = getOrcaSnapshot()
+    return {
+      configured, lastSyncAt: receivedAt, staleAfterSeconds,
+      status: !configured ? "unconfigured" : !snapshot ? "unsynced" : stale ? "stale" : "fresh",
+      needsYou: snapshot?.summary.needsYou ?? null, inProgress: snapshot?.summary.inProgress ?? null,
+      activeWorkers: snapshot?.summary.activeWorkers ?? null,
+      errorMessage: stale ? "snapshot_expired" : null,
+    }
+  } catch {
+    return { configured: !!config.orcaSyncToken, status: "error", lastSyncAt: null,
+      staleAfterSeconds: config.orcaSnapshotStaleSeconds, needsYou: null, inProgress: null,
+      activeWorkers: null, errorMessage: "invalid_snapshot" }
+  }
+}

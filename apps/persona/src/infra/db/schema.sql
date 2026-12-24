@@ -24,6 +24,7 @@ CREATE INDEX IF NOT EXISTS idx_events_companion_reply
   WHERE source = 'system' AND type = 'companion_reply' AND json_valid(payload);
 
 CREATE TABLE IF NOT EXISTS conversation_jobs (
+  cleared_event_id TEXT REFERENCES events(id),
   id TEXT PRIMARY KEY,
   source_event_id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'succeeded', 'failed')),
@@ -168,6 +169,7 @@ CREATE TABLE IF NOT EXISTS workspace_history_migrations (
 );
 
 CREATE TABLE IF NOT EXISTS analysis_jobs (
+  cleared_event_id TEXT REFERENCES events(id),
   id TEXT PRIMARY KEY,
   source_event_id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'succeeded', 'failed')),
@@ -206,6 +208,11 @@ CREATE TABLE IF NOT EXISTS topics (
 CREATE INDEX IF NOT EXISTS idx_topics_last_active ON topics(last_active_at DESC);
 
 CREATE TABLE IF NOT EXISTS projects (
+  allow_bot_auto_progress INTEGER NOT NULL DEFAULT 1 CHECK(allow_bot_auto_progress IN (0,1)),
+  manual_stage TEXT,
+  manual_percent INTEGER,
+  stage_after INTEGER NOT NULL DEFAULT 0,
+  percent_after INTEGER NOT NULL DEFAULT 0,
   id TEXT PRIMARY KEY,
   source_event_id TEXT UNIQUE REFERENCES events(id) ON DELETE SET NULL,
   name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) BETWEEN 1 AND 200),
@@ -228,7 +235,26 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE INDEX IF NOT EXISTS idx_projects_status_updated
   ON projects(status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS project_progress_entries (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  summary TEXT NOT NULL,
+  stage TEXT,
+  progress_percent INTEGER CHECK(progress_percent BETWEEN 0 AND 100),
+  next_step TEXT,
+  author_type TEXT NOT NULL CHECK(author_type IN ('bot','user')),
+  author_name TEXT NOT NULL,
+  source_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','reverted')),
+  previous_project_snapshot TEXT NOT NULL CHECK(json_valid(previous_project_snapshot)),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_progress ON project_progress_entries(project_id,status,seq DESC);
+
 CREATE TABLE IF NOT EXISTS working_state (
+  state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','archived','suppressed')),
+  pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
   id TEXT PRIMARY KEY CHECK (id = 'primary'),
   current_project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
   active_topics TEXT NOT NULL DEFAULT '[]'
@@ -460,6 +486,7 @@ CREATE TABLE IF NOT EXISTS mobile_access_tokens (
 CREATE INDEX IF NOT EXISTS idx_mobile_access_tokens_expiry ON mobile_access_tokens(expires_at);
 
 CREATE TABLE IF NOT EXISTS background_jobs (
+  cleared_event_id TEXT REFERENCES events(id),
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL CHECK (type IN ('memory_analysis')),
   source_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -631,13 +658,23 @@ AFTER DELETE ON daily_notes BEGIN
   DELETE FROM memory_search WHERE entity_type = 'daily_note' AND entity_id = OLD.id;
 END;
 
+CREATE TABLE IF NOT EXISTS maimemo_config (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  api_key TEXT, book TEXT, daily_goal INTEGER, cache_seconds INTEGER,
+  revision INTEGER NOT NULL DEFAULT 0,
+  account TEXT, synced_at TEXT, sync_status TEXT
+);
+INSERT OR IGNORE INTO maimemo_config(id) VALUES(1);
+
 CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots (
-  date TEXT PRIMARY KEY,
+  account TEXT NOT NULL,
+  date TEXT NOT NULL,
   finished INTEGER NOT NULL,
   total INTEGER NOT NULL,
   remaining INTEGER NOT NULL,
   study_time_ms INTEGER NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(account,date)
 );
 
 -- Private study state. Only the overview use case seeds a plan.

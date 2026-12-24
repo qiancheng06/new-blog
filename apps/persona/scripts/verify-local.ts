@@ -61,6 +61,11 @@ runCurrentDocCheck()
 for (const step of steps) {
   if (step.localOnly && isCi) continue
   await runStep(step)
+  if (step.script === "contract:api") {
+    for (const name of ["maimemo", "management"]) {
+      await runStep({ name: name + " offline contract", script: "contract:api" }, name)
+    }
+  }
   if (step.script === "build:blog") {
     const manifest = JSON.parse(readFileSync("apps/blog/.next/prerender-manifest.json", "utf8"))
     const routes = [...Object.keys(manifest.routes), ...Object.keys(manifest.dynamicRoutes)]
@@ -291,10 +296,12 @@ function listSearchableFiles(entry: string): string[] {
   })
 }
 
-async function runStep(step: Step): Promise<void> {
+async function runStep(step: Step, contract?: string): Promise<void> {
   console.log(`\n==> ${step.name}`)
   const result = await new Promise<number | null>((resolve, reject) => {
-    const child = spawn(process.execPath, [npmCli, "run", step.script], {
+    const child = spawn(process.execPath, contract
+      ? ["apps/persona/scripts/run-contract.mjs", "apps/persona/src/application/" + contract + "-contract.ts"]
+      : [npmCli, "run", step.script], {
       cwd: process.cwd(),
       shell: false,
       stdio: "inherit",

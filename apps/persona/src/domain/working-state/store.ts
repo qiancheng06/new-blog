@@ -1,9 +1,11 @@
-import { contextSourcesVisible } from "../event/visibility.js"
+import { contextSourcesVisible, unsafeDisplayText } from "../event/visibility.js"
 import { queryOne, run } from "../../infra/db/pool.js"
 
 export type WorkingMode = "S1" | "S2" | "S3" | "S4"
 
 interface WorkingStateRow {
+  state: "active" | "archived" | "suppressed"
+  pinned: number
   id: "primary"
   current_project_id: string | null
   active_topics: string
@@ -32,8 +34,23 @@ export function getWorkingStateRecord(): WorkingStateRecord {
   return toRecord(row)
 }
 
+export function visibleWorkingState(row: WorkingStateRecord) {
+  const project = row.current_project_id && queryOne(
+    "SELECT source_event_id,state_event_id FROM projects WHERE id=?", [row.current_project_id])
+  return contextSourcesVisible(row.state_event_id) &&
+    (!row.current_project_id || !!project && contextSourcesVisible(project.source_event_id, project.state_event_id)) &&
+    ![row.state_reason, ...row.active_topics, ...row.current_questions].some(unsafeDisplayText)
+}
+
+export function hasWorkingContent(row: WorkingStateRecord) {
+  return !!(row.current_project_id || row.active_topics.length || row.current_questions.length)
+}
+
 export function getWorkingStateSummary(): WorkingStateSummary {
   const state = getWorkingStateRecord()
+  if (state.state !== "active" || !visibleWorkingState(state)) {
+    return { mode: "S1", hasCurrentProject: false, activeTopicCount: 0, currentQuestionCount: 0 }
+  }
   return {
     mode: state.mode,
     hasCurrentProject: state.current_project_id !== null,
@@ -43,6 +60,8 @@ export function getWorkingStateSummary(): WorkingStateSummary {
 }
 
 export function updateWorkingState(options: {
+  state: WorkingStateRecord["state"]
+  pinned: boolean
   currentProjectId: string | null
   activeTopics: string[]
   currentQuestions: string[]
@@ -52,13 +71,13 @@ export function updateWorkingState(options: {
   const result = run(
     `UPDATE working_state
      SET current_project_id = ?, active_topics = ?, current_questions = ?,
-         mode = 'S1', state_event_id = ?, state_reason = ?, updated_at = datetime('now')
+         mode = 'S1', state = ?, pinned = ?, state_event_id = ?, state_reason = ?, updated_at = datetime('now')
      WHERE id = 'primary'`,
     [
       options.currentProjectId,
       JSON.stringify(options.activeTopics),
       JSON.stringify(options.currentQuestions),
-      options.stateEventId,
+      options.state, Number(options.pinned), options.stateEventId,
       options.reason,
     ],
   )
@@ -86,7 +105,7 @@ export function buildWorkingStateContextText(): string {
      LEFT JOIN projects p ON p.id = w.current_project_id
      WHERE w.id = 'primary'`,
   )
-  if (!row || !contextSourcesVisible(row.state_event_id, row.project_source, row.project_state)) return ""
+  if (!row || row.state !== "active" || !visibleWorkingState(toRecord(row))) return ""
   const topics = parseStringArray(row.active_topics)
   const questions = parseStringArray(row.current_questions)
   const lines = ["Mode: S1 (companion-first)"]

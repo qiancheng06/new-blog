@@ -1,5 +1,7 @@
 # Application
 
+[服务拓扑、失败队列、四层记忆与项目进展接口](management.md)汇总双端和专用 Bot 权限、请求响应与回滚规则。
+
 Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 本域职责

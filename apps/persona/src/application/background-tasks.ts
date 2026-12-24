@@ -1,9 +1,9 @@
 import { randomUUID } from "crypto"
 import { hostname } from "os"
 import { buildPrompts } from "../ai-runtime/prompts/prompt-builder.js"
-import { getEventById, getEventConversationId, getEventsByIds } from "../domain/event/store.js"
+import { createAnalysisRetryRequestedEvent } from "../domain/event/types.js"
+import { insertEvent, getEventById, getEventConversationId, getEventsByIds } from "../domain/event/store.js"
 import { applyMemoryPatchWithinTransaction, type MemoryPatchWriteResult } from "../domain/memory/index.js"
-import { config } from "../infra/config/index.js"
 import { callAnalysis } from "../infra/llm/deepseek.js"
 import { query, queryOne, run, withImmediateTransaction, withTransaction } from "../infra/db/pool.js"
 
@@ -131,7 +131,7 @@ export function trackBackgroundTask(task: Promise<unknown>, label: string): void
 
 export function getBackgroundTaskStats(): BackgroundTaskStats {
   const counts = query<{ status: BackgroundJobStatus; count: number }>(
-    "SELECT status, COUNT(*) AS count FROM background_jobs GROUP BY status",
+    "SELECT status, COUNT(*) AS count FROM background_jobs WHERE cleared_event_id IS NULL GROUP BY status",
   )
   const byStatus = new Map(counts.map((row) => [row.status, Number(row.count)]))
   const inMemory = [...pendingTasks.values()].filter((label) => !label.startsWith("background-job:")).length
@@ -158,14 +158,20 @@ export function listBackgroundJobs(options: {
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)))
   const rows = options.status
     ? query<BackgroundJobRow>(
-      "SELECT * FROM background_jobs WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+      "SELECT * FROM background_jobs WHERE cleared_event_id IS NULL AND status = ? ORDER BY updated_at DESC LIMIT ?",
       [options.status, limit],
     )
-    : query<BackgroundJobRow>("SELECT * FROM background_jobs ORDER BY updated_at DESC LIMIT ?", [limit])
+    : query<BackgroundJobRow>("SELECT * FROM background_jobs WHERE cleared_event_id IS NULL ORDER BY updated_at DESC LIMIT ?", [limit])
   return rows.map(toSummary)
 }
 
 export function retryBackgroundJob(id: string, retryEventId?: string): BackgroundJobSummary {
+  if (!retryEventId) return withImmediateTransaction(() => {
+    const job = queryOne("SELECT source_event_id FROM background_jobs WHERE id=? AND cleared_event_id IS NULL", [id.trim()])
+    if (!job) throw new BackgroundJobNotFoundError("background job not found")
+    const event = insertEvent(createAnalysisRetryRequestedEvent({ analysis_job_id: id.trim(), source_event_id: job.source_event_id }))
+    return retryBackgroundJob(id, event.id)
+  })
   const normalizedId = id.trim()
   const existing = queryOne<BackgroundJobRow>("SELECT * FROM background_jobs WHERE id = ?", [normalizedId])
   if (!existing) throw new BackgroundJobNotFoundError("background job not found")
@@ -175,7 +181,7 @@ export function retryBackgroundJob(id: string, retryEventId?: string): Backgroun
     `UPDATE background_jobs
      SET retry_event_id = ?, status = 'queued', attempts = 0, available_at = datetime('now'), locked_at = NULL,
          lock_owner = NULL, last_error = NULL, completed_at = NULL, updated_at = datetime('now')
-     WHERE id = ? AND status = 'failed'`,
+     WHERE id = ? AND status = 'failed' AND cleared_event_id IS NULL`,
     [retryEventId ?? null, normalizedId],
   )
   if (!result.changes) throw new BackgroundJobConflictError("job is not failed")
@@ -222,7 +228,7 @@ function runWorker(): void {
   }
 
   const task = executeClaimedJob(job)
-    .catch((err) => recordJobFailure(job, err))
+    .catch(() => recordJobFailure(job))
     .finally(() => scheduleWorker(0))
   trackBackgroundTask(task, `background-job:${job.id}`)
 }
@@ -297,8 +303,8 @@ function completeJobWithMemoryPatch(
   })
 }
 
-function recordJobFailure(job: BackgroundJobRow, error: unknown): void {
-  const message = sanitizeJobError(error)
+function recordJobFailure(job: BackgroundJobRow): void {
+  const message = "analysis_error"
   const shouldRetry = job.attempts < job.max_attempts
   if (shouldRetry) {
     const delaySeconds = ANALYSIS_RETRY_SECONDS[Math.min(job.attempts - 1, ANALYSIS_RETRY_SECONDS.length - 1)]
@@ -344,19 +350,11 @@ function toSummary(row: BackgroundJobRow): BackgroundJobSummary {
     attempts: row.attempts,
     maxAttempts: row.max_attempts,
     availableAt: row.available_at,
-    lastError: row.last_error,
+    lastError: row.last_error ? "analysis_error" : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     completedAt: row.completed_at,
   }
-}
-
-function sanitizeJobError(error: unknown): string {
-  let message = error instanceof Error ? error.message : String(error)
-  for (const secret of [config.analysisApiKey, config.openaiApiKey, config.hermesApiKey]) {
-    if (secret) message = message.replaceAll(secret, "[redacted]")
-  }
-  return message.slice(0, 1_000)
 }
 
 function logMemoryWrite(written: MemoryPatchWriteResult): void {

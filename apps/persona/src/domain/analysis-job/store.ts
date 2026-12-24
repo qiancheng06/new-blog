@@ -53,12 +53,12 @@ export function getAnalysisJobBySourceEventId(sourceEventId: string): AnalysisJo
 // provider errors through the analysis API.
 const analysisRows = `(
   SELECT id, source_event_id, status, attempt_count, error_code, retry_event_id,
-    created_at, started_at, finished_at, updated_at FROM analysis_jobs
+    created_at, started_at, finished_at, updated_at FROM analysis_jobs WHERE cleared_event_id IS NULL
   UNION ALL
   SELECT id, source_event_id, CASE status WHEN 'queued' THEN 'pending' ELSE status END,
     attempts, CASE WHEN last_error IS NULL THEN '' ELSE 'analysis_error' END,
     retry_event_id, created_at, locked_at, completed_at, updated_at
-  FROM background_jobs WHERE type = 'memory_analysis'
+  FROM background_jobs WHERE type = 'memory_analysis' AND cleared_event_id IS NULL
 )`
 
 export function findAnalysisTask(id: string) {
@@ -81,7 +81,7 @@ export function listAnalysisJobs(options: AnalysisJobListOptions = {}): Analysis
 export function getAnalysisJobStats(): AnalysisJobStats {
   const stats: AnalysisJobStats = { pending: 0, running: 0, succeeded: 0, failed: 0 }
   for (const row of query<{ status: AnalysisJobStatus; count: number }>(
-    "SELECT status, COUNT(*) AS count FROM analysis_jobs GROUP BY status",
+    "SELECT status, COUNT(*) AS count FROM analysis_jobs WHERE cleared_event_id IS NULL GROUP BY status",
   )) {
     stats[row.status] = Number(row.count)
   }
@@ -150,7 +150,7 @@ export function requestAnalysisJobRetry(id: string, retryEventId: string): Analy
          started_at = NULL,
          finished_at = NULL,
          updated_at = datetime('now')
-     WHERE id = ? AND status = 'failed'`,
+     WHERE id = ? AND status = 'failed' AND cleared_event_id IS NULL`,
     [retryEventId, id],
   )
   return result.changes === 1 ? getAnalysisJobById(id) : null

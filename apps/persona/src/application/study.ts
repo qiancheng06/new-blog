@@ -1,28 +1,16 @@
 import { ZodError } from "zod"
 import { insertEvent } from "../domain/event/store.js"
 import { carryBlock, carryBatch } from "../domain/study/carryover.js"
-import { remainingWords, saveSnapshot } from "../domain/study/maimemo.js"
 import { deleteBlock, saveBlock } from "../domain/study/blocks.js"
 import { findPlan, saveSubject, seedPlan, updatePlan } from "../domain/study/plan.js"
 import { overview, overviewDates } from "../domain/study/progress.js"
 import { generateInput, generateSchedule, getStudyRange } from "../domain/study/schedule.js"
 import { readTimetable, replaceTimetable, saveOverride } from "../domain/study/timetable.js"
-import { Maimemo } from "../infra/maimemo.js"
+export * from "./maimemo.js"
 import { studyDay, StudyError } from "../domain/study/time.js"
 import { withImmediateTransaction, withTransaction } from "../infra/db/pool.js"
 
 export { StudyError }
-
-const maimemo = new Maimemo(studyDay)
-export async function getMaimemo(refresh: boolean) {
-  const result = await maimemo.get(refresh)
-  if (result.status === "ok" && !result.cached && result.progress && result.fetchedAt) {
-    saveSnapshot(result.progress, result.fetchedAt)
-  }
-  return { ...result, carryover: remainingWords() }
-}
-
-export const cachedMaimemo = () => ({ ...maimemo.cached(), carryover: remainingWords() })
 
 function validated<T>(work: () => T) {
   try {

@@ -65,11 +65,11 @@ export function getConversationJobBySourceEventId(sourceEventId: string): Conver
 }
 
 export function listConversationJobs(options: ConversationJobListOptions = {}): ConversationJobRow[] {
-  const where = options.status ? "WHERE status = ?" : ""
+  const where = options.status ? "AND status = ?" : ""
   const params: unknown[] = options.status ? [options.status] : []
   params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
   return query<ConversationJobRow>(
-    `SELECT * FROM conversation_jobs
+    `SELECT * FROM conversation_jobs WHERE cleared_event_id IS NULL
      ${where}
      ORDER BY updated_at DESC, created_at DESC
      LIMIT ? OFFSET ?`,
@@ -136,7 +136,7 @@ export function requestConversationJobRetry(id: string, retryEventId: string): C
          retry_event_id = ?,
          finished_at = NULL,
          updated_at = datetime('now')
-     WHERE id = ? AND status = 'failed'`,
+     WHERE id = ? AND status = 'failed' AND cleared_event_id IS NULL`,
     [retryEventId, id],
   )
   return result.changes > 0 ? getConversationJobById(id) : null
@@ -157,7 +157,7 @@ export function recoverInterruptedConversationJobs(): number {
 export function getConversationJobStats(): ConversationJobStats {
   const stats: ConversationJobStats = { pending: 0, running: 0, succeeded: 0, failed: 0 }
   for (const row of query<{ status: ConversationJobStatus; count: number }>(
-    "SELECT status, COUNT(*) AS count FROM conversation_jobs GROUP BY status",
+    "SELECT status, COUNT(*) AS count FROM conversation_jobs WHERE cleared_event_id IS NULL GROUP BY status",
   )) {
     stats[row.status] = Number(row.count)
   }

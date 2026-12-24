@@ -1,19 +1,8 @@
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join } from "node:path"
 import { z } from "zod"
 
-async function credentials() {
-  const token = process.env.MAIMEMO_API_TOKEN?.trim()
-  if (token) return { source: "env" as const, token }
-  try {
-    const path = process.env.MAIMEMO_CONFIG_PATH?.trim() || join(homedir(), ".config", "memo-api.json")
-    const { apiToken } = JSON.parse(await readFile(path, "utf8"))
-    if (typeof apiToken === "string" && apiToken.trim()) return { source: "config_file" as const, token: apiToken.trim() }
-  } catch {
-    // Configuration is optional. Never surface paths, contents or parser diagnostics.
-  }
+export function maimemoAccount(token = process.env.MAIMEMO_API_TOKEN?.trim()) {
+  return token ? createHash("sha256").update(token).digest("hex") : "none"
 }
 
 const count = z.int().nonnegative()
@@ -27,7 +16,7 @@ function parse(input: unknown) {
   }
 }
 
-const messages = {
+export const messages = {
   unauthorized: "墨墨授权失效，请检查服务端配置",
   rate_limited: "墨墨请求过于频繁，请稍后重试",
   error: "墨墨进度暂时不可用，请稍后重试",
@@ -35,7 +24,7 @@ const messages = {
 type Failure = keyof typeof messages
 type Result = {
   configured: boolean
-  source: "env" | "config_file" | "none"
+  source: "env" | "db" | "none"
   status: "ok" | "unconfigured" | "stale" | Failure
   progress: ReturnType<typeof parse> | null
   fetchedAt: string | null
@@ -51,19 +40,22 @@ function ttl() {
 
 export class Maimemo {
   private result?: Result
-  private identity?: string
+
   private day?: string
+  lastAttempt: { at: string; status: "ok" | Failure } | undefined
   private retryAt = 0
   private pending?: Promise<Result>
 
-  constructor(private today: () => string, private timeoutMs = 8000) {}
+  constructor(private today: () => string, private timeoutMs = 8000,
+    private token = process.env.MAIMEMO_API_TOKEN?.trim(), private source: "env" | "db" = "env",
+    private cacheMs = ttl()) {}
 
   // Overview never reads files or starts an upstream request.
   cached(): Result | undefined {
     const r = this.result
     if (!r) return
     const previous = this.day !== this.today()
-    if (r.fetchedAt && (previous || (r.status === "ok" && Date.now() - Date.parse(r.fetchedAt) >= ttl()))) {
+    if (r.fetchedAt && (previous || (r.status === "ok" && Date.now() - Date.parse(r.fetchedAt) >= this.cacheMs))) {
       return {
         ...r, cached: true, stale: true, status: r.status === "ok" ? "stale" : r.status,
         errorMessage: previous ? "上次进度非今日数据。" + (r.errorMessage ?? "") : "进度已过期，请刷新",
@@ -77,21 +69,14 @@ export class Maimemo {
   }
 
   private async load(refresh: boolean): Promise<Result> {
-    const auth = await credentials()
+    const { source, token } = this
     const base = (process.env.MAIMEMO_API_BASE_URL?.trim() || "https://open.maimemo.com/open/api/v1").replace(/\/+$/, "")
-    const identity = auth && createHash("sha256").update(JSON.stringify([base, auth.token])).digest("hex")
-    if (this.identity !== identity) {
-      this.identity = identity
-      this.result = undefined
-      this.retryAt = 0
-    }
-    if (!auth) {
+    if (!token) {
       return this.result = {
         configured: false, source: "none", status: "unconfigured", progress: null, fetchedAt: null,
         cached: false, stale: false, errorMessage: null,
       }
     }
-    const { source, token } = auth
     const old = this.cached()
     if (old && (Date.now() < this.retryAt || (!refresh && old.status === "ok"))) return { ...old, source }
 
@@ -104,9 +89,10 @@ export class Maimemo {
       })
       if (response.ok) {
         const progress = parse(await response.json())
+        this.lastAttempt = { at: new Date().toISOString(), status: "ok" }
         this.day = day
         this.result = {
-          configured: true, status: "ok", source, progress, fetchedAt: new Date().toISOString(),
+          configured: true, status: "ok", source, progress, fetchedAt: this.lastAttempt.at,
           cached: false, stale: false, errorMessage: null,
         }
         return day === this.today() ? this.result : this.cached()!
@@ -118,6 +104,7 @@ export class Maimemo {
     } finally {
       this.retryAt = Date.now() + 15000
     }
+    this.lastAttempt = { at: new Date().toISOString(), status: failure }
     this.result = {
       configured: true, status: failure, source, progress: old?.progress ?? null, fetchedAt: old?.fetchedAt ?? null,
       cached: !!old?.progress, stale: !!old?.progress, errorMessage: messages[failure],

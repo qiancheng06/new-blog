@@ -29,7 +29,7 @@ import {
 } from "../domain/project/validation.js"
 import {
   clearCurrentProject,
-  getWorkingStateRecord,
+  getWorkingStateRecord, visibleWorkingState,
 } from "../domain/working-state/store.js"
 
 const DEFAULT_LIMIT = 20
@@ -241,11 +241,13 @@ export function changeProjectStatus(input: {
     if (!project) throw new ProjectConflictError("project status changed concurrently")
     let workingStateEvent: EventRow | undefined
     if ((status === "done" || status === "archived") && getWorkingStateRecord().current_project_id === current.id) {
-      workingStateEvent = insertEvent(createWorkingStateProjectClearedEvent({
+      const audit = createWorkingStateProjectClearedEvent({
         project_id: current.id,
         project_state_event_id: event.id,
         reason,
-      }))
+      })
+      if (!visibleWorkingState(getWorkingStateRecord())) audit.metadata.visibility = "private"
+      workingStateEvent = insertEvent(audit)
       const workingState = clearCurrentProject({
         expectedProjectId: current.id,
         stateEventId: workingStateEvent.id,

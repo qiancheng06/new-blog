@@ -2,7 +2,7 @@ import { insertEvent, type EventRow } from "../domain/event/store.js"
 import { createWorkingStateUpdatedEvent } from "../domain/event/types.js"
 import { getProjectById } from "../domain/project/store.js"
 import {
-  getWorkingStateRecord,
+  getWorkingStateRecord, visibleWorkingState, hasWorkingContent,
   getWorkingStateSummary,
   updateWorkingState,
   type WorkingStateRecord,
@@ -25,7 +25,15 @@ export class WorkingStateNotFoundError extends Error {}
 export class WorkingStateConflictError extends Error {}
 
 export function getWorkingState(): WorkingStateRecord {
-  return getWorkingStateRecord()
+  const row = getWorkingStateRecord()
+  if (!visibleWorkingState(row)) throw new WorkingStateNotFoundError("working state not found")
+  return row
+}
+
+export function workingPage(state = "active", limit = 20, offset = 0) {
+  const row = getWorkingStateRecord()
+  const total = Number(hasWorkingContent(row) && visibleWorkingState(row) && (state === "all" || row.state === state))
+  return { items: total && !offset ? [row] : [], total, limit, offset }
 }
 
 export function getWorkingStateStatus(): WorkingStateSummary {
@@ -36,6 +44,8 @@ export function changeWorkingState(input: {
   currentProjectId?: unknown
   activeTopics?: unknown
   currentQuestions?: unknown
+  pinned?: unknown
+  state?: unknown
   mode?: unknown
   reason: unknown
 }): WorkingStateChangeResult {
@@ -44,7 +54,11 @@ export function changeWorkingState(input: {
   const hasTopics = input.activeTopics !== undefined
   const hasQuestions = input.currentQuestions !== undefined
   const hasMode = input.mode !== undefined
-  if (!hasCurrentProject && !hasTopics && !hasQuestions && !hasMode) {
+  if (input.pinned !== undefined && typeof input.pinned !== "boolean") throw new WorkingStateValidationError("invalid pin")
+  if (input.state !== undefined && input.state !== "active" && input.state !== "suppressed" && input.state !== "archived") {
+    throw new WorkingStateValidationError("invalid state")
+  }
+  if (!hasCurrentProject && !hasTopics && !hasQuestions && !hasMode && input.pinned === undefined && input.state === undefined) {
     throw new WorkingStateValidationError("working state change is required")
   }
   if (hasMode && input.mode !== "S1") {
@@ -52,7 +66,9 @@ export function changeWorkingState(input: {
   }
 
   return withTransaction(() => {
-    const current = getWorkingStateRecord()
+    const current = getWorkingState()
+    const state = (input.state ?? current.state) as WorkingStateRecord["state"]
+    const pinned = Boolean(input.pinned ?? current.pinned)
     const currentProjectId = hasCurrentProject
       ? normalizeCurrentProjectId(input.currentProjectId)
       : current.current_project_id
@@ -74,26 +90,27 @@ export function changeWorkingState(input: {
       currentProjectId === current.current_project_id &&
       sameStrings(activeTopics, current.active_topics) &&
       sameStrings(currentQuestions, current.current_questions) &&
-      current.mode === "S1"
+      state === current.state && pinned === Boolean(current.pinned) && current.mode === "S1"
     ) {
       throw new WorkingStateConflictError("working state is unchanged")
     }
 
     const event = insertEvent(createWorkingStateUpdatedEvent({
-      current_project_id: currentProjectId,
+      state, pinned, current_project_id: currentProjectId,
       active_topics: activeTopics,
       current_questions: currentQuestions,
       mode: "S1",
       reason,
     }))
     const workingState = updateWorkingState({
-      currentProjectId,
+      state, pinned, currentProjectId,
       activeTopics,
       currentQuestions,
       stateEventId: event.id,
       reason,
     })
     if (!workingState) throw new WorkingStateConflictError("working state changed concurrently")
+    if (!visibleWorkingState(workingState)) throw new WorkingStateValidationError("invalid working state")
     return { event, workingState }
   })
 }
