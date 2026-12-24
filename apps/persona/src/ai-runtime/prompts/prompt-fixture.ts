@@ -10,7 +10,6 @@ const {
   parseDailySummaryResult,
 } = await import("../../infra/llm/deepseek.js")
 const {
-  buildAnalysisContextText,
   buildCompanionSystemPrompt,
   buildHistoryContext,
   buildPrompts,
@@ -24,16 +23,7 @@ const memoryText = [
   "Timeline:",
   "- 2026-07-03 [insight] Architecture boundaries matter.",
 ].join("\n")
-const todoText = "- [due 2099-04-01] finish the Todo contract"
-const projectText = "- Persona OS MVP: close the runtime Project loop; topics: architecture, delivery"
-const workingStateText = [
-  "Mode: S1 (companion-first)",
-  "Current project: Persona OS MVP",
-  "Active topics: architecture, delivery",
-  "Current questions:",
-  "- What closes the current MVP?",
-].join("\n")
-
+const conversationId = "telegram:42"
 const recentEvents: EventRow[] = [
   createEvent("system-note", "note", "not user visible"),
   createEvent("older", "message", "older message"),
@@ -49,38 +39,21 @@ const longHistoryEvents: EventRow[] = [
   }),
 ]
 
-const prompts = buildPrompts({ memoryText, recentEvents, todoText, projectText, workingStateText })
-
-assert(prompts.memoryText === memoryText, "buildPrompts must preserve provided memoryText")
-assert(prompts.todoText === todoText, "buildPrompts must preserve provided todoText")
-assert(prompts.projectText === projectText, "buildPrompts must preserve provided projectText")
-assert(prompts.workingStateText === workingStateText, "buildPrompts must preserve provided Working State text")
+const prompts = buildPrompts({ conversationId, recentEvents })
 assert(prompts.analysisSystemPrompt.includes("JSON"), "analysis prompt must demand JSON output")
-assert(prompts.historyText.includes("Private long-term memory context:"), "historyText must include memory context")
-assert(prompts.historyText.includes("Recent conversation:"), "historyText must include recent conversation")
-assert(prompts.historyText.includes("Active todos:"), "historyText must include active Todo context")
-assert(prompts.historyText.includes("Active projects:"), "historyText must include active Project context")
-assert(prompts.historyText.includes("Working state:"), "historyText must include Working State context")
-assert(prompts.historyText.includes("finish the Todo contract"), "historyText must include active Todo title")
-assert(prompts.historyText.includes("older message"), "historyText must include older message")
-assert(prompts.historyText.includes("previous reply"), "historyText must include previous Companion reply")
-assert(prompts.historyText.includes("latest message"), "historyText must include latest message")
+assert(prompts.historyText.includes("older message") && prompts.historyText.includes("latest message"), "analysis includes scoped input")
+assert(!prompts.historyText.includes("previous reply"), "assistant text is never analysis evidence")
 assert(!prompts.historyText.includes("not user visible"), "historyText must ignore non-message events")
 assert(prompts.companionSystemPrompt.includes("<conversation_history>"), "companion prompt must wrap recent conversation")
 assert(prompts.companionSystemPrompt.includes("User: older message"), "companion prompt must include prior user text")
-assert(prompts.companionSystemPrompt.includes("Companion: previous reply"), "companion prompt must include prior Companion reply")
+assert(!prompts.companionSystemPrompt.includes("previous reply"), "unbound reply must be excluded")
 assert(prompts.companionSystemPrompt.includes("Do not mention the history block"), "companion prompt must hide history internals")
-assert(prompts.companionSystemPrompt.includes("<todo_context>"), "companion prompt must wrap active Todo context")
-assert(prompts.companionSystemPrompt.includes("Do not mention internal ids"), "companion prompt must hide Todo internals")
-assert(prompts.companionSystemPrompt.includes("<project_context>"), "companion prompt must wrap active Project context")
-assert(prompts.companionSystemPrompt.includes("Persona OS MVP"), "companion prompt must include active Project")
-assert(prompts.companionSystemPrompt.includes("<working_state_context>"), "companion prompt must wrap Working State")
-assert(prompts.companionSystemPrompt.includes("What closes the current MVP?"), "companion prompt must include questions")
+assert(buildHistoryContext(recentEvents) === "", "unscoped history must be empty")
 
 const companionWithMemory = buildCompanionSystemPrompt(memoryText)
 assert(companionWithMemory.includes("<memory_context>"), "companion prompt must wrap memory context")
 assert(companionWithMemory.includes("</memory_context>"), "companion prompt must close memory context")
-assert(companionWithMemory.includes("Do not quote, summarize, reveal, or mention"), "companion prompt must hide memory internals")
+assert(companionWithMemory.includes("不披露私有上下文"), "companion prompt must hide memory internals")
 assert(companionWithMemory.includes("memory_patch"), "companion prompt should name forbidden internal fields")
 assert(companionWithMemory.includes("JSON"), "companion prompt should forbid JSON output")
 
@@ -90,26 +63,7 @@ assert(!companionWithoutMemory.includes("<todo_context>"), "empty Todo context m
 assert(!companionWithoutMemory.includes("<project_context>"), "empty Project context must not add Project context block")
 assert(!companionWithoutMemory.includes("<working_state_context>"), "empty Working State must not add context block")
 
-const historyOnly = buildHistoryContext(recentEvents)
-assert(historyOnly.includes("User: older message"), "history context must label older user message")
-assert(historyOnly.includes("Companion: previous reply"), "history context must label prior Companion reply")
-assert(historyOnly.includes("User: latest message"), "history context must label latest user message")
-assert(!historyOnly.includes("not user visible"), "history context must ignore non-message events")
-
-const analysisContext = buildAnalysisContextText({
-  memoryText,
-  recentConversationText: historyOnly,
-  todoText,
-  projectText,
-  workingStateText,
-})
-assert(analysisContext.includes("Private long-term memory context:"), "analysis context must label memory")
-assert(analysisContext.includes("Recent conversation:"), "analysis context must label history")
-assert(analysisContext.includes("Active todos:"), "analysis context must label active Todos")
-assert(analysisContext.includes("Active projects:"), "analysis context must label active Projects")
-assert(analysisContext.includes("Working state:"), "analysis context must label Working State")
-
-const longHistory = buildHistoryContext(longHistoryEvents)
+const longHistory = buildHistoryContext(longHistoryEvents, conversationId)
 const longHistoryLines = longHistory.split(/\r?\n/)
 assert(!longHistory.includes("internal note"), "history limit fixture must filter non-message events")
 assert(!longHistoryLines.some((line) => line.endsWith("message 1")), "history fixture must keep only the latest 10 messages")
@@ -145,12 +99,12 @@ verifyDailySummarySchema()
 
 console.log("persona prompt fixture ok")
 
-function createEvent(id: string, type: string, text: string, source = "web"): EventRow {
+function createEvent(id: string, type: string, text: string, source = "telegram"): EventRow {
   return {
     id,
     source,
     type,
-    payload: JSON.stringify({ text }),
+    payload: JSON.stringify({ text, chat_id: 42 }),
     timestamp: "2026-07-03T00:00:00.000Z",
     metadata: "{}",
     created_at: "2026-07-03T00:00:00.000Z",

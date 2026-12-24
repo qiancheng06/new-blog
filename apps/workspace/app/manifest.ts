@@ -5,9 +5,9 @@ export const dynamic = "force-static"
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "Persona 工作台",
-    short_name: "Persona",
-    description: "Persona 的工作台、AI、知识与日历。",
+    name: "Today 工作台",
+    short_name: "Today",
+    description: "Today 工作台、AI、知识与日历。",
     start_url: "/",
     scope: "/",
     display: "standalone",

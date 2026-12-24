@@ -3,12 +3,16 @@ import { z } from "zod"
 
 const API_URL = "https://api.deepseek.com/v1/chat/completions"
 
-type ChatRole = "system" | "user" | "assistant"
-
-interface ChatMessage {
-  role: ChatRole
-  content: string
+export interface RecallCall {
+  id: string
+  type: "function"
+  function: { name: string; arguments: string }
 }
+
+export type ChatMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: RecallCall[] }
+  | { role: "tool"; tool_call_id: string; content: string }
 
 interface ChatCompletionOptions {
   messages: ChatMessage[]
@@ -151,8 +155,21 @@ async function post(
   }
 }
 
-// The only tool protocol supported here is one-way draft extraction. There is
-// no executor, tool result message, provider session or follow-up completion.
+// Only the server-owned Companion connection may receive read-only results.
+export async function recallTurn(messages: ChatMessage[], tools: unknown[] | undefined,
+  options: CompanionCompletionOptions, signal: AbortSignal): Promise<unknown> {
+  if (config.llmProvider !== "deepseek" || options.endpoint) throw new Error("untrusted recall connection")
+  assertRuntimeConfig(config, { requireLlm: true })
+  const { status, data } = await post(JSON.stringify({
+    model: options.model ?? config.llmModel, messages,
+    temperature: options.temperature ?? 0.8, top_p: options.topP, max_tokens: options.maxTokens ?? 1000,
+    ...(tools ? { tools, tool_choice: "auto" } : {}),
+  }), signal, { endpoint: config.companionEndpoint || API_URL, apiKey: config.openaiApiKey })
+  if (status !== 200) throw new Error(`LLM provider API ${status}`)
+  return JSON.parse(data)?.choices?.[0]
+}
+
+// Independent one-way action draft extraction. Never dispatch these calls.
 const draftKinds = {
   create_calendar_event: "calendar",
   create_todo: "todo",
@@ -213,7 +230,8 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
   if (!options.endpoint) assertRuntimeConfig(config, { requireLlm: true })
 
   const usesHermes = !options.endpoint && config.llmProvider === "hermes"
-  const endpoint = options.endpoint ?? (usesHermes ? config.hermesApiEndpoint : API_URL)
+  const endpoint = options.endpoint ?? (usesHermes ? config.hermesApiEndpoint :
+    options.actionSignal || options.jsonResponse ? API_URL : config.companionEndpoint || API_URL)
   const apiKey = options.endpoint
     ? options.apiKey
     : usesHermes

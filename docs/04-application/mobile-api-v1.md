@@ -154,11 +154,11 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 ## 对话与确认
 
-完整请求、字段类型、示例、默认值和错误见[多级记忆接口](memory-v2.md)。复盘待审项带 confidence 和 sourceText。同步轮次的可选 injectedMemories 为 {tier,id,label} 数组。设备只可写可见个人记忆，不能管理任务。
+完整请求、字段类型、示例、默认值和错误见[多级记忆接口](memory-v2.md)。复盘待审项带 confidence 和 sourceText。发送回执（含重放）及同步轮次均返回 `injectedMemories` 数组，例如 `{"injectedMemories":[{"tier":"study","id":"study-plan","label":"28 考研进度"}]}` 和 `{"turns":[{"injectedMemories":[]}]}`（仅列相关字段）。六类引用的标签、实时重验和降级规则与 Web 相同。设备只可写可见个人记忆，不能管理任务。
 
-以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，发送 JSON 使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`platform`、`deviceId` 和自定义模型配置。刷新令牌保留原设备范围，重新配对产生新范围。
+以下示例使用缩写 ID，客户端实际请求须原样使用服务端返回的 ID。所有数据接口都要求有效的设备 Bearer，缺失、无效、过期或已撤销返回 `401`，发送 JSON 使用 `Content-Type: application/json`。服务端只从鉴权结果取得设备，忽略聊天请求里的 `page`、`platform`、`deviceId` 和自定义模型配置。可传 `ai.memoryEnabled:false` 禁用置顶和记忆搜索，`ai.historyLimit` 为 0 至 10 的整数。刷新令牌保留原设备范围，重新配对产生新范围。
 
-指定会话发送示例为 `{"conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","text":"继续写周报","requestId":"weekly-1"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，已归档返回 `409 {"error":"conversation_archived"}`，均不创建轮次。发送键按设备和个人会话隔离，重试沿用原会话、原键和原输入。旧移动请求中非个人命名空间的标识仍被忽略，不能选择 Telegram、工作台独立会话或冒充其他设备。
+指定会话发送示例为 `{"conversationId":"personal:fcf21813-1d40-4e11-8a36-cc86b5136181","text":"继续写周报","requestId":"weekly-1"}`。未知个人会话返回 `404 {"error":"conversation_not_found"}`，已归档返回 `409 {"error":"conversation_archived"}`，均不创建轮次。发送键按设备和个人会话隔离，重试沿用原会话、原键和原输入。仅省略时默认 `personal:main`。显式空值、裸 UUID、`workspace:`、`mobile:`、Telegram 或其他非个人标识均返回 400。动作确认、忽略、撤销含重放先复核设备归属，越权 404，归档 409 `{"error":"conversation_archived"}`，不会写入。
 
 `POST /chat` 发送 `{"text":"帮我记录下周一晚上有社团大会","requestId":"club"}`。下例为上海时间 2027-03-01 星期一的 mock 响应，HTTP `200`。定时日程的时间戳可为 UTC 或带偏移的 RFC3339，界面按 `timeZone` 显示为 3 月 8 日 19:00–21:00。
 
@@ -167,7 +167,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
   "reply":"[mock companion] 帮我记录下周一晚上有社团大会",
   "eventId":"input1","replyEventId":"reply1","duplicate":false,
   "conversationJobId":"job1","conversationJobStatus":"succeeded",
-  "conversationId":"personal:main","jobId":"job1","sourceEventId":"input1","syncSeq":41,
+  "conversationId":"personal:main","jobId":"job1","sourceEventId":"input1","syncSeq":41,"injectedMemories":[],
   "actions":[{
     "actionId":"a1","sourceEventId":"input1","kind":"calendar",
     "draft":{"title":"社团大会","tagId":"personal","schedule":{
@@ -292,7 +292,7 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 
 `GET /api/mobile/v1/chat/sync` 与工作台、Windows 桌面壳的 `GET /api/chat/sync` 结构相同。每个已配对设备都可按 ID 读取个人会话，包括已归档会话。每次请求使用本机 Bearer，响应设 `Cache-Control: no-store`。刷新令牌后沿用原设备，重新配对后应重新取首屏并刷新卡片权限。
 
-双端发送和同步均默认 `personal:main`。同一会话跨端共享近期对话和 Hermes 会话，不同个人会话各自独立，全局 Persona 记忆、待办、日历和项目仍共享。主对话兼容旧库可见 Web 对话任务（旧工作台、移动设备、无会话 ID）。升级后工作台显式选择裸 UUID 或 `workspace:<UUID>` 的新轮次保持独立。Telegram、私密和非聊天记录不进入此接口。新发与重放均返回 `sourceEventId = eventId`、`jobId = conversationJobId`、`conversationId`、`replyEventId` 和当前 `syncSeq`。已落库的模型失败同样返回这些标识，`replyEventId:null`，原请求重试可恢复。
+双端发送和同步均默认 `personal:main`。同一会话跨端共享近期对话和 Hermes 会话，不同个人会话各自独立，全局 Persona 记忆、待办、日历和项目仍共享。主对话兼容旧库可见 Web 对话任务（旧工作台、移动设备、无会话 ID）。旧记录仍供界面查看，未明确标注当前范围的消息不进入模型。旧设备历史查询仅返回该设备的旧记录与主会话，其他对话通过对应个人 ID 同步。Telegram、私密和非聊天记录不进入此接口。新发与重放均返回 `sourceEventId = eventId`、`jobId = conversationJobId`、`conversationId`、`replyEventId` 和当前 `syncSeq`。已落库的模型失败同样返回这些标识，`replyEventId:null`，原请求重试可恢复。
 
 首屏示例 `GET /chat/sync?conversationId=personal:main&limit=30`。以下为另一设备的视角。
 
@@ -300,7 +300,7 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 {
   "turns":[{
     "jobId":"job1","sourceEventId":"input1","replyEventId":"reply1","clientRequestId":"club",
-    "conversationId":"personal:main","syncSeq":41,"status":"succeeded",
+    "conversationId":"personal:main","syncSeq":41,"injectedMemories":[],"status":"succeeded",
     "createdAt":"2027-02-28T16:05:00.000Z","updatedAt":"2027-02-28T16:05:01.000Z",
     "origin":{"channel":"mobile","deviceId":"device1","label":"Android"},
     "userText":"帮我记录下周一晚上有社团大会","replyText":"[mock companion] 帮我记录下周一晚上有社团大会",

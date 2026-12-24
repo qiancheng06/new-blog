@@ -4,7 +4,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 import java.net.URLDecoder
 
-internal const val INVALID_QR = "这不是 today 配对二维码，请扫描工作台「系统 → 移动设备」生成的二维码"
+internal const val INVALID_QR = "这不是 Today 配对二维码，请扫描工作台「系统 → 移动设备」生成的二维码"
 
 internal class PairingPayload(val code: String, val api: String? = null)
 

@@ -67,6 +67,42 @@ class ConversationsTest {
     return MockResponse().setBody(json.encodeToString(page))
   }
 
+  @Test fun chatRejectsInvalidIdsBeforeSerialization() {
+    for (invalid in listOf("", " personal:main", id.substringAfter(":"), "workspace:main", "mobile:a",
+      "personal:bad", id.replace("-4321", "-0321"), id.replace("-aaaa", "-7aaa"))) {
+      assertThrows(IllegalArgumentException::class.java) { ChatRequest("test", "key", invalid) }
+      assertThrows(IllegalArgumentException::class.java) { second.copy(conversationId = invalid) }
+    }
+  }
+
+  @Test fun retryKeepsPostBodyAndImmediateReferencesWhenSyncFails() = runBlocking {
+    MockWebServer().use { server ->
+      val api = session(server).client().api
+      for (conversation in listOf(PERSONAL, id)) {
+        val history = ChatHistory(this, "a", "owner", api, file, conversation)
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(runCatching { history.send("retry") }.isFailure)
+        val original = server.takeRequest().body.readUtf8()
+        val request = json.decodeFromString<ChatRequest>(original)
+        assertEquals(conversation, request.conversationId)
+        assertFalse(request.requestId.isNullOrBlank())
+        server.enqueue(MockResponse().setBody("""{"jobId":"j","conversationId":"$conversation","reply":"ok",
+          "syncSeq":8,"injectedMemories":[{"tier":"study","id":"s","label":"计划"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        history.send("retry", history.state.value.snapshot.turns.single())
+        assertEquals(original, server.takeRequest().body.readUtf8())
+        val snapshot = history.state.value.snapshot
+        assertEquals("计划", snapshot.turns.single().injectedMemories.single().label)
+        assertNull(snapshot.watermark)
+        idle()
+        assertTrue(server.takeRequest().path!!.contains("/chat/sync"))
+        assertEquals(snapshot, history.state.value.snapshot)
+        assertEquals(snapshot, json.decodeFromString<ChatSnapshot>(file.readText()))
+        history.clear()
+      }
+    }
+  }
+
   @Test fun titlesUseTrimmedUnicodeCodePoints() {
     assertNull(conversationTitle(" \n\u3000"))
     assertNull(conversationTitle("\uD800"))
@@ -210,7 +246,8 @@ class ConversationsTest {
           request.method == "POST" -> {
             posted.complete(request.body.readUtf8())
             release.await(5, TimeUnit.SECONDS)
-            MockResponse().setBody("""{"jobId":"late","conversationId":"$id","reply":"reply","syncSeq":72}""")
+            MockResponse().setBody("""{"jobId":"late","conversationId":"$id","reply":"reply","syncSeq":72,
+              "injectedMemories":[{"tier":"conversation","id":"ref","label":"来源"}]}""")
           }
           request.path!!.contains("/sync") -> page(request)
           else -> list()
@@ -240,6 +277,8 @@ class ConversationsTest {
       assertEquals(5L, chats.snapshot.watermark)
       assertEquals("cursor5", chats.snapshot.nextBeforeCursor)
       assertEquals("reply", chats.snapshot.turns.last().replyText)
+      assertTrue(chats.snapshot.turns.first().injectedMemories.isEmpty())
+      assertEquals("来源", chats.snapshot.turns.last().injectedMemories.single().label)
       server.respond { MockResponse().setResponseCode(503) }
       val offline = chats(server)
       offline.refresh()
@@ -373,6 +412,65 @@ class ConversationsTest {
       assertEquals(PERSONAL, chats.history.conversationId)
       assertTrue(chats.snapshot.turns.isEmpty())
       assertEquals(1, posts.get())
+    }
+  }
+
+  @Test fun onlyArchivedActionConflictsLockAndRefreshTheOwningConversation() = runBlocking {
+    MockWebServer().use { server ->
+      for (operation in listOf("confirm", "dismiss", "undo")) for (archived in listOf(false, true)) {
+        val undo = operation == "undo"
+        val card = ChatAction("c", kind = "todo", draft = ActionDraft(title = "周报"),
+          status = if (undo) "confirmed" else "pending", canConfirm = !undo, canDismiss = !undo, canUndo = undo)
+        val turn = ChatTurn("job", "source", conversationId = id, syncSeq = 1, createdAt = time,
+          status = "succeeded", userText = "test", origin = ChatOrigin("mobile", "a"), actions = listOf(card))
+        val reads = AtomicInteger()
+        val writes = AtomicInteger()
+        var item = second
+        server.respond { request ->
+          when {
+            request.path!!.endsWith("/actions/c/$operation") -> {
+              writes.incrementAndGet()
+              if (archived) item = second.copy(archivedAt = time)
+              val error = if (archived) "conversation_archived" else "action_conflict"
+              MockResponse().setResponseCode(409).setBody("""{"error":"$error"}""")
+            }
+            request.path!!.contains("/sync") -> {
+              reads.incrementAndGet()
+              val page = if (writes.get() == 0) ChatPage(listOf(turn), 1, hasMoreBefore = false)
+                else ChatPage(listOf(turn.copy(syncSeq = 2)), 2, hasMoreAfter = false, nextAfterSeq = 2)
+              MockResponse().setBody(json.encodeToString(page))
+            }
+            request.method == "PATCH" -> {
+              item = second
+              MockResponse().setBody(json.encodeToString(ConversationEnvelope(item)))
+            }
+            else -> list(listOf(item, main))
+          }
+        }
+        val chats = chats(server)
+        idle()
+        chats.select(second)
+        idle()
+        if (undo) chats.history.undo(card) else chats.history.resolve(card, operation == "confirm") { fail() }
+        idle()
+        assertEquals(1, writes.get())
+        assertEquals(2, reads.get())
+        assertEquals(2L, chats.snapshot.watermark)
+        assertEquals(card, chats.snapshot.turns.single().actions.single())
+        assertEquals(archived, chats.history.state.value.archived)
+        val status = chats.history.cards.state.value["c"]
+        if (archived) {
+          assertNull(status)
+          assertEquals(time, chats.state.value.index.current!!.archivedAt)
+          chats.restore(chats.state.value.index.current!!)
+          idle()
+          assertFalse(chats.history.state.value.archived)
+        } else {
+          assertTrue(status!!.blocked)
+          assertNotNull(if (undo) status.undoError else status.error)
+        }
+        chats.clear()
+      }
     }
   }
 

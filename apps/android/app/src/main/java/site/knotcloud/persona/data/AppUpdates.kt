@@ -108,7 +108,7 @@ internal class AppUpdates(
   private fun ready(release: AndroidRelease): UpdateState = if (installer.allowed()) {
     UpdateState(release, UpdatePhase.Ready, "安装前将再次校验更新包。")
   } else {
-    UpdateState(release, UpdatePhase.Permission, "请允许 today 安装来自此来源的应用，返回后点「继续安装」。")
+    UpdateState(release, UpdatePhase.Permission, "请允许 Today 安装来自此来源的应用，返回后点「继续安装」。")
   }
 
   fun permissionReturned() {
@@ -121,7 +121,7 @@ internal class AppUpdates(
     try {
       installer.requestPermission()
     } catch (_: RuntimeException) {
-      ui.value = ui.value.copy(message = "无法打开授权页，请在系统设置中允许 today 安装未知应用。")
+      ui.value = ui.value.copy(message = "无法打开授权页，请在系统设置中允许 Today 安装未知应用。")
     }
   }
 

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-local",
-  "description": "Window controls, update progress and the paired Mobile v1 bridge for the bundled today UI.",
+  "description": "Window controls, update progress and the paired Mobile v1 bridge for the bundled Today UI.",
   "platforms": ["windows"],
   "windows": ["main"],
   "local": true,

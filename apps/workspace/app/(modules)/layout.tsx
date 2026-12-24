@@ -10,8 +10,8 @@ import "../demo-workspace.css"
 
 export const metadata: Metadata = {
   ...pwaMetadata,
-  title: { default: "Persona 模块", template: "%s | Persona" },
-  description: "Persona 的知识库与 AI 工具模块。",
+  title: { default: "Today 工作台", template: "%s | Today" },
+  description: "Today 的计划、日历、考研与系统模块。",
 }
 export const viewport = pwaViewport
 

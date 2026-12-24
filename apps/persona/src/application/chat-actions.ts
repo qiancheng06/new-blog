@@ -1,3 +1,4 @@
+import { requireChatConversation } from "./chat-conversations.js"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { hasActionCue, requestedTodos, suggestActions } from "../ai-runtime/operators/suggest-actions.js"
@@ -84,10 +85,10 @@ function actionInput(event: EventRow) {
     const device = queryOne<{ platform: "android" | "windows" }>("SELECT platform FROM mobile_devices WHERE id = ?", [deviceId])
     const platform = scope === undefined && payload.page === undefined ? "android" : payload.page
     if (!device || device.platform !== platform) return null
-    return { text: payload.text, origin: device.platform, deviceId }
+    return { conversationId: scope ?? "personal:main", text: payload.text, origin: device.platform, deviceId }
   }
-  if ((scope !== undefined && scope !== identity) || payload.page === "android" || payload.page === "windows") return null
-  return { text: payload.text, origin: "web", deviceId: null }
+  if ((scope !== undefined && (!isPersonalChat(scope) || scope !== identity)) || payload.page === "android" || payload.page === "windows") return null
+  return { conversationId: scope ?? "personal:main", text: payload.text, origin: "web", deviceId: null }
 }
 
 // Allow paraphrases, but command words and dates alone cannot anchor a title.
@@ -332,8 +333,9 @@ export function resolveChatAction(
     if (!reply || !isUserReadable(parseObject(reply.metadata))) throw new ChatActionNotFoundError()
     if (job?.status !== "succeeded" || job.reply_event_id !== reply.id ||
         reply.source !== "system" || reply.type !== "companion_reply" ||
-        parseObject(reply.payload)?.in_reply_to !== row.source_event_id ||
-        queryOne("SELECT 1 FROM chat_actions WHERE (request_id = ? OR undo_request_id = ?) AND id <> ?", [requestId, requestId, actionId])) {
+        parseObject(reply.payload)?.in_reply_to !== row.source_event_id) throw new ChatActionConflictError()
+    requireChatConversation(input.conversationId, true)
+    if (queryOne("SELECT 1 FROM chat_actions WHERE (request_id = ? OR undo_request_id = ?) AND id <> ?", [requestId, requestId, actionId])) {
       throw new ChatActionConflictError()
     }
     if (directApply !== undefined && (operation !== "confirm" || row.kind !== "memoryProposal")) {

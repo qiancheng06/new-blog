@@ -89,8 +89,8 @@ try {
   assert(firstA.companionReply === "hermes-reply-1", "Hermes reply should flow through Persona's Conversation Job")
   assertRequest(0, { sessionId: sessionA, eventId: firstA.event.id, userText: `${contractTag}-first-a` })
   assert(
-    stringField(calls[0].messages[0]?.content).includes(`${contractTag}-legacy-history`),
-    "first Workspace turn should seed Hermes with legacy Workspace history",
+    !stringField(calls[0].messages[0]?.content).includes(`${contractTag}-legacy-history`),
+    "legacy unscoped history stays UI-only",
   )
   assert(
     getHermesConversationSession(`workspace:${conversationA}`)?.last_event_id === firstA.event.id,
@@ -258,8 +258,8 @@ try {
     "returning to Hermes should seed the new session with Persona Events created during fallback",
   )
   assert(
-    stringField(resumedHermesCall.messages[0]?.content).includes(`${contractTag}-legacy-history`),
-    "returning to Hermes should keep the one-time migrated Workspace history in scope",
+    !stringField(resumedHermesCall.messages[0]?.content).includes(`${contractTag}-legacy-history`),
+    "returning to Hermes should exclude unscoped Workspace history",
   )
   assert(
     getHermesConversationSession(`workspace:${conversationA}`)?.last_event_id === resumedHermes.event.id,
@@ -305,6 +305,19 @@ try {
     "historyLimit counts individual messages, including replies")
 
   assert(concurrentDResults.every((result) => result.job?.status === "succeeded"), "queued same-session turns should both succeed")
+  const scope = "personal:main"
+  const sendPersonal = (text: string, historyLimit = 10) => handleConversationEvent(
+    createWorkspaceEvent({ text }, { chatScope: scope }), { ai: { historyLimit, backgroundAnalysis: false } })
+  const seed = await sendPersonal("version-seed")
+  const old = "persona-" + "a".repeat(32)
+  run("UPDATE hermes_conversation_sessions SET hermes_session_id=? WHERE conversation_id=?", [old, scope])
+  const next = calls.length
+  await sendPersonal("version-upgrade")
+  assert(sessionAt(next) !== old && String(calls[next].messages[0].content).includes(seed.companionReply!),
+    "old persisted sessions must rebuild from scoped history")
+  await sendPersonal("zero-limit", 0)
+  assert(sessionAt(next + 1) !== sessionAt(next) && !String(calls[next + 1].messages[0].content).includes("version-upgrade"),
+    "zero history must start a new transcript")
   await verifyProviderBoundary()
   console.log("Hermes conversation contract ok")
 } finally {
@@ -485,7 +498,7 @@ async function verifyMobileHermesContract(): Promise<void> {
 
 function sessionAt(index: number): string {
   const id = calls[index]?.sessionId
-  assert(id && /^persona-[0-9a-f]{32}$/.test(id), "session IDs must be opaque and safe as file names")
+  assert(id && /^persona-v2-[0-9a-f]{32}$/.test(id), "session IDs must be opaque and safe as file names")
   return id
 }
 

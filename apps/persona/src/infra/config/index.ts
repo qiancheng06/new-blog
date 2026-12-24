@@ -12,6 +12,7 @@ export interface RuntimeConfig {
   hermesApiEndpoint: string
   hermesApiKey: string
   hermesModel: string
+  companionEndpoint: string
   analysisEndpoint: string
   analysisApiKey: string
   analysisModel: string
@@ -57,6 +58,7 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
     hermesApiEndpoint: mock ? "" : env.HERMES_API_ENDPOINT?.trim() || "http://127.0.0.1:8642/v1/chat/completions",
     hermesApiKey: mock ? "" : env.HERMES_API_KEY?.trim() || "",
     hermesModel,
+    companionEndpoint: llmProvider === "deepseek" ? env.PERSONA_COMPANION_ENDPOINT?.trim() || "" : "",
     analysisEndpoint,
     memoryContextMaxChars: /^\d{1,6}$/.test(env.PERSONA_MEMORY_CONTEXT_MAX_CHARS?.trim() ?? "")
       ? Number(env.PERSONA_MEMORY_CONTEXT_MAX_CHARS) : 6000,
@@ -110,6 +112,11 @@ export function validateRuntimeConfig(
   const invalidOrigin = runtimeConfig.allowedOrigins.find((origin) => !isHttpOrigin(origin))
   if (invalidOrigin) {
     errors.push(`PERSONA_ALLOWED_ORIGINS contains an invalid HTTP(S) origin: ${invalidOrigin}`)
+  }
+
+  if (runtimeConfig.companionEndpoint) {
+    const error = validateProviderEndpoint(runtimeConfig.companionEndpoint)
+    if (error) errors.push(`PERSONA_COMPANION_ENDPOINT ${error}`)
   }
 
   if (runtimeConfig.analysisEndpoint) {

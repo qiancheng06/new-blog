@@ -541,14 +541,34 @@ export function getOrCreateActionConfirmRequestId(
   return getOrCreateActionRequestId(actionId, "confirm", store)
 }
 
+export const CONVERSATION_ARCHIVED_ACTION_MESSAGE = "当前对话已归档，请先恢复后再操作"
+
+export function isChatActionConversationArchivedError(error: unknown): boolean {
+  if (!(error instanceof PersonaApiError) || error.status !== 409) return false
+  if (error.message.trim().toLowerCase() === "conversation_archived") return true
+  const payloadError =
+    error.payload && typeof error.payload === "object" && "error" in error.payload
+      ? (error.payload as { error?: unknown }).error
+      : undefined
+  return typeof payloadError === "string" && payloadError.trim().toLowerCase() === "conversation_archived"
+}
+
 export function classifyChatActionError(
   error: unknown,
   operation: ChatActionOperation = "confirm",
 ): {
   status: "conflict" | "error"
   message: string
+  conversationArchived?: boolean
 } {
   const verb = operation === "dismiss" ? "忽略" : operation === "undo" ? "撤销" : "确认"
+  if (isChatActionConversationArchivedError(error)) {
+    return {
+      status: "conflict",
+      conversationArchived: true,
+      message: CONVERSATION_ARCHIVED_ACTION_MESSAGE,
+    }
+  }
   if (error instanceof PersonaApiError) {
     if (error.status === 409) {
       return {
@@ -590,6 +610,7 @@ export function classifyChatActionError(
 export function classifyChatActionConfirmError(error: unknown): {
   status: "conflict" | "error"
   message: string
+  conversationArchived?: boolean
 } {
   return classifyChatActionError(error, "confirm")
 }

@@ -211,5 +211,5 @@ fn main() {
             desktop_download_and_install_update,
         ])
         .run(tauri::generate_context!())
-        .expect("failed to run today");
+        .expect("failed to run Today");
 }

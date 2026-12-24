@@ -13,6 +13,7 @@ const {
   getTodos,
   getTodosStatus,
 } = await import("./todos.js")
+const { buildOpenTodoContextText } = await import("../domain/todo/store.js")
 const { buildPrompts } = await import("../ai-runtime/prompts/prompt-builder.js")
 const { buildTelegramEvent } = await import("../interface/telegram/events.js")
 const { handleConversationEvent } = await import("./conversation.js")
@@ -38,7 +39,7 @@ try {
   assert(sourcePayload.text === `${contractTag} web task`, "Todo Event title mismatch")
   assert(sourcePayload.due_date === "1000-01-01", "Todo Event due date mismatch")
   assert(getTodosStatus().open === baseline.open + 1, "Todo stats must count the new open Todo")
-  assertPromptIncludesTodo(created.todo.id, `${contractTag} web task`)
+  assertTodoProjection(created.todo.id, `${contractTag} web task`)
 
   const waiting = changeTodoStatus({
     id: created.todo.id,
@@ -58,7 +59,7 @@ try {
   })
   assert(completed.event.type === "todo_waiting_cleared", "resuming a waiting Todo must append a dedicated audit Event")
   assert(completed.todo.status === "open", "resumed Todo must be open")
-  assertPromptIncludesTodo(created.todo.id, `${contractTag} web task`)
+  assertTodoProjection(created.todo.id, `${contractTag} web task`)
 
   const finished = changeTodoStatus({
     id: created.todo.id,
@@ -81,7 +82,7 @@ try {
   })
   assert(reopened.event.type === "todo_reopened", "reopening a Todo must append an audit Event")
   assert(reopened.todo.completed_at === null && reopened.todo.cancelled_at === null, "reopened Todo must clear terminal timestamps")
-  assertPromptIncludesTodo(created.todo.id, `${contractTag} web task`)
+  assertTodoProjection(created.todo.id, `${contractTag} web task`)
 
   const cancelled = changeTodoStatus({
     id: created.todo.id,
@@ -179,17 +180,17 @@ async function verifyAtomicProjectionRollback(): Promise<void> {
   assert(!queryOne("SELECT 1 FROM events WHERE id = ?", [event.id]), "Todo projection failure must roll back its source Event")
 }
 
-function assertPromptIncludesTodo(todoId: string, title: string): void {
-  const prompts = buildPrompts({ memoryText: "", recentEvents: [] })
-  assert(prompts.todoText.includes(title), "open Todo must enter private prompt context")
-  assert(prompts.companionSystemPrompt.includes(title), "Companion prompt must receive open Todo context")
-  assert(prompts.historyText.includes(title), "Analysis context must receive open Todo context")
-  assert(!prompts.todoText.includes(todoId), "Todo prompt context must not expose internal ids")
+function assertTodoProjection(todoId: string, title: string): void {
+  const prompts = buildPrompts({ conversationId: "personal:main", memoryEnabled: false })
+  assert(buildOpenTodoContextText().includes(title), "open Todo must enter read-only projection")
+  assert(!prompts.companionSystemPrompt.includes(title), "Companion prompt must not receive open Todo context")
+  assert(!prompts.historyText.includes(title), "Analysis context must not receive open Todo context")
+  assert(!buildOpenTodoContextText().includes(todoId), "Todo prompt context must not expose internal ids")
 }
 
 function assertPromptExcludesTodo(title: string): void {
-  const prompts = buildPrompts({ memoryText: "", recentEvents: [] })
-  assert(!prompts.todoText.includes(title), "terminal Todo must be excluded from private prompt context")
+  const prompts = buildPrompts({ conversationId: "personal:main", memoryEnabled: false })
+  assert(!buildOpenTodoContextText().includes(title), "terminal Todo must be excluded from private prompt context")
   assert(!prompts.companionSystemPrompt.includes(title), "terminal Todo must be excluded from Companion prompt")
 }
 

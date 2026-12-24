@@ -106,7 +106,9 @@ export function conversationInputFilter(conversationId: string, legacyThroughEve
   return {
     sql: `input.source = 'web' AND CASE WHEN json_valid(input.metadata) AND json_valid(input.payload) THEN
       json_type(input.metadata) = 'object'
-      AND (json_extract(input.metadata, '$.conversation_id') = ? COLLATE NOCASE ${legacy}) END`,
+      AND (json_extract(input.metadata, '$.conversation_id') = ? COLLATE NOCASE ${legacy})
+      ${conversationId.startsWith("mobile:") ? `AND (json_type(input.metadata, '$.chat_scope') IS NULL
+        OR json_extract(input.metadata, '$.chat_scope') = '${PERSONAL_CHAT}')` : ""} END`,
     params: legacy ? [conversationId, legacyThroughEventId] : [conversationId],
   }
 }
@@ -128,19 +130,13 @@ export function getEventsForConversation(
   // The next input can be persisted while the previous turn is still running.
   // Order by the input even if its reply arrives later.
   const beforeClause = beforeEventId ? "AND input.rowid < (SELECT rowid FROM events WHERE id = ?)" : ""
-  // Rebuilding a pre-sync mobile session must not import the same device's
-  // later turns from independent personal conversations.
-  const mobileHistory = conversationId.startsWith("mobile:")
-    ? `AND CASE WHEN json_valid(input.metadata) THEN
-        coalesce(json_extract(input.metadata, '$.chat_scope'), '${PERSONAL_CHAT}') = '${PERSONAL_CHAT}' END`
-    : ""
   const eventLimit = normalizeEventLimit(limit)
   return query<EventRow>(
     `WITH inputs AS (
        SELECT input.id, input.rowid AS position
        FROM events AS input
        WHERE input.type = 'message' AND ${scope.sql}
-         AND ${visibleEvent("input")} ${beforeClause} ${mobileHistory}
+         AND ${visibleEvent("input")} ${beforeClause}
        ORDER BY input.rowid DESC LIMIT ?
      )
      SELECT event.*

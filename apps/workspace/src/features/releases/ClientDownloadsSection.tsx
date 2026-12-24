@@ -13,6 +13,7 @@ import {
 } from "lucide-react"
 import {
   CLIENT_DOWNLOADS_ANCHOR,
+  formatReleaseAppName,
   formatReleasePublishedAt,
   formatReleaseSize,
   formatReleaseVersion,
@@ -120,7 +121,7 @@ export function ClientDownloadsSection({
         {cards.map((release) => {
           const meta = PLATFORM_META[release.platform]
           const Icon = meta.icon
-          const appName = release.available ? release.appName : "today"
+          const appName = formatReleaseAppName(release.available ? release.appName : null)
           const cardTitle = `${meta.labelPrefix}（${appName}）`
 
           if (!release.available) {

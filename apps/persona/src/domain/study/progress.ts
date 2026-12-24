@@ -97,3 +97,14 @@ export function studyContext() {
   }
   return text
 }
+
+export function studyRecall() {
+  const date = today()
+  const plan = findPlan()
+  const blocks = plan ? listBlocks(plan.id, date, date).filter(b => isReviewableText(b.title))
+    .map(b => `${b.startsAt} ${b.title} ${b.durationMinutes}分钟 ${b.status}`) : []
+  const courses = projectTimetableRange(date, date).filter(c => isReviewableText(c.name))
+    .map(c => `${c.startsAt}–${c.endsAt} ${c.name}`)
+  return [studyContext(), blocks.length ? "今日学习块 " + blocks.join("；").slice(0, 450) : "",
+    courses.length ? "今日课次 " + courses.join("；").slice(0, 450) : ""].filter(Boolean).join("\n")
+}

@@ -1,6 +1,7 @@
+import { parseObject } from "../event/feed.js"
 import { isDeepStrictEqual } from "node:util"
 import { isReviewableText } from "../event/visibility.js"
-import { getEventById } from "../event/store.js"
+import { getEventById, isPersonalChat, isWebConversationId } from "../event/store.js"
 import { topicVisibility, visibleMemory } from "./visibility.js"
 import { randomUUID } from "crypto"
 import { iterate, query, queryOne, run, withTransaction } from "../../infra/db/pool.js"
@@ -338,7 +339,7 @@ export function buildMemoryContextText(context: MemoryContext = getMemoryContext
 }
 
 export interface InjectedMemory {
-  tier: "profile" | "topic" | "timeline"
+  tier: "profile" | "topic" | "timeline" | "conversation" | "workspace" | "study"
   id: string
   label: string
 }
@@ -347,21 +348,75 @@ const tables = { profile: "profile", topic: "topics", timeline: "timeline_events
 
 export function recordReferences(items: InjectedMemory[]) {
   for (const { tier, id } of items) {
+    if (tier !== "profile" && tier !== "topic" && tier !== "timeline") continue
     run(`UPDATE ${tables[tier]} SET reference_count = reference_count + 1, last_referenced_at = datetime('now') WHERE id = ?`, [id])
   }
 }
 
-// A previously safe label may have been suppressed or edited since this reply.
+export const workspaceLabels = {
+  todos: "今日待办", projects: "活跃项目", working_state: "当前工作态", all: "今日待办与项目",
+} as const
+export const studyReference: InjectedMemory = { tier: "study", id: "study-plan", label: "28 考研进度" }
+
+export function conversationTitle(id: string) {
+  if (!isPersonalChat(id)) return
+  const title = queryOne<{ title: string }>("SELECT title FROM chat_conversations WHERE id=? AND archived_at IS NULL", [id])?.title
+  return title && isReviewableText(title) ? title : undefined
+}
+
+export function uniqueReferences(items: InjectedMemory[]) {
+  return [...new Map(items.map(item => [item.tier + ":" + item.id, item])).values()]
+}
+
+// A visible projection can still descend from an unscoped legacy chat.
+// Follow explicit provenance through manual review and correction events.
+export function personalEvidence(id: string | null, depth = 0): boolean {
+  const source = id && depth <= 8 && getEventById(id)
+  if (!source || source.source !== "web") return false
+  const metadata = parseObject(source.metadata)
+  const payload = parseObject(source.payload)
+  if (!metadata || !payload) return false
+  if (typeof payload.text === "string" && !isReviewableText(payload.text)) return false
+  if (source.type !== "message") {
+    const parent = payload.source_event_id
+    return parent == null || (typeof parent === "string" && personalEvidence(parent, depth + 1))
+  }
+  const { chat_scope: scope, conversation_id: identity } = metadata
+  if (!isPersonalChat(scope) || typeof payload.text !== "string") return false
+  if (identity === scope) return payload.page !== "android" && payload.page !== "windows"
+  if (typeof identity !== "string" || !identity.startsWith("mobile:") || !isWebConversationId(identity)) return false
+  return Boolean(queryOne("SELECT 1 FROM mobile_devices WHERE id=? AND platform=?", [identity.slice(7), payload.page ?? null]))
+}
+
+export function pinnedContext(budget: number) {
+  const profile: ProfileRow[] = []
+  for (const row of iterate<ProfileRow>(`SELECT * FROM profile WHERE pinned=1 AND state='active'
+      ORDER BY updated_at DESC, key, id`, [])) {
+    if (visibleMemory(row) && personalEvidence(row.source_event_id) && isReviewableText(row.key) && isReviewableText(formatProfileValue(row.value))) profile.push(row)
+    if (profile.length === 2) break
+  }
+  return renderMemoryContext({ profile, topics: [], timelineEvents: [], relevant: [] }, budget)
+}
+
+// Never trust a cached title or accept arbitrary workspace labels.
 export function readableReferences(stored: string): InjectedMemory[] {
   try {
     const items = JSON.parse(stored) as InjectedMemory[]
-    return items.flatMap(({ tier, id, label }) => {
-      if (!Object.hasOwn(tables, tier) || typeof id !== "string" || typeof label !== "string" || !isReviewableText(label)) return []
+    return uniqueReferences(items.flatMap<InjectedMemory>(({ tier, id, label }) => {
+      if (typeof tier !== "string" || typeof id !== "string" || typeof label !== "string") return []
+      if (tier === "conversation") {
+        const live = conversationTitle(id)
+        return live ? [{ tier, id, label: live }] : []
+      }
+      if (tier === "study") return id === studyReference.id && label === studyReference.label ? [studyReference] : []
+      if (tier === "workspace") return Object.hasOwn(workspaceLabels, id) &&
+        workspaceLabels[id as keyof typeof workspaceLabels] === label ? [{ tier, id, label }] : []
+      if (!Object.hasOwn(tables, tier) || !isReviewableText(label)) return []
       const row = queryOne(`SELECT * FROM ${tables[tier]} WHERE id=? AND state='active'`, [id])
       if (!row || !visibleMemory(row)) return []
       const current = tier === "profile" ? row.key : tier === "topic" ? row.name : row.date + " " + row.type
       return (isReviewableText(current) ? current : tier) === label ? [{ tier, id, label }] : []
-    })
+    }))
   } catch { return [] }
 }
 

@@ -172,9 +172,11 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       )
     } catch (error) {
       const classified = classifyChatActionError(error, "confirm")
-      const errorMessage = action.kind === "memoryProposal" && directApply === true && classified.status === "conflict"
-        ? "暂不支持直接记住，可改为「加入待审」（409）。"
-        : classified.message
+      const errorMessage = classified.conversationArchived
+        ? classified.message
+        : action.kind === "memoryProposal" && directApply === true && classified.status === "conflict"
+          ? "暂不支持直接记住，可改为「加入待审」（409）。"
+          : classified.message
       const nextState: ChatActionTransientState = {
         status: classified.status,
         operation: "confirm",
@@ -184,7 +186,9 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       }
       setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
       setSharedChatActionState(action.actionId, nextState)
-      if (classified.status === "conflict") {
+      if (classified.conversationArchived) {
+        void chatContext?.handleConversationArchived()
+      } else if (classified.status === "conflict") {
         void chatContext?.syncNow()
       }
     } finally {
@@ -233,7 +237,9 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       }
       setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
       setSharedChatActionState(action.actionId, nextState)
-      if (classified.status === "conflict") {
+      if (classified.conversationArchived) {
+        void chatContext?.handleConversationArchived()
+      } else if (classified.status === "conflict") {
         void chatContext?.syncNow()
       }
     } finally {
@@ -294,7 +300,9 @@ export function ChatActionCards({ actions, compact = false }: ChatActionCardsPro
       }
       setTransientStates((prev) => ({ ...prev, [action.actionId]: nextState }))
       setSharedChatActionState(action.actionId, nextState)
-      if (classified.status === "conflict") {
+      if (classified.conversationArchived) {
+        void chatContext?.handleConversationArchived()
+      } else if (classified.status === "conflict") {
         notifyRuntimeWorkChanged()
         void chatContext?.syncNow()
       }

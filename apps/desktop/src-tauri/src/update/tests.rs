@@ -32,6 +32,7 @@ fn only_newer_windows_releases_and_windows_safe_names() {
         ("platform", json!("android")),
         ("versionCode", json!(10010)),
         ("appName", json!("other")),
+        ("appName", json!("Today")),
         ("sizeBytes", json!(0)),
         ("sizeBytes", json!(MAX_SIZE + 1)),
         ("fileName", json!("setup.msi")),

@@ -128,7 +128,10 @@ try {
   assert.deepEqual(await request("/v1/chat/sync", { token }), {
     turns: [], latestSyncSeq: 0, hasMoreBefore: false, nextBeforeCursor: null,
   })
-  const chat = { text: "mobile chat", requestId: "mobile-chat-1", conversationId: "telegram:1" }
+  const chat = { text: "mobile chat", requestId: "mobile-chat-1" }
+  for (const conversationId of ["telegram:1", "", null, session.deviceId, "workspace:" + session.deviceId, "mobile:" + session.deviceId]) {
+    await request("/v1/chat", { token, body: { ...chat, conversationId }, expected: 400 })
+  }
   const chatScope = (eventId: string) => queryOne<{ scope: string }>(
     "SELECT json_extract(metadata, '$.conversation_id') AS scope FROM events WHERE id = ?", [eventId],
   )?.scope
@@ -520,7 +523,7 @@ async function verifyMobileTodos(token: string) {
 async function verifyMobileActions(session: Tokens, peer: Tokens) {
   const token = session.accessToken
   const text = "帮我记录下周一晚上有社团大会"
-  const body = { text, requestId: "club", page: "web", deviceId: peer.deviceId, conversationId: peer.deviceId }
+  const body = { text, requestId: "club", page: "web", deviceId: peer.deviceId }
   const chat = (credential: string) => request<Chat>("/v1/chat", { token: credential, body })
   const key = { requestId: "confirm-club" }
   const confirm = (id: string, credential: string, expected = 200, data: unknown = key) =>
