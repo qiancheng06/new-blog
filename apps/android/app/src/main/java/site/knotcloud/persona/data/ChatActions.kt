@@ -33,7 +33,14 @@ data class ChatResponse(
   val kind: String, val targetId: String, val directApply: Boolean? = null, val autoApplied: Boolean = false,
 )
 
-@Serializable data class MemoryReference(val tier: String, val id: String, val label: String)
+private val referenceSources = mapOf(
+  "profile" to "画像", "topic" to "主题", "timeline" to "时间线",
+  "conversation" to "对话", "study" to "考研", "workspace" to "工作台",
+)
+
+@Serializable data class MemoryReference(val tier: String, val id: String, val label: String) {
+  val displayLabel get() = "${referenceSources.getValue(tier)} · $label"
+}
 
 // Keep only the public, displayable fields. A bad optional reference cannot invalidate a sync page.
 internal object MemoryReferences : JsonTransformingSerializer<List<MemoryReference>>(
@@ -45,7 +52,7 @@ internal object MemoryReferences : JsonTransformingSerializer<List<MemoryReferen
       fun text(name: String) = (item[name] as? JsonPrimitive)?.takeIf { it.isString }
         ?.content?.trim()?.takeIf { it.isNotEmpty() }
       val tier = text("tier") ?: return@mapNotNull null
-      if (tier !in setOf("profile", "topic", "timeline")) return@mapNotNull null
+      if (tier !in referenceSources) return@mapNotNull null
       val id = text("id") ?: return@mapNotNull null
       val label = text("label") ?: return@mapNotNull null
       buildJsonObject { put("tier", tier); put("id", id); put("label", label) }
@@ -131,7 +138,10 @@ data class ActionStatus(
   val undoError: String? = null,
 )
 
-class ActionCards {
+internal fun Throwable.isArchivedConflict() =
+  this is HttpException && code() == 409 && apiErrorCode() == "conversation_archived"
+
+class ActionCards(private val onArchived: () -> Unit = {}) {
   private val statuses = MutableStateFlow<Map<String, ActionStatus>>(emptyMap())
   val state = statuses.asStateFlow()
 
@@ -207,6 +217,11 @@ class ActionCards {
       statuses.value += id to saved
       onSaved(saved)
     }.onFailure { error ->
+      if (error.isArchivedConflict()) {
+        statuses.value -= id
+        onArchived()
+        return
+      }
       val code = (error as? HttpException)?.code()
       if (operation == "undo") {
         val message = when (code) {

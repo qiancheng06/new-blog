@@ -322,7 +322,7 @@ private fun ConversationScreen(
       Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text("已归档，仅可阅读", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+      Text("对话已归档，恢复后可操作", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
       directory.index.current?.let { item ->
         TextButton(onClick = { chats.restore(item) }, enabled = !directory.writing) { Text("恢复对话") }
       }
@@ -350,13 +350,13 @@ private fun ReferenceChip(references: List<MemoryReference>) {
   Column {
     SuggestionChip(
       onClick = { expanded = !expanded },
-      label = { Text("引用记忆 ${references.size}") },
+      label = { Text("本次引用 ${references.size}") },
       icon = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(18.dp)) },
       shape = CircleShape,
       modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
     )
     if (expanded) references.forEach {
-      Text("· ${it.label}", Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+      Text("${it.displayLabel}", Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
   }

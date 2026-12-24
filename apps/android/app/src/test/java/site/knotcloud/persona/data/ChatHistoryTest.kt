@@ -574,7 +574,7 @@ class ChatHistoryTest {
       assertEquals("Bearer test-access", sync.getHeader("Authorization"))
       server.enqueue(MockResponse().setBody("""{"eventId":"e","reply":"legacy"}"""))
       chat.send("test")
-      assertFalse(server.takeRequest().body.readUtf8().contains("conversationId"))
+      assertTrue(server.takeRequest().body.readUtf8().contains(""""conversationId":"personal:main""""))
       assertEquals("legacy", chat.saved.turns.single().replyText)
       server.enqueue(MockResponse().setResponseCode(503))
       server.enqueue(MockResponse().setBody("""{"actionId":"card","eventId":"e","status":"dismissed",

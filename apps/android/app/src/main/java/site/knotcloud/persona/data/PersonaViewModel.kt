@@ -82,7 +82,7 @@ class PersonaViewModel internal constructor(
     val binding = memories
     history.resolve(action, confirm = true, directApply = directApply) { result ->
       when (result.kind) {
-        "calendar" -> action.draft.schedule?.let(onCalendar)
+        "calendar" -> if (conversations.state.value.history === history) action.draft.schedule?.let(onCalendar)
         "todo" -> todos.refresh(result.targetId)
         "memoryProposal" -> binding.refresh()
       }

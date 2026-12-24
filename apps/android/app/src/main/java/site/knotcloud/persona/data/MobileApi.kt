@@ -14,7 +14,9 @@ import retrofit2.http.*
 // Kotlin sealed-class polymorphism (which defaults to a `type` discriminator).
 @Serializable data class Schedule(val kind: String, val startDate: String? = null, val endDate: String? = null, val startsAt: String? = null, val endsAt: String? = null, val timeZone: String? = null)
 @Serializable data class Reminder(val kind: String = "none", val minutes: Int? = null, val time: String? = null)
-@Serializable data class ChatRequest(val text: String, val requestId: String? = null, val conversationId: String? = null)
+@Serializable data class ChatRequest(val text: String, val requestId: String? = null, val conversationId: String) {
+  init { require(isPersonalConversation(conversationId)) }
+}
 @Serializable data class CaptureRequest(val type: String, val text: String, val requestId: String? = null)
 @Serializable data class CaptureRecord(val id: String, val type: String, val text: String, val timestamp: String, val createdAt: String)
 @Serializable data class CapturePage(val items: List<CaptureRecord> = emptyList(), val limit: Int = 0, val offset: Int = 0)
