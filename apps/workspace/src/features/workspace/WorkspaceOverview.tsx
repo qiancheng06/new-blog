@@ -11,12 +11,20 @@ import {
   type OrcaSnapshotResponse,
 } from "@/features/orca/orcaSnapshotApi"
 import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
+import { MaimemoProgressStrip } from "@/features/study/MaimemoProgressStrip"
 import {
+  carryStudyBlock,
+  extractStudyCarryoverErrorMessage,
+  fetchMaimemoProgress,
   fetchStudyOverview,
-  formatIsoTimeHm,
+  formatStudyBlockTimeRange,
   patchStudyBlock,
   STUDY_DATA_CHANGED_EVENT,
+  summarizeStudyBlocksDuration,
+  type MaimemoProgressResponse,
   type StudyBlock,
+  type StudyCarryoverAction,
+  type StudyCarryoverBlock,
   type StudyOverviewResponse,
 } from "@/features/study/studyApi"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
@@ -415,6 +423,12 @@ function OverviewStudyStrip({
   const [unavailable, setUnavailable] = useState(false)
   const [studyTick, setStudyTick] = useState(0)
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
+  const [carryoverOpen, setCarryoverOpen] = useState(false)
+  const [busyCarryoverId, setBusyCarryoverId] = useState<string | null>(null)
+  const [carryoverError, setCarryoverError] = useState<string | null>(null)
+  const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
+  const [maimemoLoading, setMaimemoLoading] = useState(true)
+  const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
 
   useEffect(() => {
     const onStudyChanged = () => setStudyTick((current) => current + 1)
@@ -429,6 +443,15 @@ function OverviewStudyStrip({
         if (!active) return
         setOverview(next)
         setUnavailable(false)
+        if (next.carryover.unfinishedCount === 0) {
+          setCarryoverOpen(false)
+          setCarryoverError(null)
+        }
+        // Use overview.maimemo only as an optimistic cached placeholder when it carries full status;
+        // cold-start `{ carryover: {...} }` stays null here while `next.maimemoCarryover` seeds the hint.
+        if (next.maimemo && next.maimemo.configured) {
+          setMaimemo((prev) => prev ?? next.maimemo)
+        }
       })
       .catch(() => {
         if (!active) return
@@ -440,6 +463,78 @@ function OverviewStudyStrip({
     }
   }, [todayKey, refreshTick, studyTick])
 
+  useEffect(() => {
+    let active = true
+    setMaimemoLoading(true)
+    void fetchMaimemoProgress({ refresh: false })
+      .then((next) => {
+        if (!active) return
+        setMaimemo(next)
+      })
+      .catch(() => {
+        if (!active) return
+        setMaimemo((prev) =>
+          prev && prev.progress
+            ? {
+                ...prev,
+                stale: true,
+                cached: true,
+                errorMessage: "墨墨进度暂时不可用，请稍后重试",
+              }
+            : {
+                configured: true,
+                status: "error",
+                source: "none",
+                progress: null,
+                fetchedAt: null,
+                cached: false,
+                stale: false,
+                errorMessage: "墨墨进度暂时不可用，请稍后重试",
+                carryover: prev?.carryover ?? null,
+              },
+        )
+      })
+      .finally(() => {
+        if (active) setMaimemoLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [todayKey, refreshTick])
+
+  async function handleRefreshMaimemo() {
+    if (maimemoRefreshing) return
+    setMaimemoRefreshing(true)
+    try {
+      const next = await fetchMaimemoProgress({ refresh: true })
+      setMaimemo(next)
+    } catch {
+      setMaimemo((prev) =>
+        prev && prev.progress
+          ? {
+              ...prev,
+              stale: true,
+              cached: true,
+              errorMessage: "墨墨进度暂时不可用，请稍后重试",
+            }
+          : {
+              configured: true,
+              status: "error",
+              source: "none",
+              progress: null,
+              fetchedAt: null,
+              cached: false,
+              stale: false,
+              errorMessage: "墨墨进度暂时不可用，请稍后重试",
+              carryover: prev?.carryover ?? null,
+            },
+      )
+    } finally {
+      setMaimemoRefreshing(false)
+      setMaimemoLoading(false)
+    }
+  }
+
   const subjectColors = useMemo(() => {
     const map: Record<string, string> = {}
     for (const sub of overview?.subjects ?? []) {
@@ -448,10 +543,12 @@ function OverviewStudyStrip({
     return map
   }, [overview?.subjects])
 
+  // Preserve exact backend order (dayOffset === 1 stays after same-day evening slots).
   const todayBlocks = overview?.todayBlocks ?? []
   const todayCoursesCount = overview?.todayCourses.length ?? 0
-  const doneCount = todayBlocks.filter((block) => block.status === "done").length
-  const activeCount = todayBlocks.filter((block) => block.status !== "skipped").length
+  const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
+  const carryover = overview?.carryover ?? null
+  const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
 
   async function handleToggleComplete(block: StudyBlock) {
     if (busyBlockId || block.status === "done") return
@@ -465,6 +562,24 @@ function OverviewStudyStrip({
     }
   }
 
+  async function handleCarryoverAction(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
+    if (busyCarryoverId) return
+    setBusyCarryoverId(block.id)
+    setCarryoverError(null)
+    try {
+      await carryStudyBlock(
+        block.id,
+        action === "reschedule"
+          ? { action, ...(todayKey ? { targetDate: todayKey } : {}) }
+          : { action },
+      )
+    } catch (error) {
+      setCarryoverError(extractStudyCarryoverErrorMessage(error, "补学处理失败，请稍后重试"))
+    } finally {
+      setBusyCarryoverId(null)
+    }
+  }
+
   const titleText = overview
     ? overview.daysUntilExam >= 0
       ? `28 考研 · 距初试 ${overview.daysUntilExam} 天`
@@ -473,7 +588,7 @@ function OverviewStudyStrip({
 
   return (
     <section
-      className={`today-rail-section today-rail-study${collapsed ? " is-collapsed" : ""}`}
+      className={`today-rail-section today-rail-study${collapsed ? " is-collapsed" : ""}${carryoverOpen && hasCarryover ? " has-carryover-open" : ""}`}
       aria-label="28 考研今日条"
     >
       <header className="today-rail-sec-head">
@@ -494,46 +609,156 @@ function OverviewStudyStrip({
         <div className="today-study-head-pills tabular-nums">
           {overview ? (
             <>
-              <span className="today-count-pill">课 {todayCoursesCount}</span>
-              <span className="today-count-pill">成 {doneCount}/{activeCount}</span>
+              {todayCoursesCount > 0 ? <span className="today-count-pill">课 {todayCoursesCount}</span> : null}
+              {durationSummary.plannedMinutes > 0 ? (
+                <span
+                  className="today-count-pill"
+                  title={`今日计划 ${durationSummary.plannedMinutes} 分钟，已完成 ${durationSummary.doneMinutes} 分钟`}
+                >
+                  {durationSummary.plannedMinutes}分
+                </span>
+              ) : null}
+              <span className="today-count-pill">
+                成 {durationSummary.doneBlocks}/{durationSummary.scheduledBlocks}
+              </span>
             </>
           ) : null}
         </div>
       </header>
 
       {!collapsed ? (
-        <div className="today-rail-scroll today-study-scroll">
-          {todayBlocks.length > 0 ? (
-            <ul className="today-study-block-list">
-              {todayBlocks.slice(0, 8).map((block) => {
-                const isDone = block.status === "done"
-                const isSkipped = block.status === "skipped"
-                return (
-                  <li key={block.id} className={`today-study-block-row status-${block.status}`}>
-                    <button
-                      type="button"
-                      className={`check today-inline-check${isDone ? " checked" : ""}`}
-                      aria-label={isDone ? `已完成：${block.title}` : `勾选完成：${block.title}`}
-                      disabled={busyBlockId === block.id || isDone || isSkipped}
-                      onClick={() => void handleToggleComplete(block)}
+        <>
+          <MaimemoProgressStrip
+            data={maimemo}
+            carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+            date={todayKey}
+            loading={maimemoLoading}
+            refreshing={maimemoRefreshing}
+            onRefresh={() => void handleRefreshMaimemo()}
+            variant="rail"
+          />
+          <div className="today-rail-scroll today-study-scroll">
+            {hasCarryover && carryover ? (
+              <div className="today-study-carryover" data-carryover-count={carryover.unfinishedCount}>
+                <button
+                  type="button"
+                  className="today-study-carryover-toggle tabular-nums"
+                  aria-expanded={carryoverOpen}
+                  onClick={() => setCarryoverOpen((current) => !current)}
+                >
+                  {carryoverOpen ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+                  <span>待弹性补学 · {carryover.unfinishedCount} 项（{carryover.unfinishedMinutes}分）</span>
+                </button>
+                {carryoverOpen ? (
+                  <div className="today-study-carryover-body">
+                    {carryoverError ? (
+                      <div className="today-study-carryover-error" role="alert">
+                        <span>{carryoverError}</span>
+                        <button
+                          type="button"
+                          className="today-study-carryover-dismiss-err"
+                          aria-label="关闭补学提示"
+                          onClick={() => setCarryoverError(null)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : null}
+                    <ul className="today-study-carryover-list">
+                      {carryover.blocks.map((item) => {
+                        const isBusy = busyCarryoverId === item.id
+                        return (
+                          <li
+                            key={item.id}
+                            className="today-study-carryover-item"
+                            data-carryover-block-id={item.id}
+                          >
+                            <div className="today-study-carryover-meta tabular-nums">
+                              <span className="today-study-carryover-date">{item.date.slice(5)}</span>
+                              <span className="today-study-carryover-sub">{item.subjectName}</span>
+                              {item.dayOffset === 1 ? (
+                                <span className="today-study-carryover-overnight">次日</span>
+                              ) : null}
+                              <span className="today-study-carryover-dur">{item.durationMinutes}分</span>
+                            </div>
+                            <div className="today-study-carryover-row">
+                              <span className="today-study-carryover-title" title={item.title}>
+                                {item.title}
+                              </span>
+                              <div className="today-study-carryover-actions">
+                                <button
+                                  type="button"
+                                  className="today-carryover-btn is-primary"
+                                  disabled={Boolean(busyCarryoverId)}
+                                  onClick={() => void handleCarryoverAction(item, "reschedule")}
+                                >
+                                  {isBusy ? "…" : "顺延今日"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="today-carryover-btn"
+                                  disabled={Boolean(busyCarryoverId)}
+                                  onClick={() => void handleCarryoverAction(item, "complete")}
+                                >
+                                  补完
+                                </button>
+                                <button
+                                  type="button"
+                                  className="today-carryover-btn is-quiet"
+                                  disabled={Boolean(busyCarryoverId)}
+                                  onClick={() => void handleCarryoverAction(item, "dismiss")}
+                                >
+                                  放下
+                                </button>
+                              </div>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {todayBlocks.length > 0 ? (
+              <ul className="today-study-block-list">
+                {todayBlocks.slice(0, 8).map((block) => {
+                  const isDone = block.status === "done"
+                  const isSkipped = block.status === "skipped"
+                  return (
+                    <li
+                      key={block.id}
+                      className={`today-study-block-row status-${block.status}${block.dayOffset > 0 ? " is-overnight" : ""}`}
+                      data-study-day-offset={block.dayOffset}
                     >
-                      <Check size={8.5} aria-hidden="true" />
-                    </button>
-                    <span
-                      className="study-color-dot"
-                      style={{ backgroundColor: subjectColors[block.subjectId] ?? "#4A6349" }}
-                      aria-hidden="true"
-                    />
-                    <time className="tabular-nums">{formatIsoTimeHm(block.startsAt)}</time>
-                    <Link href="/study" title={block.title}>{block.title}</Link>
-                  </li>
-                )
-              })}
-            </ul>
-          ) : (
-            <p className="today-empty">{unavailable ? "API 未连接" : "今日暂无学习块"}</p>
-          )}
-        </div>
+                      <button
+                        type="button"
+                        className={`check today-inline-check${isDone ? " checked" : ""}`}
+                        aria-label={isDone ? `已完成：${block.title}` : `勾选完成：${block.title}`}
+                        disabled={busyBlockId === block.id || isDone || isSkipped}
+                        onClick={() => void handleToggleComplete(block)}
+                      >
+                        <Check size={8.5} aria-hidden="true" />
+                      </button>
+                      <span
+                        className="study-color-dot"
+                        style={{ backgroundColor: subjectColors[block.subjectId] ?? "#4A6349" }}
+                        aria-hidden="true"
+                      />
+                      <time className="tabular-nums">{formatStudyBlockTimeRange(block)}</time>
+                      <Link href="/study" title={`${block.title}（${block.durationMinutes} 分钟）`}>
+                        {block.title}
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="today-empty">{unavailable ? "API 未连接" : "今日暂无学习块"}</p>
+            )}
+          </div>
+        </>
       ) : null}
     </section>
   )

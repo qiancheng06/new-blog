@@ -93,10 +93,11 @@ export function saveSubject(input: unknown, id?: string) {
 export type Block = {
   id: string; planId: string; subjectId: string; title: string; date: string; startsAt: string; endsAt: string
   durationMinutes: number; status: "scheduled" | "done" | "skipped"; notes: string; source: "auto" | "manual"
-  completedAt: string | null; createdAt: string; updatedAt: string
+  dayOffset: number; completedAt: string | null; createdAt: string; updatedAt: string
 }
 
 const blockColumns = `SELECT id,plan_id AS planId,subject_id AS subjectId,title,date,starts_at AS startsAt,
+  CAST(julianday(substr(starts_at,1,10))-julianday(date) AS INTEGER) AS dayOffset,
   ends_at AS endsAt,duration_minutes AS durationMinutes,status,notes,source,completed_at AS completedAt,
   created_at AS createdAt,updated_at AS updatedAt FROM study_blocks WHERE plan_id=?`
 

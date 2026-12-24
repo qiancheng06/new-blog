@@ -372,3 +372,19 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 - 待办没有客户端 `version`、`requestId` 或幂等键协议。每次 POST 都创建新项，网络结果不明时先回读，避免盲目重发。PATCH 不接受改标题、日期或同时改状态和项目。无效输入返回 `400`，找不到待办或项目返回 `404`，重复状态、非法转换及项目状态冲突返回 `409`。
 
 仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
+
+## 英语一与墨墨今日进度
+
+Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile v1 必须使用单个有效设备 Bearer，缺失、无效、撤销均返回 401，不回退 Web。两端学习接口 no-store。概览首次初始化四科。两端支持 `POST /study/blocks/:id/carryover` 与 `POST /study/carryover/reschedule`，相对路径分别加 /api 和 /api/mobile/v1。详见[动作、响应和冲突规则](study-plan.md#弹性补学)。时间盒按 date 归属，dayOffset 为实际开始日期相对 date 的天数（0 或 1）。统计使用 durationMinutes，冲突看实际起止。建议背词节奏仅供展示。
+
+`GET /api/study/maimemo` 与 `GET /api/mobile/v1/study/maimemo` 均支持 `?refresh=1`。概览冷启动时 maimemo 仅有 carryover，不读凭据文件或等待上游，客户端另发专用 GET，刷新后概览附带内存结果。墨墨始终指当前学习日，与概览 date 参数无关。专用 GET 成功和业务降级均 HTTP 200。
+
+- configured 表示读到非空凭据，source 为 env、config_file 或 none。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
+- status=ok 时 errorMessage 为 null。finished、total、studyTimeMs 为非负整数，remaining 最低为 0，completionPercent 四舍五入到整数、最高 100、总量为零时为 0。studyMinutes 为毫秒除 60000 后四舍五入。fetchedAt 是最近成功的 UTC ISO 时间。
+- cached 表示复用快照或缓存结果。TTL 默认 90 秒，强刷与失败均有 15 秒冷却。过期或跨日快照 status=stale，stale=true。跨日提示“非今日”，不可当作今日进度。失败时 status 为 unauthorized（上游 401）、rate_limited（429）或 error，errorMessage 为脱敏中文。保留上次进度时 stale=true，无快照时 progress 和 fetchedAt 为 null、stale=false。无服务端凭据下发。
+
+专用 GET 与 overview.maimemo 都含 carryover。按 PERSONA_TIME_ZONE（默认 Asia/Shanghai）从每日 01:00 起算，00:00–00:59 归前一天。昨日缺快照时 yesterdayDate 为 null，昨日三项为 0。过去七天只累计有快照且余词为正的日期，不含当前学习日。两端回环示例摘录如下。
+
+```json
+{"carryover":{"yesterdayDate":"2026-12-23","yesterdayFinished":41,"yesterdayTotal":100,"yesterdayRemaining":59,"recentUnfinishedDays":2,"recentRemainingTotal":64}}
+```

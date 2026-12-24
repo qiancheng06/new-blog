@@ -125,7 +125,7 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
   }
   return {
     dryRun: input.dryRun, replaceAuto: input.replaceAuto, ...window, replacedIds,
-    blocks: input.dryRun ? proposed.map(b => ({ ...b, id: null, createdAt: null, updatedAt: null })) : proposed.map(insertBlock),
+    blocks: input.dryRun ? proposed.map(b => ({ ...b, dayOffset: 0, id: null, createdAt: null, updatedAt: null })) : proposed.map(b => insertBlock(b)),
     generatedMinutes: proposed.reduce((sum, b) => sum + b.durationMinutes, 0),
     weeks: Array.from(weeks, ([weekStart, bySubject]) => ({ weekStart, bySubject })),
   }

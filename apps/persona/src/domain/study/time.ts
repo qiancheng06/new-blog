@@ -33,6 +33,12 @@ const localClock = new Intl.DateTimeFormat("sv-SE", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 })
 
+export function studyDay(ms = Date.now()) {
+  const local = localClock.format(ms)
+  const date = local.slice(0, 10)
+  return local.slice(11, 13) === "00" ? addDays(date, -1) : date
+}
+
 export function today() {
   return localClock.format(new Date()).slice(0, 10)
 }

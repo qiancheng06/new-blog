@@ -406,3 +406,9 @@ docker compose --env-file deploy/nas/.env -f deploy/nas/compose.yaml -f deploy/n
 - `deploy/nas/Caddyfile`
 - `deploy/nas/.env.example`
 - `.github/workflows/ci.yml`
+
+## 墨墨进度与余词
+
+在 NAS 受保护、未跟踪的 `deploy/nas/.env` 配置 `MAIMEMO_API_TOKEN`，现有 Compose 已将它仅透传给 persona-api，空值默认不提供凭据。按原 Compose 参数重建 persona-api。无需附加覆盖文件、挂载个人 HOME 或导入学习块。勿输出展开的配置、令牌或请求头。通过受保护 Web 的 `GET /api/study/maimemo` 检查 configured、status 与 carryover。
+
+启动自动增建 SQLite 表 maimemo_daily_snapshots，保留原有学习块。只有专用进度请求成功采集时才更新本地学习日汇总，00:00–00:59 归前一天。没有访问的日期不补造数据。详见[凭据和缓存](deployment.md#墨墨可选环境变量)。

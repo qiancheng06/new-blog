@@ -20,26 +20,38 @@ import {
 } from "lucide-react"
 import {
   buildLocalRfc3339,
+  carryStudyBlock,
   createStudyBlock,
   deleteStudyBlock,
   describeStudyConflict,
   extractStudyBlockConflicts,
+  extractStudyCarryoverErrorMessage,
+  fetchMaimemoProgress,
   fetchStudyBlocks,
   fetchStudyOverview,
-  formatIsoTimeHm,
+  formatCarryoverBatchSummary,
+  formatStudyBlockTimeRange,
+  formatStudyClockHm,
   formatStudyMinutes,
   generateStudySchedule,
+  getStudyEntrySortKey,
   getWeekEndSunday,
   getWeekStartMonday,
   patchStudyBlock,
   patchStudyPlan,
   patchStudySubject,
+  rescheduleStudyCarryoverBatch,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_STAGE_OPTIONS,
   studySlotLabel,
+  summarizeStudyBlocksDuration,
+  type CarryoverBatchRescheduleResponse,
   type CreateStudyBlockInput,
   type GenerateStudyScheduleInput,
+  type MaimemoProgressResponse,
   type StudyBlock,
+  type StudyCarryoverAction,
+  type StudyCarryoverBlock,
   type StudyConflictItem,
   type StudyCourseOccurrence,
   type StudyFreeSlot,
@@ -48,14 +60,15 @@ import {
   type StudyStage,
   type StudySubject,
 } from "./studyApi"
+import { MaimemoProgressStrip } from "./MaimemoProgressStrip"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
 
 type StudyViewMode = "day" | "week"
 
 type TimelineEntry =
-  | { kind: "course"; sortKey: string; date: string; course: StudyCourseOccurrence }
-  | { kind: "block"; sortKey: string; date: string; block: StudyBlock }
+  | { kind: "course"; sortKey: string; orderIndex: number; date: string; course: StudyCourseOccurrence }
+  | { kind: "block"; sortKey: string; orderIndex: number; date: string; block: StudyBlock }
 
 interface PlanDraft {
   targetSchool: string
@@ -135,6 +148,13 @@ export function StudyWorkspacePage() {
 
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
   const [reopenConflict, setReopenConflict] = useState<{ blockId: string; conflicts: StudyConflictItem[] } | null>(null)
+  const [busyCarryoverId, setBusyCarryoverId] = useState<string | null>(null)
+  const [batchCarryoverBusy, setBatchCarryoverBusy] = useState(false)
+  const [carryoverError, setCarryoverError] = useState<string | null>(null)
+  const [batchCarryoverResult, setBatchCarryoverResult] = useState<CarryoverBatchRescheduleResponse | null>(null)
+  const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
+  const [maimemoLoading, setMaimemoLoading] = useState(true)
+  const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
 
   const requestSeqRef = useRef(0)
 
@@ -142,6 +162,42 @@ export function StudyWorkspacePage() {
   const weekEnd = useMemo(() => getWeekEndSunday(anchorDate), [anchorDate])
   const rangeStart = viewMode === "week" ? weekStart : anchorDate
   const rangeEnd = viewMode === "week" ? weekEnd : anchorDate
+
+  const loadMaimemo = useCallback(async (refresh: boolean) => {
+    if (refresh) {
+      setMaimemoRefreshing(true)
+    } else {
+      setMaimemoLoading(true)
+    }
+    try {
+      const next = await fetchMaimemoProgress({ refresh })
+      setMaimemo(next)
+    } catch {
+      setMaimemo((prev) =>
+        prev && prev.progress
+          ? {
+              ...prev,
+              stale: true,
+              cached: true,
+              errorMessage: "墨墨进度暂时不可用，请稍后重试",
+            }
+          : {
+              configured: true,
+              status: "error",
+              source: "none",
+              progress: null,
+              fetchedAt: null,
+              cached: false,
+              stale: false,
+              errorMessage: "墨墨进度暂时不可用，请稍后重试",
+              carryover: prev?.carryover ?? null,
+            },
+      )
+    } finally {
+      setMaimemoLoading(false)
+      setMaimemoRefreshing(false)
+    }
+  }, [])
 
   const loadData = useCallback(async () => {
     const seq = ++requestSeqRef.current
@@ -152,6 +208,9 @@ export function StudyWorkspacePage() {
       const nextRange = await fetchStudyBlocks({ startDate: rangeStart, endDate: rangeEnd })
       if (seq !== requestSeqRef.current) return
       setOverview(nextOverview)
+      if (nextOverview.maimemo && nextOverview.maimemo.configured) {
+        setMaimemo((prev) => prev ?? nextOverview.maimemo)
+      }
       setBlocks(nextRange.blocks)
       setCourses(nextRange.courses)
       setFreeSlots(nextRange.freeSlots)
@@ -169,6 +228,10 @@ export function StudyWorkspacePage() {
   useEffect(() => {
     void loadData()
   }, [loadData])
+
+  useEffect(() => {
+    void loadMaimemo(false)
+  }, [loadMaimemo, todayKey])
 
   useEffect(() => {
     const onChanged = () => {
@@ -201,23 +264,48 @@ export function StudyWorkspacePage() {
     for (const date of visibleDates) {
       grouped.set(date, [])
     }
-    for (const course of courses) {
+    courses.forEach((course, index) => {
       const bucket = grouped.get(course.date)
       if (bucket) {
-        bucket.push({ kind: "course", sortKey: course.startsAt, date: course.date, course })
+        bucket.push({
+          kind: "course",
+          sortKey: getStudyEntrySortKey({ date: course.date, startsAt: course.startsAt, dayOffset: 0 }),
+          orderIndex: index,
+          date: course.date,
+          course,
+        })
       }
-    }
-    for (const block of blocks) {
+    })
+    blocks.forEach((block, index) => {
       const bucket = grouped.get(block.date)
       if (bucket) {
-        bucket.push({ kind: "block", sortKey: block.startsAt, date: block.date, block })
+        bucket.push({
+          kind: "block",
+          sortKey: getStudyEntrySortKey({
+            date: block.date,
+            startsAt: block.startsAt,
+            dayOffset: block.dayOffset,
+          }),
+          orderIndex: courses.length + index,
+          date: block.date,
+          block,
+        })
       }
-    }
+    })
     for (const entries of grouped.values()) {
-      entries.sort((left, right) => left.sortKey.localeCompare(right.sortKey))
+      entries.sort((left, right) => left.sortKey.localeCompare(right.sortKey) || left.orderIndex - right.orderIndex)
     }
     return grouped
   }, [visibleDates, courses, blocks])
+
+  const dayDurationSummaryByDate = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof summarizeStudyBlocksDuration>>()
+    for (const date of visibleDates) {
+      const dayBlocks = blocks.filter((block) => block.date === date)
+      map.set(date, summarizeStudyBlocksDuration(dayBlocks))
+    }
+    return map
+  }, [visibleDates, blocks])
 
   const activeFreeSlots = useMemo(
     () => freeSlots.filter((slot) => (viewMode === "day" ? slot.date === anchorDate : true)),
@@ -225,6 +313,75 @@ export function StudyWorkspacePage() {
   )
 
   const hasNoTimetable = Boolean(overview && !overview.activeSemester && courses.length === 0)
+  const carryover = overview?.carryover ?? null
+  const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
+  const carryoverTargetDate = anchorDate >= todayKey ? anchorDate : todayKey
+  const unplacedReasonById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of batchCarryoverResult?.unplaced ?? []) {
+      map.set(item.id, item.reason)
+    }
+    return map
+  }, [batchCarryoverResult])
+  const batchSummary = useMemo(
+    () => (batchCarryoverResult ? formatCarryoverBatchSummary(batchCarryoverResult) : null),
+    [batchCarryoverResult],
+  )
+
+  async function handleCarryoverSingle(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
+    if (busyCarryoverId || batchCarryoverBusy) return
+    setBusyCarryoverId(block.id)
+    setCarryoverError(null)
+    setBanner(null)
+    try {
+      await carryStudyBlock(
+        block.id,
+        action === "reschedule"
+          ? { action, targetDate: carryoverTargetDate }
+          : { action },
+      )
+      setBatchCarryoverResult((prev) => {
+        if (!prev) return null
+        const remainingUnplaced = prev.unplaced.filter((item) => item.id !== block.id)
+        return remainingUnplaced.length > 0
+          ? { ...prev, unplaced: remainingUnplaced, unplacedCount: remainingUnplaced.length }
+          : null
+      })
+      setBanner({
+        tone: "ok",
+        text: action === "reschedule"
+          ? `已顺延「${block.title}」`
+          : action === "complete"
+            ? `已补完「${block.title}」`
+            : `已放下「${block.title}」`,
+      })
+    } catch (error) {
+      setCarryoverError(extractStudyCarryoverErrorMessage(error, "弹性补学处理失败，请重试"))
+    } finally {
+      setBusyCarryoverId(null)
+    }
+  }
+
+  async function handleCarryoverBatchReschedule() {
+    if (batchCarryoverBusy || busyCarryoverId || !hasCarryover) return
+    setBatchCarryoverBusy(true)
+    setCarryoverError(null)
+    setBanner(null)
+    try {
+      const result = await rescheduleStudyCarryoverBatch({ targetDate: carryoverTargetDate })
+      const summary = formatCarryoverBatchSummary(result)
+      if (result.unplacedCount > 0) {
+        setBatchCarryoverResult(result)
+      } else {
+        setBatchCarryoverResult(null)
+        setBanner({ tone: "ok", text: summary.text })
+      }
+    } catch (error) {
+      setCarryoverError(extractStudyCarryoverErrorMessage(error, "批量顺延失败，请稍后重试"))
+    } finally {
+      setBatchCarryoverBusy(false)
+    }
+  }
 
   function openPlanEditor() {
     if (!overview) return
@@ -615,12 +772,25 @@ export function StudyWorkspacePage() {
             aria-label="刷新考研计划"
             title="刷新"
             disabled={loading}
-            onClick={() => void loadData()}
+            onClick={() => {
+              void loadData()
+              void loadMaimemo(true)
+            }}
           >
             <RefreshCw size={12.5} aria-hidden="true" />
           </button>
         </div>
       </header>
+
+      <MaimemoProgressStrip
+        data={maimemo}
+        carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+        date={anchorDate}
+        loading={maimemoLoading}
+        refreshing={maimemoRefreshing}
+        onRefresh={() => void loadMaimemo(true)}
+        variant="study"
+      />
 
       {planEditing ? (
         <form className="study-inline-form study-plan-editor" onSubmit={(event) => void handleSavePlan(event)}>
@@ -784,6 +954,142 @@ export function StudyWorkspacePage() {
         })}
       </section>
 
+      {/* 2.5 考研弹性结转区（零未完成时完全隐藏） */}
+      {hasCarryover && carryover ? (
+        <section className="study-carryover-panel" aria-label="待弹性补学">
+          <div className="study-carryover-head">
+            <div className="study-carryover-title-group">
+              <strong className="tabular-nums">
+                待弹性补学 · {carryover.unfinishedCount} 项（{carryover.unfinishedMinutes}分）
+              </strong>
+              {carryover.bySubject.length > 0 ? (
+                <div className="study-carryover-subject-pills tabular-nums">
+                  {carryover.bySubject.map((sub) => (
+                    <span key={sub.subjectId} className="study-carryover-subject-pill">
+                      {sub.subjectName} {sub.unfinishedCount}项
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="study-btn-primary study-carryover-batch-btn"
+              disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+              onClick={() => void handleCarryoverBatchReschedule()}
+            >
+              {batchCarryoverBusy
+                ? "顺延中…"
+                : carryoverTargetDate === todayKey
+                  ? "全部顺延今日"
+                  : `全部顺延至 ${carryoverTargetDate.slice(5)}`}
+            </button>
+          </div>
+
+          {carryoverError ? (
+            <div className="study-carryover-alert is-error" role="alert">
+              <span>{carryoverError}</span>
+              <button
+                type="button"
+                className="study-carryover-alert-close"
+                aria-label="关闭补学错误提示"
+                onClick={() => setCarryoverError(null)}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          {batchCarryoverResult && batchSummary && batchCarryoverResult.unplacedCount > 0 ? (
+            <div className="study-carryover-alert is-warn" role="status">
+              <div className="study-carryover-alert-main">
+                <strong className="tabular-nums">{batchSummary.text}</strong>
+                {batchCarryoverResult.unplaced.some((item) => !carryover.blocks.some((b) => b.id === item.id)) ? (
+                  <ul className="study-carryover-unplaced-summary">
+                    {batchCarryoverResult.unplaced
+                      .filter((item) => !carryover.blocks.some((b) => b.id === item.id))
+                      .map((item) => (
+                        <li key={item.id}>{item.reason}</li>
+                      ))}
+                  </ul>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="study-carryover-alert-close"
+                aria-label="关闭批量顺延提示"
+                onClick={() => setBatchCarryoverResult(null)}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          <ul className="study-carryover-list">
+            {carryover.blocks.map((item) => {
+              const subject = subjectById.get(item.subjectId)
+              const isBusy = busyCarryoverId === item.id
+              const unplacedReason = unplacedReasonById.get(item.id)
+              return (
+                <li
+                  key={item.id}
+                  className={`study-carryover-row${unplacedReason ? " is-unplaced" : ""}`}
+                  data-carryover-block-id={item.id}
+                >
+                  <span
+                    className="study-color-dot"
+                    style={{ backgroundColor: subject?.color ?? "#4A6349" }}
+                    aria-hidden="true"
+                  />
+                  <div className="study-carryover-row-main">
+                    <div className="study-carryover-row-top">
+                      <span className="study-carryover-date tabular-nums">{item.date.slice(5)}</span>
+                      <span className="study-carryover-sub-tag">{item.subjectName}</span>
+                      <strong className="study-carryover-title">{item.title}</strong>
+                      <span className="study-meta-pill tabular-nums">{item.durationMinutes}分</span>
+                      {item.dayOffset === 1 ? (
+                        <span className="study-carryover-overnight-tag">次日</span>
+                      ) : null}
+                    </div>
+                    {unplacedReason ? (
+                      <p className="study-carryover-unplaced-reason" role="status">
+                        {unplacedReason}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="study-carryover-row-actions">
+                    <button
+                      type="button"
+                      className="study-action-chip is-done"
+                      disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+                      onClick={() => void handleCarryoverSingle(item, "reschedule")}
+                    >
+                      {isBusy ? "处理中" : carryoverTargetDate === todayKey ? "顺延今日" : "顺延"}
+                    </button>
+                    <button
+                      type="button"
+                      className="study-action-chip"
+                      disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+                      onClick={() => void handleCarryoverSingle(item, "complete")}
+                    >
+                      补完
+                    </button>
+                    <button
+                      type="button"
+                      className="study-action-chip"
+                      disabled={batchCarryoverBusy || Boolean(busyCarryoverId)}
+                      onClick={() => void handleCarryoverSingle(item, "dismiss")}
+                    >
+                      放下
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ) : null}
+
       {/* 3. 强时间盒日程与排程区 */}
       <section className="study-schedule-panel" aria-label="强时间盒日程与排程">
         <div className="study-schedule-toolbar">
@@ -934,7 +1240,7 @@ export function StudyWorkspacePage() {
                         aria-hidden="true"
                       />
                       <span className="tabular-nums study-preview-time">
-                        {item.date.slice(5)} {formatIsoTimeHm(item.startsAt)}–{formatIsoTimeHm(item.endsAt)}
+                        {item.date.slice(5)} {formatStudyClockHm(item.startsAt)}–{formatStudyClockHm(item.endsAt)}
                       </span>
                       <strong>{item.title}</strong>
                       <span className="tabular-nums study-preview-dur">{formatStudyMinutes(item.durationMinutes)}</span>
@@ -1106,12 +1412,12 @@ export function StudyWorkspacePage() {
                   title="点击此空档新建学习块"
                   onClick={() => openBlockForm({
                     date: slot.date,
-                    startTime: formatIsoTimeHm(slot.startsAt),
-                    endTime: formatIsoTimeHm(slot.endsAt),
+                    startTime: formatStudyClockHm(slot.startsAt),
+                    endTime: formatStudyClockHm(slot.endsAt),
                   })}
                 >
                   {viewMode === "week" ? `${slot.date.slice(5)} ` : ""}
-                  {formatIsoTimeHm(slot.startsAt)}–{formatIsoTimeHm(slot.endsAt)}
+                  {formatStudyClockHm(slot.startsAt)}–{formatStudyClockHm(slot.endsAt)}
                   <small>{formatStudyMinutes(slot.durationMinutes)}</small>
                 </button>
               ))}
@@ -1133,13 +1439,29 @@ export function StudyWorkspacePage() {
           ) : (
             visibleDates.map((date) => {
               const entries = timelineByDate.get(date) ?? []
+              const daySummary = dayDurationSummaryByDate.get(date)
               const isToday = date === todayKey
               return (
                 <div key={date} className={`study-day-group${isToday ? " is-today" : ""}`}>
-                  {viewMode === "week" ? (
+                  {viewMode === "week" || (daySummary && daySummary.scheduledBlocks > 0) ? (
                     <div className="study-day-group-head">
-                      <strong>{formatDateWithWeekday(date)}</strong>
-                      {isToday ? <span className="study-today-badge">今天</span> : null}
+                      {viewMode === "week" ? (
+                        <>
+                          <strong>{formatDateWithWeekday(date)}</strong>
+                          {isToday ? <span className="study-today-badge">今天</span> : null}
+                        </>
+                      ) : (
+                        <strong>{isToday ? "今日计划" : formatDateWithWeekday(date)}</strong>
+                      )}
+                      {daySummary && daySummary.scheduledBlocks > 0 ? (
+                        <span className="study-day-duration-pill tabular-nums">
+                          {daySummary.doneMinutes > 0
+                            ? `已完成 ${daySummary.doneMinutes} / ${daySummary.plannedMinutes} 分钟`
+                            : `计划 ${daySummary.plannedMinutes} 分钟`}
+                          {" · "}
+                          {daySummary.doneBlocks}/{daySummary.scheduledBlocks} 块
+                        </span>
+                      ) : null}
                       <span className="study-day-count tabular-nums">{entries.length} 项</span>
                     </div>
                   ) : null}
@@ -1160,7 +1482,7 @@ export function StudyWorkspacePage() {
                             >
                               <span className="study-item-bar" aria-hidden="true" />
                               <time className="study-item-time tabular-nums">
-                                {formatIsoTimeHm(course.startsAt)}–{formatIsoTimeHm(course.endsAt)}
+                                {formatStudyClockHm(course.startsAt)}–{formatStudyClockHm(course.endsAt)}
                               </time>
                               <div className="study-item-main">
                                 <div className="study-item-title-row">
@@ -1187,13 +1509,14 @@ export function StudyWorkspacePage() {
                         return (
                           <li
                             key={`block-${block.id}`}
-                            className={`study-timeline-item is-block status-${block.status}`}
+                            className={`study-timeline-item is-block status-${block.status}${block.dayOffset > 0 ? " is-overnight" : ""}`}
                             style={{ "--item-color": subject?.color ?? "#4A6349" } as React.CSSProperties}
                             data-study-block-id={block.id}
+                            data-study-day-offset={block.dayOffset}
                           >
                             <span className="study-item-bar" aria-hidden="true" />
                             <time className="study-item-time tabular-nums">
-                              {formatIsoTimeHm(block.startsAt)}–{formatIsoTimeHm(block.endsAt)}
+                              {formatStudyBlockTimeRange(block)}
                             </time>
                             <div className="study-item-main">
                               <div className="study-item-title-row">

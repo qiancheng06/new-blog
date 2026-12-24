@@ -1,7 +1,9 @@
 "use client"
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
+import { usePathname } from "next/navigation"
 import { getWorkspaceProjects, getWorkspaceTodos, getWorkspaceKnowledge, type WorkspaceProject, type WorkspaceTodo, type KnowledgeCategory } from "@/shared/data/workspaceData"
+import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   listAllRuntimeProjects,
   listAllRuntimeTodos,
@@ -35,6 +37,8 @@ interface WorkspaceSnapshot {
 const WorkspaceDataContext = createContext<WorkspaceSnapshot | null>(null)
 
 export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
+  const pathname = normalizeWorkspacePathname(usePathname())
+  const needsStaticKnowledgeIndex = pathname === "/knowledge" || pathname === "/inbox" || pathname === "/tags"
   const [snapshot, setSnapshot] = useState<Pick<WorkspaceSnapshot, "projects" | "todos" | "categories" | "loading" | "errors">>({
     projects: [],
     todos: [],
@@ -119,8 +123,13 @@ export function WorkspaceDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshRuntime()
-    void refreshKnowledge()
-  }, [refreshRuntime, refreshKnowledge])
+  }, [refreshRuntime])
+
+  useEffect(() => {
+    if (needsStaticKnowledgeIndex) {
+      void refreshKnowledge()
+    }
+  }, [needsStaticKnowledgeIndex, refreshKnowledge])
 
   useEffect(() => {
     const handleRuntimeChanged = () => {

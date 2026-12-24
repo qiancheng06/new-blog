@@ -1,14 +1,28 @@
 import { ZodError } from "zod"
 import { insertEvent } from "../domain/event/store.js"
+import { carryBlock, carryBatch } from "../domain/study/carryover.js"
+import { remainingWords, saveSnapshot } from "../domain/study/maimemo.js"
 import { deleteBlock, saveBlock } from "../domain/study/blocks.js"
 import { findPlan, saveSubject, seedPlan, updatePlan } from "../domain/study/plan.js"
 import { overview, overviewDates } from "../domain/study/progress.js"
 import { generateInput, generateSchedule, getStudyRange } from "../domain/study/schedule.js"
 import { readTimetable, replaceTimetable, saveOverride } from "../domain/study/timetable.js"
-import { StudyError } from "../domain/study/time.js"
+import { Maimemo } from "../infra/maimemo.js"
+import { studyDay, StudyError } from "../domain/study/time.js"
 import { withImmediateTransaction, withTransaction } from "../infra/db/pool.js"
 
 export { StudyError }
+
+const maimemo = new Maimemo(studyDay)
+export async function getMaimemo(refresh: boolean) {
+  const result = await maimemo.get(refresh)
+  if (result.status === "ok" && !result.cached && result.progress && result.fetchedAt) {
+    saveSnapshot(result.progress, result.fetchedAt)
+  }
+  return { ...result, carryover: remainingWords() }
+}
+
+export const cachedMaimemo = () => ({ ...maimemo.cached(), carryover: remainingWords() })
 
 function validated<T>(work: () => T) {
   try {
@@ -57,6 +71,11 @@ export const writeStudyBlock = (input: unknown, id?: string) =>
 export const deleteStudyBlock = (id: string) => change("block_deleted", {}, () => deleteBlock(id), id)
 export const putTimetable = (input: unknown) => change("timetable_replaced", input, () => replaceTimetable(input))
 export const postOverride = (input: unknown) => change("timetable_override", input, () => saveOverride(input))
+
+export const carryStudyBlock = (id: string, input: unknown) =>
+  change("block_carryover", input, () => carryBlock(id, input), id)
+export const carryStudyBatch = (input: unknown) =>
+  change("blocks_rescheduled", input, () => carryBatch(input))
 
 export function generateStudySchedule(input: unknown) {
   const options = validated(() => generateInput.parse(input))

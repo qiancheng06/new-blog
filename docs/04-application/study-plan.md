@@ -15,12 +15,15 @@
 | PATCH /study/blocks/:id | W、M | 200 `{block}`，包括打卡 |
 | DELETE /study/blocks/:id | W、M | 200 `{id,deleted}`，无需请求体 |
 | POST /study/schedule/generate | W、M | 200 预览或提交结果 |
+| POST /study/blocks/:id/carryover | W、M | 200 原块 block 和可选新块 replacement |
+| POST /study/carryover/reschedule | W、M | 200 批量顺延明细 |
+| GET /study/maimemo | W、M | 200 [实时进度与昨日余词](mobile-api-v1.md#英语一与墨墨今日进度) |
 | GET /study/timetable | W、M | 200 `{activeSemester,courses,overrides}`，这里的 courses 为规则 |
 | PUT /study/timetable | 仅 W | 200 与 GET 相同，整体写入指定学期 |
 | POST /study/timetable/overrides | 仅 W | 201 `{override}` |
 | GET /reviews/daily | W、M | 200 既有复盘增加可选 studySummary |
 
-W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本机环境使用，省略 Origin 和 Authorization。携带设备凭据访问 W 返回 403。新增的 PUT 预检仅对 `/api/study/timetable` 开放。M 在解析请求体前检查 [配对 Bearer](mobile-api-v1.md)，缺失、错误、过期、撤销均为 401，有效令牌加不可信 Origin 或尝试两项管理写入为 403。M 延用设备敏感字符串脱敏。学习及复盘路由不更新设备最近访问时间。
+W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本机环境使用，省略 Origin 和 Authorization。携带设备凭据访问 W 返回 403。新增的 PUT 预检仅对 `/api/study/timetable` 开放。M 在解析请求体前检查 [配对 Bearer](mobile-api-v1.md)，缺失、错误、过期、撤销均为 401，有效令牌加不可信 Origin 或尝试课表管理写入为 403。M 延用设备敏感字符串脱敏。学习及复盘路由不更新设备最近访问时间。
 
 写入提交 `Content-Type: application/json` 对象，最大 64 KiB。布尔值使用 JSON true/false，分钟、计数、周次、排序、年份为整数，日期是 `YYYY-MM-DD`，时分是 `HH:mm`，时间戳为带偏移的字符串。所有 ID 都按不透明字符串处理。下例将服务端生成的 UUID 缩为 p、s1、b 等，调用时使用实际响应值。示例均为模拟数据，按节独立说明。
 
@@ -97,7 +100,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 空档按半开区间计算，裁剪窗口并合并相邻或重叠占用。扣除投影课程、所有相交且未删除的定时日历事件（含跨日及已完成，不含全天）、非 skipped 学习块及其前后各 15 分钟、午休 12:00–13:30、晚餐 18:00–19:00。非整分钟占用向外取整。空档不足 60 分钟仍展示。
 
-`POST /study/blocks` 最小请求和 201 响应如下。时间戳用带偏移 RFC3339，支持 Z，精确到整分钟。服务端按真实瞬间转换到配置时区，起止必须都在 date 当天，结束晚于开始。durationMinutes 自动计算，传入时须与实际差值相同。手动块不受自动时长或作息限制。title 默认科目名，最长 80 字符，notes 最长 1000 字符，status 默认 scheduled，也可为 done 或 skipped。source 由服务端决定，只可能为 manual 或 auto。
+`POST /study/blocks` 最小请求和 201 响应如下。时间戳用带偏移 RFC3339，支持 Z，精确到整分钟。服务端按真实瞬间转换到配置时区，普通块在 date 当天开始，最晚结束于次日 00:00，结束晚于开始。新建或改时自动计算 durationMinutes，传入时须与实际差值相同。已有块仅打卡等不改时操作保留原计划分钟。可显式传 dayOffset=1 将次日收尾归属 date，实际起止须在次日，最晚到再下一天零点。默认 dayOffset=0。手动块不受自动时长或作息限制。title 默认科目名，最长 80 字符，notes 最长 1000 字符，status 默认 scheduled，也可为 done 或 skipped。source 由服务端决定，只可能为 manual 或 auto。
 
 ```json
 {"subjectId":"s1","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}
@@ -205,6 +208,16 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 {"override":{"id":"o2","courseId":"demo","date":"2027-03-01","action":"reschedule","newDate":"2027-03-09","newStartTime":"14:00","newEndTime":"15:40","newLocation":"示例新教室","reason":""}}
 ```
 
+## 弹性补学
+
+`GET /study/overview?date=YYYY-MM-DD` 的 carryover 包含 windowDays=7、unfinishedCount、unfinishedMinutes、blocks 和 bySubject。只计查询日前七个自然日（含第七日、不含查询日）归属的 scheduled 块，按日期倒序、开始时间升序。块返回 id、date、subjectId、subjectName、title、startsAt、endsAt、dayOffset、durationMinutes、status、notes（空为 null）。bySubject 按 subjectId 和 subjectName 汇总数量与计划分钟。空队列返回两个 0 和两个空数组。
+
+单条 POST 传 `{"action":"complete"}` 补勾并记录 completedAt，按原日累计完成分钟，不额外增加科目单位。传 `{"action":"dismiss"}` 跳过并追加备注。传 `{"action":"reschedule","targetDate":"2026-12-25"}` 保留科目、标题和计划分钟，新建 manual 块并跳过原块，两边备注记录来源或去向。返回 `{block}`，顺延另含 replacement。实际写入要求原块仍为 scheduled、归属日早于当地今天且实际已结束。重复处理或未过期返回 409，缺失为 404。
+
+targetDate 默认当地今天，不能早于今天。可成对指定 startsAt 和 endsAt，按普通块校验实际时长、课表、定时日历和学习块冲突。省略时从 09:30–23:30 尚未过去的空档中选第一个足够长的时段，沿用用餐和学习块间隔规则。参数非法为 400，冲突或无空档为 409，原块不变。
+
+批量 POST 传 `{}` 默认处理今天之前七日队列，或传 `{"targetDate":"2026-12-25","blockIds":["b1","b2"]}` 按指定顺序去重处理。立即事务内逐项分配，返回 targetDate、rescheduledCount、unplacedCount、rescheduled（每项含 block、replacement）、unplaced（每项含 id、reason）。未放入项保留原状态，异常回滚。所有操作均保留历史。
+
 ## 只读复盘与 Companion
 
 `GET /reviews/daily?date=2027-03-01` 保留原分页与可见性规则。没有计划时省略 studySummary。查询日的计划目标和阶段使用当前设置，时长按块日期计算，bySubject 只列当日有非 skipped 块的科目，名称沿用复盘安全过滤。
@@ -215,11 +228,12 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
   "captures":{"items":[],"total":0,"limit":20,"offset":0},
   "dailySummary":null,"pendingProposals":{"items":[],"total":0,"limit":20,"offset":0},
   "studySummary":{"daysUntilExam":292,"stage":"foundation","scheduledBlocks":1,"doneBlocks":1,"doneMinutes":60,"targetMinutes":360,
+    "carryover":{"unfinishedCount":0,"unfinishedMinutes":0,"yesterdayRemaining":0},
     "bySubject":[{"subjectId":"s1","name":"数学一","scheduledBlocks":1,"doneBlocks":1,"scheduledMinutes":60,"doneMinutes":60}]}
 }
 ```
 
-仅在有计划、启用记忆的个人会话中，Companion 可读取「28 考研进度」。它在 `PERSONA_MEMORY_CONTEXT_MAX_CHARS` 总预算内最多占 300 字符，列出倒计时、阶段、今日完成块数与分钟、本周各有效科目完成分钟。星号标记含今天在内连续三个自然日没有 done 块的科目。预算不足则省略。不会注入院校、专业、学习备注、课程地点或教师。Telegram、独立工作台会话、未指定会话、请求自定义模型端点和 Analysis 历史均不携带该段。读取不会创建计划或改写进度。
+复盘 studySummary.carryover 按复盘日期统计前七日未完成块数、分钟和前一学习日余词。Companion 默认对话不注入学习信息。按需工具 get_workspace_status 的 study 和 all 范围只读本地进度，补学摘要使用当地今天和当前墨墨学习日，不附历史块备注，不创建计划，不请求上游。
 
 ## 错误与验收
 

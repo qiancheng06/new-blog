@@ -1335,3 +1335,9 @@ npm.cmd run contract:working-state
 ```bash
 npm.cmd run contract:captures
 ```
+
+## 英语一与墨墨离线契约
+
+在仓库根目录运行 `npm.cmd run contract:api` 和 `npm.cmd run contract:mobile`。共用契约验证鉴权、七日边界、次日收尾、补勾、放下、自动与指定时间冲突、部分顺延、并发重试及故障回滚。可设 `STUDY_CONTRACT_OUTPUT=1` 查看临时库样例。API 契约还检查按需工具与默认对话隔离。
+
+另跑 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`。专项用临时 HOME、SQLite、假凭据和回环 HTTP 验证旧排程入口 404、旧库启动、设备权限、凭据优先级、并发合并、慢请求期间概览、00:30 归属、01:00 切日、七日累计、缓存过期、失败冷却、401/429/500、断连、超时和敏感信息隔离。未验证真实账号与上游可用性。

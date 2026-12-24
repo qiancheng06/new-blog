@@ -3644,8 +3644,8 @@ body {
 
 /* 2. Today Todos inside Rail */
 .demo-shell .today-rail-todos {
-  flex: 0.50 1 0;
-  min-height: 68px;
+  flex: 0.44 1 0;
+  min-height: 60px;
 }
 .demo-shell .today-rail-todos .today-todo-list li {
   grid-template-columns: 14px minmax(0, 1fr) auto;
@@ -3680,8 +3680,8 @@ body {
 
 /* 3. Mini Calendar + Time-Block Schedule Strips inside Rail */
 .demo-shell .today-rail-calendar {
-  flex: 0.94 1 0;
-  min-height: 168px;
+  flex: 0.90 1 0;
+  min-height: 170px;
 }
 .demo-shell .today-rail-calendar .today-mini-cal .calendar-week {
   gap: 1px;
@@ -7016,7 +7016,7 @@ body {
 }
 .demo-shell .study-timeline-item {
   display: grid;
-  grid-template-columns: 3.5px 88px minmax(0, 1fr) auto;
+  grid-template-columns: 3.5px 112px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-height: 38px;
@@ -7027,8 +7027,20 @@ body {
   overflow: hidden;
 }
 .demo-shell .study-timeline-item.is-course {
-  grid-template-columns: 3.5px 88px minmax(0, 1fr);
+  grid-template-columns: 3.5px 112px minmax(0, 1fr);
   background: color-mix(in srgb, var(--item-color, var(--accent)) 6%, var(--canvas-bg));
+}
+.demo-shell .study-timeline-item.is-overnight .study-item-time {
+  color: var(--accent-ink);
+  font-weight: 550;
+}
+.demo-shell .study-day-duration-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 550;
 }
 .demo-shell .study-timeline-item.status-done {
   opacity: 0.72;
@@ -7161,13 +7173,17 @@ body {
 }
 
 /* ==========================================================================
-   Study Integration: Home Rail Strip, Calendar Overlay & Daily Review Strip
+   Study Integration: Home Rail Strip, MaiMemo Progress, Calendar Overlay & Daily Review Strip
    ========================================================================== */
 .demo-shell .today-rail-study {
-  flex: 0.50 1 0;
-  min-height: 68px;
-  max-height: 98px;
+  flex: 0.96 1 0;
+  min-height: 112px;
+  max-height: 170px;
   padding: 5px 9px;
+}
+.demo-shell .today-rail-study.has-carryover-open {
+  flex: 1.25 1 0;
+  max-height: 222px;
 }
 .demo-shell .today-rail-study.is-collapsed {
   flex: 0 0 auto;
@@ -7200,6 +7216,665 @@ body {
   gap: 3px;
   flex-shrink: 0;
 }
+
+/* MaiMemo Compact Progress Strip (Today Right Rail) */
+.demo-shell .today-maimemo-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+  margin-bottom: 3px;
+  padding: 2.5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.demo-shell .today-maimemo-strip.mode-ok {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-2));
+}
+.demo-shell .today-maimemo-strip.mode-stale {
+  border-color: color-mix(in srgb, var(--amber, #b7791f) 28%, var(--line));
+}
+.demo-shell .today-maimemo-strip.mode-error {
+  border-color: color-mix(in srgb, var(--amber, #b7791f) 30%, var(--line));
+}
+.demo-shell .today-maimemo-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+.demo-shell .today-maimemo-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.demo-shell .today-maimemo-headline {
+  font-size: 10.5px;
+  line-height: 1.25;
+  font-weight: 550;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .today-maimemo-strip.mode-unconfigured .today-maimemo-headline,
+.demo-shell .today-maimemo-strip.mode-loading .today-maimemo-headline {
+  color: var(--muted);
+  font-weight: 500;
+}
+.demo-shell .today-maimemo-strip.mode-error .today-maimemo-headline {
+  color: var(--muted);
+  font-weight: 500;
+}
+.demo-shell .today-maimemo-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.demo-shell .today-maimemo-badge.mode-stale,
+.demo-shell .today-maimemo-badge.mode-error {
+  background: color-mix(in srgb, var(--amber, #b7791f) 15%, var(--surface-2));
+  color: var(--amber, #9c6216);
+}
+.demo-shell .today-maimemo-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.demo-shell .today-maimemo-rhythm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  height: 17px;
+  padding: 0 4.5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas-bg);
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.demo-shell .today-maimemo-rhythm-btn:hover,
+.demo-shell .today-maimemo-rhythm-btn.is-open {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .today-maimemo-refresh-btn {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+.demo-shell .today-maimemo-refresh-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.demo-shell .today-maimemo-retry-btn {
+  flex-shrink: 0;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1;
+}
+.demo-shell .today-maimemo-retry-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.demo-shell .today-maimemo-bar-track {
+  height: 2.5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.demo-shell .today-maimemo-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .2s ease;
+}
+.demo-shell .today-maimemo-strip.mode-stale .today-maimemo-bar-track i {
+  opacity: 0.65;
+}
+.demo-shell .today-maimemo-carryover {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: var(--accent-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .today-maimemo-note {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.2;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .today-maimemo-rhythm-text {
+  margin: 1px 0 0;
+  padding: 3px 5px;
+  border-top: 1px dashed var(--line);
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* MaiMemo Compact Card (/study Main View) */
+.demo-shell .study-maimemo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--canvas-bg);
+}
+.demo-shell .study-maimemo-main-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.demo-shell .study-maimemo-carryover-pill {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.demo-shell .study-maimemo-rhythm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 23px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.demo-shell .study-maimemo-rhythm-btn:hover,
+.demo-shell .study-maimemo-rhythm-btn.is-open {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .study-maimemo-rhythm-panel {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.demo-shell .study-maimemo-rhythm-label {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.demo-shell .study-maimemo-rhythm-text {
+  margin: 0;
+  color: var(--muted);
+}
+.demo-shell .study-maimemo-card.mode-ok {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+.demo-shell .study-maimemo-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.demo-shell .study-maimemo-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.demo-shell .study-maimemo-card.mode-unconfigured .study-maimemo-dot,
+.demo-shell .study-maimemo-card.mode-loading .study-maimemo-dot {
+  background: var(--faint);
+}
+.demo-shell .study-maimemo-card.mode-stale .study-maimemo-dot,
+.demo-shell .study-maimemo-card.mode-error .study-maimemo-dot {
+  background: var(--amber, #b7791f);
+}
+.demo-shell .study-maimemo-headline {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .study-maimemo-card.mode-unconfigured .study-maimemo-headline,
+.demo-shell .study-maimemo-card.mode-loading .study-maimemo-headline,
+.demo-shell .study-maimemo-card.mode-error .study-maimemo-headline {
+  font-weight: 500;
+  color: var(--muted);
+}
+.demo-shell .study-maimemo-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.demo-shell .study-maimemo-badge.mode-stale,
+.demo-shell .study-maimemo-badge.mode-error {
+  background: color-mix(in srgb, var(--amber, #b7791f) 14%, var(--surface-2));
+  color: var(--amber, #9c6216);
+}
+.demo-shell .study-maimemo-meta {
+  font-size: 11px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+.demo-shell .study-maimemo-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.demo-shell .study-maimemo-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.demo-shell .study-maimemo-bar-track {
+  width: 112px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.demo-shell .study-maimemo-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .2s ease;
+}
+.demo-shell .study-maimemo-card.mode-stale .study-maimemo-bar-track i {
+  opacity: 0.65;
+}
+.demo-shell .study-maimemo-rem {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.demo-shell .study-maimemo-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+}
+.demo-shell .study-maimemo-action-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+/* Today Right Rail Flexible Carryover Strip */
+.demo-shell .today-study-carryover {
+  margin-bottom: 4px;
+  border: 1px solid color-mix(in srgb, var(--amber, #b7791f) 28%, var(--line));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amber, #b7791f) 6%, var(--surface-2));
+}
+.demo-shell .today-study-carryover-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 550;
+  text-align: left;
+}
+.demo-shell .today-study-carryover-toggle:hover {
+  color: var(--accent-ink);
+}
+.demo-shell .today-study-carryover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 6px 5px;
+  border-top: 1px dashed var(--line);
+}
+.demo-shell .today-study-carryover-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--danger, #b84237) 12%, var(--canvas-bg));
+  color: var(--danger, #a2372d);
+  font-size: 10px;
+  line-height: 1.3;
+}
+.demo-shell .today-study-carryover-dismiss-err {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.demo-shell .today-study-carryover-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.demo-shell .today-study-carryover-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3.5px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--canvas-bg);
+}
+.demo-shell .today-study-carryover-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  color: var(--muted);
+}
+.demo-shell .today-study-carryover-date {
+  color: var(--faint);
+}
+.demo-shell .today-study-carryover-sub {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 550;
+}
+.demo-shell .today-study-carryover-overnight {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.demo-shell .today-study-carryover-dur {
+  margin-left: auto;
+  color: var(--faint);
+}
+.demo-shell .today-study-carryover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+.demo-shell .today-study-carryover-title {
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.demo-shell .today-study-carryover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.demo-shell .today-carryover-btn {
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 9.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.demo-shell .today-carryover-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+.demo-shell .today-carryover-btn.is-primary {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.demo-shell .today-carryover-btn.is-quiet {
+  color: var(--muted);
+}
+
+/* /study Main View Flexible Carryover Panel */
+.demo-shell .study-carryover-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--amber, #b7791f) 30%, var(--line));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--amber, #b7791f) 5%, var(--canvas-bg));
+}
+.demo-shell .study-carryover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.demo-shell .study-carryover-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.demo-shell .study-carryover-title-group > strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .study-carryover-subject-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.demo-shell .study-carryover-subject-pill {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.demo-shell .study-carryover-batch-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.demo-shell .study-carryover-alert {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.demo-shell .study-carryover-alert.is-error {
+  border: 1px solid color-mix(in srgb, var(--danger, #b84237) 32%, var(--line));
+  background: color-mix(in srgb, var(--danger, #b84237) 10%, var(--canvas-bg));
+  color: var(--danger, #a2372d);
+}
+.demo-shell .study-carryover-alert.is-warn {
+  border: 1px solid color-mix(in srgb, var(--amber, #b7791f) 34%, var(--line));
+  background: color-mix(in srgb, var(--amber, #b7791f) 10%, var(--canvas-bg));
+  color: var(--ink);
+}
+.demo-shell .study-carryover-alert-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.demo-shell .study-carryover-unplaced-summary {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.demo-shell .study-carryover-alert-close {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.demo-shell .study-carryover-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.demo-shell .study-carryover-row {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--canvas-bg);
+}
+.demo-shell .study-carryover-row.is-unplaced {
+  border-color: color-mix(in srgb, var(--amber, #b7791f) 42%, var(--line));
+}
+.demo-shell .study-carryover-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.demo-shell .study-carryover-row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+.demo-shell .study-carryover-date {
+  color: var(--faint);
+  font-size: 11px;
+}
+.demo-shell .study-carryover-sub-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+.demo-shell .study-carryover-title {
+  color: var(--ink);
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .study-carryover-overnight-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+.demo-shell .study-carryover-unplaced-reason {
+  margin: 0;
+  font-size: 11px;
+  color: var(--amber, #9c6216);
+}
+.demo-shell .study-carryover-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 .demo-shell .today-study-block-list {
   margin: 0;
   padding: 0;
@@ -7213,8 +7888,8 @@ body {
   grid-template-columns: 14px 6px auto minmax(0, 1fr);
   align-items: center;
   gap: 5px;
-  min-height: 20px;
-  padding: 1px 0;
+  min-height: 19px;
+  padding: 0.5px 0;
   font-size: 11.5px;
 }
 .demo-shell .today-study-block-row .check {
@@ -7225,8 +7900,12 @@ body {
 }
 .demo-shell .today-study-block-row time {
   color: var(--faint);
-  font-size: 10.5px;
+  font-size: 10px;
   white-space: nowrap;
+}
+.demo-shell .today-study-block-row.is-overnight time {
+  color: var(--accent-ink);
+  font-weight: 550;
 }
 .demo-shell .today-study-block-row a {
   color: var(--ink);
@@ -7323,8 +8002,85 @@ body {
   gap: 5px;
 }
 .demo-shell .agenda-row.agenda-study-block {
-  grid-template-columns: 8px 44px minmax(0, 1fr) auto;
+  grid-template-columns: 8px minmax(44px, auto) minmax(0, 1fr) auto;
   cursor: default;
+}
+.demo-shell .agenda-row.agenda-study-block.is-overnight time {
+  color: var(--accent-ink);
+  font-weight: 550;
+}
+.demo-shell .calendar-agenda-study-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
+  color: var(--muted);
+  font-size: 11px;
+}
+.demo-shell .calendar-overnight-row {
+  display: grid;
+  border-top: 1px dashed var(--line-strong);
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface-2));
+}
+.demo-shell .calendar-overnight-row > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 4px;
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  border-right: 1px solid var(--line);
+}
+.demo-shell .calendar-overnight-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+.demo-shell .calendar-overnight-row > div:last-child {
+  border-right: 0;
+}
+.demo-shell .calendar-overnight-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid color-mix(in srgb, var(--item-color, var(--accent)) 28%, var(--line));
+  border-left: 3px solid var(--item-color, var(--accent));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--item-color, var(--accent)) 10%, var(--canvas-bg));
+  color: var(--ink);
+  font-size: 10.5px;
+  text-align: left;
+  overflow: hidden;
+}
+.demo-shell .calendar-overnight-chip time {
+  color: var(--accent-ink);
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.demo-shell .calendar-overnight-chip strong {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.demo-shell .calendar-overnight-chip.status-done {
+  opacity: 0.68;
+  text-decoration: line-through;
+}
+.demo-shell .calendar-overnight-chip.status-skipped {
+  opacity: 0.52;
 }
 .demo-shell .agenda-row.agenda-study-block.is-focused {
   background: var(--accent-soft);
@@ -7415,4 +8171,12 @@ body {
 .demo-shell .review-study-subject-chip small {
   color: var(--accent-ink);
   font-size: 10.5px;
+}
+.demo-shell .review-study-carryover {
+  flex: 1 0 100%;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
 }

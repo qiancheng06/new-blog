@@ -1407,7 +1407,10 @@ async function handleSharedRoutes(
     }
     const params = Object.fromEntries(url.searchParams)
     if (method === "GET") {
-      if (route === "/study/overview") return json(res, 200, study.getStudyOverview(params))
+      if (route === "/study/maimemo") return json(res, 200, await study.getMaimemo(params.refresh === "1"))
+      if (route === "/study/overview") return json(res, 200, {
+        ...study.getStudyOverview(params), maimemo: study.cachedMaimemo(),
+      })
       if (route === "/study/blocks") return json(res, 200, study.getStudyBlocks(params))
       if (route === "/study/timetable") return json(res, 200, study.getTimetable())
     }
@@ -1429,6 +1432,9 @@ async function handleSharedRoutes(
       if (method === "POST") {
         if (route === "/study/subjects") return json(res, 201, { subject: study.writeStudySubject(input) })
         if (route === "/study/blocks") return json(res, 201, { block: study.writeStudyBlock(input) })
+        const carry = /^\/study\/blocks\/([^/]+)\/carryover$/.exec(route)
+        if (carry) return json(res, 200, study.carryStudyBlock(carry[1], input))
+        if (route === "/study/carryover/reschedule") return json(res, 200, study.carryStudyBatch(input))
         if (route === "/study/schedule/generate") return json(res, 200, study.generateStudySchedule(input))
         if (!device && route === "/study/timetable/overrides") return json(res, 201, { override: study.postOverride(input) })
       }

@@ -9,6 +9,8 @@ import java.time.OffsetDateTime
 internal data class StudyState(
   val dates: StudyDates? = null,
   val overview: StudyOverview? = null,
+  val maimemo: MaimemoDisplay? = null,
+  val wordHint: String? = null,
   val day: StudyDay? = null,
   val unsupported: Boolean = false,
   val loading: Boolean = false,
@@ -20,12 +22,15 @@ internal data class StudyState(
   val preview: GeneratedSchedule? = null,
 ) {
   val ready get() = overview != null && !loading && !writing && readError == null
+  val showMaimemo get() = maimemo != null || wordHint != null
 }
 
 internal class Study(private val scope: CoroutineScope, private var api: StudyApi?) {
   private val ui = MutableStateFlow(StudyState())
   val state = ui.asStateFlow()
   private var read: Job? = null
+  private var progressRead: Job? = null
+  private var wordRevision = 0
   private var action: Job? = null
   private var overlapping: BlockWrite? = null
 
@@ -36,37 +41,50 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
 
   private fun reset(unsupported: Boolean = false) {
     read?.cancel()
+    progressRead?.cancel()
     action?.cancel()
     overlapping = null
     ui.value = StudyState(unsupported = unsupported)
   }
 
-  fun show(dates: StudyDates, refresh: Boolean = false) {
+  fun show(dates: StudyDates, refresh: Boolean = false) = load(dates, refresh, manual = refresh)
+
+  private fun load(dates: StudyDates, refresh: Boolean, manual: Boolean) {
     val client = api ?: return
     val previous = ui.value
     if (!refresh && (previous.unsupported || dates == previous.dates)) return
     read?.cancel()
     val sameToday = previous.dates?.today == dates.today && previous.dates.server == dates.server
     val sameSelection = dates == previous.dates
+    val sameWords = sameToday && previous.dates?.wordDay == dates.wordDay
+    val revision = wordRevision
     ui.value = previous.copy(
       dates = dates, overview = previous.overview.takeIf { sameToday },
+      maimemo = previous.maimemo.takeIf { sameWords },
+      wordHint = previous.wordHint.takeIf { sameWords },
       day = previous.day.takeIf { sameSelection }, unsupported = false,
       preview = previous.preview.takeIf { sameToday }, loading = true, readError = null,
       message = previous.message.takeIf { sameSelection || previous.draft != null },
     )
+    if (!sameWords || manual) loadProgress(manual)
     // A write refreshes the latest selection, even if the user changed days in flight.
     if (previous.writing) return
     read = scope.launch {
       try {
-        val overview = ui.value.overview?.takeUnless { refresh || previous.loading || previous.readError != null }
-          ?: client.studyOverview(dates.today.toString(), dates.monday.toString())
+        val cached = ui.value.overview?.takeUnless { refresh || !sameWords || previous.loading || previous.readError != null }
+        val overview = cached ?: client.studyOverview(dates.today.toString())
         ensureActive()
-        val range = dates.range
-        val day = client.studyBlocks(range.first.toString(), range.last.toString())
+        val today = StudyDay(overview.todayBlocks, overview.todayCourses).validated()
+        // A concurrent dedicated response (including zero) wins over the overview snapshot.
+        if (cached == null && revision == wordRevision) {
+          ui.value = ui.value.copy(wordHint = overview.maimemo?.carryover?.hint)
+        }
+        val day = if (dates.selected == dates.today) today else {
+          ui.value = ui.value.copy(overview = overview)
+          val range = dates.range
+          client.studyBlocks(range.first.toString(), range.last.toString()).validated()
+        }
         ensureActive()
-        // Validate before Compose formats or keys the received intervals.
-        require(day.blocks.all { it.id != null && validInterval(it.startsAt, it.endsAt) })
-        require(day.courses.all { validInterval(it.startsAt, it.endsAt) })
         ui.value = ui.value.copy(overview = overview, day = day, loading = false)
       } catch (error: Exception) {
         ensureActive()
@@ -76,11 +94,67 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     }
   }
 
+  fun retryProgress() = loadProgress(true)
+
+  private fun loadProgress(force: Boolean) {
+    val client = api ?: return
+    progressRead?.cancel()
+    progressRead = scope.launch {
+      val display = try {
+        val result = client.maimemo(if (force) 1 else null)
+        ensureActive()
+        if (result.carryover != null) {
+          wordRevision++
+          ui.value = ui.value.copy(wordHint = result.carryover.hint)
+        } else if (ui.value.overview?.maimemo?.carryover == null) {
+          ui.value = ui.value.copy(wordHint = null)
+        }
+        result.display()
+      } catch (error: Exception) {
+        ensureActive()
+        when ((error as? HttpException)?.code()) {
+          404 -> null
+          429 -> progressFailure("rate_limited")
+          401, 403 -> progressFailure("unauthorized")
+          else -> progressFailure("error")
+        }
+      }
+      ensureActive()
+      ui.value = ui.value.copy(maimemo = display)
+    }
+  }
+
+  private fun reloadPlan() {
+    ui.value.dates?.let { load(it, refresh = true, manual = false) }
+  }
+
   fun refresh() {
     ui.value.dates?.let { show(it, refresh = true) }
   }
 
   fun stage(value: String) = perform { patchPlan(StageChange(value)); null }
+
+  fun carry(block: PendingBlock, action: CarryAction) {
+    if (ui.value.overview?.pending?.blocks?.contains(block) != true) return
+    val today = ui.value.dates?.today ?: return
+    perform(carryover = true) {
+      carryBlock(block.id, CarryRequest(action.wire, today.toString().takeIf { action == CarryAction.Reschedule }))
+      "已${action.label} · ${block.title}"
+    }
+  }
+
+  fun carryAll() {
+    val blocks = ui.value.overview?.pending?.blocks ?: return
+    val today = ui.value.dates?.today ?: return
+    perform(carryover = true) {
+      val result = carryBatch(BatchRequest(today.toString(), blocks.map { it.id }))
+      val titles = blocks.associate { it.id to it.title }
+      buildString {
+        append("已顺延 ${result.rescheduledCount} 项，未安排 ${result.unplacedCount} 项")
+        for (item in result.unplaced) append("\n${titles[item.id] ?: item.id}：${item.reason}")
+      }
+    }
+  }
 
   fun increment(subject: StudySubject) {
     if (subject.archived || subject.completedUnits >= subject.totalUnits ||
@@ -133,7 +207,8 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   }
 
   fun status(block: StudyBlock, status: String) {
-    if (block.id == null || block.status == status || ui.value.day?.blocks?.contains(block) != true) return
+    if (block.id == null || block.status == status || (ui.value.day?.blocks?.contains(block) != true &&
+        ui.value.overview?.todayBlocks?.contains(block) != true)) return
     val request = BlockWrite(status = status)
     if (block.status == "skipped" && status == "scheduled") saveBlock(BlockDraft.edit(block, reopen = true), request)
     else perform(record = true) { patchBlock(block.id, request); null }
@@ -156,7 +231,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   }
 
   private fun perform(
-    record: Boolean = false, preview: Boolean = false,
+    record: Boolean = false, preview: Boolean = false, carryover: Boolean = false,
     draft: BlockDraft? = null, request: BlockWrite? = null,
     work: suspend StudyApi.() -> String?,
   ) {
@@ -169,12 +244,12 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         val message = client.work()
         ensureActive()
         ui.value = ui.value.copy(writing = false, draft = null, message = message)
-        if (!preview || ui.value.loading) refresh()
+        if (!preview || ui.value.loading) reloadPlan()
       } catch (error: Exception) {
         ensureActive()
         val code = (error as? HttpException)?.code()
         // Shared Mobile router's missing route, distinct from an individual record disappearing.
-        if (error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
+        if (!carryover && error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
           reset(unsupported = true)
           return@launch
         }
@@ -183,6 +258,13 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         if (conflicts.isNotEmpty()) overlapping = request
         val uncertain = !preview && error.uncertainWrite()
         val message = when {
+          carryover && code == 404 -> "服务暂不支持弹性补学或记录已不存在，已请求刷新。"
+          carryover && error is HttpException && code == 409 -> when (error.apiErrorCode()) {
+            "overlap" -> "今日时段有冲突，请调整计划后再顺延。"
+            "目标日可用空档不足，请改选日期或手动调整时间" -> "今日可用空档不足，请调整计划后再顺延。"
+            "只能处理已过期且未完成的学习块" -> "学习块已处理或尚未结束，请勿重复操作。"
+            else -> "今日无足够空档、时段冲突或学习块已处理，请核对刷新后的计划。"
+          }
           conflicts.isNotEmpty() -> "时段有冲突，请调整时间或确认重叠。"
           code == 404 -> "这条记录已不存在，已请求刷新。"
           code == 409 -> "学习计划有变动，请核对刷新后的内容。"
@@ -197,10 +279,19 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
             else -> ui.value.draft
           },
         )
-        if (ui.value.loading || uncertain || code == 404 || (code == 409 && conflicts.isEmpty())) refresh()
+        if (ui.value.loading || uncertain || code == 404 || (code == 409 && conflicts.isEmpty())) reloadPlan()
       }
     }
   }
+}
+
+internal enum class CarryAction(val wire: String, val label: String) {
+  Reschedule("reschedule", "顺延今日"), Complete("complete", "补完"), Dismiss("dismiss", "放下")
+}
+
+private fun StudyDay.validated() = apply {
+  require(blocks.all { it.id != null && validInterval(it.startsAt, it.endsAt) })
+  require(courses.all { validInterval(it.startsAt, it.endsAt) })
 }
 
 private fun validInterval(from: String, to: String) = OffsetDateTime.parse(to).isAfter(OffsetDateTime.parse(from))

@@ -152,3 +152,7 @@ npm.cmd run contract:runtime-health
 npm.cmd run smoke:api
 npm.cmd run verify:local
 ```
+
+## 英语一与弹性补学
+
+Today 通过[墨墨只读进度](mobile-api-v1.md#英语一与墨墨今日进度)展示背词和昨日余词。建议节奏仅供展示，不预填时间盒、不自动打卡。历史学习块继续参与[七天补学、顺延和复盘](study-plan.md#弹性补学)。词书及去重由墨墨管理。见[离线验收](api-smoke-test.md#英语一与墨墨离线契约)。
