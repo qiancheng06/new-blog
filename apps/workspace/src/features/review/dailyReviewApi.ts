@@ -41,6 +41,12 @@ export interface DailyReviewStudySubjectSummary {
   doneMinutes: number
 }
 
+export interface DailyReviewStudyCarryover {
+  unfinishedCount: number
+  unfinishedMinutes: number
+  yesterdayRemaining: number
+}
+
 export interface DailyReviewStudySummary {
   daysUntilExam: number
   stage: "foundation" | "reinforcement" | "sprint"
@@ -48,6 +54,7 @@ export interface DailyReviewStudySummary {
   doneBlocks: number
   doneMinutes: number
   targetMinutes: number
+  carryover: DailyReviewStudyCarryover | null
   bySubject: DailyReviewStudySubjectSummary[]
 }
 
@@ -105,6 +112,35 @@ function readSignedInt(value: unknown, fallback: number): number {
     : fallback
 }
 
+export function normalizeDailyReviewStudyCarryover(raw: unknown): DailyReviewStudyCarryover | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const hasMetric =
+    typeof row.unfinishedCount === "number"
+    || typeof row.unfinishedMinutes === "number"
+    || typeof row.yesterdayRemaining === "number"
+  if (!hasMetric) return null
+  return {
+    unfinishedCount: readNonNegativeInt(row.unfinishedCount, 0),
+    unfinishedMinutes: readNonNegativeInt(row.unfinishedMinutes, 0),
+    yesterdayRemaining: readNonNegativeInt(row.yesterdayRemaining, 0),
+  }
+}
+
+export function formatDailyReviewStudyCarryoverLine(
+  carryover: DailyReviewStudyCarryover | null | undefined,
+): string | null {
+  if (!carryover) return null
+  const parts: string[] = []
+  if (carryover.unfinishedCount > 0) {
+    parts.push(`待弹性补学 ${carryover.unfinishedCount} 项（${carryover.unfinishedMinutes}分）`)
+  }
+  if (carryover.yesterdayRemaining > 0) {
+    parts.push(`墨墨昨日余 ${carryover.yesterdayRemaining} 词`)
+  }
+  return parts.length > 0 ? parts.join(" · ") : null
+}
+
 export function normalizeDailyReviewStudySummary(raw: unknown): DailyReviewStudySummary | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
@@ -142,6 +178,7 @@ export function normalizeDailyReviewStudySummary(raw: unknown): DailyReviewStudy
     doneBlocks: readNonNegativeInt(row.doneBlocks, 0),
     doneMinutes: readNonNegativeInt(row.doneMinutes, 0),
     targetMinutes: readNonNegativeInt(row.targetMinutes, 0),
+    carryover: normalizeDailyReviewStudyCarryover(row.carryover),
     bySubject,
   }
 }

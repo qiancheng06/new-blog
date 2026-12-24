@@ -109,28 +109,40 @@ import {
 } from "../src/features/memory/memoryApi.js"
 import {
   fetchDailyReview,
+  formatDailyReviewStudyCarryoverLine,
   normalizeDailyReviewResponse,
+  normalizeDailyReviewStudyCarryover,
   normalizeDailyReviewStudySummary,
 } from "../src/features/review/dailyReviewApi.js"
 import {
   buildLocalRfc3339,
+  carryStudyBlock,
   computeStudyBlockDayOffset,
   describeStudyConflict,
   extractStudyBlockConflicts,
+  extractStudyCarryoverErrorMessage,
   fetchMaimemoProgress,
+  formatCarryoverBatchSummary,
   formatIsoTimeHm,
+  formatMaimemoCarryoverHint,
   formatStudyBlockStartLabel,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
   formatStudyMinutes,
   generateStudySchedule,
+  getMaimemoReferenceRhythm,
   getStudyEntrySortKey,
   getWeekEndSunday,
   getWeekStartMonday,
+  hasMaimemoStatusPayload,
+  normalizeCarryoverBatchRescheduleResponse,
+  normalizeMaimemoCarryover,
   normalizeMaimemoResponse,
   normalizeStudyBlocksResponse,
+  normalizeStudyCarryoverQueue,
   normalizeStudyOverview,
   normalizeStudyScheduleGenerateResponse,
+  rescheduleStudyCarryoverBatch,
   resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
   summarizeStudyBlocksDuration,
@@ -5177,6 +5189,422 @@ assert(
     && calendarWorkspace.includes("getStudyEntrySortKey")
     && calendarWorkspace.includes("calendar-overnight-row"),
   "Today, /study, and /calendar must all wire overnight dayOffset labels, durationMinutes summaries, and independent MaiMemo progress",
+)
+
+// ===== Item 103: Plan 1 MaiMemo Rhythm + Flexible Study Carryover =====
+
+// 1. Cold-start overview.maimemo containing only `{ carryover: {...} }` must never be misclassified as unconfigured or 0/0
+const coldStartOverview = normalizeStudyOverview({
+  plan: {
+    id: "p",
+    title: "2028 考研",
+    examYear: 2028,
+    examDate: "2027-12-18",
+    targetSchool: null,
+    targetMajor: null,
+    stage: "foundation",
+    dailyTargetMinutes: 360,
+    createdAt: "",
+    updatedAt: "",
+  },
+  daysUntilExam: 359,
+  subjects: [],
+  activeSemester: null,
+  todayBlocks: [],
+  todayCourses: [],
+  weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+  streakDays: 0,
+  carryover: {
+    windowDays: 7,
+    unfinishedCount: 2,
+    unfinishedMinutes: 70,
+    blocks: [
+      {
+        id: "carry-1",
+        date: "2026-12-23",
+        subjectId: "s1",
+        subjectName: "数学一",
+        title: "高数极限强化",
+        startsAt: "2026-12-23T14:00:00+08:00",
+        endsAt: "2026-12-23T15:00:00+08:00",
+        dayOffset: 0,
+        durationMinutes: 60,
+        status: "scheduled",
+        notes: "复习",
+      },
+      {
+        id: "carry-2",
+        date: "2026-12-22",
+        subjectId: "s2",
+        subjectName: "英语一",
+        title: "错词快刷",
+        startsAt: "2026-12-23T00:30:00+08:00",
+        endsAt: "2026-12-23T00:40:00+08:00",
+        dayOffset: 1,
+        durationMinutes: 10,
+        status: "scheduled",
+        notes: null,
+      },
+    ],
+    bySubject: [
+      { subjectId: "s1", subjectName: "数学一", unfinishedCount: 1, unfinishedMinutes: 60 },
+      { subjectId: "s2", subjectName: "英语一", unfinishedCount: 1, unfinishedMinutes: 10 },
+    ],
+  },
+  maimemo: {
+    carryover: {
+      yesterdayDate: "2026-12-23",
+      yesterdayFinished: 41,
+      yesterdayTotal: 100,
+      yesterdayRemaining: 59,
+      recentUnfinishedDays: 2,
+      recentRemainingTotal: 64,
+    },
+  },
+})
+assert(
+  coldStartOverview !== null
+    && !hasMaimemoStatusPayload({ carryover: { yesterdayRemaining: 59 } })
+    && normalizeMaimemoResponse({ carryover: { yesterdayRemaining: 59 } }) === null
+    && coldStartOverview.maimemo === null
+    && coldStartOverview.maimemoCarryover !== null
+    && coldStartOverview.maimemoCarryover.yesterdayRemaining === 59
+    && coldStartOverview.maimemoCarryover.recentUnfinishedDays === 2
+    && coldStartOverview.maimemoCarryover.recentRemainingTotal === 64
+    && coldStartOverview.carryover.unfinishedCount === 2
+    && coldStartOverview.carryover.unfinishedMinutes === 70
+    && coldStartOverview.carryover.blocks[1]?.dayOffset === 1,
+  "Cold-start overview.maimemo with only { carryover } must keep overview.maimemo null (not unconfigured/0/0) while preserving maimemoCarryover and study carryover queue",
+)
+const coldStartPartialDisplay = resolveMaimemoDisplay(
+  { carryover: { yesterdayRemaining: 59 } } as unknown as Parameters<typeof resolveMaimemoDisplay>[0],
+  { loading: true },
+)
+assert(
+  coldStartPartialDisplay.mode === "loading"
+    && coldStartPartialDisplay.headline !== "墨墨未配置"
+    && !coldStartPartialDisplay.headline.includes("0/0"),
+  "resolveMaimemoDisplay must treat carryover-only partial payloads as loading rather than unconfigured or 0/0",
+)
+
+// 2. MaiMemo yesterday remaining hint formatting
+const singleDayHint = formatMaimemoCarryoverHint(
+  normalizeMaimemoCarryover({
+    yesterdayDate: "2026-12-23",
+    yesterdayFinished: 70,
+    yesterdayTotal: 100,
+    yesterdayRemaining: 30,
+    recentUnfinishedDays: 1,
+    recentRemainingTotal: 30,
+  }),
+)
+const multiDayHint = formatMaimemoCarryoverHint(
+  normalizeMaimemoCarryover({
+    yesterdayDate: "2026-12-23",
+    yesterdayFinished: 41,
+    yesterdayTotal: 100,
+    yesterdayRemaining: 59,
+    recentUnfinishedDays: 2,
+    recentRemainingTotal: 64,
+  }),
+)
+const zeroHint = formatMaimemoCarryoverHint(
+  normalizeMaimemoCarryover({
+    yesterdayDate: "2026-12-23",
+    yesterdayFinished: 100,
+    yesterdayTotal: 100,
+    yesterdayRemaining: 0,
+    recentUnfinishedDays: 0,
+    recentRemainingTotal: 0,
+  }),
+)
+assert(
+  singleDayHint !== null
+    && singleDayHint.primary === "昨日余 30 词可弹性补学"
+    && singleDayHint.recentNote === null
+    && multiDayHint !== null
+    && multiDayHint.primary === "昨日余 59 词可弹性补学"
+    && multiDayHint.recentNote === "近7天余 64 词"
+    && multiDayHint.title.includes("近7天余 64 词")
+    && zeroHint === null
+    && formatMaimemoCarryoverHint(null) === null,
+  "formatMaimemoCarryoverHint must render yesterday remaining, append 近7天余 M 词 when recentUnfinishedDays > 1, and hide when yesterdayRemaining === 0",
+)
+
+// 3. Mon-Sat 5-segment vs Sunday 3-segment read-only reference rhythm
+const monRhythm = getMaimemoReferenceRhythm("2026-12-21") // Monday
+const satRhythm = getMaimemoReferenceRhythm("2026-12-26") // Saturday
+const sunRhythm = getMaimemoReferenceRhythm("2026-12-27") // Sunday
+assert(
+  !monRhythm.isSunday
+    && !satRhythm.isSunday
+    && monRhythm.segments.length === 5
+    && monRhythm.text === "10:00 基础新学 · 14:30 核心新学 · 19:30 基础复习 · 21:30 核心复习 · 次日 00:30 错词快刷"
+    && satRhythm.text === monRhythm.text
+    && sunRhythm.isSunday
+    && sunRhythm.segments.length === 3
+    && sunRhythm.text === "19:30 基础复习 · 21:30 核心复习 · 次日 00:30 错词快刷",
+  "getMaimemoReferenceRhythm must return 5 segments for Mon-Sat and 3 review-only segments for Sunday",
+)
+assert(
+  maimemoStripSource.includes("useState(false)")
+    && maimemoStripSource.includes("参考节奏")
+    && maimemoStripSource.includes("formatMaimemoCarryoverHint")
+    && maimemoStripSource.includes("getMaimemoReferenceRhythm")
+    && !maimemoStripSource.includes('type="checkbox"'),
+  "MaimemoProgressStrip must default-collapse 参考节奏 with pure read-only text and zero checkboxes",
+)
+
+// 4. Single carryover actions (reschedule / complete / dismiss) + 409 Chinese error handling
+const capturedCarryCalls: Array<{ path: string; body: unknown }> = []
+const mockCarryMutator = async <T,>(path: string, body: unknown): Promise<T> => {
+  capturedCarryCalls.push({ path, body })
+  const action = (body as { action?: string })?.action
+  const baseBlock = {
+    id: "carry-1",
+    planId: "p",
+    subjectId: "s1",
+    title: "高数极限强化",
+    date: "2026-12-23",
+    startsAt: "2026-12-23T14:00:00+08:00",
+    endsAt: "2026-12-23T15:00:00+08:00",
+    dayOffset: 0,
+    durationMinutes: 60,
+    status: action === "complete" ? "done" : "skipped",
+    notes: "",
+    source: "manual",
+    completedAt: action === "complete" ? "2026-12-24T10:00:00Z" : null,
+    createdAt: "",
+    updatedAt: "",
+  }
+  return {
+    block: baseBlock,
+    ...(action === "reschedule"
+      ? {
+          replacement: {
+            ...baseBlock,
+            id: "carry-1-new",
+            date: "2026-12-24",
+            startsAt: "2026-12-24T15:00:00+08:00",
+            endsAt: "2026-12-24T16:00:00+08:00",
+            status: "scheduled",
+          },
+        }
+      : {}),
+  } as T
+}
+const resReschedule = await carryStudyBlock(
+  "carry-1",
+  { action: "reschedule", targetDate: "2026-12-24" },
+  { mutator: mockCarryMutator },
+)
+const resComplete = await carryStudyBlock("carry-1", { action: "complete" }, { mutator: mockCarryMutator })
+const resDismiss = await carryStudyBlock("carry-1", { action: "dismiss" }, { mutator: mockCarryMutator })
+assert(
+  capturedCarryCalls[0]?.path === "/api/study/blocks/carry-1/carryover"
+    && (capturedCarryCalls[0]?.body as { action?: string; targetDate?: string })?.action === "reschedule"
+    && (capturedCarryCalls[0]?.body as { targetDate?: string })?.targetDate === "2026-12-24"
+    && resReschedule.replacement?.id === "carry-1-new"
+    && resComplete.block.status === "done"
+    && resComplete.replacement === null
+    && resDismiss.block.status === "skipped",
+  "carryStudyBlock must support reschedule/complete/dismiss against POST /api/study/blocks/:id/carryover",
+)
+const err409FromErrorField = new PersonaApiError("Persona API request failed: /api/study/blocks/carry-1/carryover", 409, {
+  error: "目标日可用空档不足，请改选日期或手动调整时间",
+})
+const err409FromMessageField = new PersonaApiError("Persona API request failed", 409, {
+  message: "只能处理已过期且未完成的学习块",
+})
+assert(
+  extractStudyCarryoverErrorMessage(err409FromErrorField) === "目标日可用空档不足，请改选日期或手动调整时间"
+    && extractStudyCarryoverErrorMessage(err409FromMessageField) === "只能处理已过期且未完成的学习块",
+  "extractStudyCarryoverErrorMessage must parse Chinese 409 messages from payload.error and payload.message",
+)
+
+// 5. Batch one-click reschedule partial success formatting & normalization
+let capturedBatchPath = ""
+let capturedBatchBody: unknown = null
+const batchRes = await rescheduleStudyCarryoverBatch(
+  { targetDate: "2026-12-24", blockIds: ["carry-1", "carry-2"] },
+  {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      capturedBatchPath = path
+      capturedBatchBody = body
+      return {
+        targetDate: "2026-12-24",
+        rescheduledCount: 1,
+        unplacedCount: 1,
+        rescheduled: [
+          {
+            block: {
+              id: "carry-1",
+              planId: "p",
+              subjectId: "s1",
+              title: "高数极限强化",
+              date: "2026-12-23",
+              startsAt: "2026-12-23T14:00:00+08:00",
+              endsAt: "2026-12-23T15:00:00+08:00",
+              dayOffset: 0,
+              durationMinutes: 60,
+              status: "skipped",
+              notes: "",
+              source: "manual",
+              completedAt: null,
+              createdAt: "",
+              updatedAt: "",
+            },
+            replacement: {
+              id: "carry-1-rep",
+              planId: "p",
+              subjectId: "s1",
+              title: "高数极限强化",
+              date: "2026-12-24",
+              startsAt: "2026-12-24T15:00:00+08:00",
+              endsAt: "2026-12-24T16:00:00+08:00",
+              dayOffset: 0,
+              durationMinutes: 60,
+              status: "scheduled",
+              notes: "",
+              source: "manual",
+              completedAt: null,
+              createdAt: "",
+              updatedAt: "",
+            },
+          },
+        ],
+        unplaced: [
+          {
+            id: "carry-2",
+            reason: "目标日可用空档不足，请改选日期或手动调整时间",
+          },
+        ],
+      } as T
+    },
+  },
+)
+const partialSummary = formatCarryoverBatchSummary(batchRes)
+const allOkSummary = formatCarryoverBatchSummary(
+  normalizeCarryoverBatchRescheduleResponse({
+    targetDate: "2026-12-24",
+    rescheduledCount: 2,
+    unplacedCount: 0,
+    rescheduled: [],
+    unplaced: [],
+  }),
+)
+assert(
+  capturedBatchPath === "/api/study/carryover/reschedule"
+    && (capturedBatchBody as { targetDate?: string })?.targetDate === "2026-12-24"
+    && batchRes.rescheduledCount === 1
+    && batchRes.unplacedCount === 1
+    && batchRes.unplaced[0]?.id === "carry-2"
+    && batchRes.unplaced[0]?.reason === "目标日可用空档不足，请改选日期或手动调整时间"
+    && partialSummary.tone === "warn"
+    && partialSummary.text === "已顺延 1 项，1 项空档不足保留待补"
+    && allOkSummary.tone === "ok"
+    && normalizeStudyCarryoverQueue(null).unfinishedCount === 0,
+  "rescheduleStudyCarryoverBatch and formatCarryoverBatchSummary must handle partial success and surface unplaced[].reason",
+)
+
+// 6. Desktop static export 1:1 route mapping for carryover, maimemo (+?refresh=1), and daily reviews
+const mappedCarrySingle = mapWorkspacePathToDesktopMobilePath(
+  "POST",
+  "/api/study/blocks/carry-1/carryover",
+  { action: "reschedule", targetDate: "2026-12-24" },
+)
+const mappedCarryBatch = mapWorkspacePathToDesktopMobilePath(
+  "POST",
+  "/api/study/carryover/reschedule",
+  { targetDate: "2026-12-24" },
+)
+const mappedMaimemoBase = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/maimemo")
+const mappedMaimemoRefresh103 = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/maimemo?refresh=1")
+const mappedDailyReview103 = mapWorkspacePathToDesktopMobilePath("GET", "/api/reviews/daily?date=2026-12-24")
+assert(
+  mappedCarrySingle.method === "POST"
+    && mappedCarrySingle.path === "/api/mobile/v1/study/blocks/carry-1/carryover"
+    && mappedCarryBatch.method === "POST"
+    && mappedCarryBatch.path === "/api/mobile/v1/study/carryover/reschedule"
+    && mappedMaimemoBase.path === "/api/mobile/v1/study/maimemo"
+    && mappedMaimemoRefresh103.path === "/api/mobile/v1/study/maimemo"
+    && mappedMaimemoRefresh103.query?.refresh === "1"
+    && mappedDailyReview103.path === "/api/mobile/v1/reviews/daily"
+    && mappedDailyReview103.query?.date === "2026-12-24"
+    && !isWebOnlyDesktopApiPath("/api/study/blocks/carry-1/carryover")
+    && !isWebOnlyDesktopApiPath("/api/study/carryover/reschedule")
+    && !isWebOnlyDesktopApiPath("/api/study/maimemo")
+    && !isWebOnlyDesktopApiPath("/api/reviews/daily"),
+  "Desktop static export must map carryover, maimemo (?refresh=1), and daily review routes 1:1 to /api/mobile/v1/*",
+)
+
+// 7. /ai/review studySummary.carryover normalization & single-line formatting
+const reviewWithCarryover = normalizeDailyReviewResponse(
+  {
+    date: "2026-12-24",
+    timeZone: "Asia/Shanghai",
+    captures: { items: [], total: 0, limit: 50, offset: 0 },
+    dailySummary: null,
+    pendingProposals: { items: [], total: 0, limit: 50, offset: 0 },
+    studySummary: {
+      daysUntilExam: 359,
+      stage: "foundation",
+      scheduledBlocks: 2,
+      doneBlocks: 1,
+      doneMinutes: 60,
+      targetMinutes: 360,
+      carryover: {
+        unfinishedCount: 3,
+        unfinishedMinutes: 100,
+        yesterdayRemaining: 59,
+      },
+      bySubject: [],
+    },
+  },
+  "2026-12-24",
+)
+assert(
+  reviewWithCarryover.studySummary?.carryover?.unfinishedCount === 3
+    && reviewWithCarryover.studySummary?.carryover?.unfinishedMinutes === 100
+    && reviewWithCarryover.studySummary?.carryover?.yesterdayRemaining === 59
+    && formatDailyReviewStudyCarryoverLine(reviewWithCarryover.studySummary?.carryover)
+      === "待弹性补学 3 项（100分） · 墨墨昨日余 59 词"
+    && formatDailyReviewStudyCarryoverLine(
+      normalizeDailyReviewStudyCarryover({ unfinishedCount: 2, unfinishedMinutes: 90, yesterdayRemaining: 0 }),
+    ) === "待弹性补学 2 项（90分）"
+    && formatDailyReviewStudyCarryoverLine(
+      normalizeDailyReviewStudyCarryover({ unfinishedCount: 0, unfinishedMinutes: 0, yesterdayRemaining: 24 }),
+    ) === "墨墨昨日余 24 词"
+    && formatDailyReviewStudyCarryoverLine(
+      normalizeDailyReviewStudyCarryover({ unfinishedCount: 0, unfinishedMinutes: 0, yesterdayRemaining: 0 }),
+    ) === null
+    && formatDailyReviewStudyCarryoverLine(null) === null,
+  "Daily review studySummary.carryover must normalize and format concisely, returning null when both counts are 0",
+)
+
+// 8. Verify UI wiring & absence of legacy static preset or timetable import UI
+const aiReviewPageSource = readFileSync(
+  join(workspaceRoot, "src", "features", "ai-console", "AiReviewPage.tsx"),
+  "utf-8",
+)
+assert(
+  overview.includes("carryStudyBlock")
+    && overview.includes("待弹性补学")
+    && overview.includes("顺延今日")
+    && overview.includes("补完")
+    && overview.includes("放下")
+    && studyPageSource.includes("carryStudyBlock")
+    && studyPageSource.includes("rescheduleStudyCarryoverBatch")
+    && studyPageSource.includes("全部顺延今日")
+    && studyPageSource.includes("unplacedReason")
+    && aiReviewPageSource.includes("formatDailyReviewStudyCarryoverLine")
+    && !studyApiSource.includes("english1-2028")
+    && !studyPageSource.includes("english1-2028")
+    && !overview.includes("english1-2028")
+    && !aiReviewPageSource.includes("window.confirm")
+    && !aiReviewPageSource.includes("window.alert")
+    && !aiReviewPageSource.includes("window.prompt"),
+  "Today, /study, and /ai/review must wire flexible carryover UI with zero english1-2028 preset calls and zero native dialogs",
 )
 
 function assert(condition: unknown, message: string): asserts condition {

@@ -102,6 +102,28 @@ export interface MaimemoProgress {
   studyMinutes: number
 }
 
+export interface MaimemoCarryoverSummary {
+  yesterdayDate: string | null
+  yesterdayFinished: number
+  yesterdayTotal: number
+  yesterdayRemaining: number
+  recentUnfinishedDays: number
+  recentRemainingTotal: number
+}
+
+export interface MaimemoCarryoverHint {
+  primary: string
+  recentNote: string | null
+  title: string
+}
+
+export interface MaimemoReferenceRhythm {
+  isSunday: boolean
+  label: string
+  segments: readonly string[]
+  text: string
+}
+
 export interface MaimemoProgressResponse {
   configured: boolean
   status: MaimemoStatus
@@ -111,6 +133,7 @@ export interface MaimemoProgressResponse {
   cached: boolean
   stale: boolean
   errorMessage: string | null
+  carryover: MaimemoCarryoverSummary | null
 }
 
 export interface MaimemoDisplayModel {
@@ -161,6 +184,67 @@ export interface StudyWeekSummary {
   doneMinutes: number
 }
 
+export interface StudyCarryoverBlock {
+  id: string
+  date: string
+  subjectId: string
+  subjectName: string
+  title: string
+  startsAt: string
+  endsAt: string
+  dayOffset: number
+  durationMinutes: number
+  status: StudyBlockStatus
+  notes: string | null
+}
+
+export interface StudyCarryoverBySubject {
+  subjectId: string
+  subjectName: string
+  unfinishedCount: number
+  unfinishedMinutes: number
+}
+
+export interface StudyCarryoverQueue {
+  windowDays: number
+  unfinishedCount: number
+  unfinishedMinutes: number
+  blocks: StudyCarryoverBlock[]
+  bySubject: StudyCarryoverBySubject[]
+}
+
+export type StudyCarryoverAction = "reschedule" | "complete" | "dismiss"
+
+export interface CarryoverBlockActionInput {
+  action: StudyCarryoverAction
+  targetDate?: string
+  startsAt?: string
+  endsAt?: string
+}
+
+export interface CarryoverBlockActionResponse {
+  block: StudyBlock
+  replacement: StudyBlock | null
+}
+
+export interface CarryoverBatchRescheduleInput {
+  targetDate?: string
+  blockIds?: string[]
+}
+
+export interface CarryoverBatchUnplacedItem {
+  id: string
+  reason: string
+}
+
+export interface CarryoverBatchRescheduleResponse {
+  targetDate: string
+  rescheduledCount: number
+  unplacedCount: number
+  rescheduled: CarryoverBlockActionResponse[]
+  unplaced: CarryoverBatchUnplacedItem[]
+}
+
 export interface StudyOverviewResponse {
   plan: StudyPlan
   daysUntilExam: number
@@ -170,7 +254,9 @@ export interface StudyOverviewResponse {
   todayCourses: StudyCourseOccurrence[]
   weekSummary: StudyWeekSummary
   streakDays: number
+  carryover: StudyCarryoverQueue
   maimemo: MaimemoProgressResponse | null
+  maimemoCarryover: MaimemoCarryoverSummary | null
 }
 
 export interface StudyBlocksRangeResponse {
@@ -682,9 +768,108 @@ export function normalizeMaimemoProgress(raw: unknown): MaimemoProgress | null {
   }
 }
 
-export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse | null {
-  if (!raw || typeof raw !== "object") return null
+const WEEKDAY_MAIMEMO_SEGMENTS = [
+  "10:00 基础新学",
+  "14:30 核心新学",
+  "19:30 基础复习",
+  "21:30 核心复习",
+  "次日 00:30 错词快刷",
+] as const
+
+const SUNDAY_MAIMEMO_SEGMENTS = [
+  "19:30 基础复习",
+  "21:30 核心复习",
+  "次日 00:30 错词快刷",
+] as const
+
+function resolveShanghaiDateKey(now = new Date()): string {
+  try {
+    const formatted = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+      return formatted
+    }
+  } catch {
+    // Fallback to local date key when Intl timeZone is unavailable.
+  }
+  return toLocalDateKey(now)
+}
+
+/**
+ * Pure reference rhythm helper for Plan 1 MaiMemo pace (read-only guidance, never writes DB).
+ * Mon–Sat: 5 segments; Sunday: 3 review-only segments.
+ */
+export function getMaimemoReferenceRhythm(dateKey?: string): MaimemoReferenceRhythm {
+  const cleanDate = typeof dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateKey.trim().slice(0, 10))
+    ? dateKey.trim().slice(0, 10)
+    : resolveShanghaiDateKey()
+  const [year, month, day] = cleanDate.split("-").map(Number)
+  const dayOfWeek = new Date(Date.UTC(year, (month || 1) - 1, day || 1)).getUTCDay()
+  const isSunday = dayOfWeek === 0
+  const segments = isSunday ? SUNDAY_MAIMEMO_SEGMENTS : WEEKDAY_MAIMEMO_SEGMENTS
+  return {
+    isSunday,
+    label: isSunday ? "周日 · 纯复习 3 段" : "周一至周六 · 5 段参考",
+    segments,
+    text: segments.join(" · "),
+  }
+}
+
+export function normalizeMaimemoCarryover(raw: unknown): MaimemoCarryoverSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
+  const hasMetric =
+    typeof row.yesterdayRemaining === "number"
+    || typeof row.yesterdayFinished === "number"
+    || typeof row.yesterdayTotal === "number"
+    || typeof row.recentUnfinishedDays === "number"
+    || typeof row.recentRemainingTotal === "number"
+  if (!hasMetric) return null
+  return {
+    yesterdayDate: readNullableString(row.yesterdayDate),
+    yesterdayFinished: readNonNegativeInt(row.yesterdayFinished, 0),
+    yesterdayTotal: readNonNegativeInt(row.yesterdayTotal, 0),
+    yesterdayRemaining: readNonNegativeInt(row.yesterdayRemaining, 0),
+    recentUnfinishedDays: readNonNegativeInt(row.recentUnfinishedDays, 0),
+    recentRemainingTotal: readNonNegativeInt(row.recentRemainingTotal, 0),
+  }
+}
+
+export function formatMaimemoCarryoverHint(
+  carryover: MaimemoCarryoverSummary | null | undefined,
+): MaimemoCarryoverHint | null {
+  if (!carryover || carryover.yesterdayRemaining <= 0) return null
+  const primary = `昨日余 ${carryover.yesterdayRemaining} 词可弹性补学`
+  const recentNote = carryover.recentUnfinishedDays > 1 && carryover.recentRemainingTotal > 0
+    ? `近7天余 ${carryover.recentRemainingTotal} 词`
+    : null
+  return {
+    primary,
+    recentNote,
+    title: recentNote ? `${primary} · ${recentNote}` : primary,
+  }
+}
+
+export function hasMaimemoStatusPayload(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false
+  const row = raw as Record<string, unknown>
+  return (
+    typeof row.configured === "boolean"
+    || typeof row.status === "string"
+    || normalizeMaimemoProgress(row.progress) !== null
+  )
+}
+
+export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  // Cold-start overview.maimemo may contain only `{ carryover: {...} }` without status/progress/configured.
+  // Never misclassify such partial payloads as `unconfigured` or `0/0`.
+  if (!hasMaimemoStatusPayload(row)) return null
   const configured = row.configured === true
   const status = readMaimemoStatus(row.status, configured)
   const source = readMaimemoSource(row.source)
@@ -695,6 +880,7 @@ export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse 
   const cached = row.cached === true
   const stale = row.stale === true || status === "stale"
   const errorMessage = sanitizeMaimemoErrorMessage(readNullableString(row.errorMessage))
+  const carryover = normalizeMaimemoCarryover(row.carryover)
   return {
     configured,
     status,
@@ -704,6 +890,7 @@ export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse 
     cached,
     stale,
     errorMessage,
+    carryover,
   }
 }
 
@@ -711,7 +898,7 @@ export function resolveMaimemoDisplay(
   data: MaimemoProgressResponse | null,
   options: { loading?: boolean } = {},
 ): MaimemoDisplayModel {
-  if (!data) {
+  if (!data || !hasMaimemoStatusPayload(data)) {
     if (options.loading) {
       return {
         mode: "loading",
@@ -839,6 +1026,191 @@ export function normalizeStudyFreeSlot(raw: unknown): StudyFreeSlot | null {
   }
 }
 
+export function emptyStudyCarryoverQueue(windowDays = 7): StudyCarryoverQueue {
+  return {
+    windowDays,
+    unfinishedCount: 0,
+    unfinishedMinutes: 0,
+    blocks: [],
+    bySubject: [],
+  }
+}
+
+export function normalizeStudyCarryoverBlock(raw: unknown): StudyCarryoverBlock | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const id = readString(row.id)
+  const subjectId = readString(row.subjectId)
+  const startsAt = readString(row.startsAt)
+  const endsAt = readString(row.endsAt)
+  if (!id || !subjectId || !startsAt || !endsAt) return null
+  const date = readString(row.date) || startsAt.slice(0, 10)
+  const dayOffset = typeof row.dayOffset === "number" && Number.isFinite(row.dayOffset)
+    ? Math.trunc(row.dayOffset)
+    : computeStudyBlockDayOffset(date, startsAt)
+  return {
+    id,
+    date,
+    subjectId,
+    subjectName: readString(row.subjectName) || "科目",
+    title: readString(row.title) || "学习块",
+    startsAt,
+    endsAt,
+    dayOffset,
+    durationMinutes: readNonNegativeInt(row.durationMinutes, 60),
+    status: readBlockStatus(row.status),
+    notes: readNullableString(row.notes),
+  }
+}
+
+export function normalizeStudyCarryoverQueue(raw: unknown): StudyCarryoverQueue {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return emptyStudyCarryoverQueue()
+  }
+  const obj = raw as Record<string, unknown>
+  const windowDays = Math.max(1, readNonNegativeInt(obj.windowDays, 7))
+  const blocks = (Array.isArray(obj.blocks) ? obj.blocks : [])
+    .map(normalizeStudyCarryoverBlock)
+    .filter((item): item is StudyCarryoverBlock => item !== null)
+
+  const bySubject: StudyCarryoverBySubject[] = []
+  if (Array.isArray(obj.bySubject)) {
+    for (const item of obj.bySubject) {
+      if (!item || typeof item !== "object") continue
+      const row = item as Record<string, unknown>
+      const subjectId = readString(row.subjectId)
+      const subjectName = readString(row.subjectName)
+      if (!subjectId || !subjectName) continue
+      bySubject.push({
+        subjectId,
+        subjectName,
+        unfinishedCount: readNonNegativeInt(row.unfinishedCount, 0),
+        unfinishedMinutes: readNonNegativeInt(row.unfinishedMinutes, 0),
+      })
+    }
+  }
+
+  const computedMinutes = blocks.reduce((sum, item) => sum + item.durationMinutes, 0)
+  return {
+    windowDays,
+    unfinishedCount: typeof obj.unfinishedCount === "number" && Number.isFinite(obj.unfinishedCount)
+      ? Math.max(0, Math.trunc(obj.unfinishedCount))
+      : blocks.length,
+    unfinishedMinutes: typeof obj.unfinishedMinutes === "number" && Number.isFinite(obj.unfinishedMinutes)
+      ? Math.max(0, Math.trunc(obj.unfinishedMinutes))
+      : computedMinutes,
+    blocks,
+    bySubject,
+  }
+}
+
+export function normalizeCarryoverBlockActionResponse(raw: unknown): CarryoverBlockActionResponse {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const block = normalizeStudyBlock(obj.block)
+  if (!block) {
+    throw new PersonaApiError("弹性补学返回数据异常")
+  }
+  const replacement = obj.replacement !== undefined && obj.replacement !== null
+    ? normalizeStudyBlock(obj.replacement)
+    : null
+  return { block, replacement }
+}
+
+export function normalizeCarryoverBatchRescheduleResponse(raw: unknown): CarryoverBatchRescheduleResponse {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const rescheduled: CarryoverBlockActionResponse[] = []
+  if (Array.isArray(obj.rescheduled)) {
+    for (const item of obj.rescheduled) {
+      if (!item || typeof item !== "object") continue
+      const row = item as Record<string, unknown>
+      const block = normalizeStudyBlock(row.block)
+      if (!block) continue
+      const replacement = row.replacement !== undefined && row.replacement !== null
+        ? normalizeStudyBlock(row.replacement)
+        : null
+      rescheduled.push({ block, replacement })
+    }
+  }
+
+  const unplaced: CarryoverBatchUnplacedItem[] = []
+  if (Array.isArray(obj.unplaced)) {
+    for (const item of obj.unplaced) {
+      if (!item || typeof item !== "object") continue
+      const row = item as Record<string, unknown>
+      const id = readString(row.id)
+      const reason = readString(row.reason) || "目标日可用空档不足，请改选日期或手动调整时间"
+      if (id) {
+        unplaced.push({ id, reason })
+      }
+    }
+  }
+
+  return {
+    targetDate: readString(obj.targetDate),
+    rescheduledCount: typeof obj.rescheduledCount === "number" && Number.isFinite(obj.rescheduledCount)
+      ? Math.max(0, Math.trunc(obj.rescheduledCount))
+      : rescheduled.length,
+    unplacedCount: typeof obj.unplacedCount === "number" && Number.isFinite(obj.unplacedCount)
+      ? Math.max(0, Math.trunc(obj.unplacedCount))
+      : unplaced.length,
+    rescheduled,
+    unplaced,
+  }
+}
+
+export function extractStudyCarryoverErrorMessage(
+  error: unknown,
+  fallback = "操作失败，请稍后重试",
+): string {
+  const payload = error instanceof PersonaApiError
+    ? error.payload
+    : error && typeof error === "object"
+      ? (error as { payload?: unknown }).payload
+      : undefined
+  if (payload && typeof payload === "object") {
+    const p = payload as Record<string, unknown>
+    if (typeof p.error === "string" && p.error.trim()) {
+      return p.error.trim()
+    }
+    if (typeof p.message === "string" && p.message.trim()) {
+      return p.message.trim()
+    }
+  }
+  const status = error instanceof PersonaApiError
+    ? error.status
+    : error && typeof error === "object" && typeof (error as { status?: unknown }).status === "number"
+      ? (error as { status: number }).status
+      : undefined
+  if (error instanceof Error && error.message.trim() && !error.message.startsWith("Persona API request failed:")) {
+    return error.message.trim()
+  }
+  if (status === 409) {
+    return "目标日可用空档不足或该项已被处理，请刷新重试"
+  }
+  return fallback
+}
+
+export function formatCarryoverBatchSummary(
+  result: Pick<CarryoverBatchRescheduleResponse, "rescheduledCount" | "unplacedCount">,
+): { tone: "ok" | "warn"; text: string } {
+  if (result.unplacedCount > 0) {
+    return {
+      tone: "warn",
+      text: `已顺延 ${result.rescheduledCount} 项，${result.unplacedCount} 项空档不足保留待补`,
+    }
+  }
+  if (result.rescheduledCount > 0) {
+    return {
+      tone: "ok",
+      text: `已顺延 ${result.rescheduledCount} 项至目标日`,
+    }
+  }
+  return {
+    tone: "ok",
+    text: "暂无可顺延项",
+  }
+}
+
 export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | null {
   if (!raw || typeof raw !== "object") return null
   const obj = raw as Record<string, unknown>
@@ -874,6 +1246,12 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     doneMinutes: readNonNegativeInt(rawWeek.doneMinutes, 0),
   }
 
+  const rawMaimemo = obj.maimemo && typeof obj.maimemo === "object" && !Array.isArray(obj.maimemo)
+    ? (obj.maimemo as Record<string, unknown>)
+    : null
+  const maimemo = rawMaimemo ? normalizeMaimemoResponse(rawMaimemo) : null
+  const maimemoCarryover = maimemo?.carryover ?? normalizeMaimemoCarryover(rawMaimemo?.carryover)
+
   return {
     plan,
     daysUntilExam: readInt(obj.daysUntilExam, 0),
@@ -883,9 +1261,9 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     todayCourses,
     weekSummary,
     streakDays: readNonNegativeInt(obj.streakDays, 0),
-    maimemo: obj.maimemo !== undefined && obj.maimemo !== null
-      ? normalizeMaimemoResponse(obj.maimemo)
-      : null,
+    carryover: normalizeStudyCarryoverQueue(obj.carryover),
+    maimemo,
+    maimemoCarryover,
   }
 }
 
@@ -1064,6 +1442,9 @@ export async function fetchMaimemoProgress(
       cached: false,
       stale: false,
       errorMessage: MAIMEMO_FALLBACK_MESSAGES.error,
+      carryover: raw && typeof raw === "object"
+        ? normalizeMaimemoCarryover((raw as Record<string, unknown>).carryover)
+        : null,
     }
   }
   return normalized
@@ -1190,5 +1571,31 @@ export async function generateStudySchedule(
   if (!result.dryRun) {
     notifyStudyDataChanged()
   }
+  return result
+}
+
+export async function carryStudyBlock(
+  blockId: string,
+  input: CarryoverBlockActionInput,
+  options: { mutator?: <T>(path: string, body: unknown) => Promise<T> } = {},
+): Promise<CarryoverBlockActionResponse> {
+  const mutator = options.mutator ?? (<T,>(path: string, body: unknown) => postPersonaJson<T>(path, body))
+  const raw = await mutator<unknown>(
+    `/api/study/blocks/${encodeURIComponent(blockId)}/carryover`,
+    input,
+  )
+  const result = normalizeCarryoverBlockActionResponse(raw)
+  notifyStudyDataChanged()
+  return result
+}
+
+export async function rescheduleStudyCarryoverBatch(
+  input: CarryoverBatchRescheduleInput = {},
+  options: { mutator?: <T>(path: string, body: unknown) => Promise<T> } = {},
+): Promise<CarryoverBatchRescheduleResponse> {
+  const mutator = options.mutator ?? (<T,>(path: string, body: unknown) => postPersonaJson<T>(path, body))
+  const raw = await mutator<unknown>("/api/study/carryover/reschedule", input)
+  const result = normalizeCarryoverBatchRescheduleResponse(raw)
+  notifyStudyDataChanged()
   return result
 }

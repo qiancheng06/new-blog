@@ -177,9 +177,13 @@ async function requestPersonaJson<T>(
     let detail = ""
     let errorPayload: unknown = undefined
     try {
-      const error = await response.json() as { error?: unknown }
+      const error = await response.json() as { error?: unknown; message?: unknown }
       errorPayload = error
-      if (typeof error.error === "string") detail = error.error
+      if (typeof error.error === "string" && error.error.trim()) {
+        detail = error.error.trim()
+      } else if (typeof error.message === "string" && error.message.trim()) {
+        detail = error.message.trim()
+      }
     } catch {
       // Keep the transport-level error when the response is not JSON.
     }
@@ -237,10 +241,12 @@ async function requestDesktopPersonaJson<T>(
     let errorPayload: unknown = undefined
     if (response.bodyText) {
       try {
-        const parsed = JSON.parse(response.bodyText) as { error?: unknown }
+        const parsed = JSON.parse(response.bodyText) as { error?: unknown; message?: unknown }
         errorPayload = parsed
-        if (typeof parsed.error === "string") {
-          detail = parsed.error
+        if (typeof parsed.error === "string" && parsed.error.trim()) {
+          detail = parsed.error.trim()
+        } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+          detail = parsed.message.trim()
         }
       } catch {
         // Keep transport-level message when body is non-JSON.
