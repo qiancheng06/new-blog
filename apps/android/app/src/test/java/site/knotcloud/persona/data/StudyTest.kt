@@ -28,6 +28,9 @@ class StudyTest {
     StudyPlan("p", "2028 考研", 2028, "2027-12-18", "foundation", 360), 292,
     listOf(subject), listOf(block), listOf(course), StudyWeek("2027-03-01", "2027-03-07", 1, 0, 60, 0), 0,
   )
+  private val progressBody = """{"configured":true,"status":"ok","source":"env",
+    "progress":{"finished":41,"total":100,"remaining":59,"completionPercent":41,"studyTimeMs":386109,"studyMinutes":6},
+    "fetchedAt":"2026-12-24T09:54:55.177Z","cached":true,"stale":false,"errorMessage":null}"""
   private val overlap = """{"error":"overlap","conflicts":[{"type":"course","id":"demo:2027-03-01",
     "startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}]}"""
   private fun error(code: Int, body: String = "{}") = HttpException(Response.error<Unit>(code, body.toResponseBody()))
@@ -45,8 +48,14 @@ class StudyTest {
         assertEquals(body, request.body.readUtf8())
       }
       respond(json.encodeToString(overview))
-      assertEquals(overview, api.studyOverview("2027-03-01", "2027-03-01"))
-      check("GET", "overview?date=2027-03-01&weekStart=2027-03-01")
+      assertEquals(overview, api.studyOverview("2027-03-01"))
+      check("GET", "overview?date=2027-03-01")
+      respond(progressBody)
+      assertEquals(41, api.maimemo().progress!!.finished)
+      check("GET", "maimemo")
+      respond(progressBody)
+      api.maimemo(1)
+      check("GET", "maimemo?refresh=1")
       respond("""{"plan":${json.encodeToString(overview.plan)},"ignored":null}""")
       api.patchPlan(StageChange("reinforcement"))
       check("PATCH", "plan", """{"stage":"reinforcement"}""")
@@ -111,7 +120,7 @@ class StudyTest {
     assertEquals("09:10 至 09:20", result[3].label)
     assertEquals("教室 101", (result.last() as AgendaItem.Course).course.location)
     assertEquals(CalendarRange(monday, monday.plusDays(1)), dates.copy(device = ZoneOffset.UTC).range)
-    assertEquals("00:00 至 01:00", agenda(monday, ZoneOffset.UTC, emptyList(), StudyDay(listOf(block), emptyList())).single().label)
+    assertEquals("08:00–09:00", agenda(monday, ZoneOffset.UTC, emptyList(), StudyDay(listOf(block), emptyList())).single().label)
     assertNull(BlockDraft(monday, "s1", to = LocalTime.of(7, 30)).request(zone))
     assertNull(BlockDraft(LocalDate.parse("2027-03-14"), "s1", from = LocalTime.of(2, 30)).request(ZoneId.of("America/New_York")))
   }
@@ -119,14 +128,14 @@ class StudyTest {
   private open inner class Api : StudyApi {
     val requests = mutableListOf<GenerateRequest>()
     val changes = mutableListOf<BlockWrite>()
+    override suspend fun maimemo(refresh: Int?): MaimemoResponse = throw error(404)
     var reads = 0
     var current = block
     var plan = overview.plan
     var math = subject
 
-    override suspend fun studyOverview(date: String, weekStart: String): StudyOverview {
+    override suspend fun studyOverview(date: String): StudyOverview {
       reads++
-      assertEquals("2027-03-01", weekStart)
       return overview.copy(plan = plan, todayBlocks = listOf(current),
         subjects = listOf(math.copy(weekDoneMinutes = if (current.status == "done") 60 else 0)))
     }
@@ -155,6 +164,88 @@ class StudyTest {
       return GeneratedSchedule(request.dryRun, request.startDate, request.endDate,
         listOf(block.copy(id = if (request.dryRun) null else "created")), 60)
     }
+  }
+
+  @Test fun learningDateAndServerOrderSurviveMidnightAndDurationsComeFromPlan() {
+    val date = LocalDate.parse("2026-12-24")
+    fun slot(start: String, end: String, minutes: Int, offset: Int = 0): StudyBlock {
+      val day = date.plusDays(offset.toLong())
+      return block.copy(id = start, date = date.toString(), startsAt = "${day}T$start:00+08:00",
+        endsAt = "${day}T$end:00+08:00", durationMinutes = minutes, dayOffset = offset)
+    }
+    val review = listOf(slot("19:30", "20:00", 25), slot("21:30", "22:30", 60), slot("00:30", "00:40", 10, 1))
+    val all = listOf(slot("14:30", "15:30", 60), slot("10:00", "10:30", 30)) + review
+    val day = StudyDay(all, emptyList())
+    val items = agenda(date, ZoneOffset.UTC, emptyList(), day)
+    assertEquals(all, items.map { (it as AgendaItem.Block).block })
+    assertEquals("次日 00:30–00:40", items.last().label)
+    assertTrue(agenda(date.plusDays(1), zone, emptyList(), day).isEmpty())
+    assertEquals(185, overview.copy(todayBlocks = all).plannedMinutes)
+    assertEquals(95, overview.copy(todayBlocks = review).plannedMinutes)
+    assertNull(BlockDraft.edit(review.last()).request(zone)!!.startsAt)
+  }
+
+  @Test fun coldOverviewAndSlowProgressAllowCompletionAndManualRefresh() = runTest {
+    val calls = mutableListOf<Int?>()
+    val gate = CompletableDeferred<Unit>()
+    val api = object : Api() {
+      override suspend fun maimemo(refresh: Int?): MaimemoResponse {
+        calls.add(refresh)
+        gate.await()
+        return json.decodeFromString(progressBody)
+      }
+      override suspend fun studyBlocks(startDate: String, endDate: String): StudyDay = error("redundant day read")
+    }
+    val old = json.encodeToString(overview)
+    assertFalse(old.contains("dayOffset"))
+    assertEquals(0, json.decodeFromString<StudyOverview>(old).todayBlocks.single().dayOffset)
+    assertEquals(overview, json.decodeFromString<StudyOverview>(old.dropLast(1) + ""","maimemo":null}"""))
+    val study = Study(this, api)
+    study.show(dates)
+    runCurrent()
+    assertTrue(study.state.value.ready)
+    assertNull(study.state.value.maimemo)
+    study.status(block, "done")
+    runCurrent()
+    assertEquals("done", study.state.value.overview!!.todayBlocks.single().status)
+    assertEquals(listOf<Int?>(null), calls)
+    gate.complete(Unit)
+    runCurrent()
+    assertEquals("墨墨 · 41/100 词 · 41% · 已学 6 分钟", study.state.value.maimemo!!.text)
+    study.refresh()
+    runCurrent()
+    assertEquals(listOf(null, 1), calls)
+  }
+
+  @Test fun progressUsesSafeStatesAndPreservesStaleCounts() {
+    val ok = json.decodeFromString<MaimemoResponse>(progressBody)
+    assertEquals("墨墨未配置", ok.copy(configured = false).display().text)
+    assertEquals("墨墨未配置", ok.copy(status = "unconfigured").display().text)
+    for ((status, expected) in listOf("error" to "暂不可用", "rate_limited" to "频繁", "unauthorized" to "授权失效")) {
+      val failure = json.decodeFromString<MaimemoResponse>(
+        """{"configured":true,"status":"$status","errorMessage":"private detail"}""").display()
+      assertTrue(failure.retry && failure.text.contains(expected))
+      assertFalse(failure.text.contains("private") || failure.text.contains("0/0"))
+      assertEquals("${ok.display().text} · 缓存 12-24 17:54", ok.copy(status = status, stale = true).display(zone).text)
+    }
+  }
+
+  @Test fun progressExceptionIsIsolatedAndRetry404HidesOnlyProgress() = runTest {
+    val api = object : Api() {
+      override suspend fun maimemo(refresh: Int?): MaimemoResponse {
+        if (refresh == 1) throw error(404)
+        throw java.io.IOException("private detail")
+      }
+    }
+    val study = Study(this, api)
+    study.show(dates)
+    runCurrent()
+    assertEquals(MaimemoDisplay("墨墨进度暂不可用", true), study.state.value.maimemo)
+    study.retryProgress()
+    runCurrent()
+    assertNull(study.state.value.maimemo)
+    assertTrue(study.state.value.ready)
+    assertEquals(1, api.reads)
   }
 
   @Test fun completionSkipReopenAndProgressRefreshWithoutDuplicatingWrites() = runTest {
@@ -278,9 +369,9 @@ class StudyTest {
     assertEquals(StudyState(), demo.state.value)
     val api = object : Api() {
       var available = false
-      override suspend fun studyOverview(date: String, weekStart: String): StudyOverview {
+      override suspend fun studyOverview(date: String): StudyOverview {
         if (!available) throw error(404)
-        return super.studyOverview(date, weekStart)
+        return super.studyOverview(date)
       }
       override suspend fun deleteBlock(id: String): DeletedBlock = throw error(404, """{"error":"block not found"}""")
     }
@@ -299,7 +390,7 @@ class StudyTest {
     val partial = Study(this, object : Api() {
       override suspend fun studyBlocks(startDate: String, endDate: String): StudyDay = throw error(404)
     })
-    partial.show(dates)
+    partial.show(dates.copy(selected = monday.plusDays(1)))
     runCurrent()
     assertEquals(StudyState(unsupported = true), partial.state.value)
     val missingRoute = Study(this, object : Api() {
@@ -317,19 +408,19 @@ class StudyTest {
     val api = object : Api() {
       override suspend fun studyBlocks(startDate: String, endDate: String): StudyDay {
         assertEquals(startDate, endDate)
-        if (startDate == "2027-03-01") withContext(NonCancellable) { delay(100) }
+        if (startDate == "2027-02-28") withContext(NonCancellable) { delay(100) }
         return StudyDay(listOf(block.copy(date = startDate)), emptyList())
       }
     }
     val study = Study(this, api)
-    study.show(dates)
+    study.show(dates.copy(selected = monday.minusDays(1)))
     runCurrent()
     study.show(dates.copy(selected = monday.plusDays(1)))
     runCurrent()
     delay(150)
     assertEquals("2027-03-02", study.state.value.day!!.blocks.single().date)
     assertEquals("2027-03-01", study.state.value.overview!!.todayBlocks.single().date)
-    study.show(dates)
+    study.show(dates.copy(selected = monday.minusDays(1)))
     runCurrent()
     assertNull(study.state.value.day)
     study.clear()

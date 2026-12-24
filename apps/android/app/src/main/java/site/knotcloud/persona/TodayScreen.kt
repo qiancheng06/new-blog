@@ -97,11 +97,12 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study
       Surface(onClick = { detail = true }, shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
           verticalAlignment = Alignment.CenterVertically) {
-          Text(overview.capsule, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+          Text("${overview.capsule} · ${overview.plannedMinutes} 分钟", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
           Icon(Icons.Outlined.ChevronRight, "查看考研计划")
         }
       }
     }
+    if (!demo) plan.maimemo?.let { item { MaimemoRow(it, study::retryProgress) } }
     item { CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show) }
     state.error?.let { error ->
       item {

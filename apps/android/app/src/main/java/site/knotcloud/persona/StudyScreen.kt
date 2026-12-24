@@ -116,6 +116,14 @@ internal fun StudyNotice(study: Study, state: StudyState) {
 }
 
 @Composable
+internal fun MaimemoRow(display: MaimemoDisplay, retry: () -> Unit) {
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Text(display.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    if (display.retry) TextButton(onClick = retry) { Text("重试") }
+  }
+}
+
+@Composable
 internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOverview, back: () -> Unit) {
   val colors = MaterialTheme.colorScheme
   val dates = state.dates ?: return
@@ -156,6 +164,15 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
         Text("＋ 手动新增学习块")
       }
       if (dates.server != dates.device) Text("排程按 ${dates.server} · 今日 ${dates.today}", style = MaterialTheme.typography.bodyMedium)
+    }
+    state.maimemo?.let { display ->
+      item {
+        Card { Box(Modifier.padding(16.dp)) { MaimemoRow(display, study::retryProgress) } }
+      }
+    }
+    item { Text("今日计划 · ${overview.plannedMinutes} 分钟", style = MaterialTheme.typography.titleMedium) }
+    items(overview.todayBlocks, key = { "block-${it.id}" }) { block ->
+      StudyCard(block.agendaItem(), overview.subjects.find { it.id == block.subjectId }, study, state.ready)
     }
     item {
       Text("本周学习 · ${week.doneMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
@@ -235,7 +252,8 @@ private fun BlockEditor(study: Study, state: StudyState, draft: BlockDraft) {
       } else Text(subject?.name.orEmpty())
       OutlinedTextField(draft.title, { study.edit(draft.copy(title = it)) }, label = { Text("标题（默认科目名）") },
         enabled = state.ready, isError = draft.title.trim().length > 80, maxLines = 3)
-      Text("同日时段 · $zone", color = colors.onSurfaceVariant)
+      Text(if (draft.original?.dayOffset == 1) "原时段在次日，调整日期或时间后按所选日保存 · $zone"
+        else "同日时段 · $zone", color = colors.onSurfaceVariant)
       TextButton(onClick = { datePicker = true }, enabled = state.ready) { Text(draft.date.toString()) }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StudyTime("开始", draft.from, state.ready) { study.edit(draft.copy(from = it)) }

@@ -9,8 +9,8 @@ internal data class StudyDates(
   val monday get() = today.with(DayOfWeek.MONDAY)
   // Query the server dates that cover the device's visible day, including DST changes.
   val range get() = CalendarRange(
-    maxOf(LocalDate.of(1900, 1, 1), selected.atStartOfDay(device).withZoneSameInstant(server).toLocalDate()),
-    selected.plusDays(1).atStartOfDay(device).minusNanos(1).withZoneSameInstant(server).toLocalDate(),
+    maxOf(LocalDate.of(1900, 1, 1), minOf(selected, selected.atStartOfDay(device).withZoneSameInstant(server).toLocalDate())),
+    maxOf(selected, selected.plusDays(1).atStartOfDay(device).minusNanos(1).withZoneSameInstant(server).toLocalDate()),
   )
 
   fun preview(week: Boolean) = if (week) GenerateRequest(monday.toString(), monday.plusDays(6).toString(), true)
@@ -29,9 +29,16 @@ internal sealed class AgendaItem(val key: String, val start: Instant?, val label
 private val clock = DateTimeFormatter.ofPattern("HH:mm")
 private fun String.instant() = OffsetDateTime.parse(this).toInstant()
 
+internal fun StudyBlock.agendaItem(): AgendaItem.Block {
+  val start = OffsetDateTime.parse(startsAt)
+  val end = OffsetDateTime.parse(endsAt)
+  val prefix = if (dayOffset == 1) "次日 " else ""
+  return AgendaItem.Block(this, start.toInstant(), "$prefix${start.format(clock)}–${end.format(clock)}")
+}
+
 internal fun agenda(
   date: LocalDate, zone: ZoneId, events: List<Pair<CachedCalendarEvent, LocalSchedule>>, study: StudyDay?,
-): List<AgendaItem> = buildList {
+): List<AgendaItem> = buildList<AgendaItem> {
   for ((event, local) in events) {
     if (date in local.days.first..local.days.last) {
       val label = if (local.days.first == local.days.last) local.label.removePrefix("$date ") else local.label
@@ -47,8 +54,21 @@ internal fun agenda(
     add(item(start.toInstant(), label))
   }
   study?.courses?.forEach { c -> include(c.startsAt, c.endsAt) { start, label -> AgendaItem.Course(c, start, label) } }
-  study?.blocks?.forEach { b -> include(b.startsAt, b.endsAt) { start, label -> AgendaItem.Block(b, start, label) } }
-}.sortedBy { it.start }
+}.sortedBy { it.start }.let { calendar ->
+  // Merge calendar entries into the server sequence without sorting study blocks.
+  buildList {
+    var index = 0
+    for (block in study?.blocks.orEmpty()) {
+      if (block.date != date.toString()) continue
+      val item = block.agendaItem()
+      while (index < calendar.size && compareValues(calendar[index].start, item.start) <= 0) {
+        add(calendar[index++])
+      }
+      add(item)
+    }
+    addAll(calendar.drop(index))
+  }
+}
 
 internal data class BlockDraft(
   val date: LocalDate, val subjectId: String, val title: String = "",
@@ -56,10 +76,15 @@ internal data class BlockDraft(
   val original: StudyBlock? = null, val reopen: Boolean = false,
 ) {
   fun request(zone: ZoneId): BlockWrite? {
+    if (subjectId.isBlank() || title.trim().length > 80) return null
+    if (original?.dayOffset == 1 && date.toString() == original.date &&
+      from == OffsetDateTime.parse(original.startsAt).toLocalTime() &&
+      to == OffsetDateTime.parse(original.endsAt).toLocalTime()) {
+      return BlockWrite(title = title.trim().ifEmpty { original.title }, status = "scheduled".takeIf { reopen })
+    }
     val start = date.atTime(from).atZone(zone)
     val end = date.atTime(to).atZone(zone)
-    if (start.toLocalTime() != from || end.toLocalTime() != to || !end.isAfter(start) ||
-      subjectId.isBlank() || title.trim().length > 80) return null
+    if (start.toLocalTime() != from || end.toLocalTime() != to || !end.isAfter(start)) return null
     val format = DateTimeFormatter.ISO_OFFSET_DATE_TIME
     return BlockWrite(
       subjectId = subjectId.takeIf { original == null },
