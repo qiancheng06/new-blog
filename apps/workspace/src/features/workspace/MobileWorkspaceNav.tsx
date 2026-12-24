@@ -5,7 +5,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
-import { WorkspaceSidebar } from "./WorkspaceSidebar"
+import { SidebarExpandedScope, WorkspaceSidebar } from "./WorkspaceSidebar"
 
 export function MobileWorkspaceNav({ compact = false }: { compact?: boolean }) {
   const pathname = normalizeWorkspacePathname(usePathname())
@@ -90,7 +90,9 @@ export function MobileWorkspaceNav({ compact = false }: { compact?: boolean }) {
             if (event.target instanceof Element && event.target.closest("a")) closeDrawer()
           }}
         >
-          <WorkspaceSidebar />
+          <SidebarExpandedScope>
+            <WorkspaceSidebar />
+          </SidebarExpandedScope>
         </div>
       </aside>
     </>

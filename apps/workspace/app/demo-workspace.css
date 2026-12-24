@@ -8180,3 +8180,851 @@ body {
   font-size: 11px;
   line-height: 1.35;
 }
+
+/* ==========================================================================
+   Home (/) Dual-Mode Layout Toggle: Today-Center (Default) / Agent-Center
+   + /system?tab=settings Home Layout Segmented Control
+   ========================================================================== */
+.demo-shell .home-layout-swap-btn {
+  color: var(--muted);
+}
+.demo-shell .home-layout-swap-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .today-rail-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+/* Mode A (today-center): Center Wide Today Overview Stage (flex: 1) */
+.demo-shell .today-center-stage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+.demo-shell .today-center-header {
+  flex: 0 0 auto;
+  height: 38px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas-bg);
+}
+.demo-shell .today-center-header-left {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.demo-shell .today-center-header-left h1 {
+  margin: 0;
+  flex: 0 0 auto;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  color: var(--ink);
+}
+.demo-shell .today-center-header-left .today-date {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.demo-shell .today-center-header-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.demo-shell .today-center-quick-add {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .today-center-quick-add input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font-size: 12px;
+  outline: 0;
+  transition: border-color .14s ease;
+}
+.demo-shell .today-center-quick-add input:focus {
+  border-color: var(--accent);
+}
+.demo-shell .today-center-quick-add input::placeholder {
+  color: var(--faint);
+}
+
+/* Balanced 2-Column Workspace Grid inside Wide Today Stage */
+.demo-shell .today-center-grid {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--surface-2) 48%, var(--canvas-bg));
+  overflow: hidden;
+}
+.demo-shell .today-center-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+.demo-shell .today-stage-card {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+.demo-shell .today-stage-card .today-rail-sec-head {
+  margin-bottom: 5px;
+}
+.demo-shell .today-stage-card .today-rail-sec-head h2 {
+  font-size: 12.5px;
+}
+
+/* Left Column: Todos + 28 Study + Follow-up (with Orca) */
+.demo-shell .today-stage-todos {
+  flex: 1.06 1 0;
+  min-height: 112px;
+}
+.demo-shell .today-stage-todos .today-todo-list li {
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  min-height: 25px;
+  gap: 8px;
+  padding: 2px 1px;
+  font-size: 12px;
+}
+.demo-shell .today-stage-todos .today-todo-list .check {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border-color: var(--line-strong);
+}
+.demo-shell .today-stage-todos .today-todo-list .check:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.demo-shell .today-stage-study {
+  flex: 0.94 1 0;
+  min-height: 112px;
+}
+.demo-shell .today-stage-study.has-carryover-open {
+  flex: 1.22 1 0;
+}
+.demo-shell .today-stage-study.is-collapsed {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+.demo-shell .today-stage-study.is-collapsed .today-rail-sec-head {
+  margin-bottom: 0;
+}
+
+.demo-shell .today-stage-followup-wrap {
+  flex: 1.14 1 0;
+  min-width: 0;
+  min-height: 124px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.demo-shell .today-stage-followup-wrap.is-collapsed {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+.demo-shell .today-stage-followup-wrap > .today-followup-card {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+.demo-shell .today-stage-followup-wrap > .today-followup-card.is-collapsed {
+  flex: 0 0 auto;
+}
+.demo-shell .today-stage-followup-wrap .today-card-head {
+  margin-bottom: 5px;
+  min-height: 18px;
+}
+.demo-shell .today-stage-followup-wrap .today-card-head h2 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.demo-shell .today-stage-followup-wrap > .today-followup-card.is-collapsed .today-card-head {
+  margin-bottom: 0;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-body {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 5px;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-section {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-section + .today-followup-section {
+  padding-top: 5px;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-subhead {
+  font-size: 11px;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-list {
+  overflow-y: visible;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-row {
+  padding: 2px 4px;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-row strong {
+  font-size: 11.5px;
+  line-height: 1.32;
+}
+.demo-shell .today-stage-followup-wrap .today-followup-row small {
+  font-size: 10.5px;
+  line-height: 1.28;
+}
+.demo-shell .today-stage-followup-wrap .today-orca-section {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.demo-shell .today-stage-followup-wrap .today-orca-row {
+  min-height: 21px;
+  padding: 2px 4px;
+  font-size: 11px;
+  line-height: 1.32;
+}
+.demo-shell .today-stage-followup-wrap .today-orca-hint {
+  font-size: 10px;
+  line-height: 1.2;
+}
+.demo-shell .today-stage-followup-wrap .today-empty-inline {
+  margin: 1px 0;
+  font-size: 11px;
+}
+
+/* Right Column: Mini Calendar + Schedule & Daily Summary */
+.demo-shell .today-stage-calendar {
+  flex: 1.44 1 0;
+  min-height: 214px;
+}
+.demo-shell .today-stage-calendar .today-mini-cal .calendar-week {
+  gap: 2px;
+  font-size: 10.5px;
+}
+.demo-shell .today-stage-calendar .today-mini-cal .calendar-days {
+  gap: 2px;
+  margin-top: 3px;
+}
+.demo-shell .today-stage-calendar .today-mini-cal .calendar-days span {
+  min-height: 20px;
+  font-size: 11px;
+}
+.demo-shell .today-stage-calendar .today-mini-cal .calendar-days .today {
+  width: 20px;
+  height: 20px;
+  background: var(--accent);
+  color: var(--accent-on);
+  font-weight: 600;
+}
+.demo-shell .today-stage-calendar .calendar-days span.has-event::after {
+  bottom: 0;
+  width: 3px;
+  height: 3px;
+  background: var(--accent);
+}
+.demo-shell .today-stage-calendar .calendar-days span.today.has-event::after {
+  background: var(--accent-on);
+}
+.demo-shell .today-stage-calendar .today-rail-schedule-list {
+  flex: 1 1 0;
+  min-height: 44px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  gap: 4px;
+}
+
+.demo-shell .today-stage-summary-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 132px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.demo-shell .today-stage-summary-wrap.is-collapsed {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+.demo-shell .today-stage-summary-wrap > .daily-note-compact {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  overflow: hidden;
+}
+.demo-shell .today-stage-summary-wrap > .daily-note-compact.is-collapsed {
+  flex: 0 0 auto;
+}
+.demo-shell .today-stage-summary-wrap .today-card-head {
+  margin-bottom: 5px;
+  min-height: 18px;
+}
+.demo-shell .today-stage-summary-wrap .today-card-head h2 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.demo-shell .today-stage-summary-wrap > .daily-note-compact.is-collapsed .today-card-head {
+  margin-bottom: 0;
+}
+.demo-shell .today-stage-summary-wrap .daily-note-compact-body {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  padding: 1px 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.demo-shell .today-stage-summary-wrap .daily-note-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.demo-shell .today-stage-summary-wrap .daily-note-compact-highlights {
+  margin: 5px 0 0;
+  padding-left: 15px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.demo-shell .today-stage-summary-wrap .daily-note-topics {
+  margin-top: 6px;
+  gap: 4px;
+}
+.demo-shell .today-stage-summary-wrap .daily-note-topics span {
+  padding: 1.5px 6px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+}
+
+@media (max-height: 820px) and (min-width: 961px) {
+  .demo-shell .today-center-grid {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .demo-shell .today-center-col {
+    gap: 8px;
+  }
+  .demo-shell .today-stage-card,
+  .demo-shell .today-stage-followup-wrap > .today-followup-card,
+  .demo-shell .today-stage-summary-wrap > .daily-note-compact {
+    padding: 6px 9px;
+  }
+  .demo-shell .today-stage-calendar .today-mini-cal .calendar-days span {
+    min-height: 16px;
+    font-size: 10.5px;
+  }
+  .demo-shell .today-stage-calendar .today-mini-cal .calendar-days .today {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+/* Mode A (today-center): Right Compact Agent Companion Rail (364px) */
+.demo-shell .today-agent-canvas.is-rail {
+  flex: 0 0 364px;
+  width: 364px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-header {
+  height: 38px;
+  padding: 0 8px 0 10px;
+  gap: 6px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-header-left {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 4px;
+}
+.demo-shell .today-agent-canvas.is-rail .agent-conv-title-group {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  gap: 3px;
+}
+.demo-shell .today-agent-canvas.is-rail .agent-conv-title-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 5px;
+  font-size: 12px;
+}
+.demo-shell .today-agent-canvas.is-rail .agent-conv-rename-form {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.demo-shell .today-agent-canvas.is-rail .agent-conv-rename-form input {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-header-right {
+  gap: 3px;
+}
+.demo-shell .agent-sync-badge.dot-only {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-stream {
+  padding: 12px 11px 8px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-stream-inner {
+  max-width: none;
+  gap: 11px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-empty {
+  padding: 18px 8px;
+  gap: 8px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-empty h2 {
+  font-size: 13.5px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-starters {
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 100%;
+  gap: 5px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-starters button {
+  padding: 6px 10px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 11.5px;
+}
+.demo-shell .today-agent-canvas.is-rail .agent-user-bubble {
+  max-width: 88%;
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.demo-shell .today-agent-canvas.is-rail .agent-assistant-prose {
+  font-size: 12px;
+  line-height: 1.58;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-composer-wrap {
+  padding: 6px 10px 10px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-composer {
+  max-width: none;
+  border-radius: 10px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-composer textarea {
+  min-height: 34px;
+  padding: 8px 10px 2px;
+  font-size: 12px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-composer-foot {
+  padding: 2px 7px 6px 10px;
+}
+.demo-shell .today-agent-canvas.is-rail .today-agent-send-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+.demo-shell .chat-action-list.compact .chat-action-card {
+  min-width: 0;
+  max-width: 100%;
+}
+.demo-shell .chat-action-list.compact .chat-action-controls {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.demo-shell .chat-injected-memories.compact,
+.demo-shell .chat-injected-memories.compact .chat-injected-list,
+.demo-shell .chat-injected-memories.compact .chat-injected-item {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* /system?tab=settings Home Layout 2-way Segmented Control */
+.demo-shell .ai-setting-group {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.demo-shell .ai-setting-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .ai-layout-segments {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.demo-shell .ai-layout-segments button {
+  min-height: 36px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
+}
+.demo-shell .ai-layout-segments button:hover:not(.active) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.demo-shell .ai-layout-segments button.active {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-on);
+}
+
+/* Responsive fallback for Home (/) dual-mode on narrow / mobile viewports */
+@media (max-width: 960px) {
+  .demo-shell .today-center-stage {
+    flex: 0 0 auto;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .demo-shell .today-center-grid {
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+  .demo-shell .today-center-col,
+  .demo-shell .today-stage-card,
+  .demo-shell .today-stage-followup-wrap,
+  .demo-shell .today-stage-summary-wrap,
+  .demo-shell .today-stage-followup-wrap > .today-followup-card,
+  .demo-shell .today-stage-summary-wrap > .daily-note-compact {
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  .demo-shell .today-agent-canvas.is-rail {
+    flex: 0 0 auto;
+    width: 100%;
+    min-height: 400px;
+    height: auto;
+  }
+}
+
+/* ==========================================================================
+   Sidebar Direction A: Minimal Collapsible Rail (180px <-> 56px Icon Rail),
+   Collapsible Projects Section, Desktop Update Micro Dot & ChatDock Multi-Session Header
+   ========================================================================== */
+.demo-shell .sidebar-brand-row {
+  height: 42px;
+  min-height: 42px;
+  flex: 0 0 42px;
+  padding: 0 6px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.demo-shell .sidebar-brand-row .brand-mark {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+}
+.demo-shell .sidebar-collapse-btn {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  transition: background-color .14s ease, color .14s ease;
+}
+.demo-shell .sidebar-collapse-btn:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.demo-shell .sidebar-collapse-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.demo-shell .sidebar-expand-topbar-btn {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+.demo-shell .sidebar-expand-topbar-btn:hover {
+  color: var(--ink);
+}
+@media (max-width: 900px) {
+  .demo-shell .sidebar-expand-topbar-btn {
+    display: none;
+  }
+}
+
+/* Collapsible Projects Group Header */
+.demo-shell .sidebar-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  line-height: 1.2;
+  transition: color .14s ease;
+}
+.demo-shell .sidebar-section-toggle:hover {
+  color: var(--ink);
+}
+.demo-shell .sidebar-section-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.demo-shell .sidebar-section-chevron {
+  flex: 0 0 auto;
+  transition: transform .15s ease;
+}
+.demo-shell .sidebar-section-chevron.is-open {
+  transform: rotate(90deg);
+}
+.demo-shell .sidebar-projects-section.is-collapsed .sidebar-section-head {
+  padding-bottom: 0;
+}
+
+/* Subtle Sage Update Micro Dot on Bottom System Entry (Desktop Local Bundle) */
+.demo-shell .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link {
+  position: relative;
+}
+.demo-shell .sidebar-system-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--shell-bg);
+  pointer-events: none;
+}
+
+/* Desktop 56px Collapsed Icon Rail */
+@media (min-width: 901px) {
+  .demo-shell[class]:not(.is-resizing) {
+    transition: grid-template-columns .18s cubic-bezier(.22, 1, .36, 1);
+  }
+  :root[data-motion="off"] .demo-shell[class] {
+    transition: none;
+  }
+  .demo-shell[class].sidebar-collapsed {
+    --left-width: 56px;
+  }
+  .demo-shell .resize-handle.left-handle.is-disabled {
+    cursor: default;
+    pointer-events: none;
+  }
+}
+
+.demo-shell .left-sidebar.is-collapsed {
+  overflow: visible;
+  position: relative;
+  z-index: 30;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-brand-row {
+  padding: 0;
+  justify-content: center;
+}
+.demo-shell .left-sidebar.is-collapsed .brand-mark {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  flex: 0 0 auto;
+  justify-content: center;
+  gap: 0;
+  border-radius: 8px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-scroll {
+  padding: 4px 0 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-group {
+  justify-items: center;
+  gap: 4px;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-item {
+  position: relative;
+  width: 34px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  border-radius: 8px;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-count-compact {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 12%, var(--shell-bg));
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--shell-bg);
+  pointer-events: none;
+}
+.demo-shell .left-sidebar.is-collapsed .nav-count-compact.nav-count-accent {
+  background: var(--accent);
+  color: var(--accent-on);
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-projects-collapsed-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  margin-inline: 10px;
+  display: flex;
+  justify-content: center;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-footer.sidebar-bottom-row {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 6px 8px;
+  padding: 8px 0 2px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link {
+  width: 32px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  border-radius: 7px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-footer.sidebar-bottom-row > a.sidebar-bottom-system-link .sidebar-system-update-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+}
+.demo-shell .left-sidebar.is-collapsed .sidebar-avatar-popover {
+  left: calc(100% + 10px);
+  right: auto;
+  bottom: 0;
+  width: 176px;
+}
+
+/* Inline ChatDock Header Multi-Session Parity */
+.demo-shell .assistant-header {
+  gap: 6px;
+  padding: 0 8px 0 10px;
+}
+.demo-shell .assistant-title-row {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 5px;
+  overflow: hidden;
+}
+.demo-shell .assistant-title-row .agent-conv-title-group {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  gap: 3px;
+}
+.demo-shell .assistant-title-row .agent-conv-title-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 5px;
+  font-size: 12px;
+}
+.demo-shell .assistant-title-row .agent-conv-rename-form {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.demo-shell .assistant-title-row .agent-conv-rename-form input {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.demo-shell .assistant-header-actions {
+  flex: 0 0 auto;
+  gap: 3px;
+}

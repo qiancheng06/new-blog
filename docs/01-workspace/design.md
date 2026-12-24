@@ -49,8 +49,9 @@ apps/workspace/
                                DesktopPairingGate.tsx & desktopPairingHelpers.ts（桌面端未配对守卫、无边框 42px 顶栏三键与 mousedown 拖拽、today://pair?... 粘贴自动解析填表、缺失命令/ACL 错误中文升级兜底映射、DesktopSessionContext 共享版本/静默检查更新/流式安装/解除配对状态）、
                                desktopWindowControls.ts（Tauri v2 桌面壳安全探测与 5 个授权无参窗口方法封装 + mousedown(detail=1/2) 拖拽/双击最大化分发 + 交互节点隔离）、
                                profileAvatarApi.ts（GET/PUT/DELETE /api/profile/avatar 适配、PNG/JPG/WebP 校验与 SVG 拒绝、Canvas 160×160 居中正方形裁剪与 <128 KiB 压缩、404 本地降级缓存与跨标签同步）、
-                               四段式左栏 WorkspaceSidebar（180px：左上角 Today 几何品牌图标 + 日常核心 / 对话列表与历史弹窗入口 / SQLite 活跃项目直达 / Web 态设备下载与扫码配对或桌面态当前版本号 + 静默「有更新」角标 + 沉底 24px 个人头像含 7px 在线状态点/向上弹出更换菜单与系统单行）、
-                               首页居中 Agent 主画布 TodayAgentCanvas（顶栏当前会话标题/内联重命名/历史/+新对话 + 已归档只读恢复条）、今日总览与右侧可收起上下文栏 WorkspaceOverview（1440×900 零裁切）、
+                               极简可收窄左栏 WorkspaceSidebar（方向 A：默认 `180px`，一键收起为 `56px` 图标窄栏；顶部 `Today` 几何品牌图标与收起按钮 + 5 个核心主导航「今日 / 计划 / 日历 / 考研 / 复盘与记忆」+ 可折叠「项目」组与 `+` 新建项目 + 底部固定「我」24px 头像含 7px 在线点/向上弹出菜单与 `系统` 入口；彻底移除左栏「设备」与「对话」列表，桌面本地包有新版本时仅在底部 `系统` 入口叠加极轻鼠尾草微圆点并直达 `/system#desktop-update`）、
+                               首页双模式布局总览 WorkspaceOverview & 对话画布 TodayAgentCanvas（`appearance.ts` 持久化 `homeLayout: "today-center" | "agent-center"`，默认「今日居中 + 右侧 364px Agent 伴随栏」，一键换位或经 `/system?tab=settings` 实时切换至「Agent 居中 + 右侧 324px 今日上下文栏」，两种模式均满足 1440×900 & 1366×768 零外层滚动与零底沿裁切；TodayAgentCanvas、/ai 与 ChatDock 顶部均完整保留历史会话搜索/归档/恢复弹窗、`+` 新建对话与内联重命名）、
+                               appearance.ts（`WORKSPACE_APPEARANCE_KEY` 持久化 `theme` / `accentHue` / `motion` / `homeLayout` / `sidebarCollapsed` / `sidebarProjectsCollapsed`，旧版缺失或非法字段均安全回退默认值，通过 `persona-appearance-change` + `storage` 事件实现组件间与跨标签页实时同步且零 SSR hydration mismatch）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
     captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
@@ -153,6 +154,7 @@ apps/workspace/scripts/sync-projects.js
 5. **时间与长度边界零缺陷**：严格使用本地日历键与午夜刷新 Hook，全天事件遵循 exclusive `endDate` 语义，审计原因确保不超过 500 字且完整保留用户等待说明。
 6. **可逆演进**：桌面端方案 B UI 重构隔离在独立话题分支 `feat/desktop-ui-redesign-plan-b`（基线 `develop` @ `0172632`，原子提交 `1e42303`、`11f5652` 及契约/文档同步提交，未合入 `develop`/`master`、未推送远端、未打 tag），完整规格、视觉 Token、三视口深/浅主题实测数据与一键回退命令见 [dashboard-spec.md](dashboard-spec.md)。
 7. **对外应用显示名统一为 `Today`（`feat/rename-app-today-workspace`，基线 `develop@fde462c`）**：PWA `app/manifest.ts`（`name: "Today 工作台"`、`short_name: "Today"`）、`pwaMetadata.ts`（`applicationName` / `appleWebApp.title`）、三大路由组布局 `app/(workspace)/layout.tsx` / `app/(modules)/layout.tsx` / `app/(ai)/layout.tsx`、离线页 `offline/page.tsx`、移动端导航 `MobileWorkspaceNav.tsx`、侧栏 `WorkspaceSidebar.tsx` 及客户端下载卡片 `ClientDownloadsSection.tsx`（`Android（Today）`、`Windows 桌面端（Today）`）统一使用首字母大写的 **`Today`**；严格保持 `today://pair` 扫码/深度链接协议前缀、`releasesApi.ts` 后端接口协议字段值（`appName: "today"` 与安装包文件名）、`.today-*` CSS 类名、环境变量与 storage key 等全部技术标识符不变以保向后兼容。
+8. **首页双模式布局自由切换与左栏方向 A 极简可收窄改造（`feat/workspace-home-layout-toggle`，基线 `develop@6d6c567`）**：纯前端改造，不改动后端接口，Web 与 Windows 桌面端本地静态包同时生效。`appearance.ts` 统一持久化 `homeLayout: "today-center" | "agent-center"`（默认 `"today-center"`）、`sidebarCollapsed: boolean`（默认 `false`）与 `sidebarProjectsCollapsed: boolean`（默认 `false`），兼容旧本地存储且零 SSR hydration mismatch；首页双模式支持一键互换与 `/system?tab=settings` 同步；左栏彻底移除「设备」组与「对话」列表（Web 顶栏下载图标、`/system#client-downloads`、`/system?tab=settings#mobile-pairing` 完整可达；桌面端有更新时仅在底部 `系统` 入口叠加鼠尾草微圆点直达 `/system#desktop-update`；`TodayAgentCanvas`、`/ai` 与 `ChatDock` 顶部均完整提供历史会话弹窗、`+` 新建对话与内联重命名），保留 5 核心导航 + 可折叠 SQLite 项目组 + 底部 `我` / `系统` 固定区，并支持一键在 `180px` 展开态与 `56px` 极简图标窄栏间切换（主画布平滑展宽 `+124px`，头像弹出菜单向右展开不裁切）。
 
 ## 验证
 

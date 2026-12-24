@@ -229,6 +229,20 @@ import {
   type TauriWindowHostLike,
 } from "../src/features/workspace/desktopWindowControls.js"
 import {
+  defaultWorkspaceAppearance,
+  normalizeWorkspaceBoolean,
+  normalizeWorkspaceHomeLayout,
+  parseWorkspaceAppearance,
+  readWorkspaceAppearance,
+  saveWorkspaceAppearance,
+  toggleWorkspaceHomeLayoutValue,
+  updateWorkspaceHomeLayout,
+  updateWorkspaceSidebarCollapsed,
+  updateWorkspaceSidebarProjectsCollapsed,
+  WORKSPACE_APPEARANCE_CHANGE_EVENT,
+  WORKSPACE_APPEARANCE_KEY,
+} from "../src/features/workspace/appearance.js"
+import {
   compressAvatarCanvasToDataUrl,
   computeCenterSquareCrop,
   estimateDataUrlByteLength,
@@ -310,18 +324,22 @@ assert(workspaceSidebar.includes('href: "/"') && workspaceSidebar.includes('labe
 assert(workspaceSidebar.includes('href: "/plan"') && workspaceSidebar.includes('label: "计划"'), "Workspace sidebar must expose Plan as entry 2")
 assert(workspaceSidebar.includes('href: "/calendar"') && workspaceSidebar.includes('label: "日历"'), "Workspace sidebar must expose Calendar as entry 3")
 assert(workspaceSidebar.includes('href: "/ai/review"') && workspaceSidebar.includes('label: "复盘与记忆"'), "Workspace sidebar must expose Review & Memory (/ai/review) as entry 4")
-assert(workspaceSidebar.includes('href="/system"') && workspaceSidebar.includes("系统"), "Workspace sidebar must expose System in compact bottom row")
+assert(
+  workspaceSidebar.includes('"/system"') && workspaceSidebar.includes("系统"),
+  "Workspace sidebar must expose System in compact bottom row",
+)
 assert(
   workspaceSidebar.includes("sidebar-projects-section")
+    && workspaceSidebar.includes("sidebar-section-toggle")
     && workspaceSidebar.includes("runtimeProjects")
     && workspaceSidebar.includes("/plan?project=")
     && workspaceSidebar.includes("/plan?tab=projects&new=1")
-    && workspaceSidebar.includes("sidebar-devices-section")
-    && workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
-    && workspaceSidebar.includes("MOBILE_PAIRING_HREF")
+    && workspaceSidebar.includes("/plan?tab=projects")
+    && !workspaceSidebar.includes("sidebar-devices-section")
+    && !workspaceSidebar.includes("sidebar-conversations-section")
     && workspaceSidebar.includes("pendingProposalsCount")
     && workspaceSidebar.includes("sidebar-bottom-row"),
-  "Workspace sidebar R2 must expose 3 sections (core / active SQLite projects / devices) + compact online/system bottom row",
+  "Workspace sidebar Plan A must expose 5 core nav items + collapsible SQLite projects + compact avatar/system footer without redundant device or conversation lists",
 )
 assert(!workspaceSidebar.includes('href: "/knowledge"') && !workspaceSidebar.includes('href="/knowledge"'), "Frozen knowledge browsing must stay out of primary sidebar")
 assert(!workspaceSidebar.includes('href: "/blog"') && !workspaceSidebar.includes('href="/blog"'), "Frozen blog publishing must stay out of primary sidebar")
@@ -1550,8 +1568,12 @@ assert(
   "ApplicationFrame topbar must expose the compact download icon button pointing to /system#client-downloads",
 )
 assert(
-  workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF") && workspaceSidebar.includes("客户端下载") && workspaceSidebar.includes("扫码配对"),
-  "Plan B R2 sidebar device section must expose direct entries for Client Downloads and Mobile QR Pairing",
+  !workspaceSidebar.includes("sidebar-devices-section")
+    && !workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
+    && !workspaceSidebar.includes("MOBILE_PAIRING_HREF")
+    && !workspaceSidebar.includes("客户端下载")
+    && !workspaceSidebar.includes("扫码配对"),
+  "Sidebar Plan A must remove redundant Devices section (Web topbar & /system keep downloads and pairing reachable)",
 )
 
 const sampleShaAndroid = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
@@ -1962,12 +1984,10 @@ const historyModalSource = readFileSync(
 )
 assert(
   applicationFrame.includes("<ConversationHistoryModal />")
-    && workspaceSidebar.includes("sidebar-conversations-section")
-    && workspaceSidebar.includes("搜索历史对话")
-    && workspaceSidebar.includes("新建对话")
-    && workspaceSidebar.includes("isProtectedDefaultConversation")
-    && !/window\.(prompt|confirm)\(/.test(workspaceSidebar),
-  "Plan B R3: left rail must render compact Conversations section with search, create, inline rename/archive menu (protecting personal:main) and zero native dialogs",
+    && !workspaceSidebar.includes("sidebar-conversations-section")
+    && !workspaceSidebar.includes("sidebar-conv-row")
+    && !/window\.(prompt|confirm|alert)\(/.test(workspaceSidebar),
+  "Sidebar Plan A must remove left-rail conversation list while keeping global ConversationHistoryModal mounted and zero native dialogs",
 )
 assert(
   historyModalSource.includes("SEARCH_DEBOUNCE_MS")
@@ -1981,17 +2001,23 @@ assert(
 )
 assert(
   todayAgentCanvas.includes("agent-conv-title-btn")
+    && todayAgentCanvas.includes("openHistoryModal")
     && todayAgentCanvas.includes("agent-new-conv-btn")
     && todayAgentCanvas.includes("chat-archived-bar")
     && todayAgentCanvas.includes("恢复对话")
     && todayAgentCanvas.includes("disabled={isActiveArchived}")
     && aiChat.includes("agent-conv-title-btn")
+    && aiChat.includes("openHistoryModal")
     && aiChat.includes("agent-new-conv-btn")
     && aiChat.includes("chat-archived-bar")
     && aiChat.includes("恢复对话")
+    && chatDock.includes("agent-conv-title-btn")
+    && chatDock.includes("openHistoryModal")
+    && chatDock.includes("createConversation")
+    && chatDock.includes("renameConversation")
     && chatDock.includes("chat-archived-bar")
     && chatDock.includes("恢复对话"),
-  "Plan B R3: TodayAgentCanvas, AiChatPage, and ChatDock must expose conversation title / +新对话 and archived read-only restore bar",
+  "Sidebar Plan A 0-loss guarantee: TodayAgentCanvas, AiChatPage, and ChatDock must all expose inline rename, history modal trigger, +new conversation, and archived read-only restore bar",
 )
 assert(
   workspaceChatProvider.includes("syncStateMapRef")
@@ -2337,7 +2363,8 @@ assert(
     && workspaceSidebar.includes("更换头像")
     && workspaceSidebar.includes("恢复默认")
     && workspaceSidebar.includes('accept="image/png,image/jpeg,image/webp"')
-    && workspaceSidebar.includes('href="/system"'),
+    && workspaceSidebar.includes('"/system"')
+    && workspaceSidebar.includes("sidebar-bottom-system-link"),
   "WorkspaceSidebar must render bottom-left avatar button with 7px status dot, upward popover, and System link",
 )
 
@@ -3120,10 +3147,11 @@ assert(
 )
 assert(
   workspaceSidebar.includes("DESKTOP_UPDATE_HREF")
-    && workspaceSidebar.includes("有更新")
-    && workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
-    && workspaceSidebar.includes("MOBILE_PAIRING_HREF"),
-  "WorkspaceSidebar must show version + update badge in desktop mode while preserving Client Downloads & QR Pairing in Web mode",
+    && workspaceSidebar.includes("DESKTOP_UPDATE_FOCUS_EVENT")
+    && workspaceSidebar.includes("系统 · 有新版本")
+    && workspaceSidebar.includes("sidebar-system-update-dot")
+    && !workspaceSidebar.includes("sidebar-devices-section"),
+  "WorkspaceSidebar Plan A must indicate desktop updates via subtle dot on bottom System link (linking to /system#desktop-update) with zero Devices section",
 )
 assert(
   DESKTOP_UPDATE_ANCHOR === "desktop-update"
@@ -5606,6 +5634,267 @@ assert(
     && !aiReviewPageSource.includes("window.prompt"),
   "Today, /study, and /ai/review must wire flexible carryover UI with zero english1-2028 preset calls and zero native dialogs",
 )
+
+// Item 106: Home Dual-Mode Layout Toggle (today-center default / agent-center) + /system Appearance Sync
+{
+  assert(
+    defaultWorkspaceAppearance.homeLayout === "today-center",
+    "Workspace appearance must default homeLayout to 'today-center'",
+  )
+  assert(
+    normalizeWorkspaceHomeLayout(undefined) === "today-center"
+      && normalizeWorkspaceHomeLayout(null) === "today-center"
+      && normalizeWorkspaceHomeLayout("") === "today-center"
+      && normalizeWorkspaceHomeLayout("invalid-mode") === "today-center"
+      && normalizeWorkspaceHomeLayout("today-center") === "today-center"
+      && normalizeWorkspaceHomeLayout("agent-center") === "agent-center",
+    "normalizeWorkspaceHomeLayout must accept only 'today-center' | 'agent-center' and safely fallback to 'today-center'",
+  )
+  assert(
+    toggleWorkspaceHomeLayoutValue("today-center") === "agent-center"
+      && toggleWorkspaceHomeLayoutValue("agent-center") === "today-center",
+    "toggleWorkspaceHomeLayoutValue must toggle cleanly between 'today-center' and 'agent-center'",
+  )
+
+  const legacyMissing = parseWorkspaceAppearance(JSON.stringify({ theme: "dark", accentHue: 262, motion: false }))
+  assert(
+    legacyMissing.theme === "dark"
+      && legacyMissing.accentHue === 262
+      && legacyMissing.motion === false
+      && legacyMissing.homeLayout === "today-center",
+    "parseWorkspaceAppearance must preserve legacy fields and fallback missing homeLayout to 'today-center'",
+  )
+  const invalidLayout = parseWorkspaceAppearance(JSON.stringify({ theme: "light", homeLayout: "sidebar-right" }))
+  assert(
+    invalidLayout.homeLayout === "today-center",
+    "parseWorkspaceAppearance must fallback invalid homeLayout values to 'today-center'",
+  )
+  const corrupted = parseWorkspaceAppearance("{broken-json")
+  assert(
+    corrupted.homeLayout === "today-center" && corrupted.theme === "light",
+    "parseWorkspaceAppearance must safely recover from malformed JSON",
+  )
+
+  const backingStore = new Map<string, string>()
+  const dispatchedEvents: string[] = []
+  const fakeStorage = {
+    getItem: (key: string) => backingStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      backingStore.set(key, value)
+    },
+  }
+  const fakeEventTarget = {
+    dispatchEvent: (event: Event) => {
+      dispatchedEvents.push(event.type)
+      return true
+    },
+  }
+
+  assert(
+    readWorkspaceAppearance(fakeStorage).homeLayout === "today-center",
+    "readWorkspaceAppearance must default to 'today-center' when storage is empty",
+  )
+  const switchedToAgent = updateWorkspaceHomeLayout("agent-center", fakeStorage, fakeEventTarget)
+  assert(
+    switchedToAgent.homeLayout === "agent-center"
+      && readWorkspaceAppearance(fakeStorage).homeLayout === "agent-center"
+      && parseWorkspaceAppearance(backingStore.get(WORKSPACE_APPEARANCE_KEY) ?? null).homeLayout === "agent-center"
+      && dispatchedEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspaceHomeLayout('agent-center') must persist to WORKSPACE_APPEARANCE_KEY and dispatch appearance change event",
+  )
+  const savedBackToToday = saveWorkspaceAppearance(
+    { ...switchedToAgent, theme: "dark", homeLayout: "today-center" },
+    fakeStorage,
+    fakeEventTarget,
+  )
+  assert(
+    savedBackToToday.theme === "dark"
+      && savedBackToToday.homeLayout === "today-center"
+      && readWorkspaceAppearance(fakeStorage).homeLayout === "today-center"
+      && readWorkspaceAppearance(fakeStorage).theme === "dark"
+      && dispatchedEvents.length === 2,
+    "saveWorkspaceAppearance must persist combined theme + homeLayout updates and dispatch appearance change event",
+  )
+
+  assert(
+    applicationFrame.includes("homeLayout")
+      && applicationFrame.includes("setHomeLayout")
+      && applicationFrame.includes("toggleHomeLayout")
+      && applicationFrame.includes("WORKSPACE_APPEARANCE_CHANGE_EVENT")
+      && applicationFrame.includes("Agent 栏")
+      && applicationFrame.includes("今日栏")
+      && applicationFrame.includes("today-agent-rail")
+      && applicationFrame.includes("today-context-rail"),
+    "ApplicationFrame must manage homeLayout state, sync appearance events, and adapt topbar right-rail toggle between Agent 栏 and 今日栏",
+  )
+  assert(
+    overview.includes('data-home-layout={homeLayout}')
+      && overview.includes("today-center-stage")
+      && overview.includes("today-center-grid")
+      && overview.includes('placement="rail"')
+      && overview.includes('placement="center"')
+      && overview.includes("HomeLayoutSwapIcon")
+      && overview.includes("换位：Agent 居中")
+      && overview.includes("换位：今日居中")
+      && todayAgentCanvas.includes("HomeLayoutSwapIcon")
+      && todayAgentCanvas.includes("today-agent-rail")
+      && todayAgentCanvas.includes("compact={isRail}")
+      && todayAgentCanvas.includes("换位：Agent 居中")
+      && todayAgentCanvas.includes("换位：今日居中"),
+    "WorkspaceOverview and TodayAgentCanvas must support true wide/rail dual-mode layout with minimal one-click swap controls",
+  )
+  assert(
+    aiSettings.includes("首页布局")
+      && aiSettings.includes("今日居中")
+      && aiSettings.includes("Agent 居中")
+      && aiSettings.includes("data-home-layout-option")
+      && aiSettings.includes("saveWorkspaceAppearance")
+      && aiSettings.includes("readWorkspaceAppearance")
+      && aiSettings.includes("WORKSPACE_APPEARANCE_CHANGE_EVENT"),
+    "AiSettingsPage must expose the two-option '首页布局' control synced bidirectionally via appearance.ts",
+  )
+  assert(
+    compactStyles.includes(".demo-shell .today-center-stage")
+      && compactStyles.includes(".demo-shell .today-center-grid")
+      && compactStyles.includes(".demo-shell .today-agent-canvas.is-rail")
+      && compactStyles.includes(".demo-shell .ai-layout-segments"),
+    "demo-workspace.css must define adaptive center-stage, compact Agent rail, and /system layout segment styles",
+  )
+  for (const [label, src] of [
+    ["appearance.ts", appearance],
+    ["ApplicationFrame.tsx", applicationFrame],
+    ["WorkspaceOverview.tsx", overview],
+    ["TodayAgentCanvas.tsx", todayAgentCanvas],
+    ["AiSettingsPage.tsx", aiSettings],
+    ["WorkspaceSidebar.tsx", workspaceSidebar],
+    ["ChatDock.tsx", chatDock],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must not call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// Item 106 (Sidebar Direction A): Ultra-Clean Rail + Collapsible Projects + 56px Icon Rail Toggle
+{
+  assert(
+    defaultWorkspaceAppearance.sidebarCollapsed === false
+      && defaultWorkspaceAppearance.sidebarProjectsCollapsed === false,
+    "Workspace appearance must default sidebarCollapsed and sidebarProjectsCollapsed to false",
+  )
+  assert(
+    normalizeWorkspaceBoolean(true) === true
+      && normalizeWorkspaceBoolean(false) === false
+      && normalizeWorkspaceBoolean(undefined) === false
+      && normalizeWorkspaceBoolean(null) === false
+      && normalizeWorkspaceBoolean("true") === false
+      && normalizeWorkspaceBoolean(1) === false,
+    "normalizeWorkspaceBoolean must strictly accept booleans and safely fallback",
+  )
+
+  const legacyWithoutSidebarFlags = parseWorkspaceAppearance(
+    JSON.stringify({ theme: "dark", accentHue: 258, motion: true, homeLayout: "agent-center" }),
+  )
+  assert(
+    legacyWithoutSidebarFlags.theme === "dark"
+      && legacyWithoutSidebarFlags.homeLayout === "agent-center"
+      && legacyWithoutSidebarFlags.sidebarCollapsed === false
+      && legacyWithoutSidebarFlags.sidebarProjectsCollapsed === false,
+    "parseWorkspaceAppearance must remain backward compatible when legacy storage omits sidebarCollapsed/sidebarProjectsCollapsed",
+  )
+
+  const invalidSidebarFlags = parseWorkspaceAppearance(
+    JSON.stringify({ theme: "light", sidebarCollapsed: "yes", sidebarProjectsCollapsed: 1 }),
+  )
+  assert(
+    invalidSidebarFlags.sidebarCollapsed === false
+      && invalidSidebarFlags.sidebarProjectsCollapsed === false,
+    "parseWorkspaceAppearance must fallback non-boolean sidebar flags to false",
+  )
+
+  const sidebarStore = new Map<string, string>()
+  const sidebarEvents: string[] = []
+  const mockStorage = {
+    getItem: (key: string) => sidebarStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      sidebarStore.set(key, value)
+    },
+  }
+  const mockEventTarget = {
+    dispatchEvent: (event: Event) => {
+      sidebarEvents.push(event.type)
+      return true
+    },
+  }
+
+  const collapsedState = updateWorkspaceSidebarCollapsed(true, mockStorage, mockEventTarget)
+  assert(
+    collapsedState.sidebarCollapsed === true
+      && collapsedState.sidebarProjectsCollapsed === false
+      && readWorkspaceAppearance(mockStorage).sidebarCollapsed === true
+      && sidebarEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspaceSidebarCollapsed(true) must persist and dispatch appearance change event",
+  )
+  const projectsCollapsedState = updateWorkspaceSidebarProjectsCollapsed(true, mockStorage, mockEventTarget)
+  assert(
+    projectsCollapsedState.sidebarCollapsed === true
+      && projectsCollapsedState.sidebarProjectsCollapsed === true
+      && readWorkspaceAppearance(mockStorage).sidebarProjectsCollapsed === true
+      && sidebarEvents.length === 2,
+    "updateWorkspaceSidebarProjectsCollapsed(true) must persist alongside sidebarCollapsed and dispatch event",
+  )
+  const restoredExpanded = updateWorkspaceSidebarCollapsed(false, mockStorage, mockEventTarget)
+  assert(
+    restoredExpanded.sidebarCollapsed === false
+      && restoredExpanded.sidebarProjectsCollapsed === true,
+    "Toggling sidebarCollapsed must not clobber sidebarProjectsCollapsed",
+  )
+
+  assert(
+    workspaceSidebar.includes("sidebar-brand-row")
+      && workspaceSidebar.includes("sidebar-collapse-btn")
+      && workspaceSidebar.includes("收起侧栏")
+      && workspaceSidebar.includes("sidebar-section-toggle")
+      && workspaceSidebar.includes("展开项目")
+      && workspaceSidebar.includes("收起项目")
+      && workspaceSidebar.includes("sidebar-projects-collapsed-link")
+      && workspaceSidebar.includes("nav-count-compact")
+      && workspaceSidebar.includes("SidebarExpandedScope")
+      && !workspaceSidebar.includes("sidebar-devices-section")
+      && !workspaceSidebar.includes("sidebar-conversations-section")
+      && !workspaceSidebar.includes("日常主对话"),
+    "WorkspaceSidebar must implement Direction A (5 core nav, collapsible projects, 56px icon rail mode, no devices or conversations lists)",
+  )
+  assert(
+    applicationFrame.includes("COLLAPSED_LEFT_WIDTH = 56")
+      && applicationFrame.includes("sidebarCollapsed")
+      && applicationFrame.includes("toggleSidebarCollapsed")
+      && applicationFrame.includes("sidebarProjectsCollapsed")
+      && applicationFrame.includes("toggleSidebarProjectsCollapsed")
+      && applicationFrame.includes("sidebar-expand-topbar-btn")
+      && applicationFrame.includes("展开侧栏")
+      && applicationFrame.includes("sidebar-collapsed")
+      && applicationFrame.includes("href={CLIENT_DOWNLOADS_HREF}"),
+    "ApplicationFrame must control 56px collapsed rail width, topbar expand toggle, and preserve Web download icon",
+  )
+  assert(
+    compactStyles.includes(".demo-shell[class].sidebar-collapsed")
+      && compactStyles.includes("--left-width: 56px")
+      && compactStyles.includes(".demo-shell .left-sidebar.is-collapsed")
+      && compactStyles.includes(".nav-count-compact")
+      && compactStyles.includes(".sidebar-system-update-dot")
+      && compactStyles.includes(".demo-shell .left-sidebar.is-collapsed .sidebar-avatar-popover"),
+    "demo-workspace.css must style 56px collapsed icon rail, compact badges, desktop update dot, and non-clipped avatar popover",
+  )
+  assert(
+    systemPage.includes("CLIENT_DOWNLOADS_ANCHOR")
+      && systemPage.includes("MOBILE_PAIRING_ANCHOR")
+      && systemPage.includes("DESKTOP_UPDATE_ANCHOR")
+      && devicePanel.includes("id={MOBILE_PAIRING_ANCHOR}"),
+    "/system must keep #client-downloads, #mobile-pairing, and #desktop-update anchors fully reachable",
+  )
+}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)

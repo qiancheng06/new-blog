@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import Link from "next/link"
-import { Check, ChevronDown, ChevronLeft, ChevronRight, PanelRightClose, Plus } from "lucide-react"
+import { Check, ChevronDown, ChevronLeft, ChevronRight, PanelRightClose, PanelRightOpen, Plus, RefreshCw } from "lucide-react"
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import {
@@ -43,12 +43,13 @@ import {
   runtimeApiErrorMessage,
   type RuntimeTodo,
 } from "./runtimeWorkApi"
-import { TodayAgentCanvas } from "./TodayAgentCanvas"
+import { HomeLayoutSwapIcon, TodayAgentCanvas } from "./TodayAgentCanvas"
+import { TodayFocus } from "./TodayFocus"
 import { TodayFollowUpCard } from "./TodayFollowUpCard"
 import { useLocalNow } from "./useLocalNow"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
-/** Plan B Today home workspace: Center Companion Agent C-position + collapsible right Today context rail. */
+/** Plan B Today home workspace: dual-mode layout (default Today-center + Agent rail, toggleable to Agent-center + Today rail). */
 export function WorkspaceOverview() {
   const {
     runtimeTodos,
@@ -56,7 +57,7 @@ export function WorkspaceOverview() {
     runtimeErrors,
     refreshRuntime,
   } = useWorkspaceSnapshot()
-  const { todayRailOpen, toggleTodayRail } = useWorkspaceShellControls()
+  const { todayRailOpen, toggleTodayRail, homeLayout, toggleHomeLayout } = useWorkspaceShellControls()
   const now = useLocalNow(() => {
     void refreshRuntime()
   })
@@ -146,129 +147,306 @@ export function WorkspaceOverview() {
     setRefreshTick((current) => current + 1)
   }
 
-  return (
-    <main id="overview" className={`today-dashboard today-planb-layout ${todayRailOpen ? "rail-open" : "rail-collapsed"}`}>
-      <TodayAgentCanvas
-        now={now}
-        runtimeLoading={runtimeLoading}
-        onRefreshAll={handleRefreshAll}
-      />
+  const dateLabel = now
+    ? now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" })
+    : "今天"
 
-      {todayRailOpen ? (
-        <aside id="today-context-rail" className="today-context-rail" aria-label="今日上下文栏">
-          <header className="today-rail-header">
-            <div className="today-rail-header-title">
-              <strong>今日上下文</strong>
-            </div>
+  const isTodayCenter = homeLayout === "today-center"
+
+  const todoListContent = (
+    <>
+      <ul className="today-todo-list">
+        {open.slice(0, 30).map((todo) => (
+          <li key={todo.id}>
             <button
               type="button"
-              className="today-card-icon-btn"
-              onClick={toggleTodayRail}
-              title="收起今日上下文栏"
-              aria-label="收起今日上下文栏"
+              className="check today-inline-check"
+              aria-label={`勾选完成：${todo.title}`}
+              disabled={busyTodoId === todo.id}
+              onClick={() => void handleCompleteTodo(todo)}
             >
-              <PanelRightClose size={13} aria-hidden="true" />
+              <Check size={9} aria-hidden="true" />
             </button>
-          </header>
+            <Link href="/plan?tab=actions" title={todo.title}>{todo.title}</Link>
+            <time className={`today-due-pill ${todayKey && todo.due_date && todo.due_date < todayKey ? "overdue-time" : ""}`}>
+              {todo.due_date ? todo.due_date.slice(5) : "未排期"}
+            </time>
+          </li>
+        ))}
+      </ul>
+      {!runtimeLoading && open.length === 0 ? <p className="today-empty">暂无待办</p> : null}
+    </>
+  )
 
-          <form className="today-rail-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
-            <input
-              type="text"
-              maxLength={500}
-              value={newTitle}
-              placeholder="新建待办…"
-              aria-label="新建今日待办"
-              disabled={creating}
-              onChange={(event) => setNewTitle(event.target.value)}
-            />
-            <button
-              type="submit"
-              className="today-rail-add-btn"
-              disabled={creating || !newTitle.trim()}
-              aria-label="添加待办"
-              title="回车添加"
-            >
-              <Plus size={13} aria-hidden="true" />
-            </button>
-          </form>
-
-          {runtimeErrorBanner ? (
-            <p className="today-rail-banner error" role="status">{runtimeErrorBanner}</p>
-          ) : null}
-          {feedback ? <p className="today-rail-banner" role="status">{feedback}</p> : null}
-          {feedbackError ? <p className="today-rail-banner error" role="alert">{feedbackError}</p> : null}
-
-          <div className="today-rail-stack">
-            <section className="today-rail-section today-rail-todos" aria-label="今日待办">
-              <header className="today-rail-sec-head">
-                <div className="today-card-title">
-                  <h2>今日待办</h2>
-                  <span className="today-count-pill">{open.length}</span>
-                </div>
-                <Link href="/plan?tab=actions" className="text-button">
-                  全部<ChevronRight size={12} aria-hidden="true" />
-                </Link>
-              </header>
-              <div className="today-rail-scroll">
-                <ul className="today-todo-list">
-                  {open.slice(0, 30).map((todo) => (
-                    <li key={todo.id}>
-                      <button
-                        type="button"
-                        className="check today-inline-check"
-                        aria-label={`勾选完成：${todo.title}`}
-                        disabled={busyTodoId === todo.id}
-                        onClick={() => void handleCompleteTodo(todo)}
-                      >
-                        <Check size={9} aria-hidden="true" />
-                      </button>
-                      <Link href="/plan?tab=actions" title={todo.title}>{todo.title}</Link>
-                      <time className={`today-due-pill ${todayKey && todo.due_date && todo.due_date < todayKey ? "overdue-time" : ""}`}>
-                        {todo.due_date ? todo.due_date.slice(5) : "未排期"}
-                      </time>
-                    </li>
-                  ))}
-                </ul>
-                {!runtimeLoading && open.length === 0 ? <p className="today-empty">暂无待办</p> : null}
+  return (
+    <main
+      id="overview"
+      data-home-layout={homeLayout}
+      className={`today-dashboard today-planb-layout layout-${homeLayout} ${todayRailOpen ? "rail-open" : "rail-collapsed"}`}
+    >
+      {isTodayCenter ? (
+        <>
+          <section id="today-main-stage" className="today-center-stage" aria-label="今日总览主画布">
+            <header className="today-center-header">
+              <div className="today-center-header-left">
+                <h1>今日</h1>
+                <span className="today-date">{dateLabel}</span>
+                <TodayFocus />
               </div>
-            </section>
+              <div className="today-center-header-right">
+                <button
+                  type="button"
+                  className="today-card-icon-btn home-layout-swap-btn"
+                  data-home-layout-swap="to-agent-center"
+                  onClick={toggleHomeLayout}
+                  title="换位：Agent 居中"
+                  aria-label="换位：Agent 居中"
+                >
+                  <HomeLayoutSwapIcon size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="today-card-icon-btn"
+                  onClick={handleRefreshAll}
+                  disabled={runtimeLoading}
+                  title="刷新"
+                  aria-label="刷新"
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                </button>
+                {!todayRailOpen ? (
+                  <button
+                    type="button"
+                    className="agent-expand-rail-btn"
+                    onClick={toggleTodayRail}
+                    aria-label="展开 Agent 栏"
+                  >
+                    <PanelRightOpen size={12} aria-hidden="true" />
+                    <span>Agent 栏</span>
+                  </button>
+                ) : null}
+              </div>
+            </header>
 
-            <OverviewCalendar now={now} refreshTick={refreshTick} />
+            <form className="today-center-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
+              <input
+                type="text"
+                maxLength={500}
+                value={newTitle}
+                placeholder="新建待办…"
+                aria-label="新建今日待办"
+                disabled={creating}
+                onChange={(event) => setNewTitle(event.target.value)}
+              />
+              <button
+                type="submit"
+                className="today-rail-add-btn"
+                disabled={creating || !newTitle.trim()}
+                aria-label="添加待办"
+                title="回车添加"
+              >
+                <Plus size={13} aria-hidden="true" />
+              </button>
+            </form>
 
-            <OverviewStudyStrip
-              todayKey={todayKey}
-              refreshTick={refreshTick}
-              collapsed={studyCollapsed}
-              onToggleCollapse={() => setStudyCollapsed((current) => !current)}
+            {runtimeErrorBanner ? (
+              <p className="today-rail-banner error" role="status">{runtimeErrorBanner}</p>
+            ) : null}
+            {feedback ? <p className="today-rail-banner" role="status">{feedback}</p> : null}
+            {feedbackError ? <p className="today-rail-banner error" role="alert">{feedbackError}</p> : null}
+
+            <div className="today-center-grid">
+              <div className="today-center-col today-center-col-left">
+                <section className="today-stage-card today-stage-todos" aria-label="今日待办">
+                  <header className="today-rail-sec-head">
+                    <div className="today-card-title">
+                      <h2>今日待办</h2>
+                      <span className="today-count-pill">{open.length}</span>
+                    </div>
+                    <Link href="/plan?tab=actions" className="text-button">
+                      全部<ChevronRight size={12} aria-hidden="true" />
+                    </Link>
+                  </header>
+                  <div className="today-rail-scroll">
+                    {todoListContent}
+                  </div>
+                </section>
+
+                <OverviewStudyStrip
+                  todayKey={todayKey}
+                  refreshTick={refreshTick}
+                  collapsed={studyCollapsed}
+                  onToggleCollapse={() => setStudyCollapsed((current) => !current)}
+                  variant="stage"
+                />
+
+                <div className={`today-stage-followup-wrap${followUpCollapsed ? " is-collapsed" : ""}`}>
+                  <TodayFollowUpCard
+                    waitingTodos={waiting}
+                    runtimeLoading={runtimeLoading}
+                    refreshTick={refreshTick}
+                    collapsible
+                    collapsed={followUpCollapsed}
+                    onToggleCollapse={() => setFollowUpCollapsed((current) => !current)}
+                    extraSlot={showOrcaFollowUp && orcaSnapshot ? <TodayOrcaFollowUpSection data={orcaSnapshot} /> : undefined}
+                    extraCount={orcaOpenCount}
+                  />
+                </div>
+              </div>
+
+              <div className="today-center-col today-center-col-right">
+                <OverviewCalendar now={now} refreshTick={refreshTick} variant="stage" />
+
+                <div id="daily-note" className={`today-stage-summary-wrap${summaryCollapsed ? " is-collapsed" : ""}`}>
+                  <DailySummaryPanel
+                    compact
+                    refreshTick={refreshTick}
+                    collapsible
+                    collapsed={summaryCollapsed}
+                    onToggleCollapse={() => setSummaryCollapsed((current) => !current)}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {todayRailOpen ? (
+            <TodayAgentCanvas
+              now={now}
+              runtimeLoading={runtimeLoading}
+              onRefreshAll={handleRefreshAll}
+              placement="rail"
             />
+          ) : null}
+        </>
+      ) : (
+        <>
+          <TodayAgentCanvas
+            now={now}
+            runtimeLoading={runtimeLoading}
+            onRefreshAll={handleRefreshAll}
+            placement="center"
+          />
 
-            <section id="daily-note" className="today-rail-bottom" aria-label="总结与待跟进">
-              <DailySummaryPanel
-                compact
-                refreshTick={refreshTick}
-                collapsible
-                collapsed={summaryCollapsed}
-                onToggleCollapse={() => setSummaryCollapsed((current) => !current)}
-              />
-              <TodayFollowUpCard
-                waitingTodos={waiting}
-                runtimeLoading={runtimeLoading}
-                refreshTick={refreshTick}
-                collapsible
-                collapsed={followUpCollapsed}
-                onToggleCollapse={() => setFollowUpCollapsed((current) => !current)}
-                extraSlot={showOrcaFollowUp && orcaSnapshot ? <TodayOrcaFollowUpSection data={orcaSnapshot} /> : undefined}
-                extraCount={orcaOpenCount}
-              />
-            </section>
-          </div>
-        </aside>
-      ) : null}
+          {todayRailOpen ? (
+            <aside id="today-context-rail" className="today-context-rail" aria-label="今日上下文栏">
+              <header className="today-rail-header">
+                <div className="today-rail-header-title">
+                  <strong>今日上下文</strong>
+                </div>
+                <div className="today-rail-header-actions">
+                  <button
+                    type="button"
+                    className="today-card-icon-btn home-layout-swap-btn"
+                    data-home-layout-swap="to-today-center"
+                    onClick={toggleHomeLayout}
+                    title="换位：今日居中"
+                    aria-label="换位：今日居中"
+                  >
+                    <HomeLayoutSwapIcon size={12.5} />
+                  </button>
+                  <button
+                    type="button"
+                    className="today-card-icon-btn"
+                    onClick={toggleTodayRail}
+                    title="收起今日上下文栏"
+                    aria-label="收起今日上下文栏"
+                  >
+                    <PanelRightClose size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </header>
+
+              <form className="today-rail-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={newTitle}
+                  placeholder="新建待办…"
+                  aria-label="新建今日待办"
+                  disabled={creating}
+                  onChange={(event) => setNewTitle(event.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="today-rail-add-btn"
+                  disabled={creating || !newTitle.trim()}
+                  aria-label="添加待办"
+                  title="回车添加"
+                >
+                  <Plus size={13} aria-hidden="true" />
+                </button>
+              </form>
+
+              {runtimeErrorBanner ? (
+                <p className="today-rail-banner error" role="status">{runtimeErrorBanner}</p>
+              ) : null}
+              {feedback ? <p className="today-rail-banner" role="status">{feedback}</p> : null}
+              {feedbackError ? <p className="today-rail-banner error" role="alert">{feedbackError}</p> : null}
+
+              <div className="today-rail-stack">
+                <section className="today-rail-section today-rail-todos" aria-label="今日待办">
+                  <header className="today-rail-sec-head">
+                    <div className="today-card-title">
+                      <h2>今日待办</h2>
+                      <span className="today-count-pill">{open.length}</span>
+                    </div>
+                    <Link href="/plan?tab=actions" className="text-button">
+                      全部<ChevronRight size={12} aria-hidden="true" />
+                    </Link>
+                  </header>
+                  <div className="today-rail-scroll">
+                    {todoListContent}
+                  </div>
+                </section>
+
+                <OverviewCalendar now={now} refreshTick={refreshTick} variant="rail" />
+
+                <OverviewStudyStrip
+                  todayKey={todayKey}
+                  refreshTick={refreshTick}
+                  collapsed={studyCollapsed}
+                  onToggleCollapse={() => setStudyCollapsed((current) => !current)}
+                  variant="rail"
+                />
+
+                <section id="daily-note" className="today-rail-bottom" aria-label="总结与待跟进">
+                  <DailySummaryPanel
+                    compact
+                    refreshTick={refreshTick}
+                    collapsible
+                    collapsed={summaryCollapsed}
+                    onToggleCollapse={() => setSummaryCollapsed((current) => !current)}
+                  />
+                  <TodayFollowUpCard
+                    waitingTodos={waiting}
+                    runtimeLoading={runtimeLoading}
+                    refreshTick={refreshTick}
+                    collapsible
+                    collapsed={followUpCollapsed}
+                    onToggleCollapse={() => setFollowUpCollapsed((current) => !current)}
+                    extraSlot={showOrcaFollowUp && orcaSnapshot ? <TodayOrcaFollowUpSection data={orcaSnapshot} /> : undefined}
+                    extraCount={orcaOpenCount}
+                  />
+                </section>
+              </div>
+            </aside>
+          ) : null}
+        </>
+      )}
     </main>
   )
 }
 
-function OverviewCalendar({ now, refreshTick }: { now: Date | null; refreshTick: number }) {
+function OverviewCalendar({
+  now,
+  refreshTick,
+  variant = "rail",
+}: {
+  now: Date | null
+  refreshTick: number
+  variant?: "rail" | "stage"
+}) {
   const todayKey = now ? toLocalDateKey(now) : ""
   const [cursor, setCursor] = useState<Date | null>(null)
   const [events, setEvents] = useState<CalendarApiEvent[]>([])
@@ -351,7 +529,10 @@ function OverviewCalendar({ now, refreshTick }: { now: Date | null; refreshTick:
   }
 
   return (
-    <section className="today-rail-section today-rail-calendar" aria-label="迷你日历与今日日程">
+    <section
+      className={variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}
+      aria-label="迷你日历与今日日程"
+    >
       <header className="today-rail-sec-head">
         <div className="today-card-title">
           <h2>日程</h2>
@@ -413,11 +594,13 @@ function OverviewStudyStrip({
   refreshTick,
   collapsed,
   onToggleCollapse,
+  variant = "rail",
 }: {
   todayKey: string
   refreshTick: number
   collapsed: boolean
   onToggleCollapse: () => void
+  variant?: "rail" | "stage"
 }) {
   const [overview, setOverview] = useState<StudyOverviewResponse | null>(null)
   const [unavailable, setUnavailable] = useState(false)
@@ -588,7 +771,7 @@ function OverviewStudyStrip({
 
   return (
     <section
-      className={`today-rail-section today-rail-study${collapsed ? " is-collapsed" : ""}${carryoverOpen && hasCarryover ? " has-carryover-open" : ""}`}
+      className={`${variant === "stage" ? "today-stage-card today-stage-study" : "today-rail-section today-rail-study"}${collapsed ? " is-collapsed" : ""}${carryoverOpen && hasCarryover ? " has-carryover-open" : ""}`}
       aria-label="28 考研今日条"
     >
       <header className="today-rail-sec-head">
