@@ -1,5 +1,6 @@
 import {
   deletePersonaJson,
+  extractPersonaErrorCode,
   getPersonaJson,
   patchPersonaJson,
   PersonaApiError,
@@ -14,6 +15,9 @@ export type StudyPreferredSlot = "morning" | "afternoon" | "evening"
 export type StudyBlockStatus = "scheduled" | "done" | "skipped"
 export type StudyBlockSource = "manual" | "auto"
 export type StudyConflictType = "course" | "calendar" | "block"
+export type StudySubjectActivationState = "active" | "planned" | "completed"
+export type StudyOutlineStep = "lecture" | "practice" | "review"
+export type StudyOutlineNodeSource = "default" | "user" | "bot"
 
 export interface StudyPlan {
   id: string
@@ -32,6 +36,13 @@ export interface StudySubject {
   id: string
   planId: string
   key: string
+  activationState: StudySubjectActivationState
+  totalNodes: number
+  lectureDoneCount: number
+  practiceDoneCount: number
+  reviewDoneCount: number
+  needsReviewCount: number
+  weightedProgressPercent: number
   name: string
   color: string
   weeklyTargetMinutes: number
@@ -46,6 +57,72 @@ export interface StudySubject {
   weekScheduledMinutes: number
   weekDoneMinutes: number
   totalDoneMinutes: number
+}
+
+export interface StudyOutlineNode {
+  id: string
+  subjectId: string
+  parentId: string | null
+  title: string
+  sortOrder: number
+  lectureDone: boolean
+  practiceDone: boolean
+  reviewDone: boolean
+  needsReview: boolean
+  notes: string | null
+  source: StudyOutlineNodeSource
+  sourceAuthor: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StudyOutlineRootNode extends StudyOutlineNode {
+  children: StudyOutlineNode[]
+}
+
+export interface StudyOutlineProgress {
+  totalNodes: number
+  lectureDoneCount: number
+  practiceDoneCount: number
+  reviewDoneCount: number
+  needsReviewCount: number
+  weightedProgressPercent: number
+}
+
+export interface StudyOutlineResponse {
+  subjectId: string
+  activationState: StudySubjectActivationState
+  nodes: StudyOutlineRootNode[]
+  progress: StudyOutlineProgress
+  needsReview: StudyOutlineNode[]
+}
+
+export interface FlattenedStudyOutlineNode extends StudyOutlineNode {
+  parentTitle: string | null
+  depth: 0 | 1
+}
+
+export interface CreateStudyOutlineNodeInput {
+  subjectId: string
+  id?: string
+  parentId?: string | null
+  title: string
+  notes?: string | null
+  sortOrder?: number
+  lectureDone?: boolean
+  practiceDone?: boolean
+  reviewDone?: boolean
+  needsReview?: boolean
+}
+
+export interface PatchStudyOutlineNodeInput {
+  title?: string
+  notes?: string | null
+  sortOrder?: number
+  lectureDone?: boolean
+  practiceDone?: boolean
+  reviewDone?: boolean
+  needsReview?: boolean
 }
 
 export interface StudyPeriodTime {
@@ -78,9 +155,85 @@ export interface StudyBlock {
   status: StudyBlockStatus
   notes: string
   source: StudyBlockSource
+  outlineNodeId: string | null
+  outlineStep: StudyOutlineStep | null
   completedAt: string | null
   createdAt: string
   updatedAt: string
+}
+
+export type MaimemoDiagnosisStatus =
+  | "ok"
+  | "partial"
+  | "unconfigured"
+  | "error"
+  | "rate_limited"
+  | "unauthorized"
+
+export type MaimemoBatchKind = "screening" | "high_density" | "mixed"
+export type MaimemoRiskLevel = "safe" | "watch" | "avalanche_risk"
+export type MaimemoRecommendationLevel = "info" | "watch" | "alert"
+
+export interface MaimemoDiagnosisSummary {
+  finished: number
+  total: number
+  studyMinutes: number
+  newCount: number
+  reviewCount: number
+  unstartedCount: number
+  inProgressCount: number
+  trueNewCount: number
+  knownRate: number
+  trueNewDensity: number
+}
+
+export interface MaimemoDiagnosisBatch {
+  addedAt: string
+  total: number
+  finished: number
+  wellFamiliar: number
+  familiar: number
+  vague: number
+  forget: number
+  unstarted: number
+  knownRate: number
+  trueNewDensity: number
+  kind: MaimemoBatchKind
+}
+
+export interface MaimemoForecastDay {
+  date: string
+  due: number
+}
+
+export interface MaimemoDiagnosisForecast {
+  next3Days: MaimemoForecastDay[]
+  next3dTotal: number
+  next7dTotal: number
+  stickingCount: number
+  riskLevel: MaimemoRiskLevel
+}
+
+export interface MaimemoDiagnosisRecommendation {
+  code: string
+  level: MaimemoRecommendationLevel
+  title: string
+  detail: string
+}
+
+export interface MaimemoDiagnosisResponse {
+  configured: boolean
+  status: MaimemoDiagnosisStatus
+  cached: boolean
+  stale: boolean
+  errorMessage: string | null
+  asOf: string | null
+  partial: boolean
+  summary: MaimemoDiagnosisSummary | null
+  batches: MaimemoDiagnosisBatch[]
+  forecast: MaimemoDiagnosisForecast | null
+  cognateClusters: string[][]
+  recommendations: MaimemoDiagnosisRecommendation[]
 }
 
 export type MaimemoStatus =
@@ -195,6 +348,8 @@ export interface StudyCarryoverBlock {
   dayOffset: number
   durationMinutes: number
   status: StudyBlockStatus
+  outlineNodeId: string | null
+  outlineStep: StudyOutlineStep | null
   notes: string | null
 }
 
@@ -284,6 +439,8 @@ export interface StudySchedulePreviewBlock {
   status: StudyBlockStatus
   notes: string
   source: StudyBlockSource
+  outlineNodeId: string | null
+  outlineStep: StudyOutlineStep | null
   completedAt: string | null
   createdAt: string | null
   updatedAt: string | null
@@ -320,6 +477,7 @@ export interface PatchStudyPlanInput {
 
 export interface PatchStudySubjectInput {
   name?: string
+  activationState?: StudySubjectActivationState
   color?: string
   weeklyTargetMinutes?: number
   preferredSlot?: StudyPreferredSlot
@@ -339,6 +497,8 @@ export interface CreateStudyBlockInput {
   title?: string
   notes?: string
   status?: StudyBlockStatus
+  outlineNodeId?: string | null
+  outlineStep?: StudyOutlineStep | null
   incrementUnits?: number
   allowOverlap?: boolean
 }
@@ -351,6 +511,8 @@ export interface PatchStudyBlockInput {
   endsAt?: string
   notes?: string
   status?: StudyBlockStatus
+  outlineNodeId?: string | null
+  outlineStep?: StudyOutlineStep | null
   incrementUnits?: number
   allowOverlap?: boolean
 }
@@ -374,6 +536,140 @@ export const STUDY_SLOT_LABELS: Record<StudyPreferredSlot, string> = {
   morning: "上午",
   afternoon: "下午",
   evening: "晚间",
+}
+
+export const STUDY_ACTIVATION_STATE_OPTIONS: ReadonlyArray<{
+  value: StudySubjectActivationState
+  label: string
+}> = [
+  { value: "active", label: "进行中" },
+  { value: "planned", label: "待开启" },
+  { value: "completed", label: "已完成" },
+]
+
+export const STUDY_OUTLINE_STEP_OPTIONS: ReadonlyArray<{
+  value: StudyOutlineStep
+  label: string
+}> = [
+  { value: "lecture", label: "听课" },
+  { value: "practice", label: "刷题" },
+  { value: "review", label: "二刷" },
+]
+
+export function studyActivationStateLabel(state: StudySubjectActivationState): string {
+  switch (state) {
+    case "planned":
+      return "待开启"
+    case "completed":
+      return "已完成"
+    default:
+      return "进行中"
+  }
+}
+
+export function studyOutlineStepLabel(step: StudyOutlineStep): string {
+  switch (step) {
+    case "practice":
+      return "刷题"
+    case "review":
+      return "二刷"
+    default:
+      return "听课"
+  }
+}
+
+export function formatOutlineNodeSourceBadge(
+  node: Pick<StudyOutlineNode, "source" | "sourceAuthor">,
+): string | null {
+  if (node.source !== "bot") return null
+  const author = node.sourceAuthor?.trim()
+  return author ? `规划师 · ${author}` : "规划师"
+}
+
+export function partitionSubjectsByActivation(subjects: readonly StudySubject[]): {
+  active: StudySubject[]
+  planned: StudySubject[]
+  completed: StudySubject[]
+} {
+  const active: StudySubject[] = []
+  const planned: StudySubject[] = []
+  const completed: StudySubject[] = []
+  for (const subject of subjects) {
+    if (subject.archived) continue
+    if (subject.activationState === "planned") {
+      planned.push(subject)
+    } else if (subject.activationState === "completed") {
+      completed.push(subject)
+    } else {
+      active.push(subject)
+    }
+  }
+  return { active, planned, completed }
+}
+
+export function flattenStudyOutlineNodes(
+  nodes: readonly StudyOutlineRootNode[],
+): FlattenedStudyOutlineNode[] {
+  const out: FlattenedStudyOutlineNode[] = []
+  for (const root of nodes) {
+    out.push({
+      id: root.id,
+      subjectId: root.subjectId,
+      parentId: root.parentId,
+      title: root.title,
+      sortOrder: root.sortOrder,
+      lectureDone: root.lectureDone,
+      practiceDone: root.practiceDone,
+      reviewDone: root.reviewDone,
+      needsReview: root.needsReview,
+      notes: root.notes,
+      source: root.source,
+      sourceAuthor: root.sourceAuthor,
+      createdAt: root.createdAt,
+      updatedAt: root.updatedAt,
+      parentTitle: null,
+      depth: 0,
+    })
+    for (const child of root.children) {
+      out.push({
+        ...child,
+        parentTitle: root.title,
+        depth: 1,
+      })
+    }
+  }
+  return out
+}
+
+export function formatMaimemoRatePercent(ratio: number): string {
+  if (!Number.isFinite(ratio)) return "0%"
+  const clamped = Math.max(0, Math.min(1, ratio))
+  return `${Math.round(clamped * 100)}%`
+}
+
+export function formatMaimemoBatchKindLabel(kind: MaimemoBatchKind): string {
+  switch (kind) {
+    case "screening":
+      return "高熟词快筛批"
+    case "high_density":
+      return "高密度生词批"
+    default:
+      return "混合批"
+  }
+}
+
+export function formatMaimemoRiskBadge(level: MaimemoRiskLevel): {
+  label: string
+  tone: "safe" | "watch" | "alert"
+} {
+  switch (level) {
+    case "avalanche_risk":
+      return { label: "雪崩红线", tone: "alert" }
+    case "watch":
+      return { label: "控速警戒", tone: "watch" }
+    default:
+      return { label: "安全", tone: "safe" }
+  }
 }
 
 export function notifyStudyDataChanged(): void {
@@ -580,6 +876,32 @@ function readBlockSource(value: unknown): StudyBlockSource {
   return value === "auto" ? "auto" : "manual"
 }
 
+function readActivationState(value: unknown): StudySubjectActivationState {
+  if (value === "active" || value === "planned" || value === "completed") {
+    return value
+  }
+  return "active"
+}
+
+function readOutlineStep(value: unknown): StudyOutlineStep | null {
+  if (value === "lecture" || value === "practice" || value === "review") {
+    return value
+  }
+  return null
+}
+
+function readOutlineNodeSource(value: unknown): StudyOutlineNodeSource {
+  if (value === "default" || value === "user" || value === "bot") {
+    return value
+  }
+  return "user"
+}
+
+function readRatio(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(1, value))
+}
+
 function readHexColor(value: unknown, fallback = "#4A6349"): string {
   const text = readString(value)
   return /^#[0-9a-fA-F]{6}$/.test(text) ? text : fallback
@@ -612,10 +934,27 @@ export function normalizeStudySubject(raw: unknown): StudySubject | null {
   if (!id || !name) return null
   const totalUnits = Math.max(1, readNonNegativeInt(row.totalUnits, 1))
   const completedUnits = Math.min(totalUnits, readNonNegativeInt(row.completedUnits, 0))
+  const totalNodes = readNonNegativeInt(row.totalNodes, 0)
+  const lectureDoneCount = readNonNegativeInt(row.lectureDoneCount, 0)
+  const practiceDoneCount = readNonNegativeInt(row.practiceDoneCount, 0)
+  const reviewDoneCount = readNonNegativeInt(row.reviewDoneCount, 0)
+  const needsReviewCount = readNonNegativeInt(row.needsReviewCount, 0)
+  const weightedProgressPercent = typeof row.weightedProgressPercent === "number" && Number.isFinite(row.weightedProgressPercent)
+    ? Math.max(0, Math.min(100, Math.round(row.weightedProgressPercent)))
+    : totalNodes > 0
+      ? Math.max(0, Math.min(100, Math.round(((lectureDoneCount + practiceDoneCount + reviewDoneCount) * 100) / (3 * totalNodes))))
+      : 0
   return {
     id,
     planId: readString(row.planId),
     key: readString(row.key),
+    activationState: readActivationState(row.activationState),
+    totalNodes,
+    lectureDoneCount,
+    practiceDoneCount,
+    reviewDoneCount,
+    needsReviewCount,
+    weightedProgressPercent,
     name,
     color: readHexColor(row.color, "#4A6349"),
     weeklyTargetMinutes: readNonNegativeInt(row.weeklyTargetMinutes, 0),
@@ -630,6 +969,93 @@ export function normalizeStudySubject(raw: unknown): StudySubject | null {
     weekScheduledMinutes: readNonNegativeInt(row.weekScheduledMinutes, 0),
     weekDoneMinutes: readNonNegativeInt(row.weekDoneMinutes, 0),
     totalDoneMinutes: readNonNegativeInt(row.totalDoneMinutes, 0),
+  }
+}
+
+export function normalizeStudyOutlineNode(raw: unknown): StudyOutlineNode | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const id = readString(row.id)
+  const subjectId = readString(row.subjectId)
+  const title = readString(row.title)
+  if (!id || !subjectId || !title) return null
+  return {
+    id,
+    subjectId,
+    parentId: readNullableString(row.parentId),
+    title,
+    sortOrder: readNonNegativeInt(row.sortOrder, 0),
+    lectureDone: row.lectureDone === true,
+    practiceDone: row.practiceDone === true,
+    reviewDone: row.reviewDone === true,
+    needsReview: row.needsReview === true,
+    notes: typeof row.notes === "string" && row.notes.length > 0 ? row.notes : null,
+    source: readOutlineNodeSource(row.source),
+    sourceAuthor: readNullableString(row.sourceAuthor),
+    createdAt: readString(row.createdAt),
+    updatedAt: readString(row.updatedAt),
+  }
+}
+
+export function normalizeStudyOutlineResponse(raw: unknown): StudyOutlineResponse | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  const subjectId = readString(obj.subjectId)
+  if (!subjectId) return null
+
+  const nodes: StudyOutlineRootNode[] = []
+  if (Array.isArray(obj.nodes)) {
+    for (const item of obj.nodes) {
+      const base = normalizeStudyOutlineNode(item)
+      if (!base) continue
+      const rawChildren = Array.isArray((item as Record<string, unknown>).children)
+        ? ((item as Record<string, unknown>).children as unknown[])
+        : []
+      const children = rawChildren
+        .map(normalizeStudyOutlineNode)
+        .filter((child): child is StudyOutlineNode => child !== null)
+      nodes.push({
+        ...base,
+        children,
+      })
+    }
+  }
+
+  const flatCount = nodes.reduce((sum, root) => sum + 1 + root.children.length, 0)
+  const rawProgress = obj.progress && typeof obj.progress === "object"
+    ? (obj.progress as Record<string, unknown>)
+    : {}
+  const totalNodes = typeof rawProgress.totalNodes === "number" && Number.isFinite(rawProgress.totalNodes)
+    ? Math.max(0, Math.trunc(rawProgress.totalNodes))
+    : flatCount
+  const lectureDoneCount = readNonNegativeInt(rawProgress.lectureDoneCount, 0)
+  const practiceDoneCount = readNonNegativeInt(rawProgress.practiceDoneCount, 0)
+  const reviewDoneCount = readNonNegativeInt(rawProgress.reviewDoneCount, 0)
+  const needsReviewCount = readNonNegativeInt(rawProgress.needsReviewCount, 0)
+  const weightedProgressPercent = typeof rawProgress.weightedProgressPercent === "number"
+    && Number.isFinite(rawProgress.weightedProgressPercent)
+    ? Math.max(0, Math.min(100, Math.round(rawProgress.weightedProgressPercent)))
+    : totalNodes > 0
+      ? Math.max(0, Math.min(100, Math.round(((lectureDoneCount + practiceDoneCount + reviewDoneCount) * 100) / (3 * totalNodes))))
+      : 0
+
+  const needsReview = (Array.isArray(obj.needsReview) ? obj.needsReview : [])
+    .map(normalizeStudyOutlineNode)
+    .filter((item): item is StudyOutlineNode => item !== null)
+
+  return {
+    subjectId,
+    activationState: readActivationState(obj.activationState),
+    nodes,
+    progress: {
+      totalNodes,
+      lectureDoneCount,
+      practiceDoneCount,
+      reviewDoneCount,
+      needsReviewCount,
+      weightedProgressPercent,
+    },
+    needsReview,
   }
 }
 
@@ -675,6 +1101,8 @@ export function normalizeStudyBlock(raw: unknown): StudyBlock | null {
   const dayOffset = typeof row.dayOffset === "number" && Number.isFinite(row.dayOffset)
     ? Math.trunc(row.dayOffset)
     : computeStudyBlockDayOffset(date, startsAt)
+  const outlineNodeId = readNullableString(row.outlineNodeId)
+  const outlineStep = outlineNodeId ? readOutlineStep(row.outlineStep) : null
   return {
     id,
     planId: readString(row.planId),
@@ -688,6 +1116,8 @@ export function normalizeStudyBlock(raw: unknown): StudyBlock | null {
     status: readBlockStatus(row.status),
     notes: typeof row.notes === "string" ? row.notes : "",
     source: readBlockSource(row.source),
+    outlineNodeId: outlineNodeId && outlineStep ? outlineNodeId : null,
+    outlineStep: outlineNodeId && outlineStep ? outlineStep : null,
     completedAt: readNullableString(row.completedAt),
     createdAt: readString(row.createdAt),
     updatedAt: readString(row.updatedAt),
@@ -1048,6 +1478,8 @@ export function normalizeStudyCarryoverBlock(raw: unknown): StudyCarryoverBlock 
   const dayOffset = typeof row.dayOffset === "number" && Number.isFinite(row.dayOffset)
     ? Math.trunc(row.dayOffset)
     : computeStudyBlockDayOffset(date, startsAt)
+  const outlineNodeId = readNullableString(row.outlineNodeId)
+  const outlineStep = outlineNodeId ? readOutlineStep(row.outlineStep) : null
   return {
     id,
     date,
@@ -1059,6 +1491,8 @@ export function normalizeStudyCarryoverBlock(raw: unknown): StudyCarryoverBlock 
     dayOffset,
     durationMinutes: readNonNegativeInt(row.durationMinutes, 60),
     status: readBlockStatus(row.status),
+    outlineNodeId: outlineNodeId && outlineStep ? outlineNodeId : null,
+    outlineStep: outlineNodeId && outlineStep ? outlineStep : null,
     notes: readNullableString(row.notes),
   }
 }
@@ -1305,6 +1739,8 @@ export function normalizeStudyScheduleGenerateResponse(raw: unknown): StudySched
     const startsAt = readString(row.startsAt)
     const endsAt = readString(row.endsAt)
     if (!subjectId || !startsAt || !endsAt) continue
+    const outlineNodeId = readNullableString(row.outlineNodeId)
+    const outlineStep = outlineNodeId ? readOutlineStep(row.outlineStep) : null
     blocks.push({
       id: readNullableString(row.id),
       planId: readString(row.planId),
@@ -1317,6 +1753,8 @@ export function normalizeStudyScheduleGenerateResponse(raw: unknown): StudySched
       status: readBlockStatus(row.status),
       notes: typeof row.notes === "string" ? row.notes : "",
       source: readBlockSource(row.source),
+      outlineNodeId: outlineNodeId && outlineStep ? outlineNodeId : null,
+      outlineStep: outlineNodeId && outlineStep ? outlineStep : null,
       completedAt: readNullableString(row.completedAt),
       createdAt: readNullableString(row.createdAt),
       updatedAt: readNullableString(row.updatedAt),
@@ -1598,4 +2036,358 @@ export async function rescheduleStudyCarryoverBatch(
   const result = normalizeCarryoverBatchRescheduleResponse(raw)
   notifyStudyDataChanged()
   return result
+}
+
+// ===== Item 111: Study Outline CRUD & Conflict Helpers =====
+
+export function isStudyOutlineChildrenConflictError(error: unknown): boolean {
+  const status = error instanceof PersonaApiError
+    ? error.status
+    : error && typeof error === "object" && typeof (error as { status?: unknown }).status === "number"
+      ? (error as { status: number }).status
+      : undefined
+  if (status !== 409) return false
+  const payload = error instanceof PersonaApiError
+    ? error.payload
+    : error && typeof error === "object"
+      ? (error as { payload?: unknown }).payload
+      : undefined
+  const code = (error instanceof PersonaApiError ? error.code : undefined) ?? extractPersonaErrorCode(payload) ?? ""
+  const msg = error instanceof Error ? error.message : ""
+  return /children|子章节|子级/i.test(`${code} ${msg}`) || status === 409
+}
+
+export function extractStudyOutlineDeleteErrorMessage(error: unknown): string {
+  if (isStudyOutlineChildrenConflictError(error)) {
+    return "该模块下仍有子章节，请先删除子章节后再删除父模块"
+  }
+  if (error instanceof PersonaApiError && error.status === 404) {
+    return "该大纲节点已不存在，请刷新"
+  }
+  return "删除大纲节点失败，请稍后重试"
+}
+
+export async function fetchStudyOutline(
+  subjectId: string,
+  options: { fetcher?: <T>(path: string) => Promise<T> } = {},
+): Promise<StudyOutlineResponse> {
+  const fetcher = options.fetcher ?? (<T,>(path: string) => getPersonaJson<T>(path))
+  const raw = await fetcher<unknown>(`/api/study/outline?subjectId=${encodeURIComponent(subjectId)}`)
+  const normalized = normalizeStudyOutlineResponse(raw)
+  if (!normalized) {
+    throw new PersonaApiError("考研大纲数据格式异常")
+  }
+  return normalized
+}
+
+export async function createStudyOutlineNode(
+  input: CreateStudyOutlineNodeInput,
+  options: { mutator?: <T>(path: string, body: unknown) => Promise<T> } = {},
+): Promise<StudyOutlineNode> {
+  const mutator = options.mutator ?? (<T,>(path: string, body: unknown) => postPersonaJson<T>(path, body))
+  const raw = await mutator<{ node?: unknown }>("/api/study/outline/nodes", input)
+  const node = normalizeStudyOutlineNode(raw?.node)
+  if (!node) {
+    throw new PersonaApiError("新建大纲节点返回异常")
+  }
+  notifyStudyDataChanged()
+  return node
+}
+
+export async function patchStudyOutlineNode(
+  nodeId: string,
+  input: PatchStudyOutlineNodeInput,
+  options: { mutator?: <T>(path: string, body: unknown) => Promise<T> } = {},
+): Promise<StudyOutlineNode> {
+  const mutator = options.mutator ?? (<T,>(path: string, body: unknown) => patchPersonaJson<T>(path, body))
+  const raw = await mutator<{ node?: unknown }>(
+    `/api/study/outline/nodes/${encodeURIComponent(nodeId)}`,
+    input,
+  )
+  const node = normalizeStudyOutlineNode(raw?.node)
+  if (!node) {
+    throw new PersonaApiError("更新大纲节点返回异常")
+  }
+  notifyStudyDataChanged()
+  return node
+}
+
+export async function deleteStudyOutlineNode(
+  nodeId: string,
+  options: { deleter?: <T>(path: string) => Promise<T> } = {},
+): Promise<{ id: string; deleted: boolean }> {
+  const deleter = options.deleter ?? (<T,>(path: string) => deletePersonaJson<T>(path))
+  const raw = await deleter<{ id?: unknown; deleted?: unknown }>(
+    `/api/study/outline/nodes/${encodeURIComponent(nodeId)}`,
+  )
+  notifyStudyDataChanged()
+  return {
+    id: readString(raw?.id) || nodeId,
+    deleted: raw?.deleted === true,
+  }
+}
+
+// ===== Item 114: MaiMemo Deep Diagnosis Adapter & 409 Single Retry =====
+
+function readMaimemoDiagnosisStatus(value: unknown, configured: boolean): MaimemoDiagnosisStatus {
+  if (
+    value === "ok"
+    || value === "partial"
+    || value === "unconfigured"
+    || value === "error"
+    || value === "rate_limited"
+    || value === "unauthorized"
+  ) {
+    return value
+  }
+  return configured ? "error" : "unconfigured"
+}
+
+function readMaimemoBatchKind(value: unknown): MaimemoBatchKind {
+  if (value === "screening" || value === "high_density" || value === "mixed") {
+    return value
+  }
+  return "mixed"
+}
+
+function readMaimemoRiskLevel(value: unknown): MaimemoRiskLevel {
+  if (value === "safe" || value === "watch" || value === "avalanche_risk") {
+    return value
+  }
+  return "safe"
+}
+
+function readMaimemoRecommendationLevel(value: unknown): MaimemoRecommendationLevel {
+  if (value === "info" || value === "watch" || value === "alert") {
+    return value
+  }
+  return "info"
+}
+
+export function normalizeMaimemoDiagnosisSummary(raw: unknown): MaimemoDiagnosisSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  if (
+    typeof row.finished !== "number"
+    || !Number.isFinite(row.finished)
+    || typeof row.total !== "number"
+    || !Number.isFinite(row.total)
+  ) {
+    return null
+  }
+  return {
+    finished: readNonNegativeInt(row.finished, 0),
+    total: readNonNegativeInt(row.total, 0),
+    studyMinutes: readNonNegativeInt(row.studyMinutes, 0),
+    newCount: readNonNegativeInt(row.newCount, 0),
+    reviewCount: readNonNegativeInt(row.reviewCount, 0),
+    unstartedCount: readNonNegativeInt(row.unstartedCount, 0),
+    inProgressCount: readNonNegativeInt(row.inProgressCount, 0),
+    trueNewCount: readNonNegativeInt(row.trueNewCount, 0),
+    knownRate: readRatio(row.knownRate),
+    trueNewDensity: readRatio(row.trueNewDensity),
+  }
+}
+
+export function normalizeMaimemoDiagnosisBatch(raw: unknown): MaimemoDiagnosisBatch | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const addedAt = readString(row.addedAt)
+  if (!addedAt) return null
+  return {
+    addedAt,
+    total: readNonNegativeInt(row.total, 0),
+    finished: readNonNegativeInt(row.finished, 0),
+    wellFamiliar: readNonNegativeInt(row.wellFamiliar, 0),
+    familiar: readNonNegativeInt(row.familiar, 0),
+    vague: readNonNegativeInt(row.vague, 0),
+    forget: readNonNegativeInt(row.forget, 0),
+    unstarted: readNonNegativeInt(row.unstarted, 0),
+    knownRate: readRatio(row.knownRate),
+    trueNewDensity: readRatio(row.trueNewDensity),
+    kind: readMaimemoBatchKind(row.kind),
+  }
+}
+
+export function normalizeMaimemoDiagnosisForecast(raw: unknown): MaimemoDiagnosisForecast | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const next3Days: MaimemoForecastDay[] = []
+  if (Array.isArray(row.next3Days)) {
+    for (const item of row.next3Days) {
+      if (!item || typeof item !== "object") continue
+      const d = item as Record<string, unknown>
+      const date = readString(d.date)
+      if (!date) continue
+      next3Days.push({
+        date,
+        due: readNonNegativeInt(d.due, 0),
+      })
+    }
+  }
+  return {
+    next3Days,
+    next3dTotal: readNonNegativeInt(row.next3dTotal, next3Days.reduce((s, d) => s + d.due, 0)),
+    next7dTotal: readNonNegativeInt(row.next7dTotal, 0),
+    stickingCount: readNonNegativeInt(row.stickingCount, 0),
+    riskLevel: readMaimemoRiskLevel(row.riskLevel),
+  }
+}
+
+export function normalizeMaimemoDiagnosisResponse(raw: unknown): MaimemoDiagnosisResponse | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.configured !== "boolean" && typeof obj.status !== "string") {
+    return null
+  }
+  const configured = obj.configured === true
+  const status = readMaimemoDiagnosisStatus(obj.status, configured)
+  const cached = obj.cached === true
+  const stale = obj.stale === true
+  const partial = obj.partial === true || status === "partial"
+  const asOf = readNullableString(obj.asOf)
+  const errorMessage = sanitizeMaimemoErrorMessage(readNullableString(obj.errorMessage))
+
+  // Never fabricate 0-valued diagnosis metrics when unconfigured or missing sections.
+  if (!configured || status === "unconfigured") {
+    return {
+      configured: false,
+      status: "unconfigured",
+      cached: false,
+      stale: false,
+      errorMessage: errorMessage ?? "尚未配置墨墨凭据",
+      asOf: null,
+      partial: false,
+      summary: null,
+      batches: [],
+      forecast: null,
+      cognateClusters: [],
+      recommendations: [],
+    }
+  }
+
+  const summary = normalizeMaimemoDiagnosisSummary(obj.summary)
+  const batches = (Array.isArray(obj.batches) ? obj.batches : [])
+    .map(normalizeMaimemoDiagnosisBatch)
+    .filter((item): item is MaimemoDiagnosisBatch => item !== null)
+  const forecast = normalizeMaimemoDiagnosisForecast(obj.forecast)
+
+  const cognateClusters: string[][] = []
+  if (Array.isArray(obj.cognateClusters)) {
+    for (const group of obj.cognateClusters) {
+      if (!Array.isArray(group)) continue
+      const words = group
+        .filter((w): w is string => typeof w === "string" && w.trim().length > 0)
+        .map((w) => w.trim())
+      if (words.length >= 2) {
+        cognateClusters.push(words)
+      }
+    }
+  }
+
+  const recommendations: MaimemoDiagnosisRecommendation[] = []
+  if (Array.isArray(obj.recommendations)) {
+    for (const item of obj.recommendations) {
+      if (!item || typeof item !== "object") continue
+      const rec = item as Record<string, unknown>
+      const title = readString(rec.title)
+      const detail = readString(rec.detail)
+      if (!title || !detail) continue
+      recommendations.push({
+        code: readString(rec.code) || title,
+        level: readMaimemoRecommendationLevel(rec.level),
+        title,
+        detail,
+      })
+    }
+  }
+
+  const fallbackErr = status === "unauthorized"
+    ? MAIMEMO_FALLBACK_MESSAGES.unauthorized
+    : status === "rate_limited"
+      ? MAIMEMO_FALLBACK_MESSAGES.rate_limited
+      : status === "error"
+        ? MAIMEMO_FALLBACK_MESSAGES.error
+        : status === "partial"
+          ? "墨墨数据不完整，仅供参考"
+          : null
+
+  return {
+    configured,
+    status,
+    cached,
+    stale,
+    errorMessage: errorMessage ?? fallbackErr,
+    asOf,
+    partial,
+    summary,
+    batches,
+    forecast,
+    cognateClusters,
+    recommendations,
+  }
+}
+
+export function isMaimemoConfigurationChangedError(error: unknown): boolean {
+  const status = error instanceof PersonaApiError
+    ? error.status
+    : error && typeof error === "object" && typeof (error as { status?: unknown }).status === "number"
+      ? (error as { status: number }).status
+      : undefined
+  if (status !== 409) return false
+  const payload = error instanceof PersonaApiError
+    ? error.payload
+    : error && typeof error === "object"
+      ? (error as { payload?: unknown }).payload
+      : undefined
+  const code = (error instanceof PersonaApiError ? error.code : undefined) ?? extractPersonaErrorCode(payload)
+  if (code === "configuration_changed") return true
+  if (error instanceof Error && error.message.trim() === "configuration_changed") return true
+  return false
+}
+
+export async function fetchMaimemoDiagnosis(
+  options: {
+    refresh?: boolean
+    fetcher?: <T>(path: string) => Promise<T>
+    onConfigurationChanged?: () => void
+  } = {},
+): Promise<MaimemoDiagnosisResponse> {
+  const fetcher = options.fetcher ?? (<T,>(path: string) => getPersonaJson<T>(path))
+  const path = options.refresh
+    ? "/api/study/maimemo/diagnosis?refresh=1"
+    : "/api/study/maimemo/diagnosis"
+
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const raw = await fetcher<unknown>(path)
+      const normalized = normalizeMaimemoDiagnosisResponse(raw)
+      if (!normalized) {
+        return {
+          configured: true,
+          status: "error",
+          cached: false,
+          stale: false,
+          errorMessage: MAIMEMO_FALLBACK_MESSAGES.error,
+          asOf: null,
+          partial: false,
+          summary: null,
+          batches: [],
+          forecast: null,
+          cognateClusters: [],
+          recommendations: [],
+        }
+      }
+      return normalized
+    } catch (error) {
+      lastError = error
+      if (attempt === 0 && isMaimemoConfigurationChangedError(error)) {
+        options.onConfigurationChanged?.()
+        continue
+      }
+      throw error
+    }
+  }
+  throw lastError
 }
