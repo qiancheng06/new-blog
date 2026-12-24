@@ -4,6 +4,7 @@ import { Suspense, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { Archive, BellRing, CheckSquare, FolderKanban, Layers3, X } from "lucide-react"
+import { ProjectProgressSection } from "@/features/projects/ProjectProgressSection"
 import { RuntimeProjectsPanel } from "@/features/projects/RuntimeProjectsPanel"
 import { RuntimeTodosPanel } from "@/features/todos/RuntimeTodosPanel"
 import { useWorkspaceSnapshot } from "@/features/workspace/WorkspaceDataProvider"
@@ -140,15 +141,21 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
           <RuntimeProjectsPanel
             searchQuery={searchQuery}
             defaultCreateOpen={openCreateProject}
+            selectedProjectId={projectId}
           />
         ) : null}
         {tab === "actions" ? (
-          <RuntimeTodosPanel
-            key={`actions-${projectId}`}
-            initialFilter="open"
-            searchQuery={searchQuery}
-            projectId={projectId}
-          />
+          <div className="plan-stack">
+            {selectedProject ? (
+              <ProjectProgressSection project={selectedProject} />
+            ) : null}
+            <RuntimeTodosPanel
+              key={`actions-${projectId}`}
+              initialFilter="open"
+              searchQuery={searchQuery}
+              projectId={projectId}
+            />
+          </div>
         ) : null}
         {tab === "waiting" ? (
           <RuntimeTodosPanel
