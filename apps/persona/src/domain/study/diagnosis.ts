@@ -3,14 +3,14 @@ import { addDays, daysBetween } from "./time.js"
 export type Word = {
   voc_id: string
   voc_spelling: string
-  first_response: "WELL_FAMILIAR" | "FAMILIAR" | "VAGUE" | "FORGET" | "STUDY_RESPONSE_UNSPECIFIED"
+  first_response: "WELL_FAMILIAR" | "FAMILIAR" | "VAGUE" | "FORGET" | "CANCEL_WELL_FAMILIAR" | "STUDY_RESPONSE_UNSPECIFIED"
   is_new: boolean
   is_finished: boolean
 }
 export type RecordRow = {
   voc_id: string
-  add_date: string
-  next_study_date: string
+  add_date?: string
+  next_study_date?: string
   last_response?: string
   tags?: string[] | null
 }
@@ -86,7 +86,8 @@ export function diagnose(asOf: string, progress: { finished: number; total: numb
   const due = Array<number>(7).fill(0)
   const added = new Map<string, string>()
   for (const record of records) {
-    added.set(record.voc_id, new Date(record.add_date).toISOString())
+    if (record.add_date) added.set(record.voc_id, new Date(record.add_date).toISOString())
+    if (!record.next_study_date) continue
     const offset = daysBetween(day, shanghai(record.next_study_date))
     if (record.last_response === "WELL_FAMILIAR" && offset > 365) continue
     if (offset >= 1 && offset <= 7) due[offset - 1]++

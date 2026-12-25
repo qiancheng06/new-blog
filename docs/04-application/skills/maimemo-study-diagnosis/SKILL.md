@@ -11,16 +11,18 @@ Analyze MaiMemo (墨墨背单词) study telemetry to separate "familiar-word scr
 
 All analysis is **read-only**. Never persist or print `apiToken` / `MAIMEMO_API_TOKEN`. Respect official rate limits (20 req/10s, 40 req/60s, 2000 req/5h) and cache snapshots (e.g., 90s TTL).
 
+Today exposes `GET /api/study/maimemo` and `GET /api/study/maimemo/diagnosis` (device routes add `/mobile/v1` after `/api`). Only the backend calls the following JSON RPCs under `https://open.maimemo.com/open/api/v1/memo/study/`. Use one Bearer prefix. Reject nonempty `errors` or `success === false` before reading `json.data ?? json`. HTTP 401 and 403 mean unauthorized.
+
 | Dataset | MaiMemo OpenAPI v1 | `memo-api` CLI (non-interactive safe) | Key Fields |
 |---|---|---|---|
-| Daily progress | `GET /study/progress` | `"" \| memo-api study progress -O json` | `finished`, `total`, `study_time` (ms) |
-| Today's words | `GET /study/today?limit=1000` | `"" \| memo-api study today -l 1000 -O json` | `voc_id`, `voc_spelling`, `order`, `first_response`, `is_new`, `is_finished` |
-| Study records | `GET /study/records?limit=1000` | `"" \| memo-api study records -l 1000 -O json` | `voc_id`, `voc_spelling`, `add_date`, `next_study_date`, `last_response`, `study_count`, `tags` |
-| Sticking words | `GET /study/records?tag=STICKING` | `"" \| memo-api study records -t STICKING -O json` | `records[]`, `count` |
+| Daily progress | `POST get_study_progress {}` | `"" \| memo-api study progress -O json` | `finished`, `total`, `study_time` (ms) |
+| Today's words | `POST get_today_items {"voc_ids":[],"spellings":[],"limit":1000}` | `"" \| memo-api study today -l 1000 -O json` | `voc_id`, `voc_spelling`, `order`, `first_response`, `is_new`, `is_finished` |
+| Study records | `POST query_study_records {"voc_ids":[],"spellings":[],"as_count":false,"limit":1000}` | `"" \| memo-api study records -l 1000 -O json` | `voc_id`, `voc_spelling`, `add_date`, `next_study_date`, `last_response`, `study_count`, `tags` |
+| Sticking words | `POST query_study_records {"voc_ids":[],"spellings":[],"tags":["STICKING"],"as_count":true,"limit":1000}` | `"" \| memo-api study records -t STICKING -c -O json` | `count` (records optional) |
 
 Notes:
-- Always pass `limit=1000` (default is 50) and paginate if `total > 1000`.
-- `first_response` values: `WELL_FAMILIAR` (too easy / mastered), `FAMILIAR` (known), `VAGUE` (fuzzy), `FORGET` (unknown), `STUDY_RESPONSE_UNSPECIFIED` (not started yet).
+- SDK 1.3.1 has no offset parameter. Follow explicit server pagination only. Deduplicate by voc_id and mark truncated results partial. Use the STICKING count when tags or rows are missing.
+- `first_response` values: `WELL_FAMILIAR` (too easy / mastered), `FAMILIAR` (known), `VAGUE` (fuzzy), `FORGET` (unknown), `STUDY_RESPONSE_UNSPECIFIED` (also the default when omitted), `CANCEL_WELL_FAMILIAR` (mastery withdrawn).
 - In non-interactive shells, close stdin (e.g., `"" | memo-api ...`) so CLI subcommands never hang waiting for EOF.
 
 ## 2. Five-Step Deterministic Analysis
@@ -90,7 +92,7 @@ Apply rules based on metrics + learner constraints (e.g., sleep cutoff, daily ti
 When embedding this analysis inside **Today** (`apps/persona` backend + `/study` page + Today AI Companion):
 
 - **Backend (`apps/persona`)**:
-  - Extend MaiMemo sync/snapshot service (or add a read-only endpoint such as `GET /study/maimemo/diagnosis`) to fetch `/study/progress`, `/study/today?limit=1000`, and `/study/records?limit=1000` using the configured credential (DB key or `MAIMEMO_API_TOKEN`), cached with the existing credential-isolated snapshot store.
+  - Use the diagnosis endpoint above. The backend reads the DB key first, falls back to `MAIMEMO_API_TOKEN` and isolates cached results by credential.
   - Return a deterministic JSON payload:
     ```json
     {

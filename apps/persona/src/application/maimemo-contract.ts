@@ -22,17 +22,18 @@ const fallback = randomUUID()
 let expected = fallback
 let calls = 0
 let invalid = 0
-let mode: number | "timeout" | "disconnect" | "slow" = 200
+let mode: number | "business" | "rejected" | "direct" | "timeout" | "disconnect" | "slow" = 200
 let release!: () => void
 let started!: () => void
 const slow = new Promise<void>(resolve => { release = resolve })
 const waiting = new Promise<void>(resolve => { started = resolve })
 const upstream = createServer(async (req, res) => {
+  if (req.method !== "POST") return res.writeHead(404).end()
   calls++
   let body = ""
   for await (const chunk of req) body += chunk
-  if (req.method !== "GET" || req.url !== "/open/api/v1/study/progress" ||
-      req.headers.authorization !== "Bearer " + expected || body !== "") invalid++
+  if (req.url !== "/open/api/v1/memo/study/get_study_progress" || req.headers["content-type"] !== "application/json" ||
+      req.headers.authorization !== "Bearer " + expected || body !== "{}") invalid++
   if (mode === "timeout") return
   if (mode === "disconnect") return res.destroy()
   if (mode === "slow") {
@@ -40,13 +41,17 @@ const upstream = createServer(async (req, res) => {
     await slow
   }
   res.statusCode = typeof mode === "number" ? mode : 200
-  res.end(JSON.stringify({ progress: { finished: 41, total: 100, study_time: 386109 }, private: secret }))
+  const progress = { finished: 41, total: 100, study_time: 386109 }
+  res.end(JSON.stringify(mode === "direct" ? progress : { data: { progress }, private: secret,
+    success: mode !== "rejected", errors: mode === "business" ? [{ message: secret }] : [] }))
 })
 upstream.listen(0, "127.0.0.1")
 await once(upstream, "listening")
 const addr = upstream.address()
 assert(addr && typeof addr !== "string")
-process.env.MAIMEMO_API_BASE_URL = "http://127.0.0.1:" + addr.port + "/open/api/v1/"
+const base = "http://127.0.0.1:" + addr.port + "/open"
+assert.equal((await fetch(base + "/api/v1/study/progress")).status, 404)
+process.env.MAIMEMO_API_BASE_URL = base + "/api/v1/"
 const { initializeDb, queryOne, run, query } = await import("../infra/db/pool.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 initializeDb()
@@ -113,7 +118,10 @@ try {
   process.env.MAIMEMO_CONFIG_PATH = dir
   assert.equal((await call(path)).configured, false)
   process.env.MAIMEMO_CONFIG_PATH = file
-  expected = process.env.MAIMEMO_API_TOKEN = secret
+  process.env.MAIMEMO_API_TOKEN = " Bearer Bearer "
+  assert.equal((await call(path)).configured, false)
+  expected = secret
+  process.env.MAIMEMO_API_TOKEN = " bEaReR Bearer  " + secret + " "
   mode = "slow"
   const cfg = "/integrations/maimemo/config"
   const test = "/integrations/maimemo/test"
@@ -124,9 +132,14 @@ try {
   await call(cfg, {}, 403, undefined, "PUT", "https://invalid.example")
   const cors = await fetch(root + cfg, { method: "OPTIONS", headers: { Origin: "http://127.0.0.1:5173" } })
   assert.match(cors.headers.get("access-control-allow-methods")!, /PUT/)
+  run("UPDATE maimemo_config SET api_key=' Bearer '")
   assert.equal((await call(cfg)).source, "env")
   expected = fallback
-  assert.equal((await put({ apiKey: fallback })).source, "db")
+  await call(cfg, { apiKey: " Bearer " }, 400, undefined, "PUT")
+  await call(test, { apiKey: "Bearer Bearer" }, 400)
+  assert.equal((await put({ apiKey: " Bearer Bearer " + fallback + " " })).source, "db")
+  assert(queryOne("SELECT api_key FROM maimemo_config").api_key === fallback)
+  run("UPDATE maimemo_config SET api_key=?", [" bearer " + fallback + " "])
   const staleRequest = call(path, undefined, 409)
   await Promise.race([waiting, staleRequest.then(() => assert.fail("expected slow upstream"))])
   expected = secret
@@ -192,8 +205,13 @@ try {
   assert.equal((await device("/status")).topology, undefined)
   const saved = await call(cfg)
   expected = fallback
-  mode = 401
-  assert.equal((await call(test, { apiKey: fallback })).status, "unauthorized")
+  process.env.MAIMEMO_API_BASE_URL = base
+  for (mode of [403, 401]) {
+    mock.timers.tick(5000)
+    assert.deepEqual(await call(test, { apiKey: " Bearer bearer " + fallback + " " }), {
+      ok: false, status: "unauthorized", errorMessage: "墨墨 API Key 无效或已过期，请检查后重试",
+    })
+  }
   await call(test, {}, 429)
   assert.deepEqual(await call(cfg), saved)
   assert.equal((await put({ apiKey: fallback, dailyGoal: 30 })).today, null)
@@ -210,10 +228,17 @@ try {
   assert.equal(restored.today.finished, 41)
   expected = secret
   mock.timers.tick(5100)
-  mode = 200
+  mode = "direct"
+  process.env.MAIMEMO_API_BASE_URL = base + "/api/v1"
   assert.equal((await call(test, {})).ok, true)
+  for (mode of ["business", "rejected"] as const) {
+    mock.timers.tick(5000)
+    assert.equal((await call(test, {})).status, "error")
+  }
   assert.deepEqual(await call(cfg), restored)
   safe(query("SELECT payload FROM events"))
+  safe(query("SELECT * FROM maimemo_daily_snapshots"))
+  safe(query("SELECT * FROM maimemo_requests"))
   const baseline = calls
   mode = 200
   const client = new Maimemo(() => "today")
@@ -256,6 +281,19 @@ try {
   assert.equal((await rollover.get(true)).stale, true)
   mock.timers.tick(16000)
   assert.equal((await rollover.get(false)).cached, false)
+  delete process.env.MAIMEMO_API_BASE_URL
+  const original = globalThis.fetch
+  let target = ""
+  try {
+    globalThis.fetch = async (url, init) => {
+      target = String(url)
+      return original(base + "/api/v1/memo/study/get_study_progress", init)
+    }
+    assert.equal((await new Maimemo(() => "today").get(true)).status, "ok")
+    assert.equal(target, "https://open.maimemo.com/open/api/v1/memo/study/get_study_progress")
+  } finally {
+    globalThis.fetch = original
+  }
   assert.equal(invalid, 0)
   await (await import("./diagnosis-contract.js")).verifyDiagnosis(call, token)
   console.log("Maimemo contract passed")
