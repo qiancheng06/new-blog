@@ -2,7 +2,7 @@ import { z } from "zod"
 import { remainingWords, saveSnapshot, settings } from "../domain/study/maimemo.js"
 import { studyDay, StudyError } from "../domain/study/time.js"
 import { unsafeDisplayText } from "../domain/event/visibility.js"
-import { Maimemo, messages } from "../infra/maimemo.js"
+import { Maimemo, messages, normalizeMaimemoKey } from "../infra/maimemo.js"
 import { queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 
 export { getDiagnosis } from "../domain/study/maimemo.js"
@@ -52,9 +52,9 @@ export function maimemoConfig() {
   }
 }
 
-const key = z.string().trim().max(4096).regex(/^[!-~]*$/)
+const key = z.string().trim().transform(normalizeMaimemoKey).pipe(z.string().min(1).max(4096).regex(/^[!-~]+$/))
 const configSchema = z.strictObject({
-  apiKey: key.optional(), clearApiKey: z.boolean().optional(),
+  apiKey: z.union([z.string().trim().length(0), key]).optional(), clearApiKey: z.boolean().optional(),
   book: z.string().trim().min(1).max(100).refine(v => !unsafeDisplayText(v)).nullish(),
   dailyGoal: z.int().min(1).max(100000).nullish(), cacheSeconds: z.int().min(15).max(86400).nullish(),
 })
@@ -66,9 +66,9 @@ export function updateMaimemo(input: unknown) {
   if (data.clearApiKey && data.apiKey) throw new StudyError("invalid_config")
   return withImmediateTransaction(() => {
     const { row, token } = settings()
-    const next = data.clearApiKey || data.apiKey === "" ? null : data.apiKey ?? row.api_key
+    const next = data.clearApiKey || data.apiKey === "" ? null : data.apiKey ?? (normalizeMaimemoKey(row.api_key) || null)
     const book = data.book === undefined ? row.book : data.book
-    if ([token, next, process.env.MAIMEMO_API_TOKEN?.trim()].some(k => k && book?.includes(k))) {
+    if ([token, next, normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN)].some(k => k && book?.includes(k))) {
       throw new StudyError("invalid_config")
     }
     run(`UPDATE maimemo_config SET api_key=?, book=?, daily_goal=?, cache_seconds=?,
@@ -82,7 +82,7 @@ export function updateMaimemo(input: unknown) {
 
 let nextTest = 0
 export async function testMaimemo(input: unknown) {
-  const parsed = z.strictObject({ apiKey: key.min(1).optional() }).safeParse(input)
+  const parsed = z.strictObject({ apiKey: key.optional() }).safeParse(input)
   if (!parsed.success) throw new StudyError("invalid_config")
   const token = parsed.data.apiKey ?? settings().token
   if (!token) throw new StudyError("unconfigured")

@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto"
 import { z } from "zod"
 
-export function maimemoAccount(token = process.env.MAIMEMO_API_TOKEN?.trim()) {
+export function normalizeMaimemoKey(value?: string | null) {
+  return (value ?? "").trim().replace(/^(?:Bearer(?:\s+|$))+/i, "")
+}
+
+export function maimemoAccount(value = process.env.MAIMEMO_API_TOKEN) {
+  const token = normalizeMaimemoKey(value)
   return token ? createHash("sha256").update(token).digest("hex") : "none"
 }
 
 const count = z.int().nonnegative()
-export const progressSchema = z.object({ progress: z.object({ finished: count, total: count, study_time: count }) })
+const progress = z.object({ finished: count, total: count, study_time: count })
+export const progressSchema = z.union([z.object({ progress }), progress.transform(progress => ({ progress }))])
 function parse(input: unknown) {
   const { progress: { finished, total, study_time: studyTimeMs } } = progressSchema.parse(input)
   return {
@@ -17,7 +23,7 @@ function parse(input: unknown) {
 }
 
 export const messages = {
-  unauthorized: "墨墨授权失效，请检查服务端配置",
+  unauthorized: "墨墨 API Key 无效或已过期，请检查后重试",
   rate_limited: "墨墨请求过于频繁，请稍后重试",
   error: "墨墨进度暂时不可用，请稍后重试",
 }
@@ -47,8 +53,8 @@ export class Maimemo {
   private pending?: Promise<Result>
 
   constructor(private today: () => string, private timeoutMs = 8000,
-    private token = process.env.MAIMEMO_API_TOKEN?.trim(), private source: "env" | "db" = "env",
-    private cacheMs = ttl()) {}
+    private token = process.env.MAIMEMO_API_TOKEN, private source: "env" | "db" = "env",
+    private cacheMs = ttl()) { this.token = normalizeMaimemoKey(token) }
 
   // Overview never reads files or starts an upstream request.
   cached(): Result | undefined {
@@ -82,7 +88,7 @@ export class Maimemo {
     const day = this.today()
     let failure: Failure = "error"
     try {
-      const response = await readStudy(token, "progress", AbortSignal.timeout(this.timeoutMs))
+      const response = await readStudy(token, "get_study_progress", AbortSignal.timeout(this.timeoutMs))
       if (response.ok) {
         const progress = parse(response.data)
         this.lastAttempt = { at: new Date().toISOString(), status: "ok" }
@@ -110,8 +116,10 @@ export class Maimemo {
 
 // Reserve before dispatch, including failed attempts. All processes sharing
 // the database compete for the same credential's sliding windows.
-export async function readStudy(token: string, path: "progress" | `today?${string}` | `records?${string}`,
-  signal: AbortSignal): Promise<{ ok: true; data: unknown } | { ok: false; failure: Failure }> {
+export async function readStudy(credential: string, path: "get_study_progress" | "get_today_items" | "query_study_records",
+  signal: AbortSignal, body: object = {}): Promise<{ ok: true; data: unknown } | { ok: false; failure: Failure }> {
+  const token = normalizeMaimemoKey(credential)
+  if (!token) return { ok: false, failure: "unauthorized" }
   const { queryOne, run, withImmediateTransaction } = await import("./db/pool.js")
   const account = maimemoAccount(token)
   signal.throwIfAborted()
@@ -125,14 +133,21 @@ export async function readStudy(token: string, path: "progress" | `today?${strin
     return true
   })
   if (!reserved) return { ok: false, failure: "rate_limited" }
-  const base = (process.env.MAIMEMO_API_BASE_URL?.trim() || "https://open.maimemo.com/open/api/v1").replace(/\/+$/, "")
-  const response = await fetch(base + "/study/" + path, {
-    method: "GET", headers: { Authorization: "Bearer " + token }, redirect: "error", signal,
+  const base = (process.env.MAIMEMO_API_BASE_URL?.trim() || "https://open.maimemo.com/open")
+    .replace(/\/+$/, "").replace(/(?:\/api\/v1)+$/, "")
+  const response = await fetch(base + "/api/v1/memo/study/" + path, {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(body), redirect: "error", signal,
   })
   if (!response.ok) {
     await response.body?.cancel()
-    return { ok: false, failure: response.status === 401 ? "unauthorized" : response.status === 429 ? "rate_limited" : "error" }
+    const unauthorized = response.status === 401 || response.status === 403
+    return { ok: false, failure: unauthorized ? "unauthorized" : response.status === 429 ? "rate_limited" : "error" }
   }
-  const data = await response.json()
-  return { ok: true, data }
+  const json = await response.json()
+  const errors = json?.errors
+  if (json?.success === false || (typeof errors === "object" && errors !== null ? Object.keys(errors).length : errors)) {
+    return { ok: false, failure: "error" }
+  }
+  return { ok: true, data: json?.data ?? json }
 }

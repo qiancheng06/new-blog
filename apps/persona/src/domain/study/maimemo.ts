@@ -1,14 +1,15 @@
 import { diagnose, shanghai } from "./diagnosis.js"
 import { fetchDiagnosis, StudyUnavailable } from "../../infra/maimemo-diagnosis.js"
-import { maimemoAccount, messages } from "../../infra/maimemo.js"
+import { maimemoAccount, messages, normalizeMaimemoKey } from "../../infra/maimemo.js"
 import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
 import { addDays, studyDay, StudyError } from "./time.js"
 
 export function settings() {
   const row = queryOne("SELECT * FROM maimemo_config WHERE id=1")
-  const token: string | undefined = row.api_key || process.env.MAIMEMO_API_TOKEN?.trim()
+  const dbKey = normalizeMaimemoKey(row.api_key)
+  const token = dbKey || normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN)
   const account = maimemoAccount(token)
-  const source = row.api_key ? "db" as const : "env" as const
+  const source = dbKey ? "db" as const : "env" as const
   return { row, token, account, source, identity: account + ":" + row.revision }
 }
 
