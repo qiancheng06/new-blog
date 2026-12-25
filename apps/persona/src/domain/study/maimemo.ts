@@ -1,6 +1,8 @@
-import { maimemoAccount } from "../../infra/maimemo.js"
-import { query, queryOne, run } from "../../infra/db/pool.js"
-import { addDays, studyDay } from "./time.js"
+import { diagnose, shanghai } from "./diagnosis.js"
+import { fetchDiagnosis, StudyUnavailable } from "../../infra/maimemo-diagnosis.js"
+import { maimemoAccount, messages } from "../../infra/maimemo.js"
+import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
+import { addDays, studyDay, StudyError } from "./time.js"
 
 export function settings() {
   const row = queryOne("SELECT * FROM maimemo_config WHERE id=1")
@@ -32,4 +34,46 @@ export function remainingWords(date = studyDay()) {
     recentUnfinishedDays: unfinished.length,
     recentRemainingTotal: unfinished.reduce((sum, row) => sum + row.remaining, 0),
   }
+}
+
+type Diagnosis = ReturnType<typeof diagnose>
+type Session = { identity: string; day: string; snapshot?: Diagnosis; pending?: ReturnType<typeof refreshDiagnosis> }
+let session: Session | undefined
+
+async function refreshDiagnosis(owner: Session, token: string) {
+  const current = () => owner === session && settings().identity === owner.identity && shanghai(new Date().toISOString()) === owner.day
+  try {
+    const data = await fetchDiagnosis(token, current)
+    if (!current()) throw new StudyError("configuration_changed", 409)
+    const asOf = new Date().toISOString()
+    const result = diagnose(asOf, data.progress, data.words, data.records, data.stickingCount, data.partial)
+    const { total, finished, study_time: studyTimeMs } = data.progress
+    withImmediateTransaction(() => {
+      if (!current()) throw new StudyError("configuration_changed", 409)
+      saveSnapshot({ total, finished, remaining: total - finished, studyTimeMs }, asOf)
+    })
+    owner.snapshot = result.partial ? undefined : result
+    return { configured: true, status: result.partial ? "partial" : "ok", cached: false, stale: false,
+      errorMessage: result.partial ? "墨墨数据不完整，仅供参考" : null, ...result }
+  } catch (error) {
+    if (!current()) throw new StudyError("configuration_changed", 409)
+    const status = error instanceof StudyUnavailable ? error.failure : "error"
+    const old = owner.snapshot
+    return { configured: true, status, cached: !!old, stale: !!old, errorMessage: messages[status], ...old }
+  }
+}
+
+export async function getDiagnosis(refresh = false) {
+  const { identity, token } = settings()
+  const day = shanghai(new Date().toISOString())
+  if (session?.identity !== identity || session.day !== day) session = { identity, day }
+  if (!token) return { configured: false, status: "unconfigured", cached: false, stale: false, errorMessage: "尚未配置墨墨凭据" }
+  const owner = session
+  if (owner.pending) return owner.pending
+  const old = owner.snapshot
+  if (!refresh && old && Date.now() - Date.parse(old.asOf) < 90000) {
+    return { configured: true, status: "ok", cached: true, stale: false, errorMessage: null, ...old }
+  }
+  owner.pending = refreshDiagnosis(owner, token).finally(() => { owner.pending = undefined })
+  return owner.pending
 }

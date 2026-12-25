@@ -185,6 +185,7 @@ try {
   const rotated = await refresh(refreshed.refreshToken)
   await request("/v1/calendar", { token: refreshed.accessToken, expected: 401 })
   await request("/v1/session/revoke", { method: "POST", token: rotated.accessToken })
+  await request("/v1/study/outline?subjectId=test", { token: rotated.accessToken, expected: 401 })
   await verifyConversationAuthentication(rotated.accessToken)
   await verifyDeviceAuth(rotated.accessToken)
   await request("/v1/chat/sync", { token: rotated.accessToken, expected: 401 })

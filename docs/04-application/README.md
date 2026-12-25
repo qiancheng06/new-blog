@@ -25,6 +25,8 @@ Application 是 Workspace 与 Persona OS 之间的编排层。
 
 ## 常读文档
 
+- [墨墨深度诊断 Skill](skills/maimemo-study-diagnosis/SKILL.md) 与[双端只读契约](study-plan.md#墨墨深度诊断)。
+
 - [多级记忆接口](memory-v2.md) 汇总 Web 与设备的读写、分页、确认、审核与引用。
 - [2028 考研计划与学期课表](study-plan.md) 覆盖双端时间盒、空档和冲突、周排程预览与提交、打卡、只读复盘及 Web 管理导入。
 

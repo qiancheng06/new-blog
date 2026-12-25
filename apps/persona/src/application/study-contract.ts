@@ -14,7 +14,7 @@ const second = "2027-03-02"
 const at = (date: string, time: string) => `${date}T${time}:00+08:00`
 const span = (date: string, start: string, end: string) => ({ date, startsAt: at(date, start), endsAt: at(date, end) })
 const changes = () => queryOne("SELECT total_changes() AS n").n
-type Call = (path: string, method?: string, body?: unknown, expected?: number, headers?: Record<string, string>) => Promise<any>
+export type Call = (path: string, method?: string, body?: unknown, expected?: number, headers?: Record<string, string>) => Promise<any>
 
 export async function verifyStudy(port: number, token?: string) {
   const web = `http://127.0.0.1:${port}/api`
@@ -74,6 +74,10 @@ export async function verifyStudy(port: number, token?: string) {
     ["政治", "politics", "#A25E44", 240, "evening", "章", 20, 0],
     ["控制工程", "control_eng", "#6F5B8E", 720, "afternoon", "章", 12, 0],
   ])
+  const { verifyOutline } = await import("./study-outline-contract.js")
+  await verifyOutline(call, admin, initial.subjects, web, token)
+  // Exercise the original four-subject scheduler with all four explicitly active.
+  for (const s of initial.subjects) await call("/study/subjects/" + s.id, "PATCH", { activationState: "active" })
   const patch = { targetSchool: "模拟院校", targetMajor: "模拟专业", examDate: "2027-12-19", stage: "sprint", dailyTargetMinutes: 300 }
   assert.deepEqual((await call("/study/plan", "PATCH", patch)).plan, (await call(view)).plan)
   assert.equal((await call(view)).plan.targetSchool, patch.targetSchool)
@@ -348,7 +352,8 @@ async function verifyCarryover(call: Call, subjectId: string, prefix: string) {
   await post("missing", "complete", 404)
   mock.timers.tick(7.5 * 3600000)
   const older = await add("2026-12-17", "08:00", "08:30")
-  const move = await add(yesterday, "14:00", "15:00", { title: "高数极限强化", notes: "复习" })
+  const outlineNodeId = (await call("/study/outline?subjectId=" + subjectId)).nodes[0].id
+  const move = await add(yesterday, "14:00", "15:00", { outlineNodeId, outlineStep: "review", title: "高数极限强化", notes: "复习" })
   const overview = (await call(view)).carryover
   assert.deepEqual(overview.blocks.map((b: Block) => b.id), [move.id, tail.id, older.id])
   assert.equal(overview.unfinishedMinutes, 100)
@@ -374,6 +379,8 @@ async function verifyCarryover(call: Call, subjectId: string, prefix: string) {
   assert.equal(count(), before)
   assert.deepEqual((await call(view)).carryover, overview)
   const moved = await post(move.id, "reschedule")
+  assert.equal(moved.replacement.outlineNodeId, outlineNodeId)
+  assert.equal(moved.replacement.outlineStep, "review")
   assert.equal(moved.block.status, "skipped")
   assert.equal(moved.block.notes, "复习\n已顺延至 " + date)
   assert.equal(moved.replacement.startsAt, at(date, "10:15"))

@@ -5,6 +5,8 @@ import { unsafeDisplayText } from "../domain/event/visibility.js"
 import { Maimemo, messages } from "../infra/maimemo.js"
 import { queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 
+export { getDiagnosis } from "../domain/study/maimemo.js"
+
 let active: { identity: string; client: Maimemo } | undefined
 function current() {
   const { identity, token, source, row } = settings()

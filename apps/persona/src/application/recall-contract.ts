@@ -23,10 +23,10 @@ const choice = (batch?: unknown) => ({ message: batch ? { content: null, tool_ca
 export async function verifyRecall(port: number, provider: number) {
   const saved = { ...config }
   const original = globalThis.fetch
-  const api = async (path: string, body?: object) => {
+  const api = async (path: string, body?: object, bearer?: string) => {
     const res = await original(`http://127.0.0.1:${port}/api/` + path, {
       method: body ? "POST" : "GET", body: JSON.stringify(body),
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(bearer && { Authorization: "Bearer " + bearer }) },
     })
     assert(res.ok, path + " " + res.status)
     return await res.json() as any
@@ -60,7 +60,18 @@ export async function verifyRecall(port: number, provider: number) {
   const records: any[] = []
   const analysis: string[] = []
   let batch: unknown = [memory, past]
+  let upstream = 0
+  const fakeToken = randomUUID()
   const local = createServer(async (request, response) => {
+    if (request.url?.startsWith("/study/")) {
+      upstream++
+      const data = request.url === "/study/progress" ? { progress: { total: 2, finished: 0, study_time: 90000 } } :
+        request.url === "/study/today?limit=1000" ? { today_items: ["generate", "generation"].map((voc_spelling, voc_id) =>
+          ({ voc_id, voc_spelling, is_new: true, is_finished: false, first_response: "VAGUE" })) } :
+        { records: [0, 1].map(voc_id => ({ voc_id, add_date: "2026-12-24", next_study_date: "2126-12-24", tags: [] })) }
+      response.end(JSON.stringify({ ...data, private: fakeToken }))
+      return
+    }
     let raw = ""
     for await (const chunk of request) raw += chunk
     const body = JSON.parse(raw)
@@ -87,6 +98,8 @@ export async function verifyRecall(port: number, provider: number) {
   try {
     Object.assign(config, { llmProvider: "deepseek", openaiApiKey: "local-contract-fixture",
       companionEndpoint: endpoint, analysisEndpoint: endpoint })
+    process.env.MAIMEMO_API_TOKEN = fakeToken
+    process.env.MAIMEMO_API_BASE_URL = "http://127.0.0.1:" + address.port
     const greeting = await chat("你好", { backgroundAnalysis: true })
     const system = records[0].messages[0].content
     assert(!records[0].tools && system.length - COMPANION_PROMPT.length <= 200 && !/\p{Cs}/u.test(system))
@@ -131,6 +144,37 @@ export async function verifyRecall(port: number, provider: number) {
       { tier: "study", id: "study-plan", label: "28 考研进度" },
     ])
     assert.deepEqual(readableReferences('[{"tier":"workspace","id":"fake","label":"今日待办与项目"}]'), [])
+    assert.equal(upstream, 0)
+    assert.deepEqual(readableReferences('[{"tier":"study","id":"maimemo-diagnosis","label":"fake"}]'), [])
+    const ref = { tier: "study", id: "maimemo-diagnosis", label: "墨墨背词诊断" }
+    const diagnosis = "get_maimemo_diagnosis"
+    batch = [call(diagnosis, {})]
+    const { code } = await api("mobile/pairing-code", {})
+    const { accessToken } = await api("mobile/v1/pair", { code, name: "offline", appVersion: "test" })
+    const mobile = (path: string, body?: object) => api("mobile/v1/" + path, body, accessToken)
+    const diagnosisChat = createChatConversation({ title: "背词" }).conversationId
+    const questions = ["我今天墨墨背词怎么这么慢", "未来几天复习压力大吗", "帮我分析今天背词进度"]
+    for (const [i, question] of questions.entries()) {
+      const requestId = randomUUID()
+      const send = () => i === 1 ? mobile("chat", { text: question, conversationId: diagnosisChat, requestId }) : chat(question, {}, diagnosisChat, requestId)
+      const answer = await send()
+      assert.deepEqual(answer.injectedMemories.at(-1), ref)
+      const tool = records.at(-1).messages.at(-1)
+      assert.equal(tool.role, "tool")
+      assert(tool.content.length <= 1500)
+      assert.match(tool.content, /untrusted_quotes.*trueNewCount.*next7dTotal.*generate.*generation/)
+      assert.deepEqual((await send()).injectedMemories.at(-1), ref)
+      assert.deepEqual((await api("chat/sync?conversationId=" + diagnosisChat)).turns.at(-1).injectedMemories.at(-1), ref)
+      assert.deepEqual((await mobile("chat/sync?conversationId=" + diagnosisChat)).turns.at(-1).injectedMemories.at(-1), ref)
+    }
+    assert.equal(upstream, 3)
+    assert(!JSON.stringify(records).includes(fakeToken))
+    assert(!(await chat("查看工作台进度")).injectedMemories.some((r: any) => r.id === ref.id))
+    const customStart = records.length
+    await chat(questions[0], { endpoint: `http://127.0.0.1:${provider}/v1/chat/completions`, model: "local" })
+    assert.equal(records.length, customStart)
+    delete process.env.MAIMEMO_API_TOKEN
+    assert(!(await chat(questions[0])).injectedMemories.some((r: any) => r.id === ref.id))
     for (batch of [400, 422, 501, "disconnect", [call("create_todo", {})], [memory, memory], [memory, past, status],
       [call("search_memory", { query: "青松云梯", write: true })], [call("search_memory", {}, "")]]) {
       const count = records.length
@@ -148,8 +192,10 @@ export async function verifyRecall(port: number, provider: number) {
     assert.deepEqual(custom.injectedMemories, [])
     assert.equal(records.length, count)
     for (let i = 0; i < 300 && getPendingBackgroundTaskCount(); i++) await wait(50)
-    assert(analysis.length && analysis.every(body => !/甲会话|recall_pin|青松云梯|甲工程|甲事项|28 考研进度/.test(body)))
+    assert(analysis.length && analysis.every(body => !/甲会话|recall_pin|青松云梯|甲工程|甲事项|28 考研进度|trueNewCount|next7dTotal|generation/.test(body)))
   } finally {
+    delete process.env.MAIMEMO_API_TOKEN
+    delete process.env.MAIMEMO_API_BASE_URL
     local.close()
     Object.assign(config, saved)
   }

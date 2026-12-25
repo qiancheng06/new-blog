@@ -23,14 +23,14 @@ export function carryover(planId: string, date: string) {
   const names = new Map(subjects(planId).map(s => [s.id, s.name]))
   const groups = new Map<string, { subjectId: string; subjectName: string; unfinishedCount: number; unfinishedMinutes: number }>()
   let unfinishedMinutes = 0
-  const blocks = pending(planId, date).map(({ id, date, subjectId, title, startsAt, endsAt, dayOffset, durationMinutes, status, notes }) => {
+  const blocks = pending(planId, date).map(({ id, date, subjectId, title, startsAt, endsAt, dayOffset, durationMinutes, status, outlineNodeId, outlineStep, notes }) => {
     const subjectName = names.get(subjectId)!
     const group = groups.get(subjectId) ?? { subjectId, subjectName, unfinishedCount: 0, unfinishedMinutes: 0 }
     group.unfinishedCount++
     group.unfinishedMinutes += durationMinutes
     groups.set(subjectId, group)
     unfinishedMinutes += durationMinutes
-    return { id, date, subjectId, subjectName, title, startsAt, endsAt, dayOffset, durationMinutes, status, notes: notes || null }
+    return { id, date, subjectId, subjectName, title, startsAt, endsAt, dayOffset, durationMinutes, status, outlineNodeId, outlineStep, notes: notes || null }
   })
   return { windowDays, unfinishedCount: blocks.length, unfinishedMinutes, blocks, bySubject: [...groups.values()] }
 }
@@ -50,7 +50,7 @@ function skip(block: Block, reason: string) {
 }
 
 function reschedule(block: Block, date: string, startsAt?: string, endsAt?: string) {
-  const { subjectId, title, durationMinutes } = block
+  const { subjectId, title, durationMinutes, outlineNodeId, outlineStep } = block
   const now = Date.now()
   if (!startsAt || !endsAt) {
     const { freeSlots } = getStudyRange({ startDate: date, dayStart: "09:30", dayEnd: "23:30" })
@@ -66,7 +66,7 @@ function reschedule(block: Block, date: string, startsAt?: string, endsAt?: stri
     if (!startsAt || !endsAt) throw new StudyError("目标日可用空档不足，请改选日期或手动调整时间", 409)
   }
   if (Date.parse(startsAt) < now) throw new StudyError("顺延时间不能早于当前时间")
-  const replacement = saveBlock({ subjectId, title, date, startsAt, endsAt, durationMinutes },
+  const replacement = saveBlock({ subjectId, title, date, startsAt, endsAt, durationMinutes, outlineNodeId, outlineStep },
     undefined, { previous: block.notes, reason: "顺延自 " + block.date })
   return { block: skip(block, "已顺延至 " + date), replacement }
 }

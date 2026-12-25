@@ -361,6 +361,7 @@ export function recordReferences(items: InjectedMemory[]) {
 export const workspaceLabels = {
   todos: "今日待办", projects: "活跃项目", working_state: "当前工作态", all: "今日待办与项目",
 } as const
+export const diagnosisReference: InjectedMemory = { tier: "study", id: "maimemo-diagnosis", label: "墨墨背词诊断" }
 export const studyReference: InjectedMemory = { tier: "study", id: "study-plan", label: "28 考研进度" }
 
 export function conversationTitle(id: string) {
@@ -413,7 +414,7 @@ export function readableReferences(stored: string): InjectedMemory[] {
         const live = conversationTitle(id)
         return live ? [{ tier, id, label: live }] : []
       }
-      if (tier === "study") return id === studyReference.id && label === studyReference.label ? [studyReference] : []
+      if (tier === "study") return [studyReference, diagnosisReference].filter(ref => ref.id === id && ref.label === label)
       if (tier === "workspace") return Object.hasOwn(workspaceLabels, id) &&
         workspaceLabels[id as keyof typeof workspaceLabels] === label ? [{ tier, id, label }] : []
       if (!Object.hasOwn(tables, tier) || !isReviewableText(label)) return []

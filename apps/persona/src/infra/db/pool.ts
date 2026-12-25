@@ -3,6 +3,7 @@ import DatabaseConstructor from "better-sqlite3"
 import { join, dirname, resolve } from "path"
 import { fileURLToPath } from "url"
 import { readFileSync, existsSync, mkdirSync } from "fs"
+import { seedSubject } from "./study-defaults.js"
 import { migrateProjectTodoSchema } from "./project-todo-migration.js"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -56,7 +57,17 @@ export function initializeDb(): void {
       _db.exec(`DROP TRIGGER IF EXISTS memory_search_${tier}_insert;
                 DROP TRIGGER IF EXISTS memory_search_${tier}_update;`)
     }
+    const newOutline = !queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='study_outline_nodes'")
     _db.exec(sql)
+    const newState = ensureColumn("study_subjects", "activation_state",
+      "TEXT NOT NULL DEFAULT 'active' CHECK(activation_state IN ('active','planned','completed'))")
+    ensureColumn("study_blocks", "outline_node_id", "TEXT REFERENCES study_outline_nodes(id)")
+    ensureColumn("study_blocks", "outline_step", "TEXT CHECK(outline_step IN ('lecture','practice','review'))")
+    if (newOutline || newState) {
+      for (const { id, key, name } of query("SELECT id,key,name FROM study_subjects")) {
+        seedSubject(run, id, key, name, newState, newOutline)
+      }
+    }
     if (!query("PRAGMA table_info(maimemo_daily_snapshots)").some(row => row.name === "account")) {
       const definition = sql.match(/CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots \([\s\S]*?\n\);/)![0]
       _db.exec("ALTER TABLE maimemo_daily_snapshots RENAME TO old_maimemo")
@@ -218,7 +229,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
+  tableName: "study_blocks" | "study_subjects" | "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
   columnName: string,
   definition: string,
 ): boolean {
