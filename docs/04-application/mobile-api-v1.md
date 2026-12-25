@@ -47,7 +47,8 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、PUT、DELETE /profile/avatar | GET、PUT、DELETE /profile/avatar | 共用 user_avatar。GET 默认 {hasAvatar,contentType,updatedAt,dataUrl}，raw=1 取原图，无图 404。PUT {dataUrl} 校验 PNG/JPEG/WebP 文件头、规范 Base64、350 KiB JSON 和 256 KiB 解码上限，DELETE 清空 |
 | GET、POST /projects · GET /projects/:id | GET、POST /projects · GET /projects/:id | status、topic、limit、offset → {items,total,limit,offset}。创建 name、summary?、topics? → 201 {eventId,project}，详情 {project} |
 | POST /projects/:id/details · POST /projects/:id/state | POST /projects/:id/details · POST /projects/:id/state | 必传 reason，详情至少一项 name、summary、topics。状态 status 为 active、paused、done、archived，返回 {eventId,project,workingStateEventId?} |
-| 复用上述两个 POST | PATCH、DELETE /projects/:id | PATCH 传 reason 加详情或 status，禁止混写。DELETE 仅 {reason}，等价于 status=archived，保留记录。有未解决待办或转换非法为 409，完成或归档同步清空当前项目 |
+| PATCH /projects/:id | PATCH、DELETE /projects/:id | PATCH 传 reason 加详情或 status，或单独修改[自动进展开关与阶段](management.md)。DELETE 仅 {reason}，等价于 status=archived，保留记录。有未解决待办或转换非法为 409，完成或归档同步清空当前项目 |
+| GET、POST /projects/:id/progress，PATCH /projects/:id/progress/:entryId，POST 同条目 /revert | 同 Web | [项目进展](management.md)，设备仅以用户身份写入 |
 | GET、POST /working-state | GET、POST /working-state | GET {workingState}。实际写法 POST，reason 加 currentProjectId、activeTopics、currentQuestions、mode 的部分更新，仅 S1，返回 eventId 与 workingState |
 | GET、POST /todos · GET /todos/:id | GET、POST /todos · GET /todos/:id | status、projectId、dueBefore、dueAfter、limit、offset，分页同项目。创建 title、dueDate?、projectId? → 201 {eventId,todo}，详情 {todo} |
 | POST /todos/:id/state · POST /todos/:id/project | POST /todos/:id/state · POST /todos/:id/project | reason 加 status 或 projectId，null 解除项目关联，返回 {eventId,todo} |
@@ -58,6 +59,9 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
 | GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。计划修改返回 {plan} |
 | POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
+| GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | 200 {subjectId,activationState,nodes,progress,needsReview}，整科写支持 replace 和 merge |
+| POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | 201/200 {node}，删除 200 {id,deleted}。详见[三步大纲](study-plan.md#科目聚焦与三步大纲) |
+| GET /study/blocks/:id | GET /study/blocks/:id | 200 {block}。可选绑定 outlineNodeId 和 outlineStep，完成回包统一为 done |
 | GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | GET、POST /study/blocks · PATCH、DELETE /study/blocks/:id | 区间返回 {blocks,courses,freeSlots}。新增 201、变更 200 返回 {block}。冲突 409。删除返回 {id,deleted} |
 | POST /study/schedule/generate | POST /study/schedule/generate | 默认 dryRun=true，replaceAuto=false。预览的块 ID 和创建、更新时间为 null |
 | GET /study/timetable | GET /study/timetable | {activeSemester,courses,overrides}，课程为规则。日历显示使用 /study/blocks 的实例 |
@@ -70,7 +74,8 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET /memory/search | GET /memory/search | q、state、limit、offset → {items,total,limit,offset} |
 | POST /memory/profile、/memory/profile/corrections、/memory/profile/pin、/memory/profile/state | 同 Web | key、value、pinned、confidence 或状态变更 → {eventId,profile} |
 | POST /memory/topics、/memory/topics/pin、/memory/topics/state | 同 Web | 名称和摘要、置顶或状态变更 → {eventId,topic} |
-| POST /memory/timeline、/memory/timeline/state | 同 Web | 日期、类型和摘要或状态变更 → {eventId,timeline} |
+| POST /memory/timeline、/memory/timeline/state、/memory/timeline/pin，PATCH /memory/timeline/:id | 同 Web | 日期、类型和摘要或状态与置顶变更 → {eventId,timeline} |
+| GET /memory/overview，GET、POST、PATCH、DELETE /memory/working-state | 同 Web | [四层计数和当前工作态治理](management.md) |
 | GET /memory/proposals · POST /memory/proposals/:id/review | GET /memory/proposals · POST /memory/proposals/:id/review | status、sourceEventId、limit、offset。审核 decision=accept 或 reject，reason 可选，接受时可修订 key 和 proposedValue → {eventId,proposal,profile}，仅接受时增量更新，重复审核 409 |
 | 复用 review | POST /memory/proposals/:id/approve · POST /memory/proposals/:id/reject | 可传 {} 或 {reason}，分别映射 accept、reject，冲突决定 400，隐藏来源 404 |
 | GET /events/:id | GET /events/:id | 仅 {event} 安全投影。M 对私密、不可见父来源、Telegram、独立会话及无权项返回 404，不开放原始 payload、metadata |
@@ -81,7 +86,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、POST /captures · GET /captures/:id | GET、POST /captures | type、source、q、limit、offset。创建 type、text、requestId?，W 新建 202，M 新建 201，重复 200。详情仅 W |
 | GET /releases/latest | GET /releases/latest | W 返回 {android,windows}。M 按单个 platform 查询，默认 android，Windows 更新须显式传 windows，downloadPath 含对应前缀 |
 | GET、HEAD /releases/:platform/download | GET、HEAD /releases/:platform/download | android 或 windows，GET 文件流，HEAD 同响应头，无可用版本 404 |
-| GET /background-jobs · POST /background-jobs/:id/retry | — | Web 系统页实际调用，列表含自由文本 lastError，重试会让后台重新分析历史并可能写回记忆，均保留 Web-only |
+| GET /background-jobs · POST /background-jobs/:id/retry | — | Web 系统页实际调用，列表仅含受限错误码 lastError，重试会让后台重新分析历史并可能写回记忆，均保留 Web-only |
 | GET /analysis-jobs · GET /conversation-jobs · POST /analysis-jobs/:id/retry · POST /conversation-jobs/:id/retry | — | 仅 Web，任务与恢复管理 |
 | GET /events · GET /conversations · GET /conversations/:id | — | 仅 Web，完整查询和历史回放 |
 | POST /archives/obsidian/snapshot | — | 仅 Web，整库快照 |
@@ -379,7 +384,7 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 
 `GET /api/study/maimemo` 与 `GET /api/mobile/v1/study/maimemo` 均支持 `?refresh=1`。概览冷启动时 maimemo 仅有 carryover，不读凭据文件或等待上游，客户端另发专用 GET，刷新后概览附带内存结果。墨墨始终指当前学习日，与概览 date 参数无关。专用 GET 成功和业务降级均 HTTP 200。
 
-- configured 表示读到非空凭据，source 为 env、config_file 或 none。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
+- configured 表示读到非空凭据，source 为 db、env 或 none，优先级及管理权限见[服务拓扑契约](management.md)。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
 - status=ok 时 errorMessage 为 null。finished、total、studyTimeMs 为非负整数，remaining 最低为 0，completionPercent 四舍五入到整数、最高 100、总量为零时为 0。studyMinutes 为毫秒除 60000 后四舍五入。fetchedAt 是最近成功的 UTC ISO 时间。
 - cached 表示复用快照或缓存结果。TTL 默认 90 秒，强刷与失败均有 15 秒冷却。过期或跨日快照 status=stale，stale=true。跨日提示“非今日”，不可当作今日进度。失败时 status 为 unauthorized（上游 401）、rate_limited（429）或 error，errorMessage 为脱敏中文。保留上次进度时 stale=true，无快照时 progress 和 fetchedAt 为 null、stale=false。无服务端凭据下发。
 
@@ -388,3 +393,57 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 ```json
 {"carryover":{"yesterdayDate":"2026-12-23","yesterdayFinished":41,"yesterdayTotal":100,"yesterdayRemaining":59,"recentUnfinishedDays":2,"recentRemainingTotal":64}}
 ```
+
+## 墨墨深度诊断
+
+按[墨墨深度诊断 Skill](skills/maimemo-study-diagnosis/SKILL.md)计算。Web 使用 `GET /api/study/maimemo/diagnosis`，Mobile 使用 `GET /api/mobile/v1/study/maimemo/diagnosis`。均支持 `?refresh=1`，返回 `Cache-Control: no-store`。Web 沿用网关和来源限制，携带设备凭据返回 403。Mobile 先验配对 Bearer，缺失、错误、过期或撤销均返回 401 `{"error":"valid mobile bearer token is required"}`。来源不允许返回 403。诊断不写学习计划或聊天事件，不修改墨墨数据。
+
+### 响应与降级
+
+以下为完整的 HTTP 200 示例。asOf 为 UTC 采样时间。
+
+```json
+{
+  "configured": true,
+  "status": "ok",
+  "cached": false,
+  "stale": false,
+  "errorMessage": null,
+  "asOf": "2026-12-24T12:00:00.000Z",
+  "partial": false,
+  "summary": {"finished":0,"total":2,"studyMinutes":2,"newCount":2,"reviewCount":0,"unstartedCount":1,"inProgressCount":1,"trueNewCount":1,"knownRate":0,"trueNewDensity":1},
+  "batches": [{"addedAt":"2026-12-24T08:00:00.000Z","total":2,"finished":0,"wellFamiliar":0,"familiar":0,"vague":1,"forget":0,"unstarted":1,"knownRate":0,"trueNewDensity":1,"kind":"high_density"}],
+  "forecast": {"next3Days":[{"date":"2026-12-25","due":2},
+    {"date":"2026-12-26","due":0},
+    {"date":"2026-12-27","due":0}],"next3dTotal":2,"next7dTotal":2,"stickingCount":1,"riskLevel":"safe"},
+  "cognateClusters": [["generate","generation"]],
+  "recommendations": [{"code":"cap","level":"info","title":"按真生词控量","detail":"两轨合计每天以模糊和忘记 80–100 词为上限，达到上限就停新。"},
+    {"code":"screen","level":"info","title":"熟词筛选","detail":"每天限时 45–60 分钟，熟词快速标记太简单或认识。筛选时每分钟 3–4 词不能外推到密集批次。"},
+    {"code":"dense","level":"info","title":"密集轨轻量首轮","detail":"纯生词每词 1–2.5 分钟属常见节奏。每天 60 分钟、30–50 新词，首轮每词 40–60 秒，只记发音和一个核心考义，拼写与偏义留给复习。"},
+    {"code":"sleep","level":"info","title":"守住就寝时间","detail":"按作息截止，最后 10 分钟回忆薄弱词，未开始的词移到明天。"}]
+}
+```
+
+未配置与上游失败且无可用快照也返回 HTTP 200，省略 asOf、partial 和五段数据。
+
+```json
+{"configured":false,"status":"unconfigured","cached":false,"stale":false,"errorMessage":"尚未配置墨墨凭据"}
+```
+
+```json
+{"configured":true,"status":"error","cached":false,"stale":false,"errorMessage":"墨墨进度暂时不可用，请稍后重试"}
+```
+
+超时、传输或格式错误使用 error。上游 401 使用 unauthorized（墨墨授权失效，请检查服务端配置），上游 429 或本地超限使用 rate_limited（墨墨请求过于频繁，请稍后重试）。同配置当天有完整快照时，在上述失败状态下返回原 asOf、partial=false 和原五段，cached 与 stale 均为 true。须展示旧数据提示，不能按当前安全状态解释。请求中切换配置或跨上海日界返回 HTTP 409 `{"error":"configuration_changed"}`，重新读取。
+
+### 落地口径
+
+- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海日期隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 01:00 余词口径。诊断明细不落盘。
+- OpenAPI v1 仅读 GET /study/progress 的 progress，/study/today?limit=1000 的 today_items 和 /study/records?limit=1000 的 records。tags 全有时直接计 STICKING，有缺失才补 /study/records?tag=STICKING&limit=1000。后续页 offset 每次加 1000，按 total 校验，无 total 时参考大于页长的 count，未知总数读到短页。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
+- 按 voc_id 去重，保留首条有效记录。重复、无效行、缺页、页数截断、总量或完成数不一致、今日词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
+- finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
+- next_study_date 以 Asia/Shanghai 零点切日，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
+- 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
+- 仅可信个人会话按本轮墨墨速度、背词进度或复习压力等线索开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据，普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
+
+离线验收使用 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts` 与 `npm.cmd run contract:api`。

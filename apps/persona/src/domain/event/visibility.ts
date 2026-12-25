@@ -8,7 +8,7 @@ const credential = /bearer\s+\S|-----BEGIN .*PRIVATE KEY|:\/\/[^/\s]+@/i
 const keyPrefix = /(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|eyJ[\w-]+\.)[\w-]{6,}|\d{6,}:[\w-]{20,}/i
 
 export function containsSecret(value: string): boolean {
-  return [config.orcaSyncToken, config.openaiApiKey, config.hermesApiKey, config.analysisApiKey, config.telegramToken]
+  return [process.env.PROJECT_PROGRESS_BOT_TOKEN, config.orcaSyncToken, config.openaiApiKey, config.hermesApiKey, config.analysisApiKey, config.telegramToken]
     .some(secret => secret && value.includes(secret))
 }
 

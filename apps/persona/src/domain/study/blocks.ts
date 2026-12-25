@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { query, queryOne, run } from "../../infra/db/pool.js"
+import { nodeId } from "./outline.js"
 import { type Block, listBlocks, requireBlock, requirePlan, subjects } from "./plan.js"
 import { projectTimetableRange } from "./timetable.js"
 import { addDays, dateField, instant, minute, nameField, StudyError, timestamp, type Conflict } from "./time.js"
@@ -26,15 +27,16 @@ export const instantField = z.iso.datetime({ offset: true }).refine(value =>
 const blockInput = z.strictObject({
   subjectId: z.string().min(1), title: nameField, date: dateField, startsAt: instantField, endsAt: instantField,
   dayOffset: z.union([z.literal(0), z.literal(1)]), durationMinutes: z.int().positive(), notes: z.string().trim().max(1000),
-  status: z.enum(["scheduled", "done", "skipped"]), allowOverlap: z.boolean(), incrementUnits: z.int().min(1).max(100),
+  outlineNodeId: nodeId.nullable(), outlineStep: z.enum(["lecture", "practice", "review"]).nullable(),
+  status: z.enum(["scheduled", "done", "skipped", "completed"]).transform(s => s === "completed" ? "done" as const : s), allowOverlap: z.boolean(), incrementUnits: z.int().min(1).max(100),
 }).partial().refine(value => Object.keys(value).some(key => key !== "allowOverlap"))
 
 export type NewBlock = Omit<Block, "dayOffset" | "id" | "createdAt" | "updatedAt">
 
 export function insertBlock(b: NewBlock, id: string = randomUUID()) {
-  run(`INSERT INTO study_blocks(id,plan_id,subject_id,title,date,starts_at,ends_at,duration_minutes,status,notes,source,completed_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [id, b.planId, b.subjectId, b.title, b.date, b.startsAt, b.endsAt,
-    b.durationMinutes, b.status, b.notes, b.source, b.completedAt])
+  run(`INSERT INTO study_blocks(id,plan_id,subject_id,title,date,starts_at,ends_at,duration_minutes,status,notes,source,completed_at,outline_node_id,outline_step)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, b.planId, b.subjectId, b.title, b.date, b.startsAt, b.endsAt,
+    b.durationMinutes, b.status, b.notes, b.source, b.completedAt, b.outlineNodeId, b.outlineStep])
   return requireBlock(b.planId, id)
 }
 
@@ -46,6 +48,11 @@ export function saveBlock(input: unknown, id?: string, annotation?: { previous: 
   if (!subjectId || !date || !startsAt || !endsAt) throw new StudyError("subjectId, date, startsAt and endsAt required")
   const subject = subjects(planId).find(s => s.id === subjectId)
   if (!subject || (subject.archived && old?.subjectId !== subjectId)) throw new StudyError("invalid subject")
+  const { outlineNodeId = null, outlineStep = null } = { ...old, ...patch }
+  if (!!outlineNodeId !== !!outlineStep || (outlineNodeId && !queryOne(
+    "SELECT 1 FROM study_outline_nodes WHERE id=? AND subject_id=?", [outlineNodeId, subjectId]))) {
+    throw new StudyError("invalid outline binding")
+  }
   const start = Date.parse(startsAt)
   const end = Date.parse(endsAt)
   const changed = !old || old.date !== date || Date.parse(old.startsAt) !== start || Date.parse(old.endsAt) !== end
@@ -69,7 +76,7 @@ export function saveBlock(input: unknown, id?: string, annotation?: { previous: 
   }
   const now = new Date().toISOString()
   const block: NewBlock = {
-    planId, subjectId, date, title: title ?? subject.name,
+    planId, subjectId, outlineNodeId, outlineStep, date, title: title ?? subject.name,
     notes: annotation ? [annotation.previous, annotation.reason].filter(Boolean).join("\n") : notes, startsAt: timestamp(start), endsAt: timestamp(end),
     durationMinutes, source: old?.source ?? "manual", status, completedAt: status === "done" ? old?.completedAt ?? now : null,
   }
@@ -77,10 +84,15 @@ export function saveBlock(input: unknown, id?: string, annotation?: { previous: 
   if (old) {
     blockId = old.id
     run(`UPDATE study_blocks SET subject_id=?,title=?,date=?,starts_at=?,ends_at=?,duration_minutes=?,
-      status=?,notes=?,completed_at=?,updated_at=? WHERE id=?`,
-    [subjectId, block.title, date, block.startsAt, block.endsAt, durationMinutes, status, block.notes, block.completedAt, now, blockId])
+      status=?,notes=?,completed_at=?,outline_node_id=?,outline_step=?,updated_at=? WHERE id=?`,
+    [subjectId, block.title, date, block.startsAt, block.endsAt, durationMinutes, status, block.notes, block.completedAt, outlineNodeId, outlineStep, now, blockId])
   } else {
     blockId = insertBlock(block).id
+  }
+  if (status === "done" && old?.status !== "done" && outlineNodeId && outlineStep) {
+    const column = { lecture: "lecture_done", practice: "practice_done", review: "review_done" }[outlineStep]
+    run(`UPDATE study_outline_nodes SET ${column}=1,updated_at=? WHERE id=? AND subject_id=? AND ${column}=0`,
+      [now, outlineNodeId, subjectId])
   }
   if (patch.incrementUnits && old?.status !== "done" && !credited) {
     const units = patch.incrementUnits

@@ -680,7 +680,7 @@ type Queue = { pending: number | null, failed: number | null }
 | `llm` | 服务端默认 Companion 配置。DeepSeek 取 `LLM_MODEL`，Hermes 取 `HERMES_MODEL`，本地模拟返回 `mock`。未知 provider 归为 `unsupported`，无法安全展示的模型名为 `null`。`ready` 与 `components.llm.status === "ok"` 一致，只验证本地配置，不访问厂商或推断网络可用性。单次聊天覆盖和独立 Analysis 配置不参与。 |
 | `telegram` | `configured` 表示有效配置对象中存在 Token，不能证明认证成功。`enabled` 表示本轮已启用轮询，含启动中和启动失败，禁用或停止为假。`running` 仅在收到轮询启动回调且状态仍为 `running` 时为真。无远端心跳探测。 |
 | `schedulers.dailySummary`、`schedulers.personaSnapshot` | `configuredEnabled` 是配置开关，无法解析为 `null`。`enabled` 反映本进程启动选项，`disabled` 和 `stopped` 为假。`status` 来自运行中的调度器。`lastRun` 读取已开始的自动任务，按开始时间倒序，同秒按目标日倒序。`date` 是总结的本地日期或快照计划日，格式为 `YYYY-MM-DD`。无可识别记录或读取失败为 `null`。停止调度仍保留历史，手动执行不计入。 |
-| `queues.background`、`queues.analysis`、`queues.conversation` | 各自持久化任务中的当前行数。`pending` 对后台任务取 `queued`（含延迟重试），另两类取 `pending`，均排除运行中任务。`failed` 只统计当前失败行。读取失败时该队列两项为 `null`，正常空队列为零。旧 `background_tasks.pending` 仍合计排队、运行中和其他内存任务。 |
+| `queues.background`、`queues.analysis`、`queues.conversation` | 各自持久化任务中的当前行数。`pending` 对后台任务取 `queued`（含延迟重试），另两类取 `pending`，均排除运行中任务。`failed` 只统计尚未清理的失败行。[拓扑与队列契约](management.md)说明 Web topology 字段和操作。读取失败时该队列两项为 `null`，正常空队列为零。旧 `background_tasks.pending` 仍合计排队、运行中和其他内存任务。 |
 
 `components` 保留原组件状态、调度日期、下次运行时间、失败次数和累计计数。可选组件失败可使整体状态变为 `degraded`，核心就绪仍由 SQLite 和 LLM 配置决定。旧计数保留数值回退，判断队列是否可读请使用 `queues`。
 
@@ -1340,4 +1340,4 @@ npm.cmd run contract:captures
 
 在仓库根目录运行 `npm.cmd run contract:api` 和 `npm.cmd run contract:mobile`。共用契约验证鉴权、七日边界、次日收尾、补勾、放下、自动与指定时间冲突、部分顺延、并发重试及故障回滚。可设 `STUDY_CONTRACT_OUTPUT=1` 查看临时库样例。API 契约还检查按需工具与默认对话隔离。
 
-另跑 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`。专项用临时 HOME、SQLite、假凭据和回环 HTTP 验证旧排程入口 404、旧库启动、设备权限、凭据优先级、并发合并、慢请求期间概览、00:30 归属、01:00 切日、七日累计、缓存过期、失败冷却、401/429/500、断连、超时和敏感信息隔离。未验证真实账号与上游可用性。
+两套 verify 均接入 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts` 与[管理专项](management.md)。专项用临时 HOME、SQLite、假凭据和回环 HTTP 验证旧排程入口 404、旧库启动、设备权限、凭据优先级、并发合并、慢请求期间概览、00:30 归属、01:00 切日、七日累计、缓存过期、失败冷却、401/429/500、断连、超时和敏感信息隔离。未验证真实账号与上游可用性。

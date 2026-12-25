@@ -1,12 +1,27 @@
-import { getPersonaJson, PersonaApiError, postPersonaJson } from "../../shared/api/personaApi"
+import {
+  getPersonaJson,
+  patchPersonaJson,
+  PersonaApiError,
+  postPersonaJson,
+} from "../../shared/api/personaApi"
 
 export type RuntimeProjectStatus = "active" | "paused" | "done" | "archived"
 export type RuntimeTodoStatus = "open" | "waiting" | "done" | "cancelled"
+export type ProjectProgressAuthorType = "user" | "bot"
+export type ProjectProgressStatus = "active" | "reverted"
 
 export const RUNTIME_PAGE_SIZE = 100
 export const MAX_RUNTIME_PAGES = 50
 export const MAX_RUNTIME_REASON_LENGTH = 500
 export const RUNTIME_WORK_CHANGED_EVENT = "persona-runtime-work-change"
+
+export interface RuntimeProjectLatestProgress {
+  id: string
+  summary: string
+  authorType: ProjectProgressAuthorType
+  authorName: string
+  createdAt: string
+}
 
 export interface RuntimeProject {
   id: string
@@ -18,6 +33,36 @@ export interface RuntimeProject {
   updated_at: string
   completed_at: string | null
   archived_at: string | null
+  allowBotAutoProgress?: boolean
+  stage?: string | null
+  progressPercent?: number | null
+  latestProgress?: RuntimeProjectLatestProgress | null
+}
+
+export interface ProjectProgressEntry {
+  id: string
+  projectId: string
+  summary: string
+  stage: string | null
+  progressPercent: number | null
+  nextStep: string | null
+  authorType: ProjectProgressAuthorType
+  authorName: string
+  sourceRef: string | null
+  status: ProjectProgressStatus
+  previousProjectSnapshot: {
+    stage: string | null
+    progressPercent: number | null
+  } | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ProjectProgressPageResponse {
+  items: ProjectProgressEntry[]
+  total: number
+  limit: number
+  offset: number
 }
 
 export interface RuntimeTodo {
@@ -58,8 +103,146 @@ export interface RuntimeCollectionResult<T> {
   truncated: boolean
 }
 
+export type RuntimeApiFetcher = <T>(path: string, init?: RequestInit) => Promise<T>
+export type RuntimeApiMutator = <T>(path: string, body: unknown, init?: RequestInit) => Promise<T>
+
+function readTrimmedString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function readNullableTrimmedString(value: unknown): string | null {
+  const s = readTrimmedString(value)
+  return s || null
+}
+
+function readProgressPercent(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null
+  const rounded = Math.round(value)
+  if (rounded < 0 || rounded > 100) return null
+  return rounded
+}
+
+function normalizeAuthorType(value: unknown): ProjectProgressAuthorType {
+  return value === "bot" ? "bot" : "user"
+}
+
+function normalizeProgressStatus(value: unknown): ProjectProgressStatus {
+  return value === "reverted" ? "reverted" : "active"
+}
+
+export function normalizeRuntimeProjectLatestProgress(raw: unknown): RuntimeProjectLatestProgress | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  const id = readTrimmedString(row.id)
+  const summary = typeof row.summary === "string" ? row.summary.trim() : ""
+  if (!id || !summary) return null
+  const authorType = normalizeAuthorType(row.authorType)
+  const authorName = readTrimmedString(row.authorName) || (authorType === "bot" ? "Bot" : "User")
+  return {
+    id,
+    summary,
+    authorType,
+    authorName,
+    createdAt: readTrimmedString(row.createdAt),
+  }
+}
+
+export function normalizeRuntimeProject(raw: unknown): RuntimeProject {
+  const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const statusRaw = readTrimmedString(row.status)
+  const status: RuntimeProjectStatus = statusRaw === "paused" || statusRaw === "done" || statusRaw === "archived"
+    ? statusRaw
+    : "active"
+  const topics = Array.isArray(row.topics)
+    ? row.topics.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean)
+    : []
+  return {
+    id: readTrimmedString(row.id),
+    name: readTrimmedString(row.name),
+    status,
+    topics,
+    summary: typeof row.summary === "string" ? row.summary : "",
+    created_at: readTrimmedString(row.created_at ?? row.createdAt),
+    updated_at: readTrimmedString(row.updated_at ?? row.updatedAt),
+    completed_at: readNullableTrimmedString(row.completed_at ?? row.completedAt),
+    archived_at: readNullableTrimmedString(row.archived_at ?? row.archivedAt),
+    allowBotAutoProgress: typeof row.allowBotAutoProgress === "boolean" ? row.allowBotAutoProgress : true,
+    stage: readNullableTrimmedString(row.stage),
+    progressPercent: readProgressPercent(row.progressPercent),
+    latestProgress: normalizeRuntimeProjectLatestProgress(row.latestProgress),
+  }
+}
+
+export function normalizeProjectProgressEntry(raw: unknown): ProjectProgressEntry | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  const id = readTrimmedString(row.id)
+  const summary = typeof row.summary === "string" ? row.summary.trim() : ""
+  if (!id || !summary) return null
+  const authorType = normalizeAuthorType(row.authorType)
+  const authorName = readTrimmedString(row.authorName) || (authorType === "bot" ? "Bot" : "User")
+  const prevRaw = row.previousProjectSnapshot && typeof row.previousProjectSnapshot === "object"
+    ? (row.previousProjectSnapshot as Record<string, unknown>)
+    : null
+  return {
+    id,
+    projectId: readTrimmedString(row.projectId),
+    summary,
+    stage: readNullableTrimmedString(row.stage),
+    progressPercent: readProgressPercent(row.progressPercent),
+    nextStep: readNullableTrimmedString(row.nextStep),
+    authorType,
+    authorName,
+    sourceRef: readNullableTrimmedString(row.sourceRef),
+    status: normalizeProgressStatus(row.status),
+    previousProjectSnapshot: prevRaw
+      ? {
+          stage: readNullableTrimmedString(prevRaw.stage),
+          progressPercent: readProgressPercent(prevRaw.progressPercent),
+        }
+      : null,
+    createdAt: readTrimmedString(row.createdAt),
+    updatedAt: readTrimmedString(row.updatedAt),
+  }
+}
+
+export function normalizeProjectProgressPage(
+  raw: unknown,
+  fallbackLimit = 30,
+  fallbackOffset = 0,
+): ProjectProgressPageResponse {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const items = Array.isArray(obj.items)
+    ? obj.items.map(normalizeProjectProgressEntry).filter((item): item is ProjectProgressEntry => item !== null)
+    : []
+  const total = typeof obj.total === "number" && Number.isFinite(obj.total) && obj.total >= 0
+    ? Math.floor(obj.total)
+    : items.length
+  const limit = typeof obj.limit === "number" && Number.isFinite(obj.limit) && obj.limit > 0
+    ? Math.floor(obj.limit)
+    : fallbackLimit
+  const offset = typeof obj.offset === "number" && Number.isFinite(obj.offset) && obj.offset >= 0
+    ? Math.floor(obj.offset)
+    : fallbackOffset
+  return { items, total, limit, offset }
+}
+
+export function formatProgressAuthorBadge(
+  entry: Pick<ProjectProgressEntry, "authorType" | "authorName">,
+): string {
+  if (entry.authorType === "bot") {
+    const name = entry.authorName?.trim()
+    if (!name || name === "Bot") return "Bot"
+    return `Bot · ${name}`
+  }
+  const name = entry.authorName?.trim()
+  return !name || name === "User" ? "主人" : name
+}
+
 export function runtimeApiErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof PersonaApiError) {
+    if (error.message === "already_reverted") return "该进展条目已撤回，无法编辑。"
+    if (error.message === "bot_auto_progress_disabled") return "当前项目已关闭 Bot 自动补全进展。"
     if (error.status === 400) return "提交内容不符合要求，请检查填写项。"
     if (error.status === 404) return "关联项目或记录已不存在，请刷新后重试。"
     if (error.status === 409) return "状态已变化或当前条件不允许此操作，请刷新后重试。"
@@ -197,6 +380,7 @@ export async function listRuntimeProjectsPage(options: {
   offset?: number
   status?: RuntimeProjectStatus
   topic?: string
+  fetcher?: RuntimeApiFetcher
 } = {}): Promise<RuntimePageResponse<RuntimeProject>> {
   const params = new URLSearchParams({
     limit: String(options.limit ?? RUNTIME_PAGE_SIZE),
@@ -204,7 +388,179 @@ export async function listRuntimeProjectsPage(options: {
   })
   if (options.status) params.set("status", options.status)
   if (options.topic?.trim()) params.set("topic", options.topic.trim())
-  return getPersonaJson<RuntimePageResponse<RuntimeProject>>(`/api/projects?${params.toString()}`)
+  const fetcher = options.fetcher ?? getPersonaJson
+  const raw = await fetcher<RuntimePageResponse<unknown>>(`/api/projects?${params.toString()}`)
+  return {
+    ...raw,
+    items: Array.isArray(raw.items) ? raw.items.map(normalizeRuntimeProject) : [],
+  }
+}
+
+export async function getRuntimeProject(
+  id: string,
+  options: { fetcher?: RuntimeApiFetcher; signal?: AbortSignal } = {},
+): Promise<RuntimeProject> {
+  const fetcher = options.fetcher ?? getPersonaJson
+  const raw = await fetcher<{ project: unknown }>(`/api/projects/${encodeURIComponent(id.trim())}`, {
+    signal: options.signal,
+  })
+  return normalizeRuntimeProject(raw?.project)
+}
+
+export async function patchRuntimeProjectProgressSettings(
+  id: string,
+  input: {
+    allowBotAutoProgress?: boolean
+    stage?: string | null
+    progressPercent?: number | null
+    reason?: string
+  },
+  options: { mutator?: RuntimeApiMutator } = {},
+): Promise<{ eventId: string; project: RuntimeProject }> {
+  const body: Record<string, unknown> = {}
+  if (input.allowBotAutoProgress !== undefined) {
+    body.allowBotAutoProgress = input.allowBotAutoProgress
+  }
+  if (input.stage !== undefined) {
+    body.stage = input.stage === null ? null : input.stage.trim() || null
+  }
+  if (input.progressPercent !== undefined) {
+    body.progressPercent = input.progressPercent
+  }
+  const trimmedReason = input.reason?.trim()
+  if (trimmedReason) {
+    body.reason = truncateCodeUnits(trimmedReason, MAX_RUNTIME_REASON_LENGTH)
+  }
+  const mutator = options.mutator ?? patchPersonaJson
+  const raw = await mutator<{ eventId?: unknown; project: unknown }>(
+    `/api/projects/${encodeURIComponent(id.trim())}`,
+    body,
+  )
+  notifyRuntimeWorkChanged()
+  return {
+    eventId: readTrimmedString(raw?.eventId),
+    project: normalizeRuntimeProject(raw?.project),
+  }
+}
+
+export async function listProjectProgress(
+  projectId: string,
+  options: {
+    status?: ProjectProgressStatus
+    limit?: number
+    offset?: number
+    fetcher?: RuntimeApiFetcher
+    signal?: AbortSignal
+  } = {},
+): Promise<ProjectProgressPageResponse> {
+  const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 30)))
+  const offset = Math.max(0, Math.floor(options.offset ?? 0))
+  const status = options.status ?? "active"
+  const params = new URLSearchParams({
+    status,
+    limit: String(limit),
+    offset: String(offset),
+  })
+  const fetcher = options.fetcher ?? getPersonaJson
+  const raw = await fetcher<unknown>(
+    `/api/projects/${encodeURIComponent(projectId.trim())}/progress?${params.toString()}`,
+    { signal: options.signal },
+  )
+  return normalizeProjectProgressPage(raw, limit, offset)
+}
+
+export async function addProjectProgress(
+  projectId: string,
+  input: {
+    summary: string
+    stage?: string
+    progressPercent?: number
+    nextStep?: string | null
+    sourceRef?: string
+  },
+  options: { mutator?: RuntimeApiMutator } = {},
+): Promise<{ eventId: string; entry: ProjectProgressEntry | null; project: RuntimeProject }> {
+  const body: Record<string, unknown> = {
+    summary: input.summary.trim(),
+  }
+  if (input.stage !== undefined && input.stage.trim()) {
+    body.stage = input.stage.trim()
+  }
+  if (input.progressPercent !== undefined) {
+    body.progressPercent = input.progressPercent
+  }
+  if (input.nextStep !== undefined) {
+    body.nextStep = input.nextStep === null ? null : input.nextStep.trim() || null
+  }
+  if (input.sourceRef !== undefined && input.sourceRef.trim()) {
+    body.sourceRef = input.sourceRef.trim()
+  }
+  const mutator = options.mutator ?? postPersonaJson
+  const raw = await mutator<{ eventId?: unknown; entry?: unknown; project?: unknown }>(
+    `/api/projects/${encodeURIComponent(projectId.trim())}/progress`,
+    body,
+  )
+  notifyRuntimeWorkChanged()
+  return {
+    eventId: readTrimmedString(raw?.eventId),
+    entry: normalizeProjectProgressEntry(raw?.entry),
+    project: normalizeRuntimeProject(raw?.project),
+  }
+}
+
+export async function updateProjectProgressEntry(
+  projectId: string,
+  entryId: string,
+  input: {
+    summary?: string
+    stage?: string | null
+    progressPercent?: number | null
+    nextStep?: string | null
+  },
+  options: { mutator?: RuntimeApiMutator } = {},
+): Promise<{ eventId: string; entry: ProjectProgressEntry | null; project: RuntimeProject }> {
+  const body: Record<string, unknown> = {}
+  if (input.summary !== undefined) {
+    body.summary = input.summary.trim()
+  }
+  if (input.stage !== undefined) {
+    body.stage = input.stage === null ? null : input.stage.trim() || null
+  }
+  if (input.progressPercent !== undefined) {
+    body.progressPercent = input.progressPercent
+  }
+  if (input.nextStep !== undefined) {
+    body.nextStep = input.nextStep === null ? null : input.nextStep.trim() || null
+  }
+  const mutator = options.mutator ?? patchPersonaJson
+  const raw = await mutator<{ eventId?: unknown; entry?: unknown; project?: unknown }>(
+    `/api/projects/${encodeURIComponent(projectId.trim())}/progress/${encodeURIComponent(entryId.trim())}`,
+    body,
+  )
+  notifyRuntimeWorkChanged()
+  return {
+    eventId: readTrimmedString(raw?.eventId),
+    entry: normalizeProjectProgressEntry(raw?.entry),
+    project: normalizeRuntimeProject(raw?.project),
+  }
+}
+
+export async function revertProjectProgressEntry(
+  projectId: string,
+  entryId: string,
+  options: { mutator?: RuntimeApiMutator } = {},
+): Promise<{ eventId: string | null; entry: ProjectProgressEntry | null; project: RuntimeProject }> {
+  const mutator = options.mutator ?? postPersonaJson
+  const raw = await mutator<{ eventId?: unknown; entry?: unknown; project?: unknown }>(
+    `/api/projects/${encodeURIComponent(projectId.trim())}/progress/${encodeURIComponent(entryId.trim())}/revert`,
+    {},
+  )
+  notifyRuntimeWorkChanged()
+  return {
+    eventId: readNullableTrimmedString(raw?.eventId),
+    entry: normalizeProjectProgressEntry(raw?.entry),
+    project: normalizeRuntimeProject(raw?.project),
+  }
 }
 
 export async function listRuntimeTodosPage(options: {
@@ -249,9 +605,9 @@ export async function createRuntimeProject(input: {
   summary: string
   topics: string[]
 }): Promise<RuntimeProject> {
-  const result = await postPersonaJson<{ project: RuntimeProject }>("/api/projects", input)
+  const result = await postPersonaJson<{ project: unknown }>("/api/projects", input)
   notifyRuntimeWorkChanged()
-  return result.project
+  return normalizeRuntimeProject(result.project)
 }
 
 export async function updateRuntimeProject(input: {
@@ -261,7 +617,7 @@ export async function updateRuntimeProject(input: {
   topics: string[]
   reason: string
 }): Promise<RuntimeProject> {
-  const result = await postPersonaJson<{ project: RuntimeProject }>(
+  const result = await postPersonaJson<{ project: unknown }>(
     `/api/projects/${encodeURIComponent(input.id)}/details`,
     {
       name: input.name,
@@ -271,7 +627,7 @@ export async function updateRuntimeProject(input: {
     },
   )
   notifyRuntimeWorkChanged()
-  return result.project
+  return normalizeRuntimeProject(result.project)
 }
 
 export async function changeRuntimeProjectStatus(input: {
@@ -279,7 +635,7 @@ export async function changeRuntimeProjectStatus(input: {
   status: RuntimeProjectStatus
   reason: string
 }): Promise<RuntimeProject> {
-  const result = await postPersonaJson<{ project: RuntimeProject }>(
+  const result = await postPersonaJson<{ project: unknown }>(
     `/api/projects/${encodeURIComponent(input.id)}/state`,
     {
       status: input.status,
@@ -287,7 +643,7 @@ export async function changeRuntimeProjectStatus(input: {
     },
   )
   notifyRuntimeWorkChanged()
-  return result.project
+  return normalizeRuntimeProject(result.project)
 }
 
 export async function createRuntimeTodo(input: {

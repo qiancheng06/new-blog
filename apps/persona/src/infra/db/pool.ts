@@ -1,7 +1,9 @@
+import { maimemoAccount } from "../maimemo.js"
 import DatabaseConstructor from "better-sqlite3"
 import { join, dirname, resolve } from "path"
 import { fileURLToPath } from "url"
 import { readFileSync, existsSync, mkdirSync } from "fs"
+import { seedSubject } from "./study-defaults.js"
 import { migrateProjectTodoSchema } from "./project-todo-migration.js"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -55,8 +57,35 @@ export function initializeDb(): void {
       _db.exec(`DROP TRIGGER IF EXISTS memory_search_${tier}_insert;
                 DROP TRIGGER IF EXISTS memory_search_${tier}_update;`)
     }
+    const newOutline = !queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='study_outline_nodes'")
     _db.exec(sql)
+    const newState = ensureColumn("study_subjects", "activation_state",
+      "TEXT NOT NULL DEFAULT 'active' CHECK(activation_state IN ('active','planned','completed'))")
+    ensureColumn("study_blocks", "outline_node_id", "TEXT REFERENCES study_outline_nodes(id)")
+    ensureColumn("study_blocks", "outline_step", "TEXT CHECK(outline_step IN ('lecture','practice','review'))")
+    if (newOutline || newState) {
+      for (const { id, key, name } of query("SELECT id,key,name FROM study_subjects")) {
+        seedSubject(run, id, key, name, newState, newOutline)
+      }
+    }
+    if (!query("PRAGMA table_info(maimemo_daily_snapshots)").some(row => row.name === "account")) {
+      const definition = sql.match(/CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots \([\s\S]*?\n\);/)![0]
+      _db.exec("ALTER TABLE maimemo_daily_snapshots RENAME TO old_maimemo")
+      _db.exec(definition)
+      run("INSERT INTO maimemo_daily_snapshots SELECT ?, * FROM old_maimemo", [maimemoAccount()])
+      _db.exec("DROP TABLE old_maimemo")
+    }
     migrateProjectionState(sql)
+    for (const queue of ["analysis_jobs", "background_jobs", "conversation_jobs"] as const) {
+      ensureColumn(queue, "cleared_event_id", "TEXT REFERENCES events(id)")
+    }
+    ensureColumn("working_state", "pinned", "INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")
+    ensureColumn("working_state", "state", "TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','archived','suppressed'))")
+    ensureColumn("projects", "allow_bot_auto_progress", "INTEGER NOT NULL DEFAULT 1 CHECK(allow_bot_auto_progress IN (0,1))")
+    ensureColumn("projects", "manual_stage", "TEXT")
+    ensureColumn("projects", "manual_percent", "INTEGER")
+    ensureColumn("projects", "stage_after", "INTEGER NOT NULL DEFAULT 0")
+    ensureColumn("projects", "percent_after", "INTEGER NOT NULL DEFAULT 0")
     ensureColumn("conversation_jobs", "injected_memories", "TEXT")
     ensureColumn("background_jobs", "retry_event_id", "TEXT")
     ensureColumn("mobile_devices", "platform", "TEXT NOT NULL DEFAULT 'android' CHECK (platform IN ('android', 'windows'))")
@@ -200,7 +229,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
+  tableName: "study_blocks" | "study_subjects" | "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
   columnName: string,
   definition: string,
 ): boolean {

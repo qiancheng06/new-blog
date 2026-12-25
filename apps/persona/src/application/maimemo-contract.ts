@@ -31,8 +31,8 @@ const upstream = createServer(async (req, res) => {
   calls++
   let body = ""
   for await (const chunk of req) body += chunk
-  if (req.method !== "POST" || req.url !== "/open/api/v1/study/get_study_progress" ||
-      req.headers.authorization !== "Bearer " + expected || body !== "{}") invalid++
+  if (req.method !== "GET" || req.url !== "/open/api/v1/study/progress" ||
+      req.headers.authorization !== "Bearer " + expected || body !== "") invalid++
   if (mode === "timeout") return
   if (mode === "disconnect") return res.destroy()
   if (mode === "slow") {
@@ -51,9 +51,15 @@ const { initializeDb, queryOne, run, query } = await import("../infra/db/pool.js
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 initializeDb()
 run("DROP TABLE maimemo_daily_snapshots")
+run("DROP TABLE maimemo_config")
+run("CREATE TABLE maimemo_daily_snapshots(date TEXT PRIMARY KEY,finished INTEGER,total INTEGER,remaining INTEGER,study_time_ms INTEGER,updated_at TEXT)")
+run("INSERT INTO maimemo_daily_snapshots VALUES ('2000-01-01',0,1,1,0,'legacy')")
+initializeDb()
+assert.equal(queryOne("SELECT updated_at FROM maimemo_daily_snapshots").updated_at, "legacy")
+run("DELETE FROM maimemo_daily_snapshots")
 initializeDb()
 assert.deepEqual(query("PRAGMA table_info(maimemo_daily_snapshots)").map(row => row.name),
-  ["date", "finished", "total", "remaining", "study_time_ms", "updated_at"])
+  ["account", "date", "finished", "total", "remaining", "study_time_ms", "updated_at"])
 const server = startApiServer({ hostname: "127.0.0.1", port: 0 })
 await once(server, "listening")
 const address = server.address()
@@ -103,18 +109,36 @@ try {
   writeFileSync(file, "{")
   assert.equal((await device(path)).source, "none")
   writeFileSync(file, JSON.stringify({ apiToken: fallback }))
-  assert.equal((await call(path)).source, "config_file")
+  assert.equal((await call(path)).source, "none")
   process.env.MAIMEMO_CONFIG_PATH = dir
   assert.equal((await call(path)).configured, false)
   process.env.MAIMEMO_CONFIG_PATH = file
   expected = process.env.MAIMEMO_API_TOKEN = secret
   mode = "slow"
+  const cfg = "/integrations/maimemo/config"
+  const test = "/integrations/maimemo/test"
+  const put = (body: unknown) => call(cfg, body, 200, undefined, "PUT")
+  await call(cfg, undefined, 403, token)
+  await call(cfg, {}, 403, token, "PUT")
+  await call(test, {}, 403, token)
+  await call(cfg, {}, 403, undefined, "PUT", "https://invalid.example")
+  const cors = await fetch(root + cfg, { method: "OPTIONS", headers: { Origin: "http://127.0.0.1:5173" } })
+  assert.match(cors.headers.get("access-control-allow-methods")!, /PUT/)
+  assert.equal((await call(cfg)).source, "env")
+  expected = fallback
+  assert.equal((await put({ apiKey: fallback })).source, "db")
+  const staleRequest = call(path, undefined, 409)
+  await Promise.race([waiting, staleRequest.then(() => assert.fail("expected slow upstream"))])
+  expected = secret
+  assert.equal((await put({ clearApiKey: true })).source, "env")
   const request = call(path + "?refresh=1")
-  await Promise.race([waiting, request.then(() => assert.fail("expected slow upstream"))])
+  for (let i = 0; calls < 2 && i < 400; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(calls, 2)
   const concurrent = device(path)
   await Promise.all([call(view), device(view)])
   assert.equal(calls, 2)
   release()
+  await staleRequest
   const first = await request
   assert.equal(first.cached, false)
   assert.equal(first.source, "env")
@@ -126,13 +150,13 @@ try {
   const overview = await call(view)
   assert.deepEqual(overview, await device(view))
   assert.deepEqual(overview.maimemo, second)
-  const snapshots = () => query("SELECT * FROM maimemo_daily_snapshots ORDER BY date")
+  const snapshots = () => query("SELECT date,finished,total,remaining,study_time_ms,updated_at FROM maimemo_daily_snapshots ORDER BY date")
   assert.deepEqual(snapshots(), [{ date: "2026-12-23", finished: 41, total: 100, remaining: 59,
     study_time_ms: 386109, updated_at: first.fetchedAt }])
   safe(snapshots())
   initializeDb()
   for (const [date, left] of [["15", 50], ["17", 5], ["18", 0]] as const) {
-    run("INSERT INTO maimemo_daily_snapshots VALUES (?, ?, 100, ?, 0, ?)", ["2026-12-" + date, 100 - left, left, first.fetchedAt])
+    run("INSERT INTO maimemo_daily_snapshots VALUES ((SELECT account FROM maimemo_config), ?, ?, 100, ?, 0, ?)", ["2026-12-" + date, 100 - left, left, first.fetchedAt])
   }
   const { studyDay } = await import("../domain/study/time.js")
   assert.equal(studyDay(Date.parse("2026-12-24T01:00:00+08:00")), "2026-12-24")
@@ -164,6 +188,32 @@ try {
   const { studyRecall } = await import("../domain/study/progress.js")
   assert.match(studyRecall(), /墨墨昨日余词59/)
   console.log(JSON.stringify({ web: live, mobile: cached, review, tool: studyRecall() }))
+  assert.equal((await call("/status")).topology.maimemo.today.finished, 41)
+  assert.equal((await device("/status")).topology, undefined)
+  const saved = await call(cfg)
+  expected = fallback
+  mode = 401
+  assert.equal((await call(test, { apiKey: fallback })).status, "unauthorized")
+  await call(test, {}, 429)
+  assert.deepEqual(await call(cfg), saved)
+  assert.equal((await put({ apiKey: fallback, dailyGoal: 30 })).today, null)
+  assert.equal((await put({ book: "English" })).source, "db")
+  assert.deepEqual((await call(view)).maimemo.carryover, empty)
+  assert.equal((await call(path)).status, "unauthorized")
+  assert.equal((await call("/status")).topology.maimemo.status, "error")
+  assert.equal((await put({ apiKey: "x" })).maskedKey, "********")
+  initializeDb()
+  assert.equal((await call(cfg)).source, "db")
+  assert.equal((await call(cfg)).errorMessage, null)
+  const restored = await put({ apiKey: "" })
+  assert.equal(restored.source, "env")
+  assert.equal(restored.today.finished, 41)
+  expected = secret
+  mock.timers.tick(5100)
+  mode = 200
+  assert.equal((await call(test, {})).ok, true)
+  assert.deepEqual(await call(cfg), restored)
+  safe(query("SELECT payload FROM events"))
   const baseline = calls
   mode = 200
   const client = new Maimemo(() => "today")
@@ -207,6 +257,7 @@ try {
   mock.timers.tick(16000)
   assert.equal((await rollover.get(false)).cached, false)
   assert.equal(invalid, 0)
+  await (await import("./diagnosis-contract.js")).verifyDiagnosis(call, token)
   console.log("Maimemo contract passed")
 } finally {
   mock.timers.reset()

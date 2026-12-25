@@ -7,10 +7,79 @@ import {
 
 export type SystemTone = "ok" | "warn" | "error" | "unknown"
 
+export type MaimemoTopologyStatus = "unconfigured" | "configured" | "ok" | "error"
+export type MaimemoKeySource = "db" | "env" | "none"
+
+export interface MaimemoTodaySummary {
+  finished: number
+  total: number
+  remaining: number
+  fetchedAt: string | null
+}
+
+export interface MaimemoConfigPayload {
+  configured: boolean
+  source: MaimemoKeySource
+  maskedKey: string | null
+  status: MaimemoTopologyStatus
+  lastSyncAt: string | null
+  lastStatus: string | null
+  errorMessage: string | null
+  today: MaimemoTodaySummary | null
+  book: string | null
+  dailyGoal: number | null
+  cacheSeconds: number | null
+}
+
+export interface MaimemoTestResult {
+  ok: boolean
+  status: string
+  errorMessage: string | null
+}
+
+export type OrcaTopologyStatus = "fresh" | "stale" | "unsynced" | "unconfigured" | "error"
+
+export interface OrcaTopologyPayload {
+  configured: boolean
+  status: OrcaTopologyStatus
+  lastSyncAt: string | null
+  staleAfterSeconds: number | null
+  needsYou: number | null
+  inProgress: number | null
+  activeWorkers: number | null
+  errorMessage: string | null
+}
+
+export type SystemQueueName = "background" | "analysis" | "conversation"
+export type SystemQueueFilter = SystemQueueName | "all"
+
+export interface SystemQueueFailureItem {
+  id: string
+  queue: SystemQueueName
+  kind: string
+  errorMessage: string
+  attempts: number
+  createdAt: string
+  updatedAt: string
+  retryable: boolean
+}
+
+export interface SystemQueueActionResult {
+  queue: SystemQueueName
+  succeeded: number
+  skipped: number
+  failed: number
+  reasons: {
+    not_failed: number
+    restricted: number
+    execution_failed: number
+  }
+}
+
 /**
  * Raw `/api/status` payload supporting BOTH:
  * - Existing Persona backend fields (`status`, `ready`, `components`, `background_tasks`, etc.)
- * - Sprint 1 backend aggregated extensions (`runtime`, `llm`, `telegram`, `schedulers`, `queues`)
+ * - Sprint 1 & Item 109 backend aggregated extensions (`runtime`, `llm`, `telegram`, `schedulers`, `queues`, `topology`)
  */
 export interface PersonaStatusPayload {
   status?: string
@@ -33,6 +102,10 @@ export interface PersonaStatusPayload {
     status?: string
     running?: boolean
   }
+  topology?: {
+    maimemo?: unknown
+    orca?: unknown
+  } | null
   schedulers?: {
     dailySummary?: RawSchedulerExtension | null
     personaSnapshot?: RawSchedulerExtension | null
@@ -138,6 +211,198 @@ export interface FailedAnalysisJob {
   updatedAt: string
 }
 
+export function normalizeMaimemoTopology(raw: unknown): MaimemoConfigPayload | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  const configured = row.configured === true
+  const rawSource = typeof row.source === "string" ? row.source.trim() : ""
+  const source: MaimemoKeySource = rawSource === "db" || rawSource === "env" || rawSource === "none"
+    ? rawSource
+    : configured
+      ? "env"
+      : "none"
+  const rawStatus = typeof row.status === "string" ? row.status.trim() : ""
+  const status: MaimemoTopologyStatus = rawStatus === "ok"
+    || rawStatus === "configured"
+    || rawStatus === "unconfigured"
+    || rawStatus === "error"
+    ? rawStatus
+    : configured
+      ? "configured"
+      : "unconfigured"
+
+  let today: MaimemoTodaySummary | null = null
+  if (row.today && typeof row.today === "object") {
+    const t = row.today as Record<string, unknown>
+    const finished = readNonNegativeIntOrNull(t.finished)
+    const total = readNonNegativeIntOrNull(t.total)
+    const remaining = readNonNegativeIntOrNull(t.remaining)
+    if (finished !== null && total !== null) {
+      today = {
+        finished,
+        total,
+        remaining: remaining ?? Math.max(0, total - finished),
+        fetchedAt: readNullableString(t.fetchedAt),
+      }
+    }
+  }
+
+  return {
+    configured,
+    source,
+    maskedKey: readNullableString(row.maskedKey),
+    status,
+    lastSyncAt: readNullableString(row.lastSyncAt),
+    lastStatus: readNullableString(row.lastStatus),
+    errorMessage: readNullableString(row.errorMessage),
+    today,
+    book: readNullableString(row.book),
+    dailyGoal: readPositiveIntOrNull(row.dailyGoal),
+    cacheSeconds: readPositiveIntOrNull(row.cacheSeconds),
+  }
+}
+
+export function normalizeOrcaTopology(raw: unknown): OrcaTopologyPayload | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  const configured = row.configured === true
+  const rawStatus = typeof row.status === "string" ? row.status.trim() : ""
+  const status: OrcaTopologyStatus = rawStatus === "fresh"
+    || rawStatus === "stale"
+    || rawStatus === "unsynced"
+    || rawStatus === "unconfigured"
+    || rawStatus === "error"
+    ? rawStatus
+    : configured
+      ? "unsynced"
+      : "unconfigured"
+
+  return {
+    configured,
+    status,
+    lastSyncAt: readNullableString(row.lastSyncAt),
+    staleAfterSeconds: readPositiveIntOrNull(row.staleAfterSeconds),
+    needsYou: readNonNegativeIntOrNull(row.needsYou),
+    inProgress: readNonNegativeIntOrNull(row.inProgress),
+    activeWorkers: readNonNegativeIntOrNull(row.activeWorkers),
+    errorMessage: readNullableString(row.errorMessage),
+  }
+}
+
+export function normalizeQueueFailuresResponse(
+  raw: unknown,
+  fallbackLimit = 30,
+): { items: SystemQueueFailureItem[]; limit: number } {
+  if (!raw || typeof raw !== "object") {
+    return { items: [], limit: fallbackLimit }
+  }
+  const obj = raw as Record<string, unknown>
+  const limit = readPositiveIntOrNull(obj.limit) ?? fallbackLimit
+  const rawItems = Array.isArray(obj.items) ? obj.items : []
+  const items: SystemQueueFailureItem[] = []
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== "object") continue
+    const row = entry as Record<string, unknown>
+    const id = typeof row.id === "string" ? row.id.trim() : ""
+    const queue = normalizeQueueName(row.queue)
+    if (!id || !queue) continue
+    items.push({
+      id,
+      queue,
+      kind: typeof row.kind === "string" && row.kind.trim() ? row.kind.trim() : queue,
+      errorMessage: typeof row.errorMessage === "string" && row.errorMessage.trim()
+        ? row.errorMessage.trim()
+        : "failed",
+      attempts: readNonNegativeIntOrNull(row.attempts) ?? 0,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt.trim() : "",
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt.trim() : "",
+      retryable: row.retryable !== false,
+    })
+  }
+  return { items, limit }
+}
+
+export function normalizeQueueActionResult(
+  raw: unknown,
+  fallbackQueue: SystemQueueName,
+): SystemQueueActionResult {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const reasonsObj = obj.reasons && typeof obj.reasons === "object"
+    ? (obj.reasons as Record<string, unknown>)
+    : {}
+  return {
+    queue: normalizeQueueName(obj.queue) ?? fallbackQueue,
+    succeeded: readNonNegativeIntOrNull(obj.succeeded) ?? 0,
+    skipped: readNonNegativeIntOrNull(obj.skipped) ?? 0,
+    failed: readNonNegativeIntOrNull(obj.failed) ?? 0,
+    reasons: {
+      not_failed: readNonNegativeIntOrNull(reasonsObj.not_failed) ?? 0,
+      restricted: readNonNegativeIntOrNull(reasonsObj.restricted) ?? 0,
+      execution_failed: readNonNegativeIntOrNull(reasonsObj.execution_failed) ?? 0,
+    },
+  }
+}
+
+export function formatMaimemoStatusLabel(status: MaimemoTopologyStatus | string | null | undefined): string {
+  if (status === "ok") return "正常"
+  if (status === "configured") return "已配置"
+  if (status === "error") return "异常"
+  return "未配置"
+}
+
+export function formatMaimemoSourceLabel(source: MaimemoKeySource | string | null | undefined): string {
+  if (source === "db") return "DB 托管"
+  if (source === "env") return "环境变量"
+  return "未配置"
+}
+
+export function formatMaimemoErrorMessage(code: string | null | undefined): string {
+  if (!code) return ""
+  if (code === "unauthorized") return "API Key 无效或已过期"
+  if (code === "rate_limited") return "上游请求限流，请稍后再试"
+  if (code === "unconfigured") return "尚未配置 API Key"
+  if (code === "timeout") return "上游请求超时"
+  if (code === "error") return "同步失败"
+  return code
+}
+
+export function formatOrcaTopologyStatusLabel(status: OrcaTopologyStatus | string | null | undefined): string {
+  if (status === "fresh") return "已同步"
+  if (status === "stale") return "快照过期"
+  if (status === "unsynced") return "待同步"
+  if (status === "error") return "快照异常"
+  return "未配置"
+}
+
+export function formatOrcaErrorMessage(code: string | null | undefined): string {
+  if (!code) return ""
+  if (code === "snapshot_expired") return "快照已超过有效期，等待重新上报"
+  if (code === "invalid_snapshot") return "快照格式异常，无法解析"
+  return code
+}
+
+export function formatQueueLabel(queue: SystemQueueName): string {
+  if (queue === "background") return "后台通用"
+  if (queue === "analysis") return "记忆分析"
+  return "会话执行"
+}
+
+export function formatQueueKindLabel(kind: string): string {
+  if (kind === "memory_analysis") return "记忆分析任务"
+  if (kind === "analysis") return "随手记分析"
+  if (kind === "conversation") return "对话执行"
+  return kind || "后台任务"
+}
+
+export function formatQueueFailureError(code: string | null | undefined): string {
+  if (!code) return "执行失败"
+  if (code === "analysis_error") return "分析模型调用失败"
+  if (code === "memory_error") return "记忆投影写入失败"
+  if (code === "interrupted") return "任务执行中断"
+  if (code === "failed") return "执行失败"
+  return code
+}
+
 export function normalizeFailedAnalysisJobs(raw: unknown): FailedAnalysisJob[] {
   if (!raw || typeof raw !== "object") return []
   const items = (raw as { items?: unknown }).items
@@ -192,7 +457,7 @@ export interface SchedulerCardSummary {
 }
 
 export interface QueueCardSummary {
-  id: string
+  id: SystemQueueName
   label: string
   tone: SystemTone
   pending: number | null
@@ -219,6 +484,9 @@ export interface NormalizedSystemSnapshot {
   nodes: TopologyNodeSummary[]
   schedulers: SchedulerCardSummary[]
   queues: QueueCardSummary[]
+  totalFailedQueues: number
+  maimemoTopology: MaimemoConfigPayload | null
+  orcaTopology: OrcaTopologyPayload | null
   orcaSync: OrcaSyncStatusSummary
   recentEvents: Array<{
     id: string
@@ -229,6 +497,7 @@ export interface NormalizedSystemSnapshot {
   }>
   failedJobs: FailedBackgroundJob[]
   failedAnalysisJobs: FailedAnalysisJob[]
+  queueFailures: SystemQueueFailureItem[]
 }
 
 export interface SystemNormalizeInput {
@@ -239,6 +508,8 @@ export interface SystemNormalizeInput {
   healthPayload: PersonaHealthPayload | null
   failedJobs: FailedBackgroundJob[]
   failedAnalysisJobs?: FailedAnalysisJob[]
+  queueFailures?: SystemQueueFailureItem[]
+  maimemoConfigOverride?: MaimemoConfigPayload | null
   orcaSnapshot?: OrcaSnapshotResponse | null
 }
 
@@ -251,6 +522,8 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     healthPayload,
     failedJobs,
     failedAnalysisJobs = [],
+    queueFailures = [],
+    maimemoConfigOverride = null,
     orcaSnapshot,
   } = input
   const components = statusPayload?.components ?? readyPayload?.components
@@ -389,7 +662,16 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     meta: "",
   }
 
-  // 6. Schedulers
+  // 6. Maimemo OpenAPI topology node
+  const maimemoTopology = maimemoConfigOverride ?? normalizeMaimemoTopology(statusPayload?.topology?.maimemo)
+  const maimemoNode = buildMaimemoNode(maimemoTopology)
+
+  // 7. Orca agent collaboration topology node
+  const rawOrcaTopology = normalizeOrcaTopology(statusPayload?.topology?.orca)
+  const orcaTopology = rawOrcaTopology ?? deriveOrcaTopologyFromSnapshot(orcaSnapshot)
+  const orcaNode = buildOrcaNode(orcaTopology)
+
+  // 8. Schedulers
   const schedulers: SchedulerCardSummary[] = [
     normalizeScheduler(
       "daily-summary",
@@ -405,7 +687,7 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     ),
   ]
 
-  // 7. Queues
+  // 9. Queues
   const queues: QueueCardSummary[] = [
     normalizeQueue(
       "background",
@@ -459,7 +741,7 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
       }))
     : []
 
-  const orcaSync = normalizeOrcaSyncStatus(orcaSnapshot)
+  const orcaSync = normalizeOrcaSyncStatus(orcaSnapshot, orcaTopology)
 
   return {
     overallTone,
@@ -472,52 +754,231 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     pendingProposals: typeof statusPayload?.memory?.pendingProposals === "number"
       ? statusPayload.memory.pendingProposals
       : null,
-    nodes: [workspaceNode, personaNode, sqliteNode, llmNode, telegramNode, queueNode],
+    nodes: [workspaceNode, personaNode, sqliteNode, llmNode, telegramNode, maimemoNode, orcaNode, queueNode],
     schedulers,
     queues,
+    totalFailedQueues: totalFailed,
+    maimemoTopology,
+    orcaTopology,
     orcaSync,
     recentEvents,
     failedJobs,
     failedAnalysisJobs,
+    queueFailures,
+  }
+}
+
+function buildMaimemoNode(maimemo: MaimemoConfigPayload | null): TopologyNodeSummary {
+  if (!maimemo) {
+    return {
+      id: "maimemo",
+      title: "墨墨背单词",
+      endpoint: "OpenAPI",
+      tone: "unknown",
+      badge: "未上报",
+      detail: "OpenAPI",
+      meta: "",
+    }
+  }
+
+  const tone: SystemTone = maimemo.status === "ok"
+    ? "ok"
+    : maimemo.status === "configured"
+      ? "warn"
+      : maimemo.status === "error"
+        ? "error"
+        : "unknown"
+
+  const facts: string[] = [formatMaimemoSourceLabel(maimemo.source)]
+  if (maimemo.maskedKey) facts.push(maimemo.maskedKey)
+  if (maimemo.today) {
+    facts.push(`今日 ${maimemo.today.finished}/${maimemo.today.total}（余 ${maimemo.today.remaining}）`)
+  } else if (maimemo.book) {
+    facts.push(maimemo.book)
+  }
+
+  const metaParts: string[] = []
+  if (maimemo.lastSyncAt) {
+    metaParts.push(`同步 ${formatShortTime(maimemo.lastSyncAt)}`)
+  }
+  if (maimemo.errorMessage) {
+    metaParts.push(formatMaimemoErrorMessage(maimemo.errorMessage))
+  }
+
+  return {
+    id: "maimemo",
+    title: "墨墨背单词",
+    endpoint: "OpenAPI",
+    tone,
+    badge: formatMaimemoStatusLabel(maimemo.status),
+    detail: facts.join(" · "),
+    meta: metaParts.join(" · "),
+  }
+}
+
+function deriveOrcaTopologyFromSnapshot(orcaSnapshot?: OrcaSnapshotResponse | null): OrcaTopologyPayload | null {
+  if (!orcaSnapshot) return null
+  if (!orcaSnapshot.configured) {
+    return {
+      configured: false,
+      status: "unconfigured",
+      lastSyncAt: null,
+      staleAfterSeconds: orcaSnapshot.staleAfterSeconds,
+      needsYou: null,
+      inProgress: null,
+      activeWorkers: null,
+      errorMessage: null,
+    }
+  }
+  if (!orcaSnapshot.snapshot) {
+    return {
+      configured: true,
+      status: "unsynced",
+      lastSyncAt: orcaSnapshot.receivedAt,
+      staleAfterSeconds: orcaSnapshot.staleAfterSeconds,
+      needsYou: null,
+      inProgress: null,
+      activeWorkers: null,
+      errorMessage: null,
+    }
+  }
+  const summary = orcaSnapshot.snapshot.summary
+  return {
+    configured: true,
+    status: orcaSnapshot.stale ? "stale" : "fresh",
+    lastSyncAt: orcaSnapshot.receivedAt || orcaSnapshot.snapshot.generatedAt,
+    staleAfterSeconds: orcaSnapshot.staleAfterSeconds,
+    needsYou: summary.needsYou,
+    inProgress: summary.inProgress,
+    activeWorkers: summary.activeWorkers,
+    errorMessage: orcaSnapshot.stale ? "snapshot_expired" : null,
+  }
+}
+
+function buildOrcaNode(orca: OrcaTopologyPayload | null): TopologyNodeSummary {
+  if (!orca) {
+    return {
+      id: "orca",
+      title: "Orca 协同",
+      endpoint: "Agent Sync",
+      tone: "unknown",
+      badge: "未上报",
+      detail: "Agent Sync",
+      meta: "",
+    }
+  }
+
+  const tone: SystemTone = orca.status === "fresh"
+    ? "ok"
+    : orca.status === "stale" || orca.status === "unsynced"
+      ? "warn"
+      : orca.status === "error"
+        ? "error"
+        : "unknown"
+
+  const facts: string[] = []
+  if (orca.needsYou !== null) facts.push(`待确认 ${orca.needsYou}`)
+  if (orca.inProgress !== null) facts.push(`进行中 ${orca.inProgress}`)
+  if (orca.activeWorkers !== null) facts.push(`活跃 Worker ${orca.activeWorkers}`)
+
+  const metaParts: string[] = []
+  if (orca.lastSyncAt) {
+    metaParts.push(`同步 ${formatShortTime(orca.lastSyncAt)}`)
+  }
+  if (orca.errorMessage) {
+    metaParts.push(formatOrcaErrorMessage(orca.errorMessage))
+  }
+
+  return {
+    id: "orca",
+    title: "Orca 协同",
+    endpoint: "Agent Sync",
+    tone,
+    badge: formatOrcaTopologyStatusLabel(orca.status),
+    detail: facts.length > 0 ? facts.join(" · ") : (orca.configured ? "等待首次快照" : "未启用"),
+    meta: metaParts.join(" · "),
   }
 }
 
 export function normalizeOrcaSyncStatus(
   orcaSnapshot?: OrcaSnapshotResponse | null,
+  orcaTopology?: OrcaTopologyPayload | null,
 ): OrcaSyncStatusSummary {
-  const state = getOrcaSyncState(orcaSnapshot)
-  if (state === "disabled" || !orcaSnapshot?.snapshot) {
+  if (orcaSnapshot?.snapshot) {
+    const state = getOrcaSyncState(orcaSnapshot)
+    const { snapshot, receivedAt } = orcaSnapshot
+    const syncTime = formatOrcaSyncTime(receivedAt || snapshot.generatedAt)
+    const { botsTotal, itemsOpen, needsYou, activeWorkers } = snapshot.summary
+    const parts: string[] = []
+    if (syncTime) parts.push(`最近同步 ${syncTime}`)
+    parts.push(`${botsTotal} 个机器人 / ${itemsOpen} 项开放`)
+    if (needsYou > 0) parts.push(`待确认 ${needsYou}`)
+    if (activeWorkers > 0) parts.push(`运行中 ${activeWorkers}`)
+
+    if (state === "stale") {
+      return {
+        state: "stale",
+        tone: "warn",
+        badge: "数据已过期",
+        detail: `${parts.join(" · ")} · 等待重新上报`,
+      }
+    }
+
     return {
-      state: "disabled",
-      tone: "unknown",
-      badge: "未启用",
-      detail: "",
+      state: "ready",
+      tone: "ok",
+      badge: "已接入",
+      detail: parts.join(" · "),
     }
   }
 
-  const { snapshot, receivedAt } = orcaSnapshot
-  const syncTime = formatOrcaSyncTime(receivedAt || snapshot.generatedAt)
-  const { botsTotal, itemsOpen, needsYou, activeWorkers } = snapshot.summary
-  const parts: string[] = []
-  if (syncTime) parts.push(`最近同步 ${syncTime}`)
-  parts.push(`${botsTotal} 个机器人 / ${itemsOpen} 项开放`)
-  if (needsYou > 0) parts.push(`待确认 ${needsYou}`)
-  if (activeWorkers > 0) parts.push(`运行中 ${activeWorkers}`)
+  if (orcaTopology && orcaTopology.configured) {
+    const parts: string[] = []
+    if (orcaTopology.lastSyncAt) {
+      parts.push(`最近同步 ${formatShortTime(orcaTopology.lastSyncAt)}`)
+    }
+    if (orcaTopology.needsYou !== null) parts.push(`待确认 ${orcaTopology.needsYou}`)
+    if (orcaTopology.inProgress !== null) parts.push(`进行中 ${orcaTopology.inProgress}`)
+    if (orcaTopology.activeWorkers !== null) parts.push(`活跃 Worker ${orcaTopology.activeWorkers}`)
+    if (orcaTopology.errorMessage) parts.push(formatOrcaErrorMessage(orcaTopology.errorMessage))
 
-  if (state === "stale") {
+    if (orcaTopology.status === "fresh") {
+      return {
+        state: "ready",
+        tone: "ok",
+        badge: "已接入",
+        detail: parts.join(" · "),
+      }
+    }
+    if (orcaTopology.status === "stale") {
+      return {
+        state: "stale",
+        tone: "warn",
+        badge: "数据已过期",
+        detail: parts.join(" · "),
+      }
+    }
+    if (orcaTopology.status === "error") {
+      return {
+        state: "disabled",
+        tone: "error",
+        badge: "快照异常",
+        detail: parts.join(" · "),
+      }
+    }
     return {
-      state: "stale",
+      state: "disabled",
       tone: "warn",
-      badge: "数据已过期",
-      detail: `${parts.join(" · ")} · 等待重新上报`,
+      badge: "待同步",
+      detail: parts.join(" · "),
     }
   }
 
   return {
-    state: "ready",
-    tone: "ok",
-    badge: "已接入",
-    detail: parts.join(" · "),
+    state: "disabled",
+    tone: "unknown",
+    badge: "未启用",
+    detail: "",
   }
 }
 
@@ -573,7 +1034,7 @@ function normalizeScheduler(
 }
 
 function normalizeQueue(
-  id: string,
+  id: SystemQueueName,
   label: string,
   ext: RawQueueCounts | null | undefined,
   legacy: RawJobCounts | undefined,
@@ -600,6 +1061,27 @@ function normalizeQueue(
     ? `${failed} 项失败待排查`
     : ""
   return { id, label, tone, pending, failed, detail }
+}
+
+function normalizeQueueName(value: unknown): SystemQueueName | null {
+  if (value === "background" || value === "analysis" || value === "conversation") return value
+  return null
+}
+
+function readNullableString(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  return trimmed || null
+}
+
+function readNonNegativeIntOrNull(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null
+  return Math.floor(value)
+}
+
+function readPositiveIntOrNull(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null
+  return Math.floor(value)
 }
 
 function pickNumber(...values: Array<number | undefined>): number | null {

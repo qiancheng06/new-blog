@@ -366,8 +366,9 @@ function verifyChatActions(database: Database.Database): void {
 function verifyStudySchema(database: Database.Database) {
   const fields = {
     study_plans: "id title exam_year exam_date target_school target_major stage daily_target_minutes created_at updated_at",
-    study_subjects: "id plan_id key name color weekly_target_minutes preferred_slot unit_label total_units completed_units current_focus sort_order archived updated_at",
-    study_blocks: "id plan_id subject_id title date starts_at ends_at duration_minutes status notes source completed_at credited_units created_at updated_at",
+    study_subjects: "id plan_id key name color weekly_target_minutes preferred_slot unit_label total_units completed_units current_focus sort_order archived updated_at activation_state",
+    study_outline_nodes: "id subject_id parent_id title sort_order lecture_done practice_done review_done needs_review notes source source_author created_at updated_at",
+    study_blocks: "id plan_id subject_id title date starts_at ends_at duration_minutes status notes source completed_at credited_units created_at updated_at outline_node_id outline_step",
     semesters: "id name start_date total_weeks period_times_json is_active created_at updated_at",
     timetable_courses: "id semester_id name teacher location day_of_week start_period end_period start_time end_time start_week end_week week_parity weeks_json color",
     timetable_overrides: "id course_id date action new_date new_start_time new_end_time new_location reason",
@@ -402,6 +403,7 @@ async function verifyLegacyChatMigration() {
       DROP TABLE timetable_courses;
       DROP TABLE semesters;
       DROP TABLE study_blocks;
+      DROP TABLE study_outline_nodes;
       DROP TABLE study_subjects;
       DROP TABLE study_plans;
       DROP TABLE topics;
@@ -465,6 +467,29 @@ async function verifyLegacyChatMigration() {
     assert(!queryOne(`SELECT * FROM ${table}`), "migration must create empty study tables")
   }
   run("INSERT INTO study_plans (id,target_school) VALUES ('retained','custom')")
+  // Recreate the pre-outline columns with an existing plan, credit and history.
+  run("ALTER TABLE study_blocks DROP COLUMN outline_step")
+  run("ALTER TABLE study_blocks DROP COLUMN outline_node_id")
+  run("DROP TABLE study_outline_nodes")
+  run("ALTER TABLE study_subjects DROP COLUMN activation_state")
+  for (const [key, name] of [["math1","数学一"],["control","控制工程"],["english1","英语一"],["math","自选"]]) {
+    run(`INSERT INTO study_subjects(id,plan_id,key,name,color,weekly_target_minutes,preferred_slot,unit_label,total_units,completed_units)
+      VALUES (?,'retained',?,?,'#ffffff',60,'evening','章',10,4)`, [key, key, name])
+  }
+  run(`INSERT INTO study_blocks(id,plan_id,subject_id,title,date,starts_at,ends_at,duration_minutes,status,source,completed_at)
+    VALUES ('history','retained','math1','test','2026-12-01','08:00','09:00',60,'done','manual','09:00')`)
+  initializeDb()
+  assert(queryOne("SELECT count(*) n FROM study_subjects WHERE activation_state='planned' AND id IN ('math1','control')").n === 2, "stage")
+  assert(queryOne("SELECT activation_state FROM study_subjects WHERE id='math'").activation_state === "active", "custom")
+  assert(queryOne("SELECT count(*) n FROM study_outline_nodes WHERE lecture_done=0 AND practice_done=0 AND review_done=0").n === 9, "no invented check-ins")
+  run("UPDATE study_subjects SET activation_state='completed' WHERE id='math1'")
+  run("DELETE FROM study_outline_nodes WHERE subject_id='math1'")
+  initializeDb()
+  initializeDb()
+  deepStrictEqual(queryOne("SELECT activation_state,completed_units FROM study_subjects WHERE id='math1'"),
+    { activation_state: "completed", completed_units: 4 })
+  assert(queryOne("SELECT count(*) n FROM study_outline_nodes").n === 6, "cleared outline remains empty")
+  assert(queryOne("SELECT duration_minutes FROM study_blocks WHERE id='history'").duration_minutes === 60, "history")
   const { readPersonalTurns } = await import("../../domain/conversation-job/personal.js")
   const { changeChatConversation, createChatConversation } = await import("../../application/chat-conversations.js")
   const main = "personal:main"

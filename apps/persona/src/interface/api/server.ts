@@ -12,6 +12,7 @@ import {
 import { openClientRelease, releasePlatform, type ReleasePlatform } from "../../application/client-releases.js"
 import { unsafeDisplayText } from "../../application/visible-content.js"
 import { getDailyReview, requireDeviceSummary } from "../../application/daily-review.js"
+import { authorizeBot } from "../../application/bot-credentials.js"
 import * as study from "../../application/study.js"
 import { EventIdentityConflictError, isPersonalChat } from "../../domain/event/store.js"
 import {
@@ -35,7 +36,7 @@ import {
   getMemoryStatusStats,
   getMemoryTimelineEvents,
   getMemoryTopics,
-  memoryWriters,
+  memoryWriters, editMemoryTimeline,
   reviewMemoryProposal,
   MemoryConflictError,
   MemoryValidationError,
@@ -72,7 +73,9 @@ import {
   type CalendarTone,
 } from "../../application/calendar.js"
 import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
-import { getOrcaSnapshot, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
+import * as progress from "../../application/project-progress.js"
+import { listFailures, manageFailures, QueueInputError } from "../../application/queue-failures.js"
+import { getOrcaSnapshot, orcaTopology, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
 import {
   deleteProfileAvatar, getProfileAvatar, saveProfileAvatar, type ProfileAvatar,
 } from "../../application/profile-avatar.js"
@@ -140,7 +143,7 @@ import {
   WorkingStateNotFoundError,
   WorkingStateValidationError,
   changeWorkingState,
-  getWorkingState,
+  getWorkingState, workingPage,
   getWorkingStateStatus,
 } from "../../application/working-state.js"
 import {
@@ -181,6 +184,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Idempotency-Key",
 }
 
+const MAX_OUTLINE_BYTES = 1024 * 1024
 const MAX_JSON_BODY_BYTES = 64 * 1024
 const MAX_AVATAR_BODY_BYTES = 350 * 1024 // 349,528 Base64 bytes plus the data URL and JSON wrapper
 
@@ -566,6 +570,7 @@ function handleConversationHistoryById(id: string, res: ServerResponse) {
 function handleStatus(apiListening: boolean, res: ServerResponse, device: boolean) {
   const snapshot = getRuntimeStatusSnapshot(apiListening)
   let health = snapshot.health
+  let topology
   let eventsToday = 0
   let memory = { topics: 0, profile: 0, timelineEvents: 0, pendingProposals: 0 }
   let todos = { open: 0, waiting: 0, done: 0, cancelled: 0, overdue: 0, dueToday: 0 }
@@ -583,6 +588,7 @@ function handleStatus(apiListening: boolean, res: ServerResponse, device: boolea
     try {
       eventsToday = countConversationEventsToday()
       memory = getMemoryStatusStats()
+      if (!device) topology = { maimemo: study.maimemoConfig(), orca: orcaTopology() }
       todos = getTodosStatus()
       projects = getProjectsStatus()
       captures = getCapturesStatus()
@@ -605,7 +611,7 @@ function handleStatus(apiListening: boolean, res: ServerResponse, device: boolea
     schedulers: snapshot.schedulers,
     queues: snapshot.queues,
     uptime: process.uptime(),
-    events_today: eventsToday,
+    topology, events_today: eventsToday,
     background_tasks: snapshot.background ?? emptyBackgroundStats(),
     analysis_jobs: health.components.analysis.jobs,
     conversation_jobs: health.components.conversation.jobs,
@@ -859,6 +865,9 @@ async function handleProjectCreate(req: IncomingMessage, res: ServerResponse) {
 async function handleProjectChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string) {
   const parsed = await readJsonObject(req, res)
   if (!parsed) return
+  if (operation === "patch" && ["allowBotAutoProgress", "progressPercent", "stage"].some(k => k in parsed)) {
+    return json(res, 200, progress.patchProgressSettings(id, parsed))
+  }
   const details = operation === "details" || (operation === "patch" && !("status" in parsed))
   const keys = details ? ["name", "summary", "topics", "reason"] : operation === "archive" ? ["reason"] : ["status", "reason"]
   if ((operation === "patch" || operation === "archive") && Object.keys(parsed).some(key => !keys.includes(key))) {
@@ -946,6 +955,8 @@ async function handleCaptureCreate(req: IncomingMessage, res: ServerResponse, mo
 
 async function handleWorkingStateChange(req: IncomingMessage, res: ServerResponse) {
   const parsed = await readJsonObject<{
+    pinned?: unknown
+    state?: unknown
     currentProjectId?: unknown
     activeTopics?: unknown
     currentQuestions?: unknown
@@ -954,8 +965,13 @@ async function handleWorkingStateChange(req: IncomingMessage, res: ServerRespons
   }>(req, res)
   if (!parsed) return
   try {
-    const result = changeWorkingState({
-      currentProjectId: parsed.currentProjectId,
+    const clear = req.method === "DELETE"
+    const allowed = clear ? ["reason"] : ["currentProjectId","activeTopics","currentQuestions","mode","reason","state","pinned"]
+    if (Object.keys(parsed).some(k => !allowed.includes(k))) throw new WorkingStateValidationError("invalid working state")
+    const result = changeWorkingState(clear ? {
+      currentProjectId: null, activeTopics: [], currentQuestions: [], reason: parsed.reason, pinned: false, state: "active",
+    } : {
+      state: parsed.state, pinned: parsed.pinned, currentProjectId: parsed.currentProjectId,
       activeTopics: parsed.activeTopics,
       currentQuestions: parsed.currentQuestions,
       mode: parsed.mode,
@@ -1284,22 +1300,61 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     const requestUrl = new URL(req.url || "/", "http://localhost")
     const url = requestUrl.pathname
     const avatar = url === "/api/profile/avatar"
+    if (req.headersDistinct.authorization && /^\/api\/(integrations\/maimemo|system\/queues)\//.test(url)) {
+      return json(res, 403, { error: "workspace access required" })
+    }
+    const planner = /^\/api\/(bot\/)?study\/subjects\/([^/]+)\/outline$/.exec(url)
     if (req.method === "OPTIONS" && !avatar) {
       const origin = req.headers.origin
       if (origin && !config.allowedOrigins.includes(origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
-      if (url === "/api/study/timetable") res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+      if ((planner && !planner[1]) || url === "/api/study/timetable" || url === "/api/integrations/maimemo/config") res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       res.writeHead(204)
       res.end()
       return
     }
 
     if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl, apiListening)
+    const bot = /^\/api\/(bot\/)?projects\/([^/]+)\/progress$/.exec(url)
+    const botRoute = req.method === "PUT" ? planner : req.method === "POST" ? bot : null
+    if (botRoute && (botRoute[1] || req.headersDistinct.authorization)) {
+      res.setHeader("Cache-Control", "no-store")
+      const supplied = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
+      const identity = req.headers.origin === undefined && req.headersDistinct.authorization?.length === 1
+        ? authorizeBot(supplied, planner ? "study" : "project") : null
+      if (!identity) return json(res, 403, { error: "bot_forbidden" })
+      const body = await readJsonObject(req, res, false, planner ? MAX_OUTLINE_BYTES : MAX_JSON_BODY_BYTES)
+      if (!body) return
+      if (planner) return json(res, 200, study.putOutline(botRoute[2], body, identity.name))
+      return json(res, 201, progress.writeProgress(botRoute[2], body, identity))
+    }
     // A device credential never grants Workspace access. Snapshot uploads have their own bearer.
     if (req.headersDistinct.authorization && url.startsWith("/api/") && !(url === "/api/orca/snapshot" && req.method === "POST")) {
       res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "workspace access required" })
+    }
+    if (/^\/api\/(?:system\/queues|integrations\/maimemo|(?:conversation|analysis|background)-jobs|projects|working-state|memory)(?:\/|$)/.test(url)) {
+      res.setHeader("Cache-Control", "no-store")
+      if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
+        return json(res, 403, { error: "origin not allowed" })
+      }
+    }
+    if (url === "/api/integrations/maimemo/config" && req.method === "GET") return json(res, 200, study.maimemoConfig())
+    if ((url === "/api/integrations/maimemo/config" && req.method === "PUT") ||
+        (url === "/api/integrations/maimemo/test" && req.method === "POST")) {
+      const body = await readJsonObject(req, res)
+      if (body) json(res, 200, req.method === "PUT" ? study.updateMaimemo(body) : await study.testMaimemo(body))
+      return
+    }
+    if (url === "/api/system/queues/failures" && req.method === "GET") {
+      return json(res, 200, listFailures(requestUrl.searchParams))
+    }
+    const queue = /^\/api\/system\/queues\/([^/]+)\/(retry|clear-failed)$/.exec(url)
+    if (queue && req.method === "POST") {
+      const body = await readJsonObject(req, res)
+      if (body) json(res, 200, await manageFailures(queue[1], queue[2] === "clear-failed", body))
+      return
     }
     const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss|undo)$/.exec(url)
     const chatSync = url === "/api/chat/sync" && req.method === "GET"
@@ -1382,6 +1437,8 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     }
     json(res, 404, { error: "not found" })
   } catch (err) {
+    if (err instanceof progress.ProgressError) return json(res, err.status, { error: err.message })
+    if (err instanceof QueueInputError) return json(res, 400, { error: "invalid_queue_request" })
     if (err instanceof study.StudyError) {
       return json(res, err.status, { error: err.message, conflicts: err.conflicts })
     }
@@ -1400,6 +1457,17 @@ async function handleSharedRoutes(
   req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean, device: boolean,
 ) {
   const method = req.method
+  const progressPath = /^\/projects\/([^/]+)\/progress(?:\/([^/]+)(\/revert)?)?$/.exec(route)
+  if (progressPath) {
+    const [, id, entryId, revert] = progressPath
+    if (!entryId && method === "GET") return json(res, 200, progress.listProgress(id, url.searchParams))
+    if ((!entryId || revert) ? method === "POST" : method === "PATCH") {
+      const body = await readJsonObject(req, res, !!revert)
+      if (body) return entryId ? json(res, 200, progress.changeProgress(id, entryId, body, !!revert))
+        : json(res, 201, progress.writeProgress(id, body))
+      return
+    }
+  }
   if (route.startsWith("/study/")) {
     res.setHeader("Cache-Control", "no-store")
     if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
@@ -1407,6 +1475,8 @@ async function handleSharedRoutes(
     }
     const params = Object.fromEntries(url.searchParams)
     if (method === "GET") {
+      if (route === "/study/outline") return json(res, 200, study.getOutline(params))
+      if (route === "/study/maimemo/diagnosis") return json(res, 200, await study.getDiagnosis(params.refresh === "1"))
       if (route === "/study/maimemo") return json(res, 200, await study.getMaimemo(params.refresh === "1"))
       if (route === "/study/overview") return json(res, 200, {
         ...study.getStudyOverview(params), maimemo: study.cachedMaimemo(),
@@ -1416,6 +1486,15 @@ async function handleSharedRoutes(
     }
     const block = /^\/study\/blocks\/([^/]+)$/.exec(route)
     const subject = /^\/study\/subjects\/([^/]+)$/.exec(route)
+    const node = /^\/study\/outline\/nodes\/([^/]+)$/.exec(route)
+    const outline = /^\/study\/subjects\/([^/]+)\/outline$/.exec(route)
+    if (method === "GET" && block) return json(res, 200, study.getStudyBlock(block[1]))
+    if (method === "DELETE" && node) return json(res, 200, study.deleteOutlineNode(node[1]))
+    if (method === "PUT" && outline) {
+      const body = await readJsonObject(req, res, false, MAX_OUTLINE_BYTES)
+      if (body) json(res, 200, study.putOutline(outline[1], body))
+      return
+    }
     if (method === "DELETE" && block) return json(res, 200, study.deleteStudyBlock(block[1]))
     if (device && ((method === "PUT" && route === "/study/timetable") ||
         (method === "POST" && route === "/study/timetable/overrides"))) {
@@ -1425,11 +1504,13 @@ async function handleSharedRoutes(
       const input = await readJsonObject(req, res)
       if (!input) return
       if (method === "PATCH") {
+        if (node) return json(res, 200, study.updateOutlineNode(node[1], input))
         if (route === "/study/plan") return json(res, 200, { plan: study.patchStudyPlan(input) })
         if (subject) return json(res, 200, { subject: study.writeStudySubject(input, subject[1]) })
         if (block) return json(res, 200, { block: study.writeStudyBlock(input, block[1]) })
       }
       if (method === "POST") {
+        if (route === "/study/outline/nodes") return json(res, 201, study.createOutlineNode(input))
         if (route === "/study/subjects") return json(res, 201, { subject: study.writeStudySubject(input) })
         if (route === "/study/blocks") return json(res, 201, { block: study.writeStudyBlock(input) })
         const carry = /^\/study\/blocks\/([^/]+)\/carryover$/.exec(route)
@@ -1443,7 +1524,7 @@ async function handleSharedRoutes(
     return json(res, 404, { error: "not found" })
   }
   if (method === "GET") {
-    if (["/memory/topics", "/memory/profile", "/memory/timeline", "/memory/search"].includes(route) &&
+    if (["/memory/working-state", "/memory/topics", "/memory/profile", "/memory/timeline", "/memory/search"].includes(route) &&
         url.searchParams.has("state") && !parseMemoryListState(url.searchParams.get("state")!)) {
       return json(res, 400, { error: "invalid memory state" })
     }
@@ -1455,6 +1536,11 @@ async function handleSharedRoutes(
       case "/todos": return handleTodos(url, res)
       case "/daily-summaries": return handleDailySummaries(url, res, device)
       case "/memory/search": return handleMemorySearch(url, res)
+      case "/memory/overview": return json(res, 200, { counts: {
+        ...getMemoryStatusStats(), workingState: workingPage().total,
+      } })
+      case "/memory/working-state": return json(res, 200, workingPage(readText(url, "state"),
+        normalizePageLimit(readNumber(url, "limit")), normalizePageOffset(readNumber(url, "offset"))))
       case "/memory": return handleMemoryOverview(url, res, device)
       case "/memory/sources": return handleMemorySources(url, res)
       case "/memory/topics": return handleMemoryTopics(url, res, device)
@@ -1473,6 +1559,7 @@ async function handleSharedRoutes(
     if (Object.hasOwn(memoryWriters, route)) return handleMemoryWrite(req, res, route as keyof typeof memoryWriters)
     switch (route) {
       case "/ai/test": return handleAiConnectionTest(req, res, device)
+      case "/memory/working-state":
       case "/working-state": return handleWorkingStateChange(req, res)
       case "/projects": return handleProjectCreate(req, res)
       case "/todos": return handleTodoCreate(req, res)
@@ -1494,6 +1581,14 @@ async function handleSharedRoutes(
     if (archive) return handleDailySummaryArchive(req, archive[1], res, device)
   }
   if (method === "PATCH" || method === "DELETE") {
+    if (route === "/memory/working-state") return handleWorkingStateChange(req, res)
+    const timeline = /^\/memory\/timeline\/([^/]+)$/.exec(route)
+    if (timeline && method === "PATCH") {
+      const body = await readJsonObject(req, res)
+      if (!body) return
+      try { return json(res, 200, editMemoryTimeline(timeline[1], body)) }
+      catch (err) { return handleMemoryWriteError(err, res) }
+    }
     const calendar = /^\/calendar\/(events|tags)\/([^/]+)$/.exec(route)
     if (calendar) {
       let id: string
@@ -1506,7 +1601,7 @@ async function handleSharedRoutes(
         ? handleCalendarEventUpdate(req, id, res) : handleCalendarEventDelete(req, id, res)
       return method === "PATCH" ? handleCalendarTagUpdate(req, id, res) : handleCalendarTagDelete(req, id, res)
     }
-    const project = device && /^\/projects\/([^/]+)$/.exec(route)
+    const project = (device || method === "PATCH") && /^\/projects\/([^/]+)$/.exec(route)
     if (project) return handleProjectChange(req, project[1], res, method === "DELETE" ? "archive" : "patch")
     const todo = device && method === "PATCH" && /^\/todos\/([^/]+)(?:\/(project))?$/.exec(route)
     if (todo) return handleTodoChange(req, todo[1], res, todo[2] ?? "patch")
@@ -1518,6 +1613,7 @@ async function readJsonObject<T extends Record<string, unknown>>(
   req: IncomingMessage,
   res: ServerResponse,
   allowEmpty = false,
+  maxBytes = MAX_JSON_BODY_BYTES,
 ): Promise<T | null> {
   if (!allowEmpty && readMediaType(req) !== "application/json") {
     json(res, 415, { error: "content-type must be application/json" })
@@ -1526,7 +1622,7 @@ async function readJsonObject<T extends Record<string, unknown>>(
 
   let body: string
   try {
-    body = await readBody(req, MAX_JSON_BODY_BYTES)
+    body = await readBody(req, maxBytes)
   } catch (err) {
     if (err instanceof RequestBodyTooLargeError) {
       json(res, 413, { error: "request body too large" })

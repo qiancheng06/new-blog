@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react"
 import {
   formatMaimemoCarryoverHint,
@@ -18,6 +18,8 @@ export interface MaimemoProgressStripProps {
   refreshing: boolean
   onRefresh: () => void
   variant: "rail" | "study"
+  extraActions?: ReactNode
+  children?: ReactNode
 }
 
 /**
@@ -33,6 +35,8 @@ export function MaimemoProgressStrip({
   refreshing,
   onRefresh,
   variant,
+  extraActions,
+  children,
 }: MaimemoProgressStripProps) {
   const [rhythmOpen, setRhythmOpen] = useState(false)
   const display = resolveMaimemoDisplay(data, { loading })
@@ -180,6 +184,8 @@ export function MaimemoProgressStrip({
             {rhythmOpen ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
           </button>
 
+          {extraActions}
+
           <button
             type="button"
             className="study-maimemo-action-btn"
@@ -202,6 +208,8 @@ export function MaimemoProgressStrip({
           <p className="study-maimemo-rhythm-text">{rhythm.text}</p>
         </div>
       ) : null}
+
+      {children}
     </section>
   )
 }

@@ -271,7 +271,12 @@ export function changeTimelineState(options: { id: string; state: MemoryProjecti
   return getTimelineById(options.id)
 }
 
-export function pinMemory(table: "profile" | "topics", id: string, pinned: boolean) {
+export function editTimeline(row: Pick<TimelineEventRow, "id" | "date" | "type" | "summary">, eventId: string) {
+  run("UPDATE timeline_events SET date=?,type=?,summary=?,source_event_id=? WHERE id=?",
+    [row.date, row.type, row.summary, eventId, row.id])
+}
+
+export function pinMemory(table: "profile" | "topics" | "timeline_events", id: string, pinned: boolean) {
   run(`UPDATE ${table} SET pinned=? WHERE id=?`, [Number(pinned), id])
 }
 
@@ -356,6 +361,7 @@ export function recordReferences(items: InjectedMemory[]) {
 export const workspaceLabels = {
   todos: "今日待办", projects: "活跃项目", working_state: "当前工作态", all: "今日待办与项目",
 } as const
+export const diagnosisReference: InjectedMemory = { tier: "study", id: "maimemo-diagnosis", label: "墨墨背词诊断" }
 export const studyReference: InjectedMemory = { tier: "study", id: "study-plan", label: "28 考研进度" }
 
 export function conversationTitle(id: string) {
@@ -408,7 +414,7 @@ export function readableReferences(stored: string): InjectedMemory[] {
         const live = conversationTitle(id)
         return live ? [{ tier, id, label: live }] : []
       }
-      if (tier === "study") return id === studyReference.id && label === studyReference.label ? [studyReference] : []
+      if (tier === "study") return [studyReference, diagnosisReference].filter(ref => ref.id === id && ref.label === label)
       if (tier === "workspace") return Object.hasOwn(workspaceLabels, id) &&
         workspaceLabels[id as keyof typeof workspaceLabels] === label ? [{ tier, id, label }] : []
       if (!Object.hasOwn(tables, tier) || !isReviewableText(label)) return []

@@ -52,13 +52,13 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
   const { startDate, endDate } = window
   const first = monday(startDate)
   const last = monday(endDate)
-  const active = subjects(plan.id).filter(s => !s.archived)
+  const active = subjects(plan.id).filter(s => !s.archived && s.activationState === "active")
   const retained: Block[] = []
   const replacedIds: string[] = []
   // Count the whole week even for a partial request. Include neighboring
   // dates in the occupancy query for the buffer at midnight.
   for (const b of listBlocks(plan.id, addDays(first, -1), addDays(last, 7))) {
-    if (input.replaceAuto && b.date >= startDate && b.date <= endDate && b.source === "auto" && b.status === "scheduled") {
+    if (input.replaceAuto && b.date >= startDate && b.date <= endDate && !b.outlineNodeId && b.source === "auto" && b.status === "scheduled") {
       replacedIds.push(b.id)
     } else if (b.status !== "skipped") retained.push(b)
   }
@@ -105,7 +105,7 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
       const finish = cursor + durationMinutes * minute
       proposed.push({
         planId: plan.id, subjectId: subject.id, title: subject.name, date, startsAt: timestamp(cursor),
-        endsAt: timestamp(finish), durationMinutes, source: "auto", status: "scheduled", notes: "", completedAt: null,
+        endsAt: timestamp(finish), durationMinutes, source: "auto", status: "scheduled", notes: "", completedAt: null, outlineNodeId: null, outlineStep: null,
       })
       daily -= durationMinutes
       quota.remainingMinutes -= durationMinutes

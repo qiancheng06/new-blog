@@ -1,25 +1,14 @@
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join } from "node:path"
 import { z } from "zod"
 
-async function credentials() {
-  const token = process.env.MAIMEMO_API_TOKEN?.trim()
-  if (token) return { source: "env" as const, token }
-  try {
-    const path = process.env.MAIMEMO_CONFIG_PATH?.trim() || join(homedir(), ".config", "memo-api.json")
-    const { apiToken } = JSON.parse(await readFile(path, "utf8"))
-    if (typeof apiToken === "string" && apiToken.trim()) return { source: "config_file" as const, token: apiToken.trim() }
-  } catch {
-    // Configuration is optional. Never surface paths, contents or parser diagnostics.
-  }
+export function maimemoAccount(token = process.env.MAIMEMO_API_TOKEN?.trim()) {
+  return token ? createHash("sha256").update(token).digest("hex") : "none"
 }
 
 const count = z.int().nonnegative()
-const schema = z.object({ progress: z.object({ finished: count, total: count, study_time: count }) })
+export const progressSchema = z.object({ progress: z.object({ finished: count, total: count, study_time: count }) })
 function parse(input: unknown) {
-  const { progress: { finished, total, study_time: studyTimeMs } } = schema.parse(input)
+  const { progress: { finished, total, study_time: studyTimeMs } } = progressSchema.parse(input)
   return {
     finished, total, remaining: Math.max(0, total - finished),
     completionPercent: total ? Math.min(100, Math.round(100 * finished / total)) : 0,
@@ -27,15 +16,15 @@ function parse(input: unknown) {
   }
 }
 
-const messages = {
+export const messages = {
   unauthorized: "墨墨授权失效，请检查服务端配置",
   rate_limited: "墨墨请求过于频繁，请稍后重试",
   error: "墨墨进度暂时不可用，请稍后重试",
 }
-type Failure = keyof typeof messages
+export type Failure = keyof typeof messages
 type Result = {
   configured: boolean
-  source: "env" | "config_file" | "none"
+  source: "env" | "db" | "none"
   status: "ok" | "unconfigured" | "stale" | Failure
   progress: ReturnType<typeof parse> | null
   fetchedAt: string | null
@@ -51,19 +40,22 @@ function ttl() {
 
 export class Maimemo {
   private result?: Result
-  private identity?: string
+
   private day?: string
+  lastAttempt: { at: string; status: "ok" | Failure } | undefined
   private retryAt = 0
   private pending?: Promise<Result>
 
-  constructor(private today: () => string, private timeoutMs = 8000) {}
+  constructor(private today: () => string, private timeoutMs = 8000,
+    private token = process.env.MAIMEMO_API_TOKEN?.trim(), private source: "env" | "db" = "env",
+    private cacheMs = ttl()) {}
 
   // Overview never reads files or starts an upstream request.
   cached(): Result | undefined {
     const r = this.result
     if (!r) return
     const previous = this.day !== this.today()
-    if (r.fetchedAt && (previous || (r.status === "ok" && Date.now() - Date.parse(r.fetchedAt) >= ttl()))) {
+    if (r.fetchedAt && (previous || (r.status === "ok" && Date.now() - Date.parse(r.fetchedAt) >= this.cacheMs))) {
       return {
         ...r, cached: true, stale: true, status: r.status === "ok" ? "stale" : r.status,
         errorMessage: previous ? "上次进度非今日数据。" + (r.errorMessage ?? "") : "进度已过期，请刷新",
@@ -77,51 +69,70 @@ export class Maimemo {
   }
 
   private async load(refresh: boolean): Promise<Result> {
-    const auth = await credentials()
-    const base = (process.env.MAIMEMO_API_BASE_URL?.trim() || "https://open.maimemo.com/open/api/v1").replace(/\/+$/, "")
-    const identity = auth && createHash("sha256").update(JSON.stringify([base, auth.token])).digest("hex")
-    if (this.identity !== identity) {
-      this.identity = identity
-      this.result = undefined
-      this.retryAt = 0
-    }
-    if (!auth) {
+    const { source, token } = this
+    if (!token) {
       return this.result = {
         configured: false, source: "none", status: "unconfigured", progress: null, fetchedAt: null,
         cached: false, stale: false, errorMessage: null,
       }
     }
-    const { source, token } = auth
     const old = this.cached()
     if (old && (Date.now() < this.retryAt || (!refresh && old.status === "ok"))) return { ...old, source }
 
     const day = this.today()
     let failure: Failure = "error"
     try {
-      const response = await fetch(base + "/study/get_study_progress", {
-        method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: "{}", redirect: "error", signal: AbortSignal.timeout(this.timeoutMs),
-      })
+      const response = await readStudy(token, "progress", AbortSignal.timeout(this.timeoutMs))
       if (response.ok) {
-        const progress = parse(await response.json())
+        const progress = parse(response.data)
+        this.lastAttempt = { at: new Date().toISOString(), status: "ok" }
         this.day = day
         this.result = {
-          configured: true, status: "ok", source, progress, fetchedAt: new Date().toISOString(),
+          configured: true, status: "ok", source, progress, fetchedAt: this.lastAttempt.at,
           cached: false, stale: false, errorMessage: null,
         }
         return day === this.today() ? this.result : this.cached()!
       }
-      failure = response.status === 401 ? "unauthorized" : response.status === 429 ? "rate_limited" : "error"
-      await response.body?.cancel()
+      failure = response.failure
     } catch {
       // Discard upstream bodies, transport details and validation errors.
     } finally {
       this.retryAt = Date.now() + 15000
     }
+    this.lastAttempt = { at: new Date().toISOString(), status: failure }
     this.result = {
       configured: true, status: failure, source, progress: old?.progress ?? null, fetchedAt: old?.fetchedAt ?? null,
       cached: !!old?.progress, stale: !!old?.progress, errorMessage: messages[failure],
     }
     return this.result.progress ? this.cached()! : this.result
   }
+}
+
+// Reserve before dispatch, including failed attempts. All processes sharing
+// the database compete for the same credential's sliding windows.
+export async function readStudy(token: string, path: "progress" | `today?${string}` | `records?${string}`,
+  signal: AbortSignal): Promise<{ ok: true; data: unknown } | { ok: false; failure: Failure }> {
+  const { queryOne, run, withImmediateTransaction } = await import("./db/pool.js")
+  const account = maimemoAccount(token)
+  signal.throwIfAborted()
+  const reserved = withImmediateTransaction(() => {
+    const now = Date.now()
+    run("DELETE FROM maimemo_requests WHERE at_ms<=?", [now - 18_000_000])
+    const row = queryOne(`SELECT count(*) AS long, sum(at_ms>?) AS minute, sum(at_ms>?) AS short
+      FROM maimemo_requests WHERE account=?`, [now - 60000, now - 10000, account])
+    if (row.long >= 2000 || row.minute >= 40 || row.short >= 20) return false
+    run("INSERT INTO maimemo_requests(account,at_ms) VALUES(?,?)", [account, now])
+    return true
+  })
+  if (!reserved) return { ok: false, failure: "rate_limited" }
+  const base = (process.env.MAIMEMO_API_BASE_URL?.trim() || "https://open.maimemo.com/open/api/v1").replace(/\/+$/, "")
+  const response = await fetch(base + "/study/" + path, {
+    method: "GET", headers: { Authorization: "Bearer " + token }, redirect: "error", signal,
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    return { ok: false, failure: response.status === 401 ? "unauthorized" : response.status === 429 ? "rate_limited" : "error" }
+  }
+  const data = await response.json()
+  return { ok: true, data }
 }

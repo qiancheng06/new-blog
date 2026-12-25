@@ -642,6 +642,143 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `/study` 浅色 & 深色（`1440×900`） | 浅/深主题卡片层级紧凑一致，结转区位于今日计划正上方 | 墨墨昨日余词胶囊 + 折叠 `参考节奏`（周四显示 5 段、切换至周日显示 3 段纯复习）；点击 `全部顺延今日` 验证部分顺延提示 `已顺延 1 项，2 项空档不足保留待补`、行内 `unplaced[].reason` 与已顺延块即时落入今日计划 | `false` | `0 / 0 / 0` |
 | `/ai/review` 浅色 & 深色（`1440×900`） | 一屏三列紧凑布局完好 | 考研复盘摘要条轻展示单行 `待弹性补学 3 项（100分） · 墨墨昨日余 59 词` | `false` | `0 / 0 / 0` |
 
+## 首页双模式布局切换（「今日居中 / Agent 居中」，`feat/workspace-home-layout-toggle`）
+
+基于本地 `develop@6d6c567bf07369fb0e7e49dba2e8630b1d3f9dc9` 在独立分支 `feat/workspace-home-layout-toggle` 完成首页纯前端双模式布局切换（不改动后端接口，Web 与 Windows 桌面端本地静态包同时生效）。
+
+### 1. 持久化与实时同步（`appearance.ts` + `ApplicationFrame.tsx`）
+- 在 `WORKSPACE_APPEARANCE_KEY`（`persona-workspace-appearance`）新增 `homeLayout: "today-center" | "agent-center"`，**默认值 `"today-center"`**（今日居中 + Agent 在右）。
+- `parseWorkspaceAppearance` / `normalizeWorkspaceHomeLayout` 对缺失、旧版无 `homeLayout` 字段、非法值或损坏 JSON 均安全回退为 `"today-center"`；`saveWorkspaceAppearance` / `updateWorkspaceHomeLayout` 写入后派发 `WORKSPACE_APPEARANCE_CHANGE_EVENT`（`"persona-appearance-change"`），配合 `storage` 事件实现首页 `/` 与 `/system?tab=settings` 组件间与跨标签页即时双向同步。
+- 首帧 SSR 与客户端初始 state 保持一致，在客户端 `useEffect` 中同步 `localStorage`，确保零 React hydration mismatch。
+
+### 2. 双模式真自适配列宽与双入口切换
+- **模式 A（默认：`today-center` — 今日居中 / Agent 在右）**：
+  - **中间宽主画布（`#today-main-stage`，`flex: 1`，内嵌圆角画布 `#FCFAF6` / `#21201D`）**：顶部 `38px` 单行抬头（`今日` + 日期 + `TodayFocus` 胶囊 + 一键换位微按钮 + 刷新）+ 精简快速新建待办条；下方采用 2 列紧凑平衡网格（左列 `今日待办` + `28 考研条` + `待跟进（含 Orca）`，右列 `日程（7 列迷你日历 + 今日/近期日程）` + `每日总结`），全部卡片 `min-height: 0` 与克制卡内轻滚动。
+  - **右侧紧凑 Agent 伴随栏（`#today-agent-rail`，`364px`，`placement="rail"`）**：`38px` 单行会话头（截断标题 + 历史图标 + `+` 新对话微按钮 + 圆点同步状态 + 换位微按钮 + 收起按钮），气泡、来源徽标（`手机`/`桌面`）、`本次引用 N` 轻折叠标签、紧凑动作卡（`compact`，`flex-wrap: wrap` 防止多按钮挤出）及底部圆角输入框均零横向溢出。
+- **模式 B（`agent-center` — Agent 居中 / 今日在右）**：
+  - 100% 完整保留既有布局：中间宽主画布（`#today-agent-center`，`flex: 1`）为 `TodayAgentCanvas(placement="center")`，右侧紧凑伴随栏（`#today-context-rail`，`324px`）为今日总览面板，视觉与零裁切效果零退化。
+- **双入口与顶栏自适应收起开关**：
+  - **首页一键互换**：居中与右侧面板头均提供极简双栏互换 SVG 图标按钮（`HomeLayoutSwapIcon`，`title`/`aria-label` 为「换位：Agent 居中」/「换位：今日居中」），无确认弹窗、无冗余文案；
+  - **`/system?tab=settings` 联动**：外观卡片内新增「首页布局」二选一分段控件（`今日居中` / `Agent 居中`），与首页一键互换实时双向同步；
+  - **首页顶栏右侧栏收起开关**：根据当前模式自动切换为 `Agent 栏`（控制 `#today-agent-rail`）或 `今日栏`（控制 `#today-context-rail`），两种模式收起后中间主画布均自动展宽铺满。
+- **移动端响应式（`≤ 960px` / `390×844`）**：两种模式均自动优雅纵向堆叠，`overflowX = 0`。
+
+### 3. Headless Chrome 多视口实测数据（`feat/workspace-home-layout-toggle`）
+
+| 视口 | 页面 / 模式 / 主题 | 中间主栏宽 / 右侧栏宽 | 收起右侧栏后主栏宽 | 溢出指标（`overflowX / docY / scrollY`） | 关键校验与错误（`console / page / hydration`） |
+| --- | --- | --- | --- | --- | --- |
+| `1440×900` | `/` `today-center` 浅色（默认） | `874px / 364px`（底边差 `0px`） | `1246px` | `0 / 0 / 0` | 顶栏与左栏同色 `rgb(242, 237, 228)`，右侧 Agent 栏头高 `38px` 无溢出，3 张动作卡/`手机`/`桌面`/`本次引用 3` 零裁切，`0 / 0 / 0` |
+| `1440×900` | `/` `today-center` 深色 | `874px / 364px`（底边差 `0px`） | — | `0 / 0 / 0` | 顶栏与左栏同色 `rgb(25, 24, 22)`，温润深色对比清晰，`0 / 0 / 0` |
+| `1366×768` | `/` `today-center` 浅色 | `800px / 364px`（底边差 `0px`） | — | `0 / 0 / 0` | 首屏双列零溢出，右侧 Agent 栏零横向溢出，`0 / 0 / 0` |
+| `1440×900` | `/` `agent-center` 浅色（点击换位并刷新保持） | `914px / 324px`（底边差 `0px`） | `1246px` | `0 / 0 / 0` | `localStorage` 持久化写入且刷新后保持，右侧今日栏含 28 考研条与 Orca 行零底沿裁切，`0 / 0 / 0` |
+| `1366×768` | `/` `agent-center` 浅色 | `840px / 324px`（底边差 `0px`） | — | `0 / 0 / 0` | 既有 Mode B 零退化，`0 / 0 / 0` |
+| `1440×900` | `/system?tab=settings` 浅色 | — | — | `overflowX = 0` | 「首页布局」准确高亮 `Agent 居中`，点击 `今日居中` 即时切回并同步回首页 `/`，`0 / 0 / 0` |
+| `390×844` | `/` 移动端（`today-center` & `agent-center`） | `374px / 374px` & `369px / 369px`（纵向堆叠） | — | `overflowX = 0` | 双模式优雅堆叠，无横向溢出，`0 / 0 / 0` |
+
+## 左栏方向 A 极简改造（去设备与对话列表 + 可折叠项目 + 一键 `56px` 图标窄栏，`feat/workspace-home-layout-toggle`）
+
+在分支 `feat/workspace-home-layout-toggle`（增量于 `8c1e880`）上完成左栏方向 A（极致干净 + 可收窄）纯前端改造，延续方案 B 暖灰米色顶栏与左栏一体化同色（浅 `#F2EDE4` / 深 `#191816`），零原生弹窗、零 React hydration mismatch：
+
+### 1. 左栏结构精简与功能 0 损失保障
+- **彻底移除左栏「设备」整组**：移除左栏 `客户端下载`、`扫码配对` 与独立 `设备` 分组；Web 顶栏右上下载图标、`/system#client-downloads` 下载卡片与 `/system?tab=settings#mobile-pairing` 移动设备配对卡片全部完整可达；Windows 桌面本地包模式下检测到有新版本时，仅在底部 `系统` 入口叠加 `6×6px` 鼠尾草微圆点（`title="系统 · 有新版本"`），点击直达 `/system#desktop-update` 并派发 `DESKTOP_UPDATE_FOCUS_EVENT`。
+- **彻底移除左栏「对话」列表**：左栏不再渲染会话列表、`日常主对话`、`历史` 或会话搜索/新建按钮；同时保障 `TodayAgentCanvas`（宽中栏与 `364px` 窄右侧栏）、`/ai`（`AiChatPage`）与非首页内联 `ChatDock` 顶部均完整提供 **历史会话弹窗（含搜索/切换/归档/恢复/重命名）** + **`+` 新建对话** + **内联重命名当前会话**，实现多会话操作零损失。
+- **保留极致干净的主干结构**：
+  - **顶部品牌行（`42px`）**：`Today` 几何图标与字标 + 右侧一键收起按钮（`title="收起侧栏"`）；
+  - **5 个核心主导航**：`今日`（`/`）、`计划`（`/plan`，含未完成待办计数角标）、`日历`（`/calendar`）、`考研`（`/study`）、`复盘与记忆`（`/ai/review`，含待审提案鼠尾草角标）；
+  - **可折叠「项目」组**：分组头带极简折叠箭头（点击折叠/展开活跃 SQLite 项目列表，持久化至 `appearance.ts` 的 `sidebarProjectsCollapsed`）+ `+` 新建项目按钮（直达 `/plan?tab=projects&new=1`）；
+  - **底部固定区**：`我`（`24×24px` 个人头像 + `7×7px` 在线点 + 头像弹出菜单）+ `系统`（`/system` 或桌面更新态 `/system#desktop-update`）。
+
+### 2. 一键收起为 `56px` 极简图标窄栏与状态持久化
+- **`appearance.ts` 扩展**：新增 `sidebarCollapsed: boolean`（默认 `false`）与 `sidebarProjectsCollapsed: boolean`（默认 `false`），兼容缺失或非法字段的旧本地存储，支持跨标签同步（`WORKSPACE_APPEARANCE_CHANGE_EVENT` + `storage`）且 SSR 首帧与客户端同步零 hydration mismatch；移动端抽屉经 `SidebarExpandedScope` 强制保持展开态，互不干扰。
+- **`56px` 图标窄栏视觉细节**：
+  - 顶栏严格保持 `42px` 同色一体化：窄栏顶部仅居中显示 `Today` 几何图标，紧邻其右的顶栏左端呈现克制的展开图标按钮（`title="展开侧栏"`）；
+  - 5 个核心主导航全部以 `34×32px` 居中图标呈现，保留鼠尾草激活高亮、`title`/`aria-label` tooltip 及右上角紧凑微型数字角标（不撑宽、不截断）；
+  - 「项目」收敛为居中项目文件夹图标（点击直达 `/plan?tab=projects`，`title="项目"`）；
+  - 底部 `我` 头像与 `系统` 齿轮图标垂直居中堆叠对齐；点击头像时弹出菜单向右展开（`left: calc(100% + 10px)`、`width: 176px`），零裁切；
+  - 收起左栏后中间主画布平滑展宽 **`+124px`**（`180px → 56px`）。
+
+### 3. Headless Chrome 实测数据（左栏方向 A，浅/深主题 × `1440×900` & `1366×768`）
+
+| 视口 | 模式 / 主题 / 左栏态 | 左栏宽 / 顶栏高 | 中间主画布宽 / 右侧栏宽 | 溢出与对齐（`overflowX / docY / scrollY / bottomDiff`） | 关键校验与错误（`console / page / hydration`） |
+| --- | --- | --- | --- | --- | --- |
+| `1440×900` | `today-center` 浅色 展开态 | `180px / 42px` | `874px / 364px` | `0 / 0 / 0 / 0` | 顶栏/左栏同色 `rgb(242, 237, 228)`，无设备组/无对话列表，项目组折叠跨刷新保持，Agent 顶栏历史弹窗/切换/新建/重命名全通，`0 / 0 / 0` |
+| `1440×900` | `today-center` 浅色 窄栏态 | `56px / 42px` | `998px`（`+124px`）`/ 364px` | `0 / 0 / 0 / 0` | 跨刷新保持 `56px`，项目收敛为 `/plan?tab=projects` 图标，头像弹出菜单 `left=60..236, top=795..892` 视口内零裁切，`0 / 0 / 0` |
+| `1440×900` | `today-center` 深色 展开态 | `180px / 42px` | `874px / 364px` | `0 / 0 / 0 / 0` | 顶栏/左栏同色 `rgb(25, 24, 22)`，鼠尾草高亮清晰，`0 / 0 / 0` |
+| `1440×900` | `agent-center` 浅色 展开 / 窄栏 | `180px → 56px` | `914px → 1038px`（`+124px`）`/ 324px` | `0 / 0 / 0 / 0` | 双态平滑展宽，零溢出，`0 / 0 / 0` |
+| `1366×768` | `today-center` 浅色 展开 / 窄栏 | `180px → 56px` | `800px → 924px`（`+124px`）`/ 364px` | `0 / 0 / 0 / 0` | 首屏双列零溢出，`0 / 0 / 0` |
+| `1366×768` | `agent-center` 浅色 展开 / 窄栏 | `180px → 56px` | `840px → 964px`（`+124px`）`/ 324px` | `0 / 0 / 0 / 0` | 首屏零溢出，`0 / 0 / 0` |
+| `1440×900` | `/plan` `ChatDock` + `/system` 锚点 | `56px / 42px` | — | `overflowX = 0` | `ChatDock` 顶栏完整具备重命名/历史/新建按钮，Web 顶栏下载图标直达 `/system#client-downloads`，`/system?tab=settings#mobile-pairing` 可达，`0 / 0 / 0` |
+
+## 服务拓扑增强、4 层记忆全景与项目 Bot 自动进展（Item 109）
+
+基于本地 `develop@297c795a` 在独立纯前端话题分支 `feat/topology-memory-bot-progress-workspace` 对接后端权威契约（`b435e499`，`docs/04-application/management.md`），保持 Plan B 温润鼠尾草紧凑小字风格与零原生弹窗（严禁 `window.confirm` / `alert` / `prompt`），Web SSR 与 `export:desktop` 双通：
+
+### 1. `/system` 服务拓扑（墨墨 / Orca）与后台队列排障
+- **服务拓扑 8 节点**：在原有 6 节点基础上新增 **墨墨背单词**（读取 `topology.maimemo`，展示 `ok / configured / unconfigured / error` 徽标、来源 `db / env / none`、`maskedKey`、最近同步时间与今日摘要）与 **Orca 协同**（读取 `topology.orca`，展示 `fresh / stale / unsynced / unconfigured / error` 徽标、`needsYou` / `inProgress` / `activeWorkers`、最近同步时间与错误摘要，桌面或旧后端缺失字段时优雅降级不白屏）。
+- **Web-only 墨墨 Key 热更新**：仅在 `!isDesktopBundle()` 渲染配置按钮与展开面板（桌面端隐藏且不发 404）；API Key 采用密码输入框提交 `PUT /api/integrations/maimemo/config`，保存后立即清空输入、绝不回显明文；支持可选本地摘要参数 `book` / `dailyGoal` / `cacheSeconds`、页内二次确认清空 DB Key（`{ clearApiKey: true }`）、一键「测试连通」（`POST /api/integrations/maimemo/test`）与「立即同步」（`GET /api/study/maimemo?refresh=1`）。
+- **后台队列可排查、可重试、可清理**：3 条队列（`background` / `analysis` / `conversation`）均无失败项时默认紧凑折叠（仍可手动展开查看）；存在失败项时醒目标注失败数并展开 `GET /api/system/queues/failures?queue=all&limit=30` 明细，支持按队列筛选、单条与批量重试（`POST /api/system/queues/:queue/retry`）以及页内二次确认单条/批量清理（`POST /api/system/queues/:queue/clear-failed`），不可从 Web 重试的条目禁用重试按钮并标注原因。
+
+### 2. 「复盘与记忆」4 层全景概览与直接编辑
+- **顶栏与全景概览条**：统一 `/ai/review` 与 `/ai/memory` 一级导航（`每日复盘` / `四层记忆` / `对话`）并共享顶部 5 卡 `MemoryOverviewStrip`（`GET /api/memory/overview`，404 时并行聚合降级），直观展示 `L1 核心画像 / L2 主题记忆 / L3 时间线 / L4 工作态 / 待审提案` 计数，点击任意卡片直接跳转/切换至对应层级。
+- **4 层完整直编（Web & 桌面 1:1 `/api/mobile/v1/`）**：
+  - L1 核心画像 & L2 主题记忆：查看、新增、就地编辑、置顶/取消置顶、状态软治理（`active / archived / suppressed`）；
+  - L3 时间线事件：新增支持 `pinned`、就地编辑（`PATCH /api/memory/timeline/:id` 编辑 `date / type / summary / pinned / reason`）、置顶/取消置顶（`POST /api/memory/timeline/pin`）、状态切换；
+  - L4 活跃工作态（`WorkingStatePage`）：展示并编辑 `currentProjectId / activeTopics / currentQuestions / mode / pinned / state`（`PATCH /api/memory/working-state`），并提供页内二次确认「清空重置」（`DELETE /api/memory/working-state` 传 `reason`）；
+  - 完整保留「每日复盘与待审提案」（置信度、`sourceText`、快捷原因、审前修改、接受/拒绝与考研 `studySummary`）。
+
+### 3. 项目页「Bot 自动补全项目进展」
+- **项目列表卡**：紧凑展示 `stage`、`progressPercent` 进度条、`latestProgress`（含作者徽标）与 `Bot 自动 / Bot 已关` 轻标记，点击「进展」或在左侧栏点击项目（`/plan?project=<id>`）直达项目进展详情。
+- **项目进展面板（`ProjectProgressSection`）**：
+  - 详情头提供 **「允许 Bot 自动补全进展」** 开关（`PATCH /api/projects/:id` 传 `{ allowBotAutoProgress }`）；
+  - 进展时间线（`GET /api/projects/:id/progress`）支持「生效中 / 显示已撤回」切换；Bot 条目清晰展示 `Bot · 架构师` / `Bot · 考研规划师` 徽标与纯文本 `sourceRef`；支持人工新增（`POST /api/projects/:id/progress`，不传 `authorName`）、就地编辑（`PATCH /api/projects/:id/progress/:entryId`）与页内确认一键撤回（`POST /api/projects/:id/progress/:entryId/revert`），实时回刷项目阶段与进度。
+
+### 4. Headless Chrome `1440×900` 实测结果（Item 109）
+
+| 页面 / 场景 | 关键实测交互 | `overflowX` | `console / page / hydration` 错误 |
+| --- | --- | --- | --- |
+| `/system` 服务拓扑 + 墨墨配置 + 队列排障 | 展开墨墨配置保存 Key（密码框清空且零明文回显、来源切 `DB 托管`）、测试连通通过、单条重试 `background`、页内二次确认清理 `conversation` 后失败归零 | `0` | `0 / 0 / 0` |
+| `/ai/review` → `/ai/memory` 4 层全景与直编 | 点击概览条直达 L3 时间线、就地 `PATCH` 编辑并保存、切 L4 工作态页内确认 `DELETE` 清空重置后概览计数归 `0` | `0` | `0 / 0 / 0` |
+| `/plan?tab=projects&project=proj-109` 项目 Bot 进展 | 开关切换 `allowBotAutoProgress`、展示 `Bot · 架构师` / `Bot · 考研规划师` 与 `sourceRef`、新增进展（95%）→ 编辑（98%）→ 页内确认撤回（回算 80%）→ 切「显示已撤回」可见 | `0` | `0 / 0 / 0` |
+
+## 考研 `/study` 一体化重构（三步大纲树与阶段聚焦 + 墨墨深度诊断，Item 111 + Item 114）
+
+基于基线 `58834dea` 在独立纯前端话题分支 `feat/study-outline-diagnosis-workspace` 严格对齐后端契约（`26c2f930:docs/04-application/study-plan.md`），延续 Plan B 温润鼠尾草风格、紧凑小字层级（`11–12.5px`）与零原生弹窗（严禁 `window.confirm` / `alert` / `prompt`），Web SSR 与 `export:desktop` 双通：
+
+### 1. 去 `+1`、阶段聚焦与可编辑两级大纲树（Item 111）
+- **移除机械 `+1` 计数器**：科目卡片与学习块彻底移除 `0/36 讲 [+1]` 与 `incrementUnits` 交互，改为呈现由大纲树聚合的 `weightedProgressPercent`、听课/刷题/二刷统计（`lectureDoneCount / practiceDoneCount / reviewDoneCount / totalNodes`）与 `needsReviewCount` 薄弱标记。
+- **按 `activationState` 分区聚焦**：
+  - 首屏突出 **`active` 进行中科目**（默认聚焦 `英语一`）；
+  - **`planned` 待开启科目**（数学一 / 政治 / 控制工程）默认收起为单行紧凑条 `待开启科目（3 科 · 数学一 / 政治 / 控制工程）`，展开可预览大纲骨架并一键「开启学习」（`PATCH /api/study/subjects/:id` 传 `{ activationState }`）；
+  - **`completed` 已完成科目**独立折叠分区并支持一键恢复进行。
+- **两级大纲树与薄弱待二刷清单（`StudyOutlinePanel.tsx`）**：
+  - 支持直接新增父模块 / 子章节（`POST /api/study/outline/nodes`）、就地编辑标题与备注（`PATCH /api/study/outline/nodes/:id`）、页内二次确认删除（`DELETE /api/study/outline/nodes/:id`，遇 `409` 有子章节冲突清晰提示中文）；
+  - 每节点提供紧凑三步勾选胶囊 **`听课` / `刷题` / `二刷`** + **`需二刷`** 薄弱标记；`source === 'bot'` 节点展示柔和来源徽标（`规划师 · 考研规划师`）；顶部「薄弱待二刷清单」直接消费 `needsReview[]`，支持点击定位与一键取消薄弱。
+- **学习块大纲绑定与跨页兼容**：
+  - 新建/编辑学习块支持可选绑定同科 `outlineNodeId` 与 `outlineStep`（`lecture | practice | review`），时间轴与补学条目展示绑定徽标，完成打卡后同步刷新大纲树与总览；
+  - 首页 `/` `28 考研` 紧凑条、`/calendar` 与 `/ai/review` 兼容新字段且无旧 `+1` 残留。
+
+### 2. 墨墨深度诊断面板（Item 114）
+- **接入与刷新重试（`MaimemoDiagnosisPanel.tsx` + `studyApi.ts`）**：
+  - 融入 `/study` 英语一主区一体化墨墨卡，对接 `GET /api/study/maimemo/diagnosis` 与 `?refresh=1`；
+  - 遇 `409 configuration_changed` 自动丢弃本地旧诊断状态并**自动重试一次**（最多重试 1 次防死循环）。
+- **严谨状态降级**：
+  - `unconfigured` 简洁引导前往 `/system` 配置墨墨 Key，**绝不渲染 `0` 指标**；
+  - `stale === true` 或 `partial === true` 显示温润提示条并保留原 `asOf` 缓存诊断内容；
+  - `error` / `unauthorized` / `rate_limited` 展示脱敏 `errorMessage` 与重新刷新按钮。
+- **4 块高信息密度诊断视图**：
+  1. **真生词 vs 总词量**：对比 `finished/total · studyMinutes` 与 `trueNewCount` / `knownRate` / `trueNewDensity` 及双色占比条；
+  2. **批次密度对比**：按 `batches[]` 区分 `高熟词快筛批 (screening)` / `高密度生词批 (high_density)` / `混合批 (mixed)` 与熟词率、生词密度；
+  3. **未来 3 天复习负载与预警**：展示 `next3Days`（D+1/D+2/D+3）负载条、`next7dTotal`、`stickingCount` 与分级徽标（`安全` / `控速警戒` / `雪崩红线`）；
+  4. **可展开同根词串记芯片 + 控速建议**：支持点击展开 `cognateClusters` 词族标签详情，并附 `recommendations[]` 分级建议。
+
+### 3. Headless Chrome `1440×900` 实测结果（Item 111 + Item 114）
+
+| 页面 / 主题 | 关键实测验证 | `overflowX` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| `/study` 浅色（大纲主视图） | 英语一激活聚焦（无 `+1` 按钮）、待开启 3 科默认折叠条、两级大纲树（6 节点含 `规划师 · 考研规划师` 徽标）、薄弱待二刷清单（2 项）、学习块大纲绑定徽标（2 项） | `0` | `0 / 0` |
+| `/study` 浅色（墨墨深度诊断展开态） | 4 块诊断视图完整渲染（真生词 48 / 熟词率 63% / 3 批次胶囊 / D+1–D+3 负载条与 `控速警戒` / 可展开同根词芯片 + 3 条控速建议）；实测 `409 configuration_changed` 单次自动重拉恢复（`refreshCalls = 2`）与删父节点 `409` 页内中文冲突提示 | `0` | `0 / 0` |
+| `/study` 深色（`data-theme="dark"`） | 深色鼠尾草对比清晰、大纲与 4 块诊断视图完整无裁切；首页 `/`、`/calendar`、`/ai/review` 跨页回归均零错误 | `0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

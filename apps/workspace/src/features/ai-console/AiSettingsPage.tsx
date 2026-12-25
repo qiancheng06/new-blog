@@ -1,14 +1,16 @@
 "use client"
 
-import { BrainCircuit, Laptop, LoaderCircle, Monitor, Moon, Palette, PlugZap, Power, PowerOff, RotateCcw, Sun, Unlink } from "lucide-react"
+import { BrainCircuit, Laptop, LayoutPanelLeft, LoaderCircle, MessageSquare, Monitor, Moon, Palette, PlugZap, Power, PowerOff, RotateCcw, Sun, Unlink } from "lucide-react"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { defaultAiSettings } from "@/features/chat/aiSettings"
 import {
   defaultWorkspaceAppearance,
-  parseWorkspaceAppearance,
-  WORKSPACE_APPEARANCE_KEY,
+  readWorkspaceAppearance,
+  saveWorkspaceAppearance,
+  WORKSPACE_APPEARANCE_CHANGE_EVENT,
   type WorkspaceAppearanceConfig,
+  type WorkspaceHomeLayout,
   type WorkspaceTheme,
 } from "@/features/workspace/appearance"
 import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
@@ -21,12 +23,16 @@ const themes: Array<{ value: WorkspaceTheme; label: string; icon: typeof Sun }> 
   { value: "system", label: "跟随系统", icon: Monitor },
 ]
 
+const homeLayouts: Array<{ value: WorkspaceHomeLayout; label: string; icon: typeof LayoutPanelLeft }> = [
+  { value: "today-center", label: "今日居中", icon: LayoutPanelLeft },
+  { value: "agent-center", label: "Agent 居中", icon: MessageSquare },
+]
+
 export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
   const { settings, setSettings, online, refreshHealth } = useAiConsole()
   const { isDesktop, session, unpairDesktop } = useDesktopSession()
   const runtimeExternallyManaged = process.env.NEXT_PUBLIC_PERSONA_RUNTIME_MODE === "external" || isDesktop
   const [appearance, setAppearance] = useState<WorkspaceAppearanceConfig>(defaultWorkspaceAppearance)
-  const [appearanceReady, setAppearanceReady] = useState(false)
   const [runtimeAction, setRuntimeAction] = useState<"start" | "stop" | null>(null)
   const [runtimeMessage, setRuntimeMessage] = useState("")
   const [runtimeError, setRuntimeError] = useState(false)
@@ -36,35 +42,29 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
 
   useEffect(() => {
     const syncAppearance = () => {
-      const next = parseWorkspaceAppearance(window.localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
-      setAppearance(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
+      const next = readWorkspaceAppearance()
+      setAppearance((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next))
     }
     syncAppearance()
-    setAppearanceReady(true)
-    window.addEventListener("persona-appearance-change", syncAppearance)
+    window.addEventListener(WORKSPACE_APPEARANCE_CHANGE_EVENT, syncAppearance)
     window.addEventListener("storage", syncAppearance)
     return () => {
-      window.removeEventListener("persona-appearance-change", syncAppearance)
+      window.removeEventListener(WORKSPACE_APPEARANCE_CHANGE_EVENT, syncAppearance)
       window.removeEventListener("storage", syncAppearance)
     }
   }, [])
 
-  useEffect(() => {
-    if (!appearanceReady) return
+  function updateAppearance(next: WorkspaceAppearanceConfig) {
+    const saved = saveWorkspaceAppearance(next)
+    setAppearance(saved)
     const root = document.documentElement
     const systemDark = window.matchMedia("(prefers-color-scheme: dark)")
-    const apply = () => {
-      const resolved = appearance.theme === "system" ? (systemDark.matches ? "dark" : "light") : appearance.theme
-      root.dataset.theme = resolved
-      root.dataset.motion = appearance.motion ? "on" : "off"
-      root.style.setProperty("--accent-hue", String(appearance.accentHue))
-      window.dispatchEvent(new Event("persona-appearance-change"))
-    }
-    window.localStorage.setItem(WORKSPACE_APPEARANCE_KEY, JSON.stringify(appearance))
-    apply()
-    systemDark.addEventListener("change", apply)
-    return () => systemDark.removeEventListener("change", apply)
-  }, [appearance, appearanceReady])
+    const resolved = saved.theme === "system" ? (systemDark.matches ? "dark" : "light") : saved.theme
+    root.dataset.theme = resolved
+    root.dataset.motion = saved.motion ? "on" : "off"
+    root.dataset.homeLayout = saved.homeLayout
+    root.style.setProperty("--accent-hue", String(saved.accentHue))
+  }
 
   function resetAiBehavior() {
     setSettings({
@@ -218,17 +218,35 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
           <header><Palette size={15} /><div><strong>外观</strong></div></header>
           <div className="ai-theme-segments" role="group" aria-label="界面主题">
             {themes.map(({ value, label, icon: Icon }) => (
-              <button key={value} type="button" className={appearance.theme === value ? "active" : ""} onClick={() => setAppearance({ ...appearance, theme: value })}>
+              <button key={value} type="button" className={appearance.theme === value ? "active" : ""} onClick={() => updateAppearance({ ...appearance, theme: value })}>
                 <Icon size={15} /><span>{label}</span>
               </button>
             ))}
           </div>
+          <div className="ai-setting-group">
+            <span className="ai-setting-label">首页布局</span>
+            <div className="ai-layout-segments" role="group" aria-label="首页布局">
+              {homeLayouts.map(({ value, label, icon: Icon }) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={appearance.homeLayout === value}
+                  data-home-layout-option={value}
+                  className={appearance.homeLayout === value ? "active" : ""}
+                  onClick={() => updateAppearance({ ...appearance, homeLayout: value })}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
           <label className="ai-setting-range">
             <span><b>强调色微调</b><output>{appearance.accentHue}</output></span>
-            <input type="range" min="250" max="270" value={appearance.accentHue} onChange={(event) => setAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
+            <input type="range" min="250" max="270" value={appearance.accentHue} onChange={(event) => updateAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
           </label>
-          <SettingSwitch label="界面动效" checked={appearance.motion} onChange={(motion) => setAppearance({ ...appearance, motion })} />
-          <button className="ai-secondary-button ai-settings-reset" type="button" onClick={() => setAppearance(defaultWorkspaceAppearance)}><RotateCcw size={13} />恢复外观默认</button>
+          <SettingSwitch label="界面动效" checked={appearance.motion} onChange={(motion) => updateAppearance({ ...appearance, motion })} />
+          <button className="ai-secondary-button ai-settings-reset" type="button" onClick={() => updateAppearance(defaultWorkspaceAppearance)}><RotateCcw size={13} />恢复外观默认</button>
         </section>
 
         <section className="ai-settings-panel">

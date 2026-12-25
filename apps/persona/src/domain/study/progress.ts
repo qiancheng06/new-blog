@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { outlineProgress } from "./outline.js"
 import { carryover } from "./carryover.js"
 import { remainingWords } from "./maimemo.js"
 import { query } from "../../infra/db/pool.js"
@@ -56,7 +57,7 @@ export function overview({ date, weekStart }: ReturnType<typeof overviewDates>) 
   return {
     plan, daysUntilExam: daysBetween(date, plan.examDate),
     subjects: bySubject.map(({ subject, week }) => ({
-      ...subject, weekScheduledMinutes: week.scheduledMinutes, weekDoneMinutes: week.doneMinutes,
+      ...subject, ...outlineProgress(subject.id), weekScheduledMinutes: week.scheduledMinutes, weekDoneMinutes: week.doneMinutes,
       totalDoneMinutes: totals.find(row => row.subjectId === subject.id)?.minutes ?? 0,
     })),
     activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(date, date, table),
@@ -95,7 +96,7 @@ export function studyContext() {
   let text = `28 考研进度（只读） 距初试${daysBetween(date, plan.examDate)}天，${stage}阶段。` +
     `今日时间盒${doneBlocks}/${scheduledBlocks}，${doneMinutes}/${plan.dailyTargetMinutes}分钟。本周已完成（* 连续3日未推进）`
   for (const { subject, week } of bySubject) {
-    if (subject.archived) continue
+    if (subject.archived || subject.activationState !== "active") continue
     const label = isReviewableText(subject.name) && /^[\p{L}\p{N} _-]+$/u.test(subject.name)
       ? subject.name.slice(0, 12) : "科目"
     const item = ` ${label}${week.doneMinutes}分${recent.has(subject.id) ? "" : "*"}`

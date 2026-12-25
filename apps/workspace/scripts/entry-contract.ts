@@ -50,18 +50,45 @@ import {
   toLocalDateKey,
 } from "../src/features/workspace/dateUtils.js"
 import {
+  addProjectProgress,
   buildProjectStatusReason,
   buildTodoProjectReason,
   buildTodoStatusReason,
   fetchAllRuntimePages,
+  formatProgressAuthorBadge,
+  listProjectProgress,
   MAX_RUNTIME_REASON_LENGTH,
+  normalizeProjectProgressEntry,
+  normalizeRuntimeProject,
+  patchRuntimeProjectProgressSettings,
+  revertProjectProgressEntry,
+  updateProjectProgressEntry,
 } from "../src/features/workspace/runtimeWorkApi.js"
 import {
-  normalizeOrcaSyncStatus,
-  normalizeFailedAnalysisJobs,
   formatAnalysisJobErrorCode,
+  formatMaimemoSourceLabel,
+  formatMaimemoStatusLabel,
+  formatOrcaTopologyStatusLabel,
+  formatQueueFailureError,
+  formatQueueKindLabel,
+  normalizeFailedAnalysisJobs,
+  normalizeMaimemoTopology,
+  normalizeOrcaSyncStatus,
+  normalizeOrcaTopology,
+  normalizeQueueActionResult,
+  normalizeQueueFailuresResponse,
   normalizeSystemStatus,
 } from "../src/features/system/systemStatus.js"
+import {
+  clearSystemQueueFailures,
+  describeMaimemoConfigError,
+  describeQueueActionResult,
+  fetchSystemQueueFailures,
+  retrySystemQueueFailure,
+  syncMaimemoNow,
+  testMaimemoConnection,
+  updateMaimemoConfig,
+} from "../src/features/system/systemManagementApi.js"
 import {
   CAPTURES_CHANGED_EVENT,
   createCaptureRequest,
@@ -94,18 +121,27 @@ import {
   createMemoryTimeline,
   formatMemoryJsonValue,
   formatMemoryValueForEdit,
+  getMemoryOverview,
+  getMemoryWorkingState,
   isMemoryPinned,
   listMemoryProfile,
   listMemoryProposals,
   listMemoryTimeline,
   listMemoryTopics,
+  listMemoryWorkingState,
+  normalizeMemoryOverview,
+  normalizeMemoryWorkingStateRow,
   parseMemoryValueInput,
+  patchMemoryWorkingState,
   pinMemoryProfile,
+  pinMemoryTimeline,
   pinMemoryTopic,
   QUICK_PROPOSAL_REASONS,
+  resetMemoryWorkingState,
   reviewMemoryProposal,
   saveMemoryTopic,
   searchMemory,
+  updateMemoryTimeline,
 } from "../src/features/memory/memoryApi.js"
 import {
   fetchDailyReview,
@@ -118,13 +154,24 @@ import {
   buildLocalRfc3339,
   carryStudyBlock,
   computeStudyBlockDayOffset,
+  createStudyBlock,
+  createStudyOutlineNode,
+  deleteStudyOutlineNode,
   describeStudyConflict,
   extractStudyBlockConflicts,
   extractStudyCarryoverErrorMessage,
+  extractStudyOutlineDeleteErrorMessage,
+  fetchMaimemoDiagnosis,
   fetchMaimemoProgress,
+  fetchStudyOutline,
+  flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
   formatIsoTimeHm,
+  formatMaimemoBatchKindLabel,
   formatMaimemoCarryoverHint,
+  formatMaimemoRatePercent,
+  formatMaimemoRiskBadge,
+  formatOutlineNodeSourceBadge,
   formatStudyBlockStartLabel,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
@@ -135,16 +182,25 @@ import {
   getWeekEndSunday,
   getWeekStartMonday,
   hasMaimemoStatusPayload,
+  isMaimemoConfigurationChangedError,
+  isStudyOutlineChildrenConflictError,
   normalizeCarryoverBatchRescheduleResponse,
   normalizeMaimemoCarryover,
+  normalizeMaimemoDiagnosisResponse,
   normalizeMaimemoResponse,
+  normalizeStudyBlock,
   normalizeStudyBlocksResponse,
   normalizeStudyCarryoverQueue,
+  normalizeStudyOutlineResponse,
   normalizeStudyOverview,
   normalizeStudyScheduleGenerateResponse,
+  partitionSubjectsByActivation,
+  patchStudyBlock,
+  patchStudyOutlineNode,
   rescheduleStudyCarryoverBatch,
   resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
+  studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
 } from "../src/features/study/studyApi.js"
 import {
@@ -229,6 +285,20 @@ import {
   type TauriWindowHostLike,
 } from "../src/features/workspace/desktopWindowControls.js"
 import {
+  defaultWorkspaceAppearance,
+  normalizeWorkspaceBoolean,
+  normalizeWorkspaceHomeLayout,
+  parseWorkspaceAppearance,
+  readWorkspaceAppearance,
+  saveWorkspaceAppearance,
+  toggleWorkspaceHomeLayoutValue,
+  updateWorkspaceHomeLayout,
+  updateWorkspaceSidebarCollapsed,
+  updateWorkspaceSidebarProjectsCollapsed,
+  WORKSPACE_APPEARANCE_CHANGE_EVENT,
+  WORKSPACE_APPEARANCE_KEY,
+} from "../src/features/workspace/appearance.js"
+import {
   compressAvatarCanvasToDataUrl,
   computeCenterSquareCrop,
   estimateDataUrlByteLength,
@@ -310,18 +380,22 @@ assert(workspaceSidebar.includes('href: "/"') && workspaceSidebar.includes('labe
 assert(workspaceSidebar.includes('href: "/plan"') && workspaceSidebar.includes('label: "计划"'), "Workspace sidebar must expose Plan as entry 2")
 assert(workspaceSidebar.includes('href: "/calendar"') && workspaceSidebar.includes('label: "日历"'), "Workspace sidebar must expose Calendar as entry 3")
 assert(workspaceSidebar.includes('href: "/ai/review"') && workspaceSidebar.includes('label: "复盘与记忆"'), "Workspace sidebar must expose Review & Memory (/ai/review) as entry 4")
-assert(workspaceSidebar.includes('href="/system"') && workspaceSidebar.includes("系统"), "Workspace sidebar must expose System in compact bottom row")
+assert(
+  workspaceSidebar.includes('"/system"') && workspaceSidebar.includes("系统"),
+  "Workspace sidebar must expose System in compact bottom row",
+)
 assert(
   workspaceSidebar.includes("sidebar-projects-section")
+    && workspaceSidebar.includes("sidebar-section-toggle")
     && workspaceSidebar.includes("runtimeProjects")
     && workspaceSidebar.includes("/plan?project=")
     && workspaceSidebar.includes("/plan?tab=projects&new=1")
-    && workspaceSidebar.includes("sidebar-devices-section")
-    && workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
-    && workspaceSidebar.includes("MOBILE_PAIRING_HREF")
+    && workspaceSidebar.includes("/plan?tab=projects")
+    && !workspaceSidebar.includes("sidebar-devices-section")
+    && !workspaceSidebar.includes("sidebar-conversations-section")
     && workspaceSidebar.includes("pendingProposalsCount")
     && workspaceSidebar.includes("sidebar-bottom-row"),
-  "Workspace sidebar R2 must expose 3 sections (core / active SQLite projects / devices) + compact online/system bottom row",
+  "Workspace sidebar Plan A must expose 5 core nav items + collapsible SQLite projects + compact avatar/system footer without redundant device or conversation lists",
 )
 assert(!workspaceSidebar.includes('href: "/knowledge"') && !workspaceSidebar.includes('href="/knowledge"'), "Frozen knowledge browsing must stay out of primary sidebar")
 assert(!workspaceSidebar.includes('href: "/blog"') && !workspaceSidebar.includes('href="/blog"'), "Frozen blog publishing must stay out of primary sidebar")
@@ -1550,8 +1624,12 @@ assert(
   "ApplicationFrame topbar must expose the compact download icon button pointing to /system#client-downloads",
 )
 assert(
-  workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF") && workspaceSidebar.includes("客户端下载") && workspaceSidebar.includes("扫码配对"),
-  "Plan B R2 sidebar device section must expose direct entries for Client Downloads and Mobile QR Pairing",
+  !workspaceSidebar.includes("sidebar-devices-section")
+    && !workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
+    && !workspaceSidebar.includes("MOBILE_PAIRING_HREF")
+    && !workspaceSidebar.includes("客户端下载")
+    && !workspaceSidebar.includes("扫码配对"),
+  "Sidebar Plan A must remove redundant Devices section (Web topbar & /system keep downloads and pairing reachable)",
 )
 
 const sampleShaAndroid = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
@@ -1962,12 +2040,10 @@ const historyModalSource = readFileSync(
 )
 assert(
   applicationFrame.includes("<ConversationHistoryModal />")
-    && workspaceSidebar.includes("sidebar-conversations-section")
-    && workspaceSidebar.includes("搜索历史对话")
-    && workspaceSidebar.includes("新建对话")
-    && workspaceSidebar.includes("isProtectedDefaultConversation")
-    && !/window\.(prompt|confirm)\(/.test(workspaceSidebar),
-  "Plan B R3: left rail must render compact Conversations section with search, create, inline rename/archive menu (protecting personal:main) and zero native dialogs",
+    && !workspaceSidebar.includes("sidebar-conversations-section")
+    && !workspaceSidebar.includes("sidebar-conv-row")
+    && !/window\.(prompt|confirm|alert)\(/.test(workspaceSidebar),
+  "Sidebar Plan A must remove left-rail conversation list while keeping global ConversationHistoryModal mounted and zero native dialogs",
 )
 assert(
   historyModalSource.includes("SEARCH_DEBOUNCE_MS")
@@ -1981,17 +2057,23 @@ assert(
 )
 assert(
   todayAgentCanvas.includes("agent-conv-title-btn")
+    && todayAgentCanvas.includes("openHistoryModal")
     && todayAgentCanvas.includes("agent-new-conv-btn")
     && todayAgentCanvas.includes("chat-archived-bar")
     && todayAgentCanvas.includes("恢复对话")
     && todayAgentCanvas.includes("disabled={isActiveArchived}")
     && aiChat.includes("agent-conv-title-btn")
+    && aiChat.includes("openHistoryModal")
     && aiChat.includes("agent-new-conv-btn")
     && aiChat.includes("chat-archived-bar")
     && aiChat.includes("恢复对话")
+    && chatDock.includes("agent-conv-title-btn")
+    && chatDock.includes("openHistoryModal")
+    && chatDock.includes("createConversation")
+    && chatDock.includes("renameConversation")
     && chatDock.includes("chat-archived-bar")
     && chatDock.includes("恢复对话"),
-  "Plan B R3: TodayAgentCanvas, AiChatPage, and ChatDock must expose conversation title / +新对话 and archived read-only restore bar",
+  "Sidebar Plan A 0-loss guarantee: TodayAgentCanvas, AiChatPage, and ChatDock must all expose inline rename, history modal trigger, +new conversation, and archived read-only restore bar",
 )
 assert(
   workspaceChatProvider.includes("syncStateMapRef")
@@ -2337,7 +2419,8 @@ assert(
     && workspaceSidebar.includes("更换头像")
     && workspaceSidebar.includes("恢复默认")
     && workspaceSidebar.includes('accept="image/png,image/jpeg,image/webp"')
-    && workspaceSidebar.includes('href="/system"'),
+    && workspaceSidebar.includes('"/system"')
+    && workspaceSidebar.includes("sidebar-bottom-system-link"),
   "WorkspaceSidebar must render bottom-left avatar button with 7px status dot, upward popover, and System link",
 )
 
@@ -3120,10 +3203,11 @@ assert(
 )
 assert(
   workspaceSidebar.includes("DESKTOP_UPDATE_HREF")
-    && workspaceSidebar.includes("有更新")
-    && workspaceSidebar.includes("CLIENT_DOWNLOADS_HREF")
-    && workspaceSidebar.includes("MOBILE_PAIRING_HREF"),
-  "WorkspaceSidebar must show version + update badge in desktop mode while preserving Client Downloads & QR Pairing in Web mode",
+    && workspaceSidebar.includes("DESKTOP_UPDATE_FOCUS_EVENT")
+    && workspaceSidebar.includes("系统 · 有新版本")
+    && workspaceSidebar.includes("sidebar-system-update-dot")
+    && !workspaceSidebar.includes("sidebar-devices-section"),
+  "WorkspaceSidebar Plan A must indicate desktop updates via subtle dot on bottom System link (linking to /system#desktop-update) with zero Devices section",
 )
 assert(
   DESKTOP_UPDATE_ANCHOR === "desktop-update"
@@ -5606,6 +5690,1365 @@ assert(
     && !aiReviewPageSource.includes("window.prompt"),
   "Today, /study, and /ai/review must wire flexible carryover UI with zero english1-2028 preset calls and zero native dialogs",
 )
+
+// Item 106: Home Dual-Mode Layout Toggle (today-center default / agent-center) + /system Appearance Sync
+{
+  assert(
+    defaultWorkspaceAppearance.homeLayout === "today-center",
+    "Workspace appearance must default homeLayout to 'today-center'",
+  )
+  assert(
+    normalizeWorkspaceHomeLayout(undefined) === "today-center"
+      && normalizeWorkspaceHomeLayout(null) === "today-center"
+      && normalizeWorkspaceHomeLayout("") === "today-center"
+      && normalizeWorkspaceHomeLayout("invalid-mode") === "today-center"
+      && normalizeWorkspaceHomeLayout("today-center") === "today-center"
+      && normalizeWorkspaceHomeLayout("agent-center") === "agent-center",
+    "normalizeWorkspaceHomeLayout must accept only 'today-center' | 'agent-center' and safely fallback to 'today-center'",
+  )
+  assert(
+    toggleWorkspaceHomeLayoutValue("today-center") === "agent-center"
+      && toggleWorkspaceHomeLayoutValue("agent-center") === "today-center",
+    "toggleWorkspaceHomeLayoutValue must toggle cleanly between 'today-center' and 'agent-center'",
+  )
+
+  const legacyMissing = parseWorkspaceAppearance(JSON.stringify({ theme: "dark", accentHue: 262, motion: false }))
+  assert(
+    legacyMissing.theme === "dark"
+      && legacyMissing.accentHue === 262
+      && legacyMissing.motion === false
+      && legacyMissing.homeLayout === "today-center",
+    "parseWorkspaceAppearance must preserve legacy fields and fallback missing homeLayout to 'today-center'",
+  )
+  const invalidLayout = parseWorkspaceAppearance(JSON.stringify({ theme: "light", homeLayout: "sidebar-right" }))
+  assert(
+    invalidLayout.homeLayout === "today-center",
+    "parseWorkspaceAppearance must fallback invalid homeLayout values to 'today-center'",
+  )
+  const corrupted = parseWorkspaceAppearance("{broken-json")
+  assert(
+    corrupted.homeLayout === "today-center" && corrupted.theme === "light",
+    "parseWorkspaceAppearance must safely recover from malformed JSON",
+  )
+
+  const backingStore = new Map<string, string>()
+  const dispatchedEvents: string[] = []
+  const fakeStorage = {
+    getItem: (key: string) => backingStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      backingStore.set(key, value)
+    },
+  }
+  const fakeEventTarget = {
+    dispatchEvent: (event: Event) => {
+      dispatchedEvents.push(event.type)
+      return true
+    },
+  }
+
+  assert(
+    readWorkspaceAppearance(fakeStorage).homeLayout === "today-center",
+    "readWorkspaceAppearance must default to 'today-center' when storage is empty",
+  )
+  const switchedToAgent = updateWorkspaceHomeLayout("agent-center", fakeStorage, fakeEventTarget)
+  assert(
+    switchedToAgent.homeLayout === "agent-center"
+      && readWorkspaceAppearance(fakeStorage).homeLayout === "agent-center"
+      && parseWorkspaceAppearance(backingStore.get(WORKSPACE_APPEARANCE_KEY) ?? null).homeLayout === "agent-center"
+      && dispatchedEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspaceHomeLayout('agent-center') must persist to WORKSPACE_APPEARANCE_KEY and dispatch appearance change event",
+  )
+  const savedBackToToday = saveWorkspaceAppearance(
+    { ...switchedToAgent, theme: "dark", homeLayout: "today-center" },
+    fakeStorage,
+    fakeEventTarget,
+  )
+  assert(
+    savedBackToToday.theme === "dark"
+      && savedBackToToday.homeLayout === "today-center"
+      && readWorkspaceAppearance(fakeStorage).homeLayout === "today-center"
+      && readWorkspaceAppearance(fakeStorage).theme === "dark"
+      && dispatchedEvents.length === 2,
+    "saveWorkspaceAppearance must persist combined theme + homeLayout updates and dispatch appearance change event",
+  )
+
+  assert(
+    applicationFrame.includes("homeLayout")
+      && applicationFrame.includes("setHomeLayout")
+      && applicationFrame.includes("toggleHomeLayout")
+      && applicationFrame.includes("WORKSPACE_APPEARANCE_CHANGE_EVENT")
+      && applicationFrame.includes("Agent 栏")
+      && applicationFrame.includes("今日栏")
+      && applicationFrame.includes("today-agent-rail")
+      && applicationFrame.includes("today-context-rail"),
+    "ApplicationFrame must manage homeLayout state, sync appearance events, and adapt topbar right-rail toggle between Agent 栏 and 今日栏",
+  )
+  assert(
+    overview.includes('data-home-layout={homeLayout}')
+      && overview.includes("today-center-stage")
+      && overview.includes("today-center-grid")
+      && overview.includes('placement="rail"')
+      && overview.includes('placement="center"')
+      && overview.includes("HomeLayoutSwapIcon")
+      && overview.includes("换位：Agent 居中")
+      && overview.includes("换位：今日居中")
+      && todayAgentCanvas.includes("HomeLayoutSwapIcon")
+      && todayAgentCanvas.includes("today-agent-rail")
+      && todayAgentCanvas.includes("compact={isRail}")
+      && todayAgentCanvas.includes("换位：Agent 居中")
+      && todayAgentCanvas.includes("换位：今日居中"),
+    "WorkspaceOverview and TodayAgentCanvas must support true wide/rail dual-mode layout with minimal one-click swap controls",
+  )
+  assert(
+    aiSettings.includes("首页布局")
+      && aiSettings.includes("今日居中")
+      && aiSettings.includes("Agent 居中")
+      && aiSettings.includes("data-home-layout-option")
+      && aiSettings.includes("saveWorkspaceAppearance")
+      && aiSettings.includes("readWorkspaceAppearance")
+      && aiSettings.includes("WORKSPACE_APPEARANCE_CHANGE_EVENT"),
+    "AiSettingsPage must expose the two-option '首页布局' control synced bidirectionally via appearance.ts",
+  )
+  assert(
+    compactStyles.includes(".demo-shell .today-center-stage")
+      && compactStyles.includes(".demo-shell .today-center-grid")
+      && compactStyles.includes(".demo-shell .today-agent-canvas.is-rail")
+      && compactStyles.includes(".demo-shell .ai-layout-segments"),
+    "demo-workspace.css must define adaptive center-stage, compact Agent rail, and /system layout segment styles",
+  )
+  for (const [label, src] of [
+    ["appearance.ts", appearance],
+    ["ApplicationFrame.tsx", applicationFrame],
+    ["WorkspaceOverview.tsx", overview],
+    ["TodayAgentCanvas.tsx", todayAgentCanvas],
+    ["AiSettingsPage.tsx", aiSettings],
+    ["WorkspaceSidebar.tsx", workspaceSidebar],
+    ["ChatDock.tsx", chatDock],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must not call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// Item 106 (Sidebar Direction A): Ultra-Clean Rail + Collapsible Projects + 56px Icon Rail Toggle
+{
+  assert(
+    defaultWorkspaceAppearance.sidebarCollapsed === false
+      && defaultWorkspaceAppearance.sidebarProjectsCollapsed === false,
+    "Workspace appearance must default sidebarCollapsed and sidebarProjectsCollapsed to false",
+  )
+  assert(
+    normalizeWorkspaceBoolean(true) === true
+      && normalizeWorkspaceBoolean(false) === false
+      && normalizeWorkspaceBoolean(undefined) === false
+      && normalizeWorkspaceBoolean(null) === false
+      && normalizeWorkspaceBoolean("true") === false
+      && normalizeWorkspaceBoolean(1) === false,
+    "normalizeWorkspaceBoolean must strictly accept booleans and safely fallback",
+  )
+
+  const legacyWithoutSidebarFlags = parseWorkspaceAppearance(
+    JSON.stringify({ theme: "dark", accentHue: 258, motion: true, homeLayout: "agent-center" }),
+  )
+  assert(
+    legacyWithoutSidebarFlags.theme === "dark"
+      && legacyWithoutSidebarFlags.homeLayout === "agent-center"
+      && legacyWithoutSidebarFlags.sidebarCollapsed === false
+      && legacyWithoutSidebarFlags.sidebarProjectsCollapsed === false,
+    "parseWorkspaceAppearance must remain backward compatible when legacy storage omits sidebarCollapsed/sidebarProjectsCollapsed",
+  )
+
+  const invalidSidebarFlags = parseWorkspaceAppearance(
+    JSON.stringify({ theme: "light", sidebarCollapsed: "yes", sidebarProjectsCollapsed: 1 }),
+  )
+  assert(
+    invalidSidebarFlags.sidebarCollapsed === false
+      && invalidSidebarFlags.sidebarProjectsCollapsed === false,
+    "parseWorkspaceAppearance must fallback non-boolean sidebar flags to false",
+  )
+
+  const sidebarStore = new Map<string, string>()
+  const sidebarEvents: string[] = []
+  const mockStorage = {
+    getItem: (key: string) => sidebarStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      sidebarStore.set(key, value)
+    },
+  }
+  const mockEventTarget = {
+    dispatchEvent: (event: Event) => {
+      sidebarEvents.push(event.type)
+      return true
+    },
+  }
+
+  const collapsedState = updateWorkspaceSidebarCollapsed(true, mockStorage, mockEventTarget)
+  assert(
+    collapsedState.sidebarCollapsed === true
+      && collapsedState.sidebarProjectsCollapsed === false
+      && readWorkspaceAppearance(mockStorage).sidebarCollapsed === true
+      && sidebarEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspaceSidebarCollapsed(true) must persist and dispatch appearance change event",
+  )
+  const projectsCollapsedState = updateWorkspaceSidebarProjectsCollapsed(true, mockStorage, mockEventTarget)
+  assert(
+    projectsCollapsedState.sidebarCollapsed === true
+      && projectsCollapsedState.sidebarProjectsCollapsed === true
+      && readWorkspaceAppearance(mockStorage).sidebarProjectsCollapsed === true
+      && sidebarEvents.length === 2,
+    "updateWorkspaceSidebarProjectsCollapsed(true) must persist alongside sidebarCollapsed and dispatch event",
+  )
+  const restoredExpanded = updateWorkspaceSidebarCollapsed(false, mockStorage, mockEventTarget)
+  assert(
+    restoredExpanded.sidebarCollapsed === false
+      && restoredExpanded.sidebarProjectsCollapsed === true,
+    "Toggling sidebarCollapsed must not clobber sidebarProjectsCollapsed",
+  )
+
+  assert(
+    workspaceSidebar.includes("sidebar-brand-row")
+      && workspaceSidebar.includes("sidebar-collapse-btn")
+      && workspaceSidebar.includes("收起侧栏")
+      && workspaceSidebar.includes("sidebar-section-toggle")
+      && workspaceSidebar.includes("展开项目")
+      && workspaceSidebar.includes("收起项目")
+      && workspaceSidebar.includes("sidebar-projects-collapsed-link")
+      && workspaceSidebar.includes("nav-count-compact")
+      && workspaceSidebar.includes("SidebarExpandedScope")
+      && !workspaceSidebar.includes("sidebar-devices-section")
+      && !workspaceSidebar.includes("sidebar-conversations-section")
+      && !workspaceSidebar.includes("日常主对话"),
+    "WorkspaceSidebar must implement Direction A (5 core nav, collapsible projects, 56px icon rail mode, no devices or conversations lists)",
+  )
+  assert(
+    applicationFrame.includes("COLLAPSED_LEFT_WIDTH = 56")
+      && applicationFrame.includes("sidebarCollapsed")
+      && applicationFrame.includes("toggleSidebarCollapsed")
+      && applicationFrame.includes("sidebarProjectsCollapsed")
+      && applicationFrame.includes("toggleSidebarProjectsCollapsed")
+      && applicationFrame.includes("sidebar-expand-topbar-btn")
+      && applicationFrame.includes("展开侧栏")
+      && applicationFrame.includes("sidebar-collapsed")
+      && applicationFrame.includes("href={CLIENT_DOWNLOADS_HREF}"),
+    "ApplicationFrame must control 56px collapsed rail width, topbar expand toggle, and preserve Web download icon",
+  )
+  assert(
+    compactStyles.includes(".demo-shell[class].sidebar-collapsed")
+      && compactStyles.includes("--left-width: 56px")
+      && compactStyles.includes(".demo-shell .left-sidebar.is-collapsed")
+      && compactStyles.includes(".nav-count-compact")
+      && compactStyles.includes(".sidebar-system-update-dot")
+      && compactStyles.includes(".demo-shell .left-sidebar.is-collapsed .sidebar-avatar-popover"),
+    "demo-workspace.css must style 56px collapsed icon rail, compact badges, desktop update dot, and non-clipped avatar popover",
+  )
+  assert(
+    systemPage.includes("CLIENT_DOWNLOADS_ANCHOR")
+      && systemPage.includes("MOBILE_PAIRING_ANCHOR")
+      && systemPage.includes("DESKTOP_UPDATE_ANCHOR")
+      && devicePanel.includes("id={MOBILE_PAIRING_ANCHOR}"),
+    "/system must keep #client-downloads, #mobile-pairing, and #desktop-update anchors fully reachable",
+  )
+}
+
+// ===== Item 109: Service Topology (Maimemo + Orca + Manual Key), Queue Troubleshooting, 4-Tier Memory Panorama & Project Bot Progress =====
+{
+  // 1. Web-only admin routes vs Desktop 1:1 /api/mobile/v1/ route mapping
+  assert(
+    isWebOnlyDesktopApiPath("/api/integrations/maimemo/config")
+      && isWebOnlyDesktopApiPath("/api/integrations/maimemo/test")
+      && isWebOnlyDesktopApiPath("/api/system/queues/failures")
+      && isWebOnlyDesktopApiPath("/api/system/queues/background/retry")
+      && isWebOnlyDesktopApiPath("/api/system/queues/analysis/clear-failed")
+      && !isWebOnlyDesktopApiPath("/api/memory/overview")
+      && !isWebOnlyDesktopApiPath("/api/memory/timeline/e1")
+      && !isWebOnlyDesktopApiPath("/api/memory/working-state")
+      && !isWebOnlyDesktopApiPath("/api/projects/p1/progress")
+      && !isWebOnlyDesktopApiPath("/api/projects/p1/progress/e1/revert"),
+    "isWebOnlyDesktopApiPath must classify Maimemo config/test and queue management as Web-only while keeping 4-tier memory & project progress desktop-compatible",
+  )
+
+  const mappedOverview = mapWorkspacePathToDesktopMobilePath("GET", "/api/memory/overview")
+  const mappedTimelinePatch = mapWorkspacePathToDesktopMobilePath("PATCH", "/api/memory/timeline/t1", { summary: "updated" })
+  const mappedWorkingDelete = mapWorkspacePathToDesktopMobilePath("DELETE", "/api/memory/working-state", { reason: "reset" })
+  const mappedProjectPatch = mapWorkspacePathToDesktopMobilePath("PATCH", "/api/projects/proj1", { allowBotAutoProgress: false })
+  const mappedProgressList = mapWorkspacePathToDesktopMobilePath("GET", "/api/projects/proj1/progress?status=active&limit=30&offset=0")
+  const mappedProgressRevert = mapWorkspacePathToDesktopMobilePath("POST", "/api/projects/proj1/progress/e1/revert", {})
+  assert(
+    mappedOverview.path === "/api/mobile/v1/memory/overview"
+      && mappedTimelinePatch.method === "PATCH"
+      && mappedTimelinePatch.path === "/api/mobile/v1/memory/timeline/t1"
+      && mappedWorkingDelete.method === "DELETE"
+      && mappedWorkingDelete.path === "/api/mobile/v1/memory/working-state"
+      && mappedProjectPatch.method === "PATCH"
+      && mappedProjectPatch.path === "/api/mobile/v1/projects/proj1"
+      && mappedProgressList.path === "/api/mobile/v1/projects/proj1/progress"
+      && mappedProgressList.query?.status === "active"
+      && mappedProgressRevert.path === "/api/mobile/v1/projects/proj1/progress/e1/revert",
+    "Desktop 1:1 path mapping must preserve methods, query params, and payloads for memory & project progress routes",
+  )
+
+  // 2. topology.maimemo & topology.orca normalization and SystemSnapshot integration
+  const normMaimemo = normalizeMaimemoTopology({
+    configured: true,
+    source: "db",
+    maskedKey: "********",
+    status: "ok",
+    lastSyncAt: "2026-12-24T03:00:00.000Z",
+    lastStatus: "ok",
+    errorMessage: null,
+    today: { finished: 41, total: 100, remaining: 59, fetchedAt: "2026-12-24T03:00:00.000Z" },
+    book: "英语一核心",
+    dailyGoal: 50,
+    cacheSeconds: 90,
+  })
+  const normOrca = normalizeOrcaTopology({
+    configured: true,
+    status: "fresh",
+    lastSyncAt: "2026-12-24T03:00:00.000Z",
+    staleAfterSeconds: 900,
+    needsYou: 1,
+    inProgress: 2,
+    activeWorkers: 3,
+    errorMessage: null,
+  })
+  assert(
+    normMaimemo?.source === "db"
+      && normMaimemo.maskedKey === "********"
+      && normMaimemo.today?.finished === 41
+      && normMaimemo.today?.remaining === 59
+      && normMaimemo.book === "英语一核心"
+      && normMaimemo.dailyGoal === 50
+      && normMaimemo.cacheSeconds === 90
+      && formatMaimemoStatusLabel(normMaimemo.status) === "正常"
+      && formatMaimemoSourceLabel(normMaimemo.source) === "DB 托管"
+      && normOrca?.status === "fresh"
+      && normOrca.needsYou === 1
+      && normOrca.inProgress === 2
+      && normOrca.activeWorkers === 3
+      && formatOrcaTopologyStatusLabel(normOrca.status) === "已同步"
+      && normalizeMaimemoTopology(null) === null
+      && normalizeOrcaTopology(null) === null,
+    "normalizeMaimemoTopology and normalizeOrcaTopology must accurately normalize management.md topology shapes",
+  )
+
+  const sysTopologySnap = normalizeSystemStatus({
+    apiBaseUrl: "http://127.0.0.1:3001",
+    workspaceUrl: "http://127.0.0.1:5173",
+    statusPayload: {
+      status: "ok",
+      runtime: { apiListening: true, sqliteConnected: true, timeZone: "Asia/Shanghai" },
+      topology: {
+        maimemo: normMaimemo,
+        orca: normOrca,
+      },
+      queues: {
+        background: { pending: 0, failed: 1 },
+        analysis: { pending: 0, failed: 0 },
+        conversation: { pending: 0, failed: 1 },
+      },
+    },
+    readyPayload: null,
+    healthPayload: { status: "ok" },
+    failedJobs: [],
+    queueFailures: normalizeQueueFailuresResponse({
+      items: [
+        {
+          id: "j1",
+          queue: "background",
+          kind: "memory_analysis",
+          errorMessage: "analysis_error",
+          attempts: 4,
+          createdAt: "2026-12-24 00:00:00",
+          updatedAt: "2026-12-24 00:01:00",
+          retryable: true,
+        },
+        {
+          id: "c1",
+          queue: "conversation",
+          kind: "conversation",
+          errorMessage: "failed",
+          attempts: 2,
+          createdAt: "2026-12-24 00:02:00",
+          updatedAt: "2026-12-24 00:03:00",
+          retryable: false,
+        },
+      ],
+      limit: 30,
+    }).items,
+  })
+  assert(
+    sysTopologySnap.nodes.some((n) => n.id === "maimemo" && n.badge === "正常" && n.detail.includes("********"))
+      && sysTopologySnap.nodes.some((n) => n.id === "orca" && n.badge === "已同步" && n.detail.includes("待确认 1"))
+      && sysTopologySnap.totalFailedQueues === 2
+      && sysTopologySnap.queueFailures.length === 2
+      && sysTopologySnap.queueFailures[1]?.retryable === false
+      && formatQueueKindLabel("memory_analysis") === "记忆分析任务"
+      && formatQueueFailureError("analysis_error") === "分析模型调用失败",
+    "normalizeSystemStatus must surface Maimemo & Orca topology nodes and unified queue failures",
+  )
+
+  // 3. Maimemo config PUT / clearApiKey / POST test / sync & Queue retry / clear-failed API contracts
+  const maimemoCalls: Array<{ path: string; body?: unknown }> = []
+  const savedMaimemo = await updateMaimemoConfig(
+    { apiKey: "secret-demo-token", book: "英语一", dailyGoal: 60, cacheSeconds: 120 },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        maimemoCalls.push({ path, body })
+        return {
+          configured: true,
+          source: "db",
+          maskedKey: "********",
+          status: "configured",
+          lastSyncAt: null,
+          lastStatus: null,
+          errorMessage: null,
+          today: null,
+          book: "英语一",
+          dailyGoal: 60,
+          cacheSeconds: 120,
+        } as T
+      },
+    },
+  )
+  const clearedMaimemo = await updateMaimemoConfig(
+    { clearApiKey: true },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        maimemoCalls.push({ path, body })
+        return {
+          configured: true,
+          source: "env",
+          maskedKey: "********",
+          status: "ok",
+          lastSyncAt: "2026-12-24T03:00:00.000Z",
+          lastStatus: "ok",
+          errorMessage: null,
+          today: null,
+          book: null,
+          dailyGoal: null,
+          cacheSeconds: null,
+        } as T
+      },
+    },
+  )
+  const testedMaimemo = await testMaimemoConnection(
+    {},
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        maimemoCalls.push({ path, body })
+        return { ok: true, status: "ok", errorMessage: null } as T
+      },
+    },
+  )
+  let syncedPath = ""
+  await syncMaimemoNow({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      syncedPath = path
+      return { configured: true } as T
+    },
+  })
+  assert(
+    maimemoCalls[0]?.path === "/api/integrations/maimemo/config"
+      && (maimemoCalls[0]?.body as { apiKey?: string; book?: string })?.book === "英语一"
+      && savedMaimemo?.source === "db"
+      && (maimemoCalls[1]?.body as { clearApiKey?: boolean })?.clearApiKey === true
+      && clearedMaimemo?.source === "env"
+      && maimemoCalls[2]?.path === "/api/integrations/maimemo/test"
+      && testedMaimemo.ok === true
+      && syncedPath === "/api/study/maimemo?refresh=1"
+      && describeMaimemoConfigError(new PersonaApiError("rate_limited", 429), "err").includes("5 秒"),
+    "Maimemo config/clear/test/sync client helpers must match management.md endpoints and payloads",
+  )
+
+  const queueCalls: Array<{ path: string; body?: unknown }> = []
+  const fetchedFailures = await fetchSystemQueueFailures({
+    queue: "all",
+    limit: 30,
+    fetcher: async <T,>(path: string): Promise<T> => {
+      queueCalls.push({ path })
+      return { items: [], limit: 30 } as T
+    },
+  })
+  const retryRes = await retrySystemQueueFailure("analysis", { jobId: "a1" }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      queueCalls.push({ path, body })
+      return {
+        queue: "analysis",
+        succeeded: 1,
+        skipped: 0,
+        failed: 0,
+        reasons: { not_failed: 0, restricted: 0, execution_failed: 0 },
+      } as T
+    },
+  })
+  const clearRes = await clearSystemQueueFailures("conversation", { all: true }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      queueCalls.push({ path, body })
+      return {
+        queue: "conversation",
+        succeeded: 2,
+        skipped: 1,
+        failed: 0,
+        reasons: { not_failed: 0, restricted: 1, execution_failed: 0 },
+      } as T
+    },
+  })
+  assert(
+    fetchedFailures.limit === 30
+      && queueCalls[0]?.path === "/api/system/queues/failures?queue=all&limit=30"
+      && queueCalls[1]?.path === "/api/system/queues/analysis/retry"
+      && (queueCalls[1]?.body as { jobId?: string })?.jobId === "a1"
+      && retryRes.succeeded === 1
+      && queueCalls[2]?.path === "/api/system/queues/conversation/clear-failed"
+      && (queueCalls[2]?.body as { all?: boolean })?.all === true
+      && clearRes.succeeded === 2
+      && clearRes.reasons.restricted === 1
+      && describeQueueActionResult("clear", clearRes).includes("已清理 2 项")
+      && normalizeQueueActionResult(null, "background").queue === "background",
+    "Queue failure list, single/batch retry, and clear-failed helpers must match management.md contract",
+  )
+
+  // 4. 4-Tier Memory Overview (native + 404 fallback), L3 PATCH + pin, L4 working-state PATCH + DELETE
+  const overviewNative = await getMemoryOverview({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      assert(path === "/api/memory/overview", `Expected /api/memory/overview, got ${path}`)
+      return {
+        counts: { profile: 5, topics: 3, timelineEvents: 4, pendingProposals: 2, workingState: 1 },
+      } as T
+    },
+  })
+  const overviewFallback = await getMemoryOverview({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      if (path === "/api/memory/overview") throw new PersonaApiError("not_found", 404)
+      if (path.startsWith("/api/memory/profile")) return { items: [], total: 2, limit: 1, offset: 0 } as T
+      if (path.startsWith("/api/memory/topics")) return { items: [], total: 1, limit: 1, offset: 0 } as T
+      if (path.startsWith("/api/memory/timeline")) return { items: [], total: 3, limit: 1, offset: 0 } as T
+      if (path.startsWith("/api/memory/proposals")) return { items: [], total: 1, limit: 1, offset: 0 } as T
+      if (path === "/api/working-state") {
+        return {
+          workingState: {
+            id: "primary",
+            current_project_id: "p1",
+            active_topics: ["系统"],
+            current_questions: [],
+            mode: "S1",
+            state: "active",
+            pinned: 1,
+            updated_at: "2026-12-24 03:00:00",
+          },
+        } as T
+      }
+      return {} as T
+    },
+  })
+  assert(
+    !overviewNative.degraded
+      && overviewNative.counts.profile === 5
+      && overviewNative.counts.timelineEvents === 4
+      && overviewNative.counts.workingState === 1
+      && overviewFallback.degraded
+      && overviewFallback.counts.profile === 2
+      && overviewFallback.counts.topics === 1
+      && overviewFallback.counts.timelineEvents === 3
+      && overviewFallback.counts.pendingProposals === 1
+      && overviewFallback.counts.workingState === 1
+      && normalizeMemoryOverview({ counts: { profile: 1 } }).profile === 1,
+    "getMemoryOverview must support GET /api/memory/overview and gracefully degrade on 404",
+  )
+
+  const memCalls: Array<{ path: string; body?: unknown }> = []
+  const patchedTl = await updateMemoryTimeline(
+    "tl-1",
+    { date: "2026-12-24", type: "milestone", summary: "联调通过", pinned: true, reason: "修正" },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-tl-patch",
+          timeline: {
+            id: "tl-1",
+            date: "2026-12-24",
+            type: "milestone",
+            summary: "联调通过",
+            pinned: 1,
+            state: "active",
+            created_at: "2026-12-24 03:00:00",
+            reference_count: 0,
+          },
+        } as T
+      },
+    },
+  )
+  const pinnedTl = await pinMemoryTimeline(
+    { id: "tl-1", pinned: false },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-tl-pin",
+          timeline: {
+            id: "tl-1",
+            date: "2026-12-24",
+            type: "milestone",
+            summary: "联调通过",
+            pinned: 0,
+            state: "active",
+            created_at: "2026-12-24 03:00:00",
+            reference_count: 0,
+          },
+        } as T
+      },
+    },
+  )
+  const wsPage = await listMemoryWorkingState({
+    state: "active",
+    fetcher: async <T,>(path: string): Promise<T> => {
+      memCalls.push({ path })
+      return {
+        items: [{
+          id: "primary",
+          current_project_id: "proj-1",
+          active_topics: ["考研"],
+          current_questions: ["复习节奏"],
+          mode: "S1",
+          state: "active",
+          pinned: 1,
+          state_event_id: "w1",
+          state_reason: "切换重点",
+          updated_at: "2026-12-24 03:00:00",
+        }],
+        total: 1,
+        limit: 20,
+        offset: 0,
+      } as T
+    },
+  })
+  const wsSingle = await getMemoryWorkingState({
+    fetcher: async <T,>(path: string): Promise<T> => {
+      memCalls.push({ path })
+      return {
+        workingState: {
+          id: "primary",
+          current_project_id: "proj-1",
+          active_topics: ["考研"],
+          current_questions: ["复习节奏"],
+          mode: "S1",
+          state: "active",
+          pinned: 1,
+          updated_at: "2026-12-24 03:00:00",
+        },
+      } as T
+    },
+  })
+  const patchedWs = await patchMemoryWorkingState(
+    { activeTopics: ["系统拓扑"], pinned: true, state: "active", reason: "更新重点" },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-ws-patch",
+          workingState: {
+            id: "primary",
+            current_project_id: null,
+            active_topics: ["系统拓扑"],
+            current_questions: [],
+            mode: "S1",
+            state: "active",
+            pinned: 1,
+            updated_at: "2026-12-24 03:05:00",
+          },
+        } as T
+      },
+    },
+  )
+  const resetWs = await resetMemoryWorkingState(
+    { reason: "清空重置" },
+    {
+      deleter: async <T,>(path: string, body?: unknown): Promise<T> => {
+        memCalls.push({ path, body })
+        return {
+          eventId: "ev-ws-del",
+          workingState: {
+            id: "primary",
+            current_project_id: null,
+            active_topics: [],
+            current_questions: [],
+            mode: "S1",
+            state: "active",
+            pinned: 0,
+            updated_at: "2026-12-24 03:10:00",
+          },
+        } as T
+      },
+    },
+  )
+  assert(
+    memCalls[0]?.path === "/api/memory/timeline/tl-1"
+      && patchedTl.timeline?.pinned === 1
+      && memCalls[1]?.path === "/api/memory/timeline/pin"
+      && pinnedTl.timeline?.pinned === 0
+      && wsPage.total === 1
+      && wsSingle.pinned === 1
+      && memCalls[4]?.path === "/api/memory/working-state"
+      && patchedWs.workingState?.active_topics[0] === "系统拓扑"
+      && memCalls[5]?.path === "/api/memory/working-state"
+      && (memCalls[5]?.body as { reason?: string })?.reason === "清空重置"
+      && resetWs.workingState?.pinned === 0
+      && normalizeMemoryWorkingStateRow(null) === null,
+    "L3 timeline PATCH/pin and L4 working-state GET/PATCH/DELETE must conform to management.md",
+  )
+
+  // 5. Project allowBotAutoProgress, stage/progressPercent/latestProgress & /api/projects/:id/progress* CRUD + Bot author badge
+  const normProj = normalizeRuntimeProject({
+    id: "proj-109",
+    name: "服务拓扑与进展联动",
+    status: "active",
+    topics: ["工作台"],
+    summary: "验证 Bot 进展写入",
+    created_at: "2026-12-20 00:00:00",
+    updated_at: "2026-12-24 03:00:00",
+    completed_at: null,
+    archived_at: null,
+    allowBotAutoProgress: true,
+    stage: "验证",
+    progressPercent: 80,
+    latestProgress: {
+      id: "pg-1",
+      summary: "完成联调",
+      authorType: "bot",
+      authorName: "架构师",
+      createdAt: "2026-12-24T03:00:00.000Z",
+    },
+  })
+  const normEntry = normalizeProjectProgressEntry({
+    id: "pg-1",
+    projectId: "proj-109",
+    summary: "完成联调",
+    stage: "验证",
+    progressPercent: 80,
+    nextStep: "回归验证",
+    authorType: "bot",
+    authorName: "架构师",
+    sourceRef: "orca:item:106",
+    status: "active",
+    previousProjectSnapshot: { stage: null, progressPercent: 0 },
+    createdAt: "2026-12-24T03:00:00.000Z",
+    updatedAt: "2026-12-24T03:00:00.000Z",
+  })
+  assert(
+    normProj.allowBotAutoProgress === true
+      && normProj.stage === "验证"
+      && normProj.progressPercent === 80
+      && normProj.latestProgress?.authorName === "架构师"
+      && normEntry?.sourceRef === "orca:item:106"
+      && formatProgressAuthorBadge({ authorType: "bot", authorName: "架构师" }) === "Bot · 架构师"
+      && formatProgressAuthorBadge({ authorType: "bot", authorName: "考研规划师" }) === "Bot · 考研规划师"
+      && formatProgressAuthorBadge({ authorType: "bot", authorName: "Bot" }) === "Bot"
+      && formatProgressAuthorBadge({ authorType: "user", authorName: "User" }) === "主人",
+    "Project progress normalization and Bot/User author badge formatting must match management.md",
+  )
+
+  const progressCalls: Array<{ path: string; body?: unknown }> = []
+  const patchedProj = await patchRuntimeProjectProgressSettings("proj-109", { allowBotAutoProgress: false }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return { eventId: "ev-p1", project: { ...normProj, allowBotAutoProgress: false } } as T
+    },
+  })
+  const listedProg = await listProjectProgress("proj-109", {
+    status: "active",
+    limit: 30,
+    offset: 0,
+    fetcher: async <T,>(path: string): Promise<T> => {
+      progressCalls.push({ path })
+      return { items: [normEntry], total: 1, limit: 30, offset: 0 } as T
+    },
+  })
+  const addedProg = await addProjectProgress("proj-109", { summary: "人工补充", stage: "收尾", progressPercent: 90 }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return {
+        eventId: "ev-p2",
+        entry: { ...normEntry, id: "pg-2", authorType: "user", authorName: "User", summary: "人工补充", progressPercent: 90 },
+        project: { ...normProj, stage: "收尾", progressPercent: 90 },
+      } as T
+    },
+  })
+  const editedProg = await updateProjectProgressEntry("proj-109", "pg-2", { progressPercent: 100, nextStep: null }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return {
+        eventId: "ev-p3",
+        entry: { ...normEntry, id: "pg-2", progressPercent: 100, nextStep: null },
+        project: { ...normProj, progressPercent: 100 },
+      } as T
+    },
+  })
+  const revertedProg = await revertProjectProgressEntry("proj-109", "pg-2", {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      progressCalls.push({ path, body })
+      return {
+        eventId: "ev-p4",
+        entry: { ...normEntry, id: "pg-2", status: "reverted" },
+        project: { ...normProj, stage: "验证", progressPercent: 80 },
+      } as T
+    },
+  })
+  assert(
+    progressCalls[0]?.path === "/api/projects/proj-109"
+      && (progressCalls[0]?.body as { allowBotAutoProgress?: boolean })?.allowBotAutoProgress === false
+      && patchedProj.project.allowBotAutoProgress === false
+      && progressCalls[1]?.path === "/api/projects/proj-109/progress?status=active&limit=30&offset=0"
+      && listedProg.total === 1
+      && progressCalls[2]?.path === "/api/projects/proj-109/progress"
+      && !("authorName" in (progressCalls[2]?.body as Record<string, unknown>))
+      && addedProg.project.progressPercent === 90
+      && progressCalls[3]?.path === "/api/projects/proj-109/progress/pg-2"
+      && editedProg.project.progressPercent === 100
+      && progressCalls[4]?.path === "/api/projects/proj-109/progress/pg-2/revert"
+      && revertedProg.entry?.status === "reverted"
+      && revertedProg.project.progressPercent === 80,
+    "Project progress switch, list, add (without authorName), edit, and revert must match management.md",
+  )
+
+  // 6. UI wiring & zero window.confirm / alert / prompt across all Item 109 touched components
+  const systemManagementSource = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "systemManagementApi.ts"),
+    "utf-8",
+  )
+  const memoryOverviewStripSource = readFileSync(
+    join(workspaceRoot, "src", "features", "memory", "MemoryOverviewStrip.tsx"),
+    "utf-8",
+  )
+  const workingStateSource = readFileSync(
+    join(workspaceRoot, "src", "features", "focus", "WorkingStatePage.tsx"),
+    "utf-8",
+  )
+  const projectProgressSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "ProjectProgressSection.tsx"),
+    "utf-8",
+  )
+  const runtimeProjectsSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
+    "utf-8",
+  )
+  assert(
+    systemPage.includes("data-maimemo-config-panel")
+      && systemPage.includes("clearApiKey: true")
+      && systemPage.includes("testMaimemoConnection")
+      && systemPage.includes("syncMaimemoNow")
+      && systemPage.includes("fetchSystemQueueFailures")
+      && systemPage.includes("retrySystemQueueFailure")
+      && systemPage.includes("clearSystemQueueFailures")
+      && aiMemory.includes("MemoryOverviewStrip")
+      && aiMemory.includes("updateMemoryTimeline")
+      && aiMemory.includes("pinMemoryTimeline")
+      && aiReviewSource.includes("MemoryOverviewStrip")
+      && workingStateSource.includes("patchMemoryWorkingState")
+      && workingStateSource.includes("resetMemoryWorkingState")
+      && projectProgressSource.includes("允许 Bot 自动补全进展")
+      && projectProgressSource.includes("revertProjectProgressEntry")
+      && projectProgressSource.includes("formatProgressAuthorBadge")
+      && runtimeProjectsSource.includes("ProjectProgressSection")
+      && planPageSource.includes("ProjectProgressSection"),
+    "All Item 109 UI surfaces must wire topology/queues, 4-tier memory panorama, and project bot progress timeline",
+  )
+  for (const [label, src] of [
+    ["SystemWorkspacePage.tsx", systemPage],
+    ["systemManagementApi.ts", systemManagementSource],
+    ["MemoryOverviewStrip.tsx", memoryOverviewStripSource],
+    ["WorkingStatePage.tsx", workingStateSource],
+    ["AiMemoryPage.tsx", aiMemory],
+    ["AiReviewPage.tsx", aiReviewSource],
+    ["ProjectProgressSection.tsx", projectProgressSource],
+    ["RuntimeProjectsPanel.tsx", runtimeProjectsSource],
+    ["PlanWorkspacePage.tsx", planPageSource],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== Item 111 & 114: Study 3-Step Outline Tree, Phased Focus & MaiMemo Deep Diagnosis =====
+{
+  // 1. Desktop 1:1 Mobile API v1 route mapping for outline & diagnosis
+  const outlineAndDiagRoutes: Array<[string, string, string]> = [
+    ["GET", "/api/study/outline?subjectId=s2", "/api/mobile/v1/study/outline"],
+    ["POST", "/api/study/outline/nodes", "/api/mobile/v1/study/outline/nodes"],
+    ["PATCH", "/api/study/outline/nodes/n1", "/api/mobile/v1/study/outline/nodes/n1"],
+    ["DELETE", "/api/study/outline/nodes/n1", "/api/mobile/v1/study/outline/nodes/n1"],
+    ["GET", "/api/study/maimemo/diagnosis", "/api/mobile/v1/study/maimemo/diagnosis"],
+    ["GET", "/api/study/maimemo/diagnosis?refresh=1", "/api/mobile/v1/study/maimemo/diagnosis"],
+  ]
+  for (const [method, webPath, expectedMobilePath] of outlineAndDiagRoutes) {
+    const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath)
+    assert(
+      mapped.method === method && mapped.path === expectedMobilePath && !isWebOnlyDesktopApiPath(webPath),
+      `Desktop proxy must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+    )
+  }
+  const mappedOutlineQuery = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/outline?subjectId=s2")
+  const mappedDiagRefresh = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/maimemo/diagnosis?refresh=1")
+  assert(
+    mappedOutlineQuery.query?.subjectId === "s2" && mappedDiagRefresh.query?.refresh === "1",
+    "Desktop proxy must preserve subjectId and refresh=1 query params for outline & diagnosis",
+  )
+
+  // 2. Item 111: activationState partitioning & 3-step subject aggregation
+  const phasedOverview = normalizeStudyOverview({
+    plan: {
+      id: "p",
+      title: "2028 考研",
+      examYear: 2028,
+      examDate: "2027-12-18",
+      targetSchool: null,
+      targetMajor: null,
+      stage: "foundation",
+      dailyTargetMinutes: 360,
+      createdAt: "2027-03-01T00:00:00.000Z",
+      updatedAt: "2027-03-01T00:00:00.000Z",
+    },
+    daysUntilExam: 292,
+    subjects: [
+      { id: "s1", planId: "p", key: "math1", activationState: "planned", totalNodes: 3, lectureDoneCount: 0, practiceDoneCount: 0, reviewDoneCount: 0, needsReviewCount: 0, weightedProgressPercent: 0, name: "数学一", color: "#4A6349", weeklyTargetMinutes: 900, preferredSlot: "morning", unitLabel: "讲", totalUnits: 36, completedUnits: 0, currentFocus: "", sortOrder: 0, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+      { id: "s2", planId: "p", key: "english1", activationState: "active", totalNodes: 4, lectureDoneCount: 3, practiceDoneCount: 2, reviewDoneCount: 1, needsReviewCount: 2, weightedProgressPercent: 50, name: "英语一", color: "#3F6F8C", weeklyTargetMinutes: 420, preferredSlot: "afternoon", unitLabel: "单元", totalUnits: 30, completedUnits: 0, currentFocus: "", sortOrder: 1, archived: false, updatedAt: "", weekScheduledMinutes: 120, weekDoneMinutes: 60, totalDoneMinutes: 60 },
+      { id: "s3", planId: "p", key: "politics", activationState: "planned", totalNodes: 3, lectureDoneCount: 0, practiceDoneCount: 0, reviewDoneCount: 0, needsReviewCount: 0, weightedProgressPercent: 0, name: "政治", color: "#A25E44", weeklyTargetMinutes: 240, preferredSlot: "evening", unitLabel: "章", totalUnits: 20, completedUnits: 0, currentFocus: "", sortOrder: 2, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+      { id: "s4", planId: "p", key: "control_eng", activationState: "completed", totalNodes: 3, lectureDoneCount: 3, practiceDoneCount: 3, reviewDoneCount: 3, needsReviewCount: 0, weightedProgressPercent: 100, name: "控制工程", color: "#6F5B8E", weeklyTargetMinutes: 720, preferredSlot: "afternoon", unitLabel: "章", totalUnits: 12, completedUnits: 0, currentFocus: "", sortOrder: 3, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 0, totalDoneMinutes: 0 },
+    ],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2027-03-01", weekEnd: "2027-03-07", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 0,
+  })
+  assert(phasedOverview !== null, "phasedOverview must normalize cleanly")
+  const partitioned = partitionSubjectsByActivation(phasedOverview.subjects)
+  assert(
+    partitioned.active.length === 1
+      && partitioned.active[0]?.key === "english1"
+      && partitioned.active[0]?.weightedProgressPercent === 50
+      && partitioned.active[0]?.needsReviewCount === 2
+      && partitioned.planned.length === 2
+      && partitioned.completed.length === 1
+      && partitioned.completed[0]?.key === "control_eng",
+    "partitionSubjectsByActivation must split subjects into active / planned / completed and keep 3-step counts",
+  )
+
+  // 3. Item 111: 2-level outline tree, Bot badge, CRUD & 409 children conflict
+  const sampleOutline = normalizeStudyOutlineResponse({
+    subjectId: "s2",
+    activationState: "active",
+    nodes: [
+      {
+        id: "m1",
+        subjectId: "s2",
+        parentId: null,
+        title: "语法与长难句",
+        sortOrder: 0,
+        lectureDone: true,
+        practiceDone: false,
+        reviewDone: false,
+        needsReview: false,
+        notes: "重点拆解定语从句与倒装",
+        source: "bot",
+        sourceAuthor: "考研规划师",
+        createdAt: "2027-01-01T00:00:00.000Z",
+        updatedAt: "2027-01-01T00:00:00.000Z",
+        children: [
+          {
+            id: "n1",
+            subjectId: "s2",
+            parentId: "m1",
+            title: "三大从句拆分",
+            sortOrder: 1,
+            lectureDone: true,
+            practiceDone: true,
+            reviewDone: false,
+            needsReview: true,
+            notes: null,
+            source: "user",
+            sourceAuthor: null,
+            createdAt: "2027-01-01T00:00:00.000Z",
+            updatedAt: "2027-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    ],
+    progress: {
+      totalNodes: 2,
+      lectureDoneCount: 2,
+      practiceDoneCount: 1,
+      reviewDoneCount: 0,
+      needsReviewCount: 1,
+      weightedProgressPercent: 50,
+    },
+    needsReview: [
+      {
+        id: "n1",
+        subjectId: "s2",
+        parentId: "m1",
+        title: "三大从句拆分",
+        sortOrder: 1,
+        lectureDone: true,
+        practiceDone: true,
+        reviewDone: false,
+        needsReview: true,
+        notes: null,
+        source: "user",
+        sourceAuthor: null,
+        createdAt: "2027-01-01T00:00:00.000Z",
+        updatedAt: "2027-01-01T00:00:00.000Z",
+      },
+    ],
+  })
+  assert(
+    sampleOutline !== null
+      && sampleOutline.nodes.length === 1
+      && sampleOutline.nodes[0]?.children.length === 1
+      && sampleOutline.progress.weightedProgressPercent === 50
+      && sampleOutline.needsReview.length === 1
+      && flattenStudyOutlineNodes(sampleOutline.nodes).length === 2
+      && formatOutlineNodeSourceBadge(sampleOutline.nodes[0]!) === "规划师 · 考研规划师"
+      && formatOutlineNodeSourceBadge(sampleOutline.nodes[0]!.children[0]!) === null,
+    "normalizeStudyOutlineResponse must preserve 2-level tree, progress, needsReview, and bot author badge",
+  )
+
+  const outlineCalls: Array<{ path: string; body?: unknown }> = []
+  const fetchedOutline = await fetchStudyOutline("s2", {
+    fetcher: async <T,>(path: string): Promise<T> => {
+      outlineCalls.push({ path })
+      return sampleOutline as T
+    },
+  })
+  const createdNode = await createStudyOutlineNode(
+    { subjectId: "s2", parentId: "m1", title: "非谓语动词" },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        outlineCalls.push({ path, body })
+        return {
+          node: {
+            id: "n2",
+            subjectId: "s2",
+            parentId: "m1",
+            title: "非谓语动词",
+            sortOrder: 2,
+            lectureDone: false,
+            practiceDone: false,
+            reviewDone: false,
+            needsReview: false,
+            notes: null,
+            source: "user",
+            sourceAuthor: null,
+            createdAt: "2027-01-02T00:00:00.000Z",
+            updatedAt: "2027-01-02T00:00:00.000Z",
+          },
+        } as T
+      },
+    },
+  )
+  const patchedNode = await patchStudyOutlineNode(
+    "n2",
+    { lectureDone: true, needsReview: true },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        outlineCalls.push({ path, body })
+        return { node: { ...createdNode, lectureDone: true, needsReview: true } } as T
+      },
+    },
+  )
+  const deletedNode = await deleteStudyOutlineNode("n2", {
+    deleter: async <T,>(path: string): Promise<T> => {
+      outlineCalls.push({ path })
+      return { id: "n2", deleted: true } as T
+    },
+  })
+  const childrenConflict409 = new PersonaApiError("node has children", 409, { error: "node has children" })
+  assert(
+    fetchedOutline.subjectId === "s2"
+      && outlineCalls[0]?.path === "/api/study/outline?subjectId=s2"
+      && outlineCalls[1]?.path === "/api/study/outline/nodes"
+      && outlineCalls[2]?.path === "/api/study/outline/nodes/n2"
+      && patchedNode.lectureDone === true
+      && patchedNode.needsReview === true
+      && outlineCalls[3]?.path === "/api/study/outline/nodes/n2"
+      && deletedNode.deleted === true
+      && isStudyOutlineChildrenConflictError(childrenConflict409)
+      && extractStudyOutlineDeleteErrorMessage(childrenConflict409).includes("子章节"),
+    "Outline CRUD endpoints and 409 children conflict error extraction must match study-plan.md",
+  )
+
+  // 4. Item 111: Study block outlineNodeId & outlineStep binding
+  const boundBlock = normalizeStudyBlock({
+    id: "b-bound",
+    planId: "p",
+    subjectId: "s2",
+    title: "长难句听课",
+    date: "2027-03-01",
+    startsAt: "2027-03-01T14:00:00+08:00",
+    endsAt: "2027-03-01T15:30:00+08:00",
+    durationMinutes: 90,
+    status: "scheduled",
+    notes: "",
+    source: "manual",
+    outlineNodeId: "n1",
+    outlineStep: "practice",
+    dayOffset: 0,
+    completedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  })
+  const blockMutCalls: Array<{ path: string; body: unknown }> = []
+  await createStudyBlock(
+    {
+      subjectId: "s2",
+      date: "2027-03-01",
+      startsAt: "2027-03-01T14:00:00+08:00",
+      endsAt: "2027-03-01T15:30:00+08:00",
+      outlineNodeId: "n1",
+      outlineStep: "practice",
+    },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        blockMutCalls.push({ path, body })
+        return { block: boundBlock } as T
+      },
+    },
+  )
+  await patchStudyBlock(
+    "b-bound",
+    { outlineNodeId: null, outlineStep: null },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        blockMutCalls.push({ path, body })
+        return { block: { ...boundBlock, outlineNodeId: null, outlineStep: null } } as T
+      },
+    },
+  )
+  assert(
+    boundBlock?.outlineNodeId === "n1"
+      && boundBlock?.outlineStep === "practice"
+      && studyOutlineStepLabel("lecture") === "听课"
+      && studyOutlineStepLabel("practice") === "刷题"
+      && studyOutlineStepLabel("review") === "二刷"
+      && (blockMutCalls[0]?.body as { outlineNodeId?: string; outlineStep?: string })?.outlineNodeId === "n1"
+      && (blockMutCalls[1]?.body as { outlineNodeId?: null; outlineStep?: null })?.outlineNodeId === null,
+    "Study block outline binding and unbinding must conform to study-plan.md",
+  )
+
+  // 5. Item 114: MaiMemo deep diagnosis normalization, degradation & 409 configuration_changed single retry
+  const fullDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "ok",
+    cached: false,
+    stale: false,
+    errorMessage: null,
+    asOf: "2026-12-24T12:00:00.000Z",
+    partial: false,
+    summary: {
+      finished: 96,
+      total: 150,
+      studyMinutes: 54,
+      newCount: 110,
+      reviewCount: 40,
+      unstartedCount: 30,
+      inProgressCount: 24,
+      trueNewCount: 48,
+      knownRate: 0.6,
+      trueNewDensity: 0.4,
+    },
+    batches: [
+      { addedAt: "2026-12-24T02:00:00.000Z", total: 90, finished: 84, wellFamiliar: 40, familiar: 26, vague: 12, forget: 6, unstarted: 6, knownRate: 0.7857, trueNewDensity: 0.2143, kind: "screening" },
+      { addedAt: "2026-12-24T06:30:00.000Z", total: 60, finished: 12, wellFamiliar: 1, familiar: 5, vague: 20, forget: 10, unstarted: 24, knownRate: 0.1667, trueNewDensity: 0.8333, kind: "high_density" },
+    ],
+    forecast: {
+      next3Days: [
+        { date: "2026-12-25", due: 185 },
+        { date: "2026-12-26", due: 140 },
+        { date: "2026-12-27", due: 110 },
+      ],
+      next3dTotal: 435,
+      next7dTotal: 780,
+      stickingCount: 19,
+      riskLevel: "watch",
+    },
+    cognateClusters: [
+      ["generate", "generation"],
+      ["history", "historian", "historical"],
+    ],
+    recommendations: [
+      { code: "cap", level: "watch", title: "按真生词控量", detail: "两轨合计每天以模糊和忘记 80–100 词为上限，达到上限就停新。" },
+    ],
+  })
+  const unconfiguredDiag = normalizeMaimemoDiagnosisResponse({
+    configured: false,
+    status: "unconfigured",
+    cached: false,
+    stale: false,
+    errorMessage: "尚未配置墨墨凭据",
+  })
+  const staleDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "rate_limited",
+    cached: true,
+    stale: true,
+    errorMessage: "墨墨请求过于频繁，请稍后重试",
+    asOf: "2026-12-24T11:30:00.000Z",
+    partial: false,
+    summary: fullDiag?.summary,
+    batches: fullDiag?.batches,
+    forecast: fullDiag?.forecast,
+    cognateClusters: fullDiag?.cognateClusters,
+    recommendations: fullDiag?.recommendations,
+  })
+  const partialDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "partial",
+    cached: false,
+    stale: false,
+    errorMessage: "墨墨数据不完整，仅供参考",
+    asOf: "2026-12-24T12:00:00.000Z",
+    partial: true,
+    summary: fullDiag?.summary,
+    batches: [],
+    forecast: fullDiag?.forecast,
+    cognateClusters: [],
+    recommendations: [],
+  })
+  const leakedErrDiag = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "error",
+    cached: false,
+    stale: false,
+    errorMessage: "Bearer secret_token failed on open.maimemo.com",
+  })
+  assert(
+    fullDiag !== null
+      && fullDiag.summary?.trueNewCount === 48
+      && fullDiag.batches.length === 2
+      && fullDiag.forecast?.riskLevel === "watch"
+      && fullDiag.cognateClusters.length === 2
+      && formatMaimemoRatePercent(0.7857) === "79%"
+      && formatMaimemoBatchKindLabel("screening") === "高熟词快筛批"
+      && formatMaimemoBatchKindLabel("high_density") === "高密度生词批"
+      && formatMaimemoBatchKindLabel("mixed") === "混合批"
+      && formatMaimemoRiskBadge("safe").label === "安全"
+      && formatMaimemoRiskBadge("watch").label === "控速警戒"
+      && formatMaimemoRiskBadge("avalanche_risk").label === "雪崩红线"
+      && unconfiguredDiag?.status === "unconfigured"
+      && unconfiguredDiag.summary === null
+      && unconfiguredDiag.forecast === null
+      && unconfiguredDiag.batches.length === 0
+      && staleDiag?.stale === true
+      && staleDiag.asOf === "2026-12-24T11:30:00.000Z"
+      && staleDiag.summary?.trueNewCount === 48
+      && partialDiag?.partial === true
+      && partialDiag.status === "partial"
+      && leakedErrDiag?.errorMessage !== null
+      && !leakedErrDiag.errorMessage.includes("Bearer")
+      && !leakedErrDiag.errorMessage.includes("open.maimemo.com"),
+    "MaiMemo diagnosis normalizer must preserve 5 sections, never fabricate 0 metrics when unconfigured, and sanitize errors",
+  )
+
+  // 409 configuration_changed auto-discards state and retries exactly ONCE
+  let diagCalls = 0
+  let clearedCount = 0
+  const retriedDiag = await fetchMaimemoDiagnosis({
+    refresh: true,
+    onConfigurationChanged: () => {
+      clearedCount += 1
+    },
+    fetcher: async <T,>(path: string): Promise<T> => {
+      diagCalls += 1
+      assert(path === "/api/study/maimemo/diagnosis?refresh=1", "Diagnosis refresh must pass ?refresh=1")
+      if (diagCalls === 1) {
+        throw new PersonaApiError("configuration_changed", 409, { error: "configuration_changed" })
+      }
+      return fullDiag as T
+    },
+  })
+  assert(
+    diagCalls === 2
+      && clearedCount === 1
+      && retriedDiag.status === "ok"
+      && isMaimemoConfigurationChangedError(new PersonaApiError("configuration_changed", 409, { code: "configuration_changed" })),
+    "fetchMaimemoDiagnosis must discard local state and retry exactly once on 409 configuration_changed",
+  )
+
+  // Repeated 409 must NOT loop infinitely (max 1 retry = 2 total attempts)
+  let loopCalls = 0
+  let threwSecond409 = false
+  try {
+    await fetchMaimemoDiagnosis({
+      fetcher: async () => {
+        loopCalls += 1
+        throw new PersonaApiError("configuration_changed", 409, { error: "configuration_changed" })
+      },
+    })
+  } catch (err) {
+    threwSecond409 = isMaimemoConfigurationChangedError(err)
+  }
+  assert(
+    loopCalls === 2 && threwSecond409,
+    "fetchMaimemoDiagnosis must cap 409 configuration_changed retry to at most 1 attempt",
+  )
+
+  // 6. UI wiring assertions: zero +1 remnants, zero native dialogs, full outline & diagnosis components
+  const studyOutlinePanelSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "StudyOutlinePanel.tsx"),
+    "utf-8",
+  )
+  const maimemoDiagnosisPanelSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "MaimemoDiagnosisPanel.tsx"),
+    "utf-8",
+  )
+  const maimemoStripSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "MaimemoProgressStrip.tsx"),
+    "utf-8",
+  )
+  assert(
+    !studyPageSource.includes("handleStepSubjectUnit")
+      && !studyPageSource.includes("study-unit-step-btn")
+      && !studyPageSource.includes("incrementUnits")
+      && studyPageSource.includes("partitionSubjectsByActivation")
+      && studyPageSource.includes("待开启科目")
+      && studyPageSource.includes("已完成科目")
+      && studyPageSource.includes("StudyOutlinePanel")
+      && studyPageSource.includes("MaimemoDiagnosisPanel")
+      && studyPageSource.includes("outlineNodeId")
+      && studyPageSource.includes("outlineStep")
+      && studyOutlinePanelSource.includes("听课")
+      && studyOutlinePanelSource.includes("刷题")
+      && studyOutlinePanelSource.includes("二刷")
+      && studyOutlinePanelSource.includes("需二刷")
+      && studyOutlinePanelSource.includes("薄弱待二刷")
+      && studyOutlinePanelSource.includes("确认删除")
+      && studyOutlinePanelSource.includes("extractStudyOutlineDeleteErrorMessage")
+      && studyOutlinePanelSource.includes("formatOutlineNodeSourceBadge")
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="summary"')
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="batches"')
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="forecast"')
+      && maimemoDiagnosisPanelSource.includes('data-diagnosis-block="clusters-recommendations"')
+      && maimemoDiagnosisPanelSource.includes('href="/system"')
+      && maimemoDiagnosisPanelSource.includes("data-expanded-cluster"),
+    "Item 111 & 114 UI surfaces must remove +1 blind counters and wire phased focus, 3-step outline tree, block bindings, and 4-block MaiMemo diagnosis",
+  )
+  for (const [label, src] of [
+    ["StudyWorkspacePage.tsx", studyPageSource],
+    ["StudyOutlinePanel.tsx", studyOutlinePanelSource],
+    ["MaimemoDiagnosisPanel.tsx", maimemoDiagnosisPanelSource],
+    ["MaimemoProgressStrip.tsx", maimemoStripSource],
+    ["studyApi.ts", studyApiSource],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
