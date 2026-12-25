@@ -65,11 +65,15 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
   let start!: () => void, release!: () => void
   const started = new Promise<void>(resolve => { start = resolve })
   const gate = new Promise<void>(resolve => { release = resolve })
+  let startBurst!: () => void, releaseBurst!: () => void
+  const burstStarted = new Promise<void>(resolve => { startBurst = resolve })
+  const burstGate = new Promise<void>(resolve => { releaseBurst = resolve })
   const server = createServer(async (req, res) => {
     calls++
     if (req.method !== "GET" || req.headers.authorization !== "Bearer " + expected) invalid++
     const send = (value: unknown) => res.end(JSON.stringify(value))
     if (mode === "slow") { start(); await gate }
+    if (mode === "burst" && req.url === "/study/progress") { startBurst(); await burstGate }
     if (mode === "timeout") return
     if (mode === "fail") return res.writeHead(500).end(key)
     const many = mode === "pages" || mode === "gap"
@@ -129,9 +133,14 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     expected = key
     await put(key)
     mock.timers.tick(60000)
-    mode = "normal"
+    mode = "burst"
     const before = calls
-    await Promise.all(Array.from({ length: 20 }, () => call(refresh)))
+    const burst = Promise.all(Array.from({ length: 20 }, () => call(refresh)))
+    await Promise.race([burstStarted, burst])
+    await Promise.race([new Promise(resolve => setTimeout(resolve, 150)), burst])
+    releaseBurst()
+    await burst
+    mode = "normal"
     assert.equal(calls, before + 3)
     const account = maimemoAccount(key)
     const fill = (n: number, age: number) => run(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?)
@@ -161,6 +170,7 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     assert(!JSON.stringify(query("SELECT * FROM maimemo_requests")).includes(key))
   } finally {
     release()
+    releaseBurst()
     server.closeAllConnections()
     server.close()
   }
