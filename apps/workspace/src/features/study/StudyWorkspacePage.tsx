@@ -1,15 +1,21 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react"
 import {
+  Activity,
   AlertTriangle,
+  BookOpen,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Flag,
   Flame,
+  Link2,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -26,10 +32,14 @@ import {
   describeStudyConflict,
   extractStudyBlockConflicts,
   extractStudyCarryoverErrorMessage,
+  fetchMaimemoDiagnosis,
   fetchMaimemoProgress,
   fetchStudyBlocks,
+  fetchStudyOutline,
   fetchStudyOverview,
+  flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
+  formatMaimemoRiskBadge,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
   formatStudyMinutes,
@@ -37,17 +47,21 @@ import {
   getStudyEntrySortKey,
   getWeekEndSunday,
   getWeekStartMonday,
+  partitionSubjectsByActivation,
   patchStudyBlock,
   patchStudyPlan,
   patchStudySubject,
   rescheduleStudyCarryoverBatch,
   STUDY_DATA_CHANGED_EVENT,
+  STUDY_OUTLINE_STEP_OPTIONS,
   STUDY_STAGE_OPTIONS,
+  studyOutlineStepLabel,
   studySlotLabel,
   summarizeStudyBlocksDuration,
   type CarryoverBatchRescheduleResponse,
   type CreateStudyBlockInput,
   type GenerateStudyScheduleInput,
+  type MaimemoDiagnosisResponse,
   type MaimemoProgressResponse,
   type StudyBlock,
   type StudyCarryoverAction,
@@ -55,12 +69,17 @@ import {
   type StudyConflictItem,
   type StudyCourseOccurrence,
   type StudyFreeSlot,
+  type StudyOutlineResponse,
+  type StudyOutlineStep,
   type StudyOverviewResponse,
   type StudyScheduleGenerateResponse,
   type StudyStage,
   type StudySubject,
+  type StudySubjectActivationState,
 } from "./studyApi"
+import { MaimemoDiagnosisPanel } from "./MaimemoDiagnosisPanel"
 import { MaimemoProgressStrip } from "./MaimemoProgressStrip"
+import { StudyOutlinePanel } from "./StudyOutlinePanel"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
 
@@ -79,8 +98,6 @@ interface PlanDraft {
 interface SubjectDraft {
   id: string
   weeklyTargetMinutes: string
-  totalUnits: string
-  completedUnits: string
   currentFocus: string
 }
 
@@ -91,6 +108,17 @@ interface BlockDraft {
   endTime: string
   title: string
   notes: string
+  outlineNodeId: string
+  outlineStep: StudyOutlineStep
+}
+
+interface BlockEditDraft {
+  id: string
+  subjectId: string
+  title: string
+  notes: string
+  outlineNodeId: string
+  outlineStep: StudyOutlineStep
 }
 
 const WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -115,6 +143,12 @@ export function StudyWorkspacePage() {
   const [loading, setLoading] = useState(true)
   const [unavailable, setUnavailable] = useState(false)
   const [banner, setBanner] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
+
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>("")
+  const [plannedExpanded, setPlannedExpanded] = useState(false)
+  const [completedExpanded, setCompletedExpanded] = useState(false)
+  const [outlineBySubject, setOutlineBySubject] = useState<Record<string, StudyOutlineResponse>>({})
+  const [outlineLoading, setOutlineLoading] = useState(false)
 
   const [planEditing, setPlanEditing] = useState(false)
   const [planDraft, setPlanDraft] = useState<PlanDraft>({
@@ -141,10 +175,13 @@ export function StudyWorkspacePage() {
     endTime: "10:00",
     title: "",
     notes: "",
+    outlineNodeId: "",
+    outlineStep: "lecture",
   }))
   const [blockSubmitting, setBlockSubmitting] = useState(false)
   const [blockFormError, setBlockFormError] = useState("")
   const [blockConflicts, setBlockConflicts] = useState<StudyConflictItem[]>([])
+  const [editingBlock, setEditingBlock] = useState<BlockEditDraft | null>(null)
 
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
   const [reopenConflict, setReopenConflict] = useState<{ blockId: string; conflicts: StudyConflictItem[] } | null>(null)
@@ -152,11 +189,18 @@ export function StudyWorkspacePage() {
   const [batchCarryoverBusy, setBatchCarryoverBusy] = useState(false)
   const [carryoverError, setCarryoverError] = useState<string | null>(null)
   const [batchCarryoverResult, setBatchCarryoverResult] = useState<CarryoverBatchRescheduleResponse | null>(null)
+
   const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
   const [maimemoLoading, setMaimemoLoading] = useState(true)
   const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
 
+  const [diagnosisOpen, setDiagnosisOpen] = useState(false)
+  const [diagnosis, setDiagnosis] = useState<MaimemoDiagnosisResponse | null>(null)
+  const [diagnosisLoading, setDiagnosisLoading] = useState(true)
+  const [diagnosisRefreshing, setDiagnosisRefreshing] = useState(false)
+
   const requestSeqRef = useRef(0)
+  const outlineSeqRef = useRef(0)
 
   const weekStart = useMemo(() => getWeekStartMonday(anchorDate), [anchorDate])
   const weekEnd = useMemo(() => getWeekEndSunday(anchorDate), [anchorDate])
@@ -199,6 +243,66 @@ export function StudyWorkspacePage() {
     }
   }, [])
 
+  const loadDiagnosis = useCallback(async (refresh: boolean) => {
+    if (refresh) {
+      setDiagnosisRefreshing(true)
+    } else {
+      setDiagnosisLoading(true)
+    }
+    try {
+      const next = await fetchMaimemoDiagnosis({
+        refresh,
+        onConfigurationChanged: () => {
+          setDiagnosis(null)
+        },
+      })
+      setDiagnosis(next)
+    } catch {
+      setDiagnosis((prev) =>
+        prev && prev.summary
+          ? {
+              ...prev,
+              stale: true,
+              cached: true,
+              errorMessage: "墨墨诊断暂时不可用，请稍后重试",
+            }
+          : {
+              configured: true,
+              status: "error",
+              cached: false,
+              stale: false,
+              errorMessage: "墨墨诊断暂时不可用，请稍后重试",
+              asOf: null,
+              partial: false,
+              summary: null,
+              batches: [],
+              forecast: null,
+              cognateClusters: [],
+              recommendations: [],
+            },
+      )
+    } finally {
+      setDiagnosisLoading(false)
+      setDiagnosisRefreshing(false)
+    }
+  }, [])
+
+  const loadOutlineForSubject = useCallback(async (subjectId: string, showSpinner = true) => {
+    if (!subjectId) return
+    const seq = ++outlineSeqRef.current
+    if (showSpinner) setOutlineLoading(true)
+    try {
+      const next = await fetchStudyOutline(subjectId)
+      setOutlineBySubject((prev) => ({ ...prev, [subjectId]: next }))
+    } catch {
+      /* Keep existing outline cache when request fails transiently. */
+    } finally {
+      if (seq === outlineSeqRef.current) {
+        setOutlineLoading(false)
+      }
+    }
+  }, [])
+
   const loadData = useCallback(async () => {
     const seq = ++requestSeqRef.current
     setLoading(true)
@@ -231,18 +335,16 @@ export function StudyWorkspacePage() {
 
   useEffect(() => {
     void loadMaimemo(false)
-  }, [loadMaimemo, todayKey])
+    void loadDiagnosis(false)
+  }, [loadMaimemo, loadDiagnosis, todayKey])
 
-  useEffect(() => {
-    const onChanged = () => {
-      void loadData()
-    }
-    window.addEventListener(STUDY_DATA_CHANGED_EVENT, onChanged)
-    return () => window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onChanged)
-  }, [loadData])
-
-  const activeSubjects = useMemo(
+  const allNonArchivedSubjects = useMemo(
     () => (overview?.subjects ?? []).filter((item) => !item.archived),
+    [overview?.subjects],
+  )
+
+  const partitionedSubjects = useMemo(
+    () => partitionSubjectsByActivation(overview?.subjects ?? []),
     [overview?.subjects],
   )
 
@@ -253,6 +355,89 @@ export function StudyWorkspacePage() {
     }
     return map
   }, [overview?.subjects])
+
+  // Select first active subject (e.g. 英语一) by default, falling back to planned/completed.
+  useEffect(() => {
+    if (allNonArchivedSubjects.length === 0) return
+    if (selectedSubjectId && allNonArchivedSubjects.some((item) => item.id === selectedSubjectId)) {
+      return
+    }
+    const preferred =
+      partitionedSubjects.active[0]
+      ?? partitionedSubjects.planned[0]
+      ?? partitionedSubjects.completed[0]
+      ?? allNonArchivedSubjects[0]
+    if (preferred) {
+      setSelectedSubjectId(preferred.id)
+    }
+  }, [allNonArchivedSubjects, partitionedSubjects, selectedSubjectId])
+
+  useEffect(() => {
+    if (!selectedSubjectId) return
+    void loadOutlineForSubject(selectedSubjectId, !outlineBySubject[selectedSubjectId])
+  }, [selectedSubjectId, loadOutlineForSubject])
+
+  // Also ensure outlines for subjects referenced in block forms or bound timeline blocks are cached.
+  useEffect(() => {
+    const needed = new Set<string>()
+    if (blockFormOpen && blockDraft.subjectId) needed.add(blockDraft.subjectId)
+    if (editingBlock?.subjectId) needed.add(editingBlock.subjectId)
+    for (const block of blocks) {
+      if (block.outlineNodeId) needed.add(block.subjectId)
+    }
+    for (const item of overview?.carryover.blocks ?? []) {
+      if (item.outlineNodeId) needed.add(item.subjectId)
+    }
+    for (const subjectId of needed) {
+      if (!outlineBySubject[subjectId]) {
+        void fetchStudyOutline(subjectId)
+          .then((res) => {
+            setOutlineBySubject((prev) => ({ ...prev, [subjectId]: res }))
+          })
+          .catch(() => {
+            /* Non-blocking background outline lookup for badge titles. */
+          })
+      }
+    }
+  }, [blockFormOpen, blockDraft.subjectId, editingBlock?.subjectId, blocks, overview?.carryover.blocks, outlineBySubject])
+
+  useEffect(() => {
+    const onChanged = () => {
+      void loadData()
+      if (selectedSubjectId) {
+        void loadOutlineForSubject(selectedSubjectId, false)
+      }
+    }
+    window.addEventListener(STUDY_DATA_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onChanged)
+  }, [loadData, loadOutlineForSubject, selectedSubjectId])
+
+  const selectedSubject = useMemo(
+    () => (selectedSubjectId ? subjectById.get(selectedSubjectId) ?? null : null),
+    [selectedSubjectId, subjectById],
+  )
+
+  const selectedOutline = selectedSubjectId ? outlineBySubject[selectedSubjectId] ?? null : null
+
+  const outlineNodeTitleById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const outline of Object.values(outlineBySubject)) {
+      for (const node of flattenStudyOutlineNodes(outline.nodes)) {
+        map.set(node.id, node.title)
+      }
+    }
+    return map
+  }, [outlineBySubject])
+
+  const blockFormOutlineOptions = useMemo(() => {
+    const outline = blockDraft.subjectId ? outlineBySubject[blockDraft.subjectId] : null
+    return outline ? flattenStudyOutlineNodes(outline.nodes) : []
+  }, [blockDraft.subjectId, outlineBySubject])
+
+  const editBlockOutlineOptions = useMemo(() => {
+    const outline = editingBlock?.subjectId ? outlineBySubject[editingBlock.subjectId] : null
+    return outline ? flattenStudyOutlineNodes(outline.nodes) : []
+  }, [editingBlock?.subjectId, outlineBySubject])
 
   const visibleDates = useMemo(() => {
     if (viewMode === "day") return [anchorDate]
@@ -327,6 +512,11 @@ export function StudyWorkspacePage() {
     () => (batchCarryoverResult ? formatCarryoverBatchSummary(batchCarryoverResult) : null),
     [batchCarryoverResult],
   )
+
+  const diagnosisRiskPreview = useMemo(() => {
+    if (!diagnosis || !diagnosis.configured || !diagnosis.forecast) return null
+    return formatMaimemoRiskBadge(diagnosis.forecast.riskLevel)
+  }, [diagnosis])
 
   async function handleCarryoverSingle(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
     if (busyCarryoverId || batchCarryoverBusy) return
@@ -437,27 +627,10 @@ export function StudyWorkspacePage() {
     }
   }
 
-  async function handleStepSubjectUnit(subject: StudySubject) {
-    if (busySubjectId || subject.completedUnits >= subject.totalUnits) return
-    setBusySubjectId(subject.id)
-    setBanner(null)
-    try {
-      await patchStudySubject(subject.id, {
-        completedUnits: Math.min(subject.totalUnits, subject.completedUnits + 1),
-      })
-    } catch {
-      setBanner({ tone: "error", text: `更新 ${subject.name} 进度失败` })
-    } finally {
-      setBusySubjectId(null)
-    }
-  }
-
   function startEditSubject(subject: StudySubject) {
     setEditingSubject({
       id: subject.id,
       weeklyTargetMinutes: String(subject.weeklyTargetMinutes),
-      totalUnits: String(subject.totalUnits),
-      completedUnits: String(subject.completedUnits),
       currentFocus: subject.currentFocus,
     })
   }
@@ -466,18 +639,8 @@ export function StudyWorkspacePage() {
     event.preventDefault()
     if (!editingSubject || busySubjectId) return
     const weeklyTargetMinutes = Number(editingSubject.weeklyTargetMinutes)
-    const totalUnits = Number(editingSubject.totalUnits)
-    const completedUnits = Number(editingSubject.completedUnits)
     if (!Number.isInteger(weeklyTargetMinutes) || weeklyTargetMinutes < 0 || weeklyTargetMinutes > 10080) {
       setBanner({ tone: "error", text: "周目标分钟须为 0–10080 整数" })
-      return
-    }
-    if (!Number.isInteger(totalUnits) || totalUnits < 1 || totalUnits > 1000000) {
-      setBanner({ tone: "error", text: "总单元数须为正整数" })
-      return
-    }
-    if (!Number.isInteger(completedUnits) || completedUnits < 0 || completedUnits > totalUnits) {
-      setBanner({ tone: "error", text: "已完成单元须在 0 至总单元数之间" })
       return
     }
     setBusySubjectId(editingSubject.id)
@@ -485,14 +648,36 @@ export function StudyWorkspacePage() {
     try {
       await patchStudySubject(editingSubject.id, {
         weeklyTargetMinutes,
-        totalUnits,
-        completedUnits,
         currentFocus: editingSubject.currentFocus.trim().slice(0, 300),
       })
       setEditingSubject(null)
       setBanner({ tone: "ok", text: "已更新科目设置" })
     } catch {
       setBanner({ tone: "error", text: "保存科目设置失败" })
+    } finally {
+      setBusySubjectId(null)
+    }
+  }
+
+  async function handleChangeSubjectActivation(subject: StudySubject, nextState: StudySubjectActivationState) {
+    if (busySubjectId || subject.activationState === nextState) return
+    setBusySubjectId(subject.id)
+    setBanner(null)
+    try {
+      await patchStudySubject(subject.id, { activationState: nextState })
+      if (nextState === "active") {
+        setSelectedSubjectId(subject.id)
+      }
+      setBanner({
+        tone: "ok",
+        text: nextState === "active"
+          ? `已开启「${subject.name}」学习`
+          : nextState === "completed"
+            ? `已将「${subject.name}」归入已完成`
+            : `已将「${subject.name}」移回待开启`,
+      })
+    } catch {
+      setBanner({ tone: "error", text: `切换「${subject.name}」状态失败` })
     } finally {
       setBusySubjectId(null)
     }
@@ -548,14 +733,20 @@ export function StudyWorkspacePage() {
   }
 
   function openBlockForm(prefill?: { date?: string; startTime?: string; endTime?: string }) {
-    const defaultSubjectId = activeSubjects[0]?.id ?? ""
+    const defaultSubjectId =
+      (selectedSubjectId && subjectById.has(selectedSubjectId) ? selectedSubjectId : "")
+      || partitionedSubjects.active[0]?.id
+      || allNonArchivedSubjects[0]?.id
+      || ""
     setBlockDraft({
-      subjectId: blockDraft.subjectId && subjectById.has(blockDraft.subjectId) ? blockDraft.subjectId : defaultSubjectId,
+      subjectId: defaultSubjectId,
       date: prefill?.date ?? anchorDate,
       startTime: prefill?.startTime ?? "08:30",
       endTime: prefill?.endTime ?? "10:00",
       title: "",
       notes: "",
+      outlineNodeId: "",
+      outlineStep: "lecture",
     })
     setBlockFormError("")
     setBlockConflicts([])
@@ -583,6 +774,9 @@ export function StudyWorkspacePage() {
       endsAt: buildLocalRfc3339(blockDraft.date, blockDraft.endTime),
       ...(blockDraft.title.trim() ? { title: blockDraft.title.trim().slice(0, 80) } : {}),
       ...(blockDraft.notes.trim() ? { notes: blockDraft.notes.trim().slice(0, 1000) } : {}),
+      ...(blockDraft.outlineNodeId
+        ? { outlineNodeId: blockDraft.outlineNodeId, outlineStep: blockDraft.outlineStep }
+        : {}),
       ...(allowOverlap ? { allowOverlap: true } : {}),
     }
     setBlockSubmitting(true)
@@ -606,15 +800,37 @@ export function StudyWorkspacePage() {
     }
   }
 
-  async function handleCompleteBlock(block: StudyBlock, incrementUnits?: number) {
+  async function handleSaveBlockEdit(event: FormEvent) {
+    event.preventDefault()
+    if (!editingBlock || busyBlockId) return
+    setBusyBlockId(editingBlock.id)
+    setBanner(null)
+    try {
+      await patchStudyBlock(editingBlock.id, {
+        title: editingBlock.title.trim().slice(0, 80) || undefined,
+        notes: editingBlock.notes.trim().slice(0, 1000),
+        ...(editingBlock.outlineNodeId
+          ? { outlineNodeId: editingBlock.outlineNodeId, outlineStep: editingBlock.outlineStep }
+          : { outlineNodeId: null, outlineStep: null }),
+      })
+      setEditingBlock(null)
+      setBanner({ tone: "ok", text: "已更新学习块与大纲绑定" })
+    } catch {
+      setBanner({ tone: "error", text: "保存学习块失败，请检查绑定节点是否同科" })
+    } finally {
+      setBusyBlockId(null)
+    }
+  }
+
+  async function handleCompleteBlock(block: StudyBlock) {
     if (busyBlockId) return
     setBusyBlockId(block.id)
     setBanner(null)
     try {
-      await patchStudyBlock(block.id, {
-        status: "done",
-        ...(incrementUnits && incrementUnits > 0 ? { incrementUnits } : {}),
-      })
+      await patchStudyBlock(block.id, { status: "done" })
+      if (block.subjectId) {
+        void loadOutlineForSubject(block.subjectId, false)
+      }
     } catch {
       setBanner({ tone: "error", text: "打卡失败，请重试" })
     } finally {
@@ -704,8 +920,12 @@ export function StudyWorkspacePage() {
       : `已过初试 ${Math.abs(overview.daysUntilExam)} 天`
     : "距初试 -- 天"
 
+  const activeSubjects = partitionedSubjects.active
+  const plannedSubjects = partitionedSubjects.planned
+  const completedSubjects = partitionedSubjects.completed
+
   return (
-    <main className="study-page" aria-label="28 考研强时间盒工作台">
+    <main className="study-page" aria-label="28 考研大纲与强时间盒工作台">
       {/* 1. 顶部紧凑总览条 */}
       <header className="study-hero-bar">
         <div className="study-hero-left">
@@ -775,22 +995,16 @@ export function StudyWorkspacePage() {
             onClick={() => {
               void loadData()
               void loadMaimemo(true)
+              void loadDiagnosis(true)
+              if (selectedSubjectId) {
+                void loadOutlineForSubject(selectedSubjectId, false)
+              }
             }}
           >
             <RefreshCw size={12.5} aria-hidden="true" />
           </button>
         </div>
       </header>
-
-      <MaimemoProgressStrip
-        data={maimemo}
-        carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-        date={anchorDate}
-        loading={maimemoLoading}
-        refreshing={maimemoRefreshing}
-        onRefresh={() => void loadMaimemo(true)}
-        variant="study"
-      />
 
       {planEditing ? (
         <form className="study-inline-form study-plan-editor" onSubmit={(event) => void handleSavePlan(event)}>
@@ -851,110 +1065,312 @@ export function StudyWorkspacePage() {
         </p>
       ) : null}
 
-      {/* 2. 4 科进度卡 */}
-      <section className="study-subjects-grid" aria-label="四科进度">
-        {activeSubjects.map((subject) => {
-          const isEditing = editingSubject?.id === subject.id
-          const weekTarget = Math.max(0, subject.weeklyTargetMinutes)
-          const weekPct = weekTarget > 0 ? Math.min(100, Math.round((subject.weekDoneMinutes / weekTarget) * 100)) : 0
-          const unitPct = subject.totalUnits > 0 ? Math.min(100, Math.round((subject.completedUnits / subject.totalUnits) * 100)) : 0
-          return (
-            <article
-              key={subject.id}
-              className="study-subject-card"
-              style={{ "--subject-color": subject.color } as React.CSSProperties}
-            >
-              <span className="study-subject-bar" aria-hidden="true" />
-              <div className="study-subject-body">
-                <div className="study-subject-head">
-                  <strong>{subject.name}</strong>
-                  <span className="study-slot-tag">{studySlotLabel(subject.preferredSlot)}</span>
-                  <button
-                    type="button"
-                    className="study-subject-edit-btn"
-                    aria-label={`编辑${subject.name}`}
-                    title="编辑周目标与单元数"
-                    onClick={() => (isEditing ? setEditingSubject(null) : startEditSubject(subject))}
-                  >
-                    <Pencil size={11} aria-hidden="true" />
-                  </button>
-                </div>
-
-                {isEditing && editingSubject ? (
-                  <form className="study-subject-edit-form" onSubmit={(event) => void handleSaveSubject(event)}>
-                    <div className="study-subject-edit-row">
-                      <label>
-                        <span>周目标(m)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={10080}
-                          step={30}
-                          value={editingSubject.weeklyTargetMinutes}
-                          onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, weeklyTargetMinutes: event.target.value } : null)}
-                        />
-                      </label>
-                      <label>
-                        <span>总{subject.unitLabel}</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={1000000}
-                          value={editingSubject.totalUnits}
-                          onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, totalUnits: event.target.value } : null)}
-                        />
-                      </label>
-                      <label>
-                        <span>已完</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={Number(editingSubject.totalUnits) || subject.totalUnits}
-                          value={editingSubject.completedUnits}
-                          onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, completedUnits: event.target.value } : null)}
-                        />
-                      </label>
-                    </div>
-                    <div className="study-subject-edit-actions">
-                      <button type="submit" className="study-btn-primary" disabled={busySubjectId === subject.id}>保存</button>
-                      <button type="button" className="study-btn-quiet" onClick={() => setEditingSubject(null)}>取消</button>
-                    </div>
-                  </form>
-                ) : (
-                  <>
-                    <div className="study-subject-metric">
-                      <span className="tabular-nums">
-                        本周 {formatStudyMinutes(subject.weekDoneMinutes)} / {formatStudyMinutes(weekTarget)}
-                      </span>
-                      <span className="study-subject-pct tabular-nums">{weekPct}%</span>
-                    </div>
-                    <div className="study-progress-track" aria-hidden="true">
-                      <i style={{ width: `${weekPct}%` }} />
-                    </div>
-
-                    <div className="study-subject-units">
-                      <span className="tabular-nums">
-                        {subject.completedUnits}/{subject.totalUnits} {subject.unitLabel} ({unitPct}%)
-                      </span>
+      {/* 2. 按阶段聚焦科目区（突出 active 激活科目，折叠 planned / completed 科目） */}
+      <section className="study-phased-subjects" aria-label="阶段聚焦科目">
+        {activeSubjects.length > 0 ? (
+          <div
+            className="study-subjects-grid study-active-subjects-grid"
+            data-active-count={activeSubjects.length}
+            aria-label="当前进行中科目"
+          >
+            {activeSubjects.map((subject) => {
+              const isEditing = editingSubject?.id === subject.id
+              const isSelected = selectedSubjectId === subject.id
+              const weekTarget = Math.max(0, subject.weeklyTargetMinutes)
+              const weekPct = weekTarget > 0 ? Math.min(100, Math.round((subject.weekDoneMinutes / weekTarget) * 100)) : 0
+              return (
+                <article
+                  key={subject.id}
+                  className={`study-subject-card${isSelected ? " is-selected" : ""}`}
+                  style={{ "--subject-color": subject.color } as CSSProperties}
+                  data-subject-id={subject.id}
+                  data-activation-state={subject.activationState}
+                >
+                  <span className="study-subject-bar" aria-hidden="true" />
+                  <div className="study-subject-body">
+                    <div className="study-subject-head">
                       <button
                         type="button"
-                        className="study-unit-step-btn"
-                        aria-label={`${subject.name}进度加 1 ${subject.unitLabel}`}
-                        disabled={busySubjectId === subject.id || subject.completedUnits >= subject.totalUnits}
-                        onClick={() => void handleStepSubjectUnit(subject)}
+                        className="study-subject-select-btn"
+                        aria-pressed={isSelected}
+                        onClick={() => setSelectedSubjectId(subject.id)}
                       >
-                        +1
+                        <strong>{subject.name}</strong>
+                        <span className="study-active-state-dot">进行中</span>
+                      </button>
+                      <span className="study-slot-tag">{studySlotLabel(subject.preferredSlot)}</span>
+                      {subject.needsReviewCount > 0 ? (
+                        <span className="study-subject-weak-pill tabular-nums" title="薄弱待二刷节点数">
+                          <Flag size={9.5} aria-hidden="true" />
+                          薄弱 {subject.needsReviewCount}
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="study-subject-edit-btn"
+                        aria-label={`编辑${subject.name}`}
+                        title="编辑周目标与当前重点"
+                        onClick={() => (isEditing ? setEditingSubject(null) : startEditSubject(subject))}
+                      >
+                        <Pencil size={11} aria-hidden="true" />
                       </button>
                     </div>
-                  </>
-                )}
+
+                    {isEditing && editingSubject ? (
+                      <form className="study-subject-edit-form" onSubmit={(event) => void handleSaveSubject(event)}>
+                        <div className="study-subject-edit-row is-two-col">
+                          <label>
+                            <span>周目标(m)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={10080}
+                              step={30}
+                              value={editingSubject.weeklyTargetMinutes}
+                              onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, weeklyTargetMinutes: event.target.value } : null)}
+                            />
+                          </label>
+                          <label>
+                            <span>当前重点</span>
+                            <input
+                              type="text"
+                              maxLength={300}
+                              value={editingSubject.currentFocus}
+                              placeholder="如：长难句与阅读"
+                              onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, currentFocus: event.target.value } : null)}
+                            />
+                          </label>
+                        </div>
+                        <div className="study-subject-edit-actions">
+                          <button type="submit" className="study-btn-primary" disabled={busySubjectId === subject.id}>保存</button>
+                          <button type="button" className="study-btn-quiet" onClick={() => setEditingSubject(null)}>取消</button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="study-subject-metric">
+                          <span className="tabular-nums">
+                            大纲三步进度 · {subject.totalNodes} 节点
+                          </span>
+                          <span className="study-subject-pct tabular-nums">{subject.weightedProgressPercent}%</span>
+                        </div>
+                        <div className="study-progress-track" aria-hidden="true">
+                          <i style={{ width: `${subject.weightedProgressPercent}%` }} />
+                        </div>
+
+                        <div className="study-subject-step-stats tabular-nums">
+                          <span>听课 {subject.lectureDoneCount}/{subject.totalNodes}</span>
+                          <span>刷题 {subject.practiceDoneCount}/{subject.totalNodes}</span>
+                          <span>二刷 {subject.reviewDoneCount}/{subject.totalNodes}</span>
+                          <span className="study-subject-week-stat">
+                            本周 {formatStudyMinutes(subject.weekDoneMinutes)}/{formatStudyMinutes(weekTarget)} ({weekPct}%)
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        ) : overview ? (
+          <div className="study-no-active-note">
+            <span>当前暂无进行中科目，可在下方待开启科目中一键开启。</span>
+          </div>
+        ) : null}
+
+        {/* 待开启科目紧凑折叠条 */}
+        {plannedSubjects.length > 0 ? (
+          <div className="study-collapsed-group" data-study-planned-group="true">
+            <button
+              type="button"
+              className="study-collapsed-group-bar"
+              aria-expanded={plannedExpanded}
+              onClick={() => setPlannedExpanded((curr) => !curr)}
+            >
+              {plannedExpanded ? <ChevronDown size={12.5} aria-hidden="true" /> : <ChevronRight size={12.5} aria-hidden="true" />}
+              <span className="study-collapsed-group-title tabular-nums">
+                待开启科目（{plannedSubjects.length} 科 · {plannedSubjects.map((s) => s.name).join(" / ")}）
+              </span>
+              <span className="study-collapsed-group-hint">
+                {plannedExpanded ? "收起" : "展开预览或一键开启"}
+              </span>
+            </button>
+
+            {plannedExpanded ? (
+              <div className="study-collapsed-cards">
+                {plannedSubjects.map((subject) => {
+                  const isSelected = selectedSubjectId === subject.id
+                  return (
+                    <article
+                      key={subject.id}
+                      className={`study-planned-card${isSelected ? " is-selected" : ""}`}
+                      style={{ "--subject-color": subject.color } as CSSProperties}
+                      data-subject-id={subject.id}
+                      data-activation-state="planned"
+                    >
+                      <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
+                      <div className="study-planned-card-main">
+                        <strong>{subject.name}</strong>
+                        <span className="tabular-nums">
+                          骨架 {subject.totalNodes} 节点 · 三步进度 {subject.weightedProgressPercent}% · 周目标 {formatStudyMinutes(subject.weeklyTargetMinutes)}
+                        </span>
+                      </div>
+                      <div className="study-planned-card-actions">
+                        <button
+                          type="button"
+                          className="study-action-chip"
+                          onClick={() => setSelectedSubjectId(subject.id)}
+                        >
+                          <BookOpen size={10.5} aria-hidden="true" />
+                          预览大纲
+                        </button>
+                        <button
+                          type="button"
+                          className="study-action-chip is-done"
+                          disabled={busySubjectId === subject.id}
+                          onClick={() => void handleChangeSubjectActivation(subject, "active")}
+                        >
+                          <Play size={10} aria-hidden="true" />
+                          开启学习
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
               </div>
-            </article>
-          )
-        })}
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* 已完成科目紧凑折叠条 */}
+        {completedSubjects.length > 0 ? (
+          <div className="study-collapsed-group is-completed" data-study-completed-group="true">
+            <button
+              type="button"
+              className="study-collapsed-group-bar"
+              aria-expanded={completedExpanded}
+              onClick={() => setCompletedExpanded((curr) => !curr)}
+            >
+              {completedExpanded ? <ChevronDown size={12.5} aria-hidden="true" /> : <ChevronRight size={12.5} aria-hidden="true" />}
+              <span className="study-collapsed-group-title tabular-nums">
+                已完成科目（{completedSubjects.length} 科 · {completedSubjects.map((s) => s.name).join(" / ")}）
+              </span>
+              <span className="study-collapsed-group-hint">
+                {completedExpanded ? "收起" : "展开查看或切回进行中"}
+              </span>
+            </button>
+
+            {completedExpanded ? (
+              <div className="study-collapsed-cards">
+                {completedSubjects.map((subject) => (
+                  <article
+                    key={subject.id}
+                    className={`study-planned-card${selectedSubjectId === subject.id ? " is-selected" : ""}`}
+                    style={{ "--subject-color": subject.color } as CSSProperties}
+                    data-subject-id={subject.id}
+                    data-activation-state="completed"
+                  >
+                    <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
+                    <div className="study-planned-card-main">
+                      <strong>{subject.name}</strong>
+                      <span className="tabular-nums">
+                        三步进度 {subject.weightedProgressPercent}% · 节点 {subject.totalNodes}
+                        {subject.needsReviewCount > 0 ? ` · 薄弱 ${subject.needsReviewCount}` : ""}
+                      </span>
+                    </div>
+                    <div className="study-planned-card-actions">
+                      <button
+                        type="button"
+                        className="study-action-chip"
+                        onClick={() => setSelectedSubjectId(subject.id)}
+                      >
+                        <BookOpen size={10.5} aria-hidden="true" />
+                        查看大纲
+                      </button>
+                      <button
+                        type="button"
+                        className="study-action-chip is-done"
+                        disabled={busySubjectId === subject.id}
+                        onClick={() => void handleChangeSubjectActivation(subject, "active")}
+                      >
+                        <RotateCcw size={10} aria-hidden="true" />
+                        恢复进行
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
-      {/* 2.5 考研弹性结转区（零未完成时完全隐藏） */}
+      {/* 3. 一体化墨墨进度与深度诊断卡（英语一主区） */}
+      <MaimemoProgressStrip
+        data={maimemo}
+        carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+        date={anchorDate}
+        loading={maimemoLoading}
+        refreshing={maimemoRefreshing || diagnosisRefreshing}
+        onRefresh={() => {
+          void loadMaimemo(true)
+          void loadDiagnosis(true)
+        }}
+        variant="study"
+        extraActions={
+          <button
+            type="button"
+            className={`study-maimemo-diagnosis-btn${diagnosisOpen ? " is-open" : ""}`}
+            aria-expanded={diagnosisOpen}
+            data-maimemo-diagnosis-toggle="true"
+            onClick={() => {
+              const nextOpen = !diagnosisOpen
+              setDiagnosisOpen(nextOpen)
+              if (nextOpen && !diagnosis && !diagnosisLoading) {
+                void loadDiagnosis(false)
+              }
+            }}
+          >
+            <Activity size={11} aria-hidden="true" />
+            <span>深度诊断</span>
+            {diagnosisRiskPreview ? (
+              <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskPreview.tone}`}>
+                {diagnosisRiskPreview.label}
+              </span>
+            ) : null}
+            {diagnosisOpen ? <ChevronDown size={10.5} aria-hidden="true" /> : <ChevronRight size={10.5} aria-hidden="true" />}
+          </button>
+        }
+      >
+        {diagnosisOpen ? (
+          <MaimemoDiagnosisPanel
+            diagnosis={diagnosis}
+            loading={diagnosisLoading}
+            refreshing={diagnosisRefreshing}
+            onRefresh={() => void loadDiagnosis(true)}
+          />
+        ) : null}
+      </MaimemoProgressStrip>
+
+      {/* 4. 选中科目的可编辑两级大纲树 + 三步勾选 + 薄弱待二刷清单 */}
+      {selectedSubject ? (
+        <StudyOutlinePanel
+          subject={selectedSubject}
+          outline={selectedOutline}
+          loading={outlineLoading}
+          busyActivation={busySubjectId === selectedSubject.id}
+          onChangeActivationState={(nextState) => handleChangeSubjectActivation(selectedSubject, nextState)}
+          onMutated={async () => {
+            await Promise.all([
+              loadOutlineForSubject(selectedSubject.id, false),
+              loadData(),
+            ])
+          }}
+        />
+      ) : null}
+
+      {/* 5. 考研弹性结转区（零未完成时完全隐藏） */}
       {hasCarryover && carryover ? (
         <section className="study-carryover-panel" aria-label="待弹性补学">
           <div className="study-carryover-head">
@@ -1030,6 +1446,7 @@ export function StudyWorkspacePage() {
               const subject = subjectById.get(item.subjectId)
               const isBusy = busyCarryoverId === item.id
               const unplacedReason = unplacedReasonById.get(item.id)
+              const boundTitle = item.outlineNodeId ? outlineNodeTitleById.get(item.outlineNodeId) : null
               return (
                 <li
                   key={item.id}
@@ -1047,6 +1464,12 @@ export function StudyWorkspacePage() {
                       <span className="study-carryover-sub-tag">{item.subjectName}</span>
                       <strong className="study-carryover-title">{item.title}</strong>
                       <span className="study-meta-pill tabular-nums">{item.durationMinutes}分</span>
+                      {item.outlineNodeId && item.outlineStep ? (
+                        <span className="study-block-outline-badge">
+                          <Link2 size={9.5} aria-hidden="true" />
+                          {boundTitle || "大纲节点"} · {studyOutlineStepLabel(item.outlineStep)}
+                        </span>
+                      ) : null}
                       {item.dayOffset === 1 ? (
                         <span className="study-carryover-overnight-tag">次日</span>
                       ) : null}
@@ -1090,7 +1513,7 @@ export function StudyWorkspacePage() {
         </section>
       ) : null}
 
-      {/* 3. 强时间盒日程与排程区 */}
+      {/* 6. 强时间盒日程与排程区 */}
       <section className="study-schedule-panel" aria-label="强时间盒日程与排程">
         <div className="study-schedule-toolbar">
           <div className="study-toolbar-left">
@@ -1175,7 +1598,7 @@ export function StudyWorkspacePage() {
             <button
               type="button"
               className="study-btn-primary"
-              disabled={unavailable || activeSubjects.length === 0}
+              disabled={unavailable || allNonArchivedSubjects.length === 0}
               onClick={() => openBlockForm()}
             >
               <Plus size={12} aria-hidden="true" />
@@ -1265,7 +1688,7 @@ export function StudyWorkspacePage() {
           </div>
         ) : null}
 
-        {/* 新增时间块内联表单 + 409 冲突展示 */}
+        {/* 新增时间块内联表单 + 大纲节点绑定 + 409 冲突展示 */}
         {blockFormOpen ? (
           <form
             className="study-block-form"
@@ -1296,9 +1719,13 @@ export function StudyWorkspacePage() {
                 <select
                   value={blockDraft.subjectId}
                   aria-label="学习科目"
-                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, subjectId: event.target.value }))}
+                  onChange={(event) => setBlockDraft((prev) => ({
+                    ...prev,
+                    subjectId: event.target.value,
+                    outlineNodeId: "",
+                  }))}
                 >
-                  {activeSubjects.map((sub) => (
+                  {allNonArchivedSubjects.map((sub) => (
                     <option key={sub.id} value={sub.id}>{sub.name}</option>
                   ))}
                 </select>
@@ -1344,6 +1771,41 @@ export function StudyWorkspacePage() {
                   onChange={(event) => setBlockDraft((prev) => ({ ...prev, title: event.target.value }))}
                 />
               </label>
+            </div>
+
+            <div className="study-block-binding-row">
+              <label className="study-block-binding-node">
+                <span>绑定大纲节点（可选）</span>
+                <select
+                  value={blockDraft.outlineNodeId}
+                  aria-label="绑定大纲节点"
+                  onChange={(event) => setBlockDraft((prev) => ({ ...prev, outlineNodeId: event.target.value }))}
+                >
+                  <option value="">不绑定大纲节点</option>
+                  {blockFormOutlineOptions.map((node) => (
+                    <option key={node.id} value={node.id}>
+                      {node.depth === 1 ? `└ ${node.title}（${node.parentTitle ?? ""}）` : node.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {blockDraft.outlineNodeId ? (
+                <label className="study-block-binding-step">
+                  <span>打卡步骤</span>
+                  <select
+                    value={blockDraft.outlineStep}
+                    aria-label="绑定大纲步骤"
+                    onChange={(event) => setBlockDraft((prev) => ({
+                      ...prev,
+                      outlineStep: event.target.value as StudyOutlineStep,
+                    }))}
+                  >
+                    {STUDY_OUTLINE_STEP_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
             </div>
 
             {blockConflicts.length > 0 ? (
@@ -1477,7 +1939,7 @@ export function StudyWorkspacePage() {
                             <li
                               key={`course-${course.occurrenceId}`}
                               className="study-timeline-item is-course"
-                              style={{ "--item-color": course.color } as React.CSSProperties}
+                              style={{ "--item-color": course.color } as CSSProperties}
                               data-study-course-id={course.occurrenceId}
                             >
                               <span className="study-item-bar" aria-hidden="true" />
@@ -1503,14 +1965,15 @@ export function StudyWorkspacePage() {
                         const { block } = entry
                         const subject = subjectById.get(block.subjectId)
                         const isBusy = busyBlockId === block.id
-                        const canIncrementUnit = Boolean(subject && subject.completedUnits < subject.totalUnits)
                         const hasReopenConflict = reopenConflict?.blockId === block.id
+                        const isEditingThis = editingBlock?.id === block.id
+                        const boundTitle = block.outlineNodeId ? outlineNodeTitleById.get(block.outlineNodeId) : null
 
                         return (
                           <li
                             key={`block-${block.id}`}
                             className={`study-timeline-item is-block status-${block.status}${block.dayOffset > 0 ? " is-overnight" : ""}`}
-                            style={{ "--item-color": subject?.color ?? "#4A6349" } as React.CSSProperties}
+                            style={{ "--item-color": subject?.color ?? "#4A6349" } as CSSProperties}
                             data-study-block-id={block.id}
                             data-study-day-offset={block.dayOffset}
                           >
@@ -1519,28 +1982,90 @@ export function StudyWorkspacePage() {
                               {formatStudyBlockTimeRange(block)}
                             </time>
                             <div className="study-item-main">
-                              <div className="study-item-title-row">
-                                <strong>{block.title}</strong>
-                                <span className="study-meta-pill tabular-nums">{formatStudyMinutes(block.durationMinutes)}</span>
-                                {block.source === "auto" ? <span className="study-meta-pill">自动</span> : null}
-                                <span className={`study-status-pill status-${block.status}`}>
-                                  {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "待学"}
-                                </span>
-                              </div>
-                              {block.notes ? <span className="study-item-sub">{block.notes}</span> : null}
-                              {hasReopenConflict && reopenConflict ? (
-                                <div className="study-reopen-conflict" role="alert">
-                                  <span>时段冲突，无法直接重开</span>
-                                  <button
-                                    type="button"
-                                    className="study-btn-warn"
-                                    disabled={isBusy}
-                                    onClick={() => void handleReopenBlock(block, true)}
-                                  >
-                                    强制重开
-                                  </button>
-                                </div>
-                              ) : null}
+                              {isEditingThis && editingBlock ? (
+                                <form
+                                  className="study-block-inline-edit"
+                                  onSubmit={(event) => void handleSaveBlockEdit(event)}
+                                >
+                                  <div className="study-block-inline-edit-fields">
+                                    <input
+                                      type="text"
+                                      maxLength={80}
+                                      value={editingBlock.title}
+                                      placeholder="标题"
+                                      aria-label="编辑学习块标题"
+                                      onChange={(event) => setEditingBlock((prev) => prev ? { ...prev, title: event.target.value } : null)}
+                                    />
+                                    <select
+                                      value={editingBlock.outlineNodeId}
+                                      aria-label="编辑绑定大纲节点"
+                                      onChange={(event) => setEditingBlock((prev) => prev ? { ...prev, outlineNodeId: event.target.value } : null)}
+                                    >
+                                      <option value="">不绑定大纲节点</option>
+                                      {editBlockOutlineOptions.map((node) => (
+                                        <option key={node.id} value={node.id}>
+                                          {node.depth === 1 ? `└ ${node.title}` : node.title}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {editingBlock.outlineNodeId ? (
+                                      <select
+                                        value={editingBlock.outlineStep}
+                                        aria-label="编辑绑定大纲步骤"
+                                        onChange={(event) => setEditingBlock((prev) => prev ? { ...prev, outlineStep: event.target.value as StudyOutlineStep } : null)}
+                                      >
+                                        {STUDY_OUTLINE_STEP_OPTIONS.map((opt) => (
+                                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                        ))}
+                                      </select>
+                                    ) : null}
+                                  </div>
+                                  <div className="study-inline-form-actions">
+                                    <button type="submit" className="study-btn-primary" disabled={isBusy}>
+                                      <Check size={11} aria-hidden="true" />
+                                      保存
+                                    </button>
+                                    <button type="button" className="study-btn-quiet" onClick={() => setEditingBlock(null)}>
+                                      取消
+                                    </button>
+                                  </div>
+                                </form>
+                              ) : (
+                                <>
+                                  <div className="study-item-title-row">
+                                    <strong>{block.title}</strong>
+                                    <span className="study-meta-pill tabular-nums">{formatStudyMinutes(block.durationMinutes)}</span>
+                                    {block.source === "auto" ? <span className="study-meta-pill">自动</span> : null}
+                                    {block.outlineNodeId && block.outlineStep ? (
+                                      <span
+                                        className="study-block-outline-badge"
+                                        data-bound-outline-node={block.outlineNodeId}
+                                        data-bound-outline-step={block.outlineStep}
+                                      >
+                                        <Link2 size={9.5} aria-hidden="true" />
+                                        {boundTitle || "大纲节点"} · {studyOutlineStepLabel(block.outlineStep)}
+                                      </span>
+                                    ) : null}
+                                    <span className={`study-status-pill status-${block.status}`}>
+                                      {block.status === "done" ? "已完成" : block.status === "skipped" ? "已跳过" : "待学"}
+                                    </span>
+                                  </div>
+                                  {block.notes ? <span className="study-item-sub">{block.notes}</span> : null}
+                                  {hasReopenConflict && reopenConflict ? (
+                                    <div className="study-reopen-conflict" role="alert">
+                                      <span>时段冲突，无法直接重开</span>
+                                      <button
+                                        type="button"
+                                        className="study-btn-warn"
+                                        disabled={isBusy}
+                                        onClick={() => void handleReopenBlock(block, true)}
+                                      >
+                                        强制重开
+                                      </button>
+                                    </div>
+                                  ) : null}
+                                </>
+                              )}
                             </div>
                             <div className="study-item-actions">
                               {block.status === "scheduled" ? (
@@ -1554,17 +2079,6 @@ export function StudyWorkspacePage() {
                                     <Check size={11} aria-hidden="true" />
                                     完成
                                   </button>
-                                  {canIncrementUnit ? (
-                                    <button
-                                      type="button"
-                                      className="study-action-chip"
-                                      disabled={isBusy}
-                                      title={`完成并给 ${subject?.name ?? "科目"} 进度 +1`}
-                                      onClick={() => void handleCompleteBlock(block, 1)}
-                                    >
-                                      +1
-                                    </button>
-                                  ) : null}
                                   <button
                                     type="button"
                                     className="study-action-chip"
@@ -1586,6 +2100,27 @@ export function StudyWorkspacePage() {
                                   重开
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                className="study-action-chip"
+                                aria-label={`编辑 ${block.title}`}
+                                title="编辑与大纲绑定"
+                                disabled={isBusy}
+                                onClick={() => setEditingBlock(
+                                  isEditingThis
+                                    ? null
+                                    : {
+                                        id: block.id,
+                                        subjectId: block.subjectId,
+                                        title: block.title,
+                                        notes: block.notes,
+                                        outlineNodeId: block.outlineNodeId ?? "",
+                                        outlineStep: block.outlineStep ?? "lecture",
+                                      },
+                                )}
+                              >
+                                <Pencil size={10.5} aria-hidden="true" />
+                              </button>
                               <button
                                 type="button"
                                 className="study-action-chip is-danger"

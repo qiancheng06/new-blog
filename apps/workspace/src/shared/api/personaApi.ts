@@ -8,13 +8,25 @@ export const PERSONA_API_BASE =
   process.env.NEXT_PUBLIC_PERSONA_API_BASE?.replace(/\/$/, "") || "http://127.0.0.1:3001"
 
 export class PersonaApiError extends Error {
+  public readonly code?: string
+
   constructor(
     message: string,
     public readonly status?: number,
     public readonly payload?: unknown,
+    code?: string,
   ) {
     super(message)
+    this.code = code ?? extractPersonaErrorCode(payload)
   }
+}
+
+export function extractPersonaErrorCode(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined
+  const row = payload as Record<string, unknown>
+  if (typeof row.code === "string" && row.code.trim()) return row.code.trim()
+  if (typeof row.error === "string" && row.error.trim()) return row.error.trim()
+  return undefined
 }
 
 export interface MappedDesktopMobileRequest {
@@ -178,18 +190,27 @@ async function requestPersonaJson<T>(
   if (!response.ok) {
     let detail = ""
     let errorPayload: unknown = undefined
+    let errorCode: string | undefined = undefined
     try {
-      const error = await response.json() as { error?: unknown; message?: unknown }
+      const error = await response.json() as { error?: unknown; message?: unknown; code?: unknown }
       errorPayload = error
+      errorCode = extractPersonaErrorCode(error)
       if (typeof error.error === "string" && error.error.trim()) {
         detail = error.error.trim()
       } else if (typeof error.message === "string" && error.message.trim()) {
         detail = error.message.trim()
+      } else if (typeof error.code === "string" && error.code.trim()) {
+        detail = error.code.trim()
       }
     } catch {
       // Keep the transport-level error when the response is not JSON.
     }
-    throw new PersonaApiError(detail || `Persona API request failed: ${path}`, response.status, errorPayload)
+    throw new PersonaApiError(
+      detail || `Persona API request failed: ${path}`,
+      response.status,
+      errorPayload,
+      errorCode,
+    )
   }
   return (await response.json()) as T
 }
@@ -241,14 +262,18 @@ async function requestDesktopPersonaJson<T>(
   if (response.status < 200 || response.status >= 300) {
     let detail = ""
     let errorPayload: unknown = undefined
+    let errorCode: string | undefined = undefined
     if (response.bodyText) {
       try {
-        const parsed = JSON.parse(response.bodyText) as { error?: unknown; message?: unknown }
+        const parsed = JSON.parse(response.bodyText) as { error?: unknown; message?: unknown; code?: unknown }
         errorPayload = parsed
+        errorCode = extractPersonaErrorCode(parsed)
         if (typeof parsed.error === "string" && parsed.error.trim()) {
           detail = parsed.error.trim()
         } else if (typeof parsed.message === "string" && parsed.message.trim()) {
           detail = parsed.message.trim()
+        } else if (typeof parsed.code === "string" && parsed.code.trim()) {
+          detail = parsed.code.trim()
         }
       } catch {
         // Keep transport-level message when body is non-JSON.
@@ -258,6 +283,7 @@ async function requestDesktopPersonaJson<T>(
       detail || (response.status === 401 ? "设备授权已失效，请重新配对" : `Persona API request failed: ${path}`),
       response.status,
       errorPayload,
+      errorCode,
     )
   }
 
