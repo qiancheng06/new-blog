@@ -1,8 +1,9 @@
 "use client"
 
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react"
 import Link from "next/link"
-import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, PanelRightClose, PanelRightOpen, Plus, RefreshCw } from "lucide-react"
+import { useRouter } from "next/navigation"
+import { ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, GripVertical, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react"
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import { HOTKEY_FOCUS_TODO_EVENT } from "@/features/hotkeys/hotkeys"
@@ -12,7 +13,6 @@ import {
   type OrcaSnapshotResponse,
 } from "@/features/orca/orcaSnapshotApi"
 import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
-import { MaimemoProgressStrip } from "@/features/study/MaimemoProgressStrip"
 import {
   carryStudyBlock,
   extractStudyCarryoverErrorMessage,
@@ -23,6 +23,7 @@ import {
   partitionSubjectsByActivation,
   patchStudyBlock,
   resolveEffectiveStudyDate,
+  resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
@@ -43,6 +44,7 @@ import {
   type WorkspaceTodayCardKey,
 } from "./appearance"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
+import { findEditableTarget, writeClipboardText } from "./clipboardUtils"
 import { PaneResizeHandle } from "./PaneResizeHandle"
 import {
   compareCalendarApiEvents,
@@ -70,10 +72,29 @@ import {
   type PointerDropTarget,
   type PointerReorderTargetRect,
 } from "./usePointerReorder"
+import { useWorkspaceContextMenu } from "./WorkspaceContextMenu"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
+
+const TODAY_CARD_FULL_PAGE_LINKS: Record<TodayCardId, { href: string; label: string }> = {
+  todos: { href: "/plan?tab=actions", label: "打开计划与待办" },
+  study: { href: "/study", label: "打开 28 考研" },
+  followup: { href: "/plan?tab=waiting", label: "打开等待队列" },
+  calendar: { href: "/calendar", label: "打开完整日历" },
+  summary: { href: "/ai/review", label: "打开复盘与记忆" },
+}
+
+const TODAY_CARD_LABELS: Record<TodayCardId, string> = {
+  todos: "今日待办",
+  study: "28 考研",
+  followup: "待跟进",
+  calendar: "日程",
+  summary: "每日总结",
+}
 
 /** Plan B Today home workspace: dual-mode layout (default Today-center + Agent rail, toggleable to Agent-center + Today rail). */
 export function WorkspaceOverview() {
+  const router = useRouter()
+  const { openContextMenu } = useWorkspaceContextMenu()
   const {
     runtimeTodos,
     runtimeLoading,
@@ -249,6 +270,153 @@ export function WorkspaceOverview() {
     }
   }
 
+  async function handleCancelTodo(todo: RuntimeTodo) {
+    if (busyTodoId) return
+    setBusyTodoId(todo.id)
+    setFeedback("")
+    setFeedbackError("")
+    try {
+      await changeRuntimeTodoStatus({
+        id: todo.id,
+        status: "cancelled",
+        reason: buildTodoStatusReason(todo.title, "cancelled"),
+      })
+      setFeedback(`已取消「${todo.title.slice(0, 18)}${todo.title.length > 18 ? "…" : ""}」`)
+    } catch (cause) {
+      setFeedbackError(runtimeApiErrorMessage(cause, "取消失败，请刷新重试。"))
+    } finally {
+      setBusyTodoId(null)
+    }
+  }
+
+  function handleTodayTodoContextMenu(event: ReactMouseEvent<HTMLElement>, todo: RuntimeTodo) {
+    openContextMenu(
+      event,
+      [
+        {
+          id: "home-todo-complete",
+          label: "标记完成",
+          icon: <Check size={12.5} />,
+          disabled: busyTodoId === todo.id,
+          onSelect: () => void handleCompleteTodo(todo),
+        },
+        {
+          id: "home-todo-copy",
+          label: "复制内容",
+          icon: <Copy size={12.5} />,
+          onSelect: () => writeClipboardText(todo.title),
+        },
+        { type: "separator", id: "home-todo-sep-1" },
+        {
+          id: "home-todo-cancel",
+          label: "取消待办",
+          icon: <Trash2 size={12.5} />,
+          danger: true,
+          disabled: busyTodoId === todo.id,
+          onSelect: () => void handleCancelTodo(todo),
+        },
+      ],
+      { label: `待办操作：${todo.title}` },
+    )
+  }
+
+  function handleTodayCardContextMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    cardId: TodayCardId,
+    col: "left" | "right",
+    index: number,
+    colLength: number,
+  ) {
+    // Let editable fields (e.g. DailySummaryPanel textarea) use the global edit context menu
+    if (findEditableTarget(event.target)) return
+    const selectedText = window.getSelection()?.toString() ?? ""
+    const isCollapsed = collapsedSet.has(cardId)
+    const targetCol = col === "left" ? "right" : "left"
+    const resizableKey: WorkspaceTodayCardKey | null =
+      cardId === "todos" || cardId === "study" || cardId === "calendar" ? cardId : null
+    const hasCustomHeight = resizableKey ? Boolean(todayCardHeights[resizableKey]) : false
+    const fullLink = TODAY_CARD_FULL_PAGE_LINKS[cardId]
+
+    openContextMenu(
+      event,
+      [
+        ...(selectedText.trim().length > 0
+          ? [
+              {
+                id: "card-copy-selection",
+                label: "复制选中文本",
+                shortcut: "Ctrl+C",
+                icon: <Copy size={12.5} />,
+                onSelect: () => writeClipboardText(selectedText),
+              },
+              { type: "separator" as const, id: "card-sep-0" },
+            ]
+          : []),
+        {
+          id: "card-toggle-collapse",
+          label: isCollapsed ? "展开卡片" : "折叠卡片",
+          icon: isCollapsed ? <Maximize2 size={12.5} /> : <Minimize2 size={12.5} />,
+          onSelect: () => toggleTodayCardCollapsed(cardId),
+        },
+        { type: "separator", id: "card-sep-1" },
+        {
+          id: "card-move-up",
+          label: "上移",
+          icon: <ArrowUp size={12.5} />,
+          disabled: index <= 0,
+          onSelect: () => {
+            if (index > 0) {
+              commitTodayColumnCards(moveTodayCard(todayColumnCards, cardId, col, index - 1))
+            }
+          },
+        },
+        {
+          id: "card-move-down",
+          label: "下移",
+          icon: <ArrowDown size={12.5} />,
+          disabled: index >= colLength - 1,
+          onSelect: () => {
+            if (index < colLength - 1) {
+              commitTodayColumnCards(moveTodayCard(todayColumnCards, cardId, col, index + 1))
+            }
+          },
+        },
+        {
+          id: "card-move-col",
+          label: targetCol === "right" ? "移至右列" : "移至左列",
+          icon: <ArrowLeftRight size={12.5} />,
+          onSelect: () => commitTodayColumnCards(moveTodayCard(todayColumnCards, cardId, targetCol)),
+        },
+        ...(resizableKey
+          ? [
+              {
+                id: "card-reset-height",
+                label: "重置高度",
+                icon: <RotateCcw size={12.5} />,
+                disabled: !hasCustomHeight,
+                onSelect: () => {
+                  const refMap: Record<WorkspaceTodayCardKey, RefObject<HTMLElement | null>> = {
+                    todos: todosCardRef,
+                    study: studyCardRef,
+                    calendar: calendarCardRef,
+                  }
+                  resetCardHeight(resizableKey, refMap[resizableKey])
+                },
+              },
+            ]
+          : []),
+        { type: "separator", id: "card-sep-2" },
+        {
+          id: "card-open-page",
+          label: fullLink.label,
+          icon: <ExternalLink size={12.5} />,
+          onSelect: () => router.push(fullLink.href),
+        },
+      ],
+      { label: `卡片操作：${TODAY_CARD_LABELS[cardId]}` },
+    )
+  }
+
   function handleRefreshAll() {
     void refreshRuntime()
     setRefreshTick((current) => current + 1)
@@ -281,17 +449,15 @@ export function WorkspaceOverview() {
   function moveCardResize(
     cardKey: WorkspaceTodayCardKey,
     cardRef: RefObject<HTMLElement | null>,
-    colRef: RefObject<HTMLDivElement | null>,
-    reserveBelowPx: number,
+    _colRef: RefObject<HTMLDivElement | null>,
+    _reserveBelowPx: number,
     clientY: number,
     startY: number,
   ) {
     const card = cardRef.current
     if (!card) return
     const { min, max } = TODAY_CARD_HEIGHT_LIMITS[cardKey]
-    const colHeight = colRef.current?.clientHeight ?? 0
-    const dynamicMax = colHeight > 0 ? Math.max(min, Math.min(max, colHeight - reserveBelowPx)) : max
-    const nextHeight = Math.round(Math.min(dynamicMax, Math.max(min, dragStartCardHeightRef.current + (clientY - startY))))
+    const nextHeight = Math.round(Math.min(max, Math.max(min, dragStartCardHeightRef.current + (clientY - startY))))
     liveCardHeightRef.current = nextHeight
     card.classList.add("has-custom-height")
     card.style.setProperty("--card-custom-height", `${nextHeight}px`)
@@ -379,7 +545,11 @@ export function WorkspaceOverview() {
     <>
       <ul className="today-todo-list">
         {open.slice(0, 30).map((todo) => (
-          <li key={todo.id}>
+          <li
+            key={todo.id}
+            data-home-todo-id={todo.id}
+            onContextMenu={(event) => handleTodayTodoContextMenu(event, todo)}
+          >
             <button
               type="button"
               className="check today-inline-check"
@@ -470,6 +640,8 @@ export function WorkspaceOverview() {
             const cardMetaProps = {
               "data-today-card": cardId,
               "data-today-col": col,
+              onContextMenu: (event: ReactMouseEvent<HTMLElement>) =>
+                handleTodayCardContextMenu(event, cardId, col, idx, cards.length),
             }
 
             let cardElement: ReactNode = null
@@ -746,10 +918,13 @@ export function WorkspaceOverview() {
             <div
               ref={centerGridRef}
               className="today-center-grid"
+              data-independent-cols="true"
               data-split-percent={todayCenterSplitPercent}
               style={{
                 "--today-split-left": `${todayCenterSplitPercent}fr`,
                 "--today-split-right": `${100 - todayCenterSplitPercent}fr`,
+                "--today-split-left-weight": String(todayCenterSplitPercent),
+                "--today-split-right-weight": String(100 - todayCenterSplitPercent),
               } as CSSProperties}
             >
               {renderTodayStageColumn("left")}
@@ -783,6 +958,8 @@ export function WorkspaceOverview() {
                   liveSplitPercentRef.current = clampedPct
                   grid.style.setProperty("--today-split-left", `${clampedPct}fr`)
                   grid.style.setProperty("--today-split-right", `${100 - clampedPct}fr`)
+                  grid.style.setProperty("--today-split-left-weight", String(clampedPct))
+                  grid.style.setProperty("--today-split-right-weight", String(100 - clampedPct))
                 }}
                 onResizeEnd={(_x, _sx, committed) => {
                   setIsResizing(false)
@@ -791,6 +968,8 @@ export function WorkspaceOverview() {
                   } else if (centerGridRef.current) {
                     centerGridRef.current.style.setProperty("--today-split-left", `${todayCenterSplitPercent}fr`)
                     centerGridRef.current.style.setProperty("--today-split-right", `${100 - todayCenterSplitPercent}fr`)
+                    centerGridRef.current.style.setProperty("--today-split-left-weight", String(todayCenterSplitPercent))
+                    centerGridRef.current.style.setProperty("--today-split-right-weight", String(100 - todayCenterSplitPercent))
                   }
                 }}
                 onStep={(delta) => {
@@ -1056,10 +1235,13 @@ function OverviewCalendar({
     return todayKey && isCalendarEventOnLocalDate(event, todayKey) ? "全天" : event.schedule.startDate.slice(5)
   }
 
+  const isScheduleEmpty = upcomingList.length === 0
+
   return (
     <section
       ref={cardRef}
-      className={`${variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}${collapsed ? " is-collapsed" : ""}${variant === "stage" && !collapsed && customHeight ? " has-custom-height" : ""}`}
+      className={`${variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}${collapsed ? " is-collapsed" : ""}${isScheduleEmpty ? " is-schedule-empty" : ""}${variant === "stage" && !collapsed && customHeight ? " has-custom-height" : ""}`}
+      data-schedule-empty={isScheduleEmpty ? "true" : "false"}
       style={
         variant === "stage" && !collapsed && customHeight
           ? ({ "--card-custom-height": `${customHeight}px` } as CSSProperties)
@@ -1415,57 +1597,101 @@ function OverviewStudyStrip({
 
       {!collapsed ? (
         <>
-          {vocabPlan && vocabPlan.enabled && vocabPlanBadge ? (
-            <Link
-              href="/study"
-              className="today-study-vocab-strip tabular-nums"
-              data-overview-vocab-plan="true"
-              data-vocab-plan-mode={vocabPlan.mode}
-              title={vocabPlan.headline || "查看英语一智能背词规划"}
-            >
-              <div className="today-study-vocab-left">
-                <span className={`today-vocab-mode-dot tone-${vocabPlanBadge.tone}`} aria-hidden="true" />
-                <span className="today-vocab-mode-label">{vocabPlanBadge.label}</span>
-                {vocabPlan.autoCompletion.totalPlannedWords > 0 ? (
-                  <span className="today-vocab-pct">
-                    {vocabPlan.autoCompletion.percent}%（{vocabPlan.autoCompletion.finishedWords}/{vocabPlan.autoCompletion.totalPlannedWords}词）
-                  </span>
+          {(() => {
+            const maimemoDisplay = resolveMaimemoDisplay(maimemo, { loading: maimemoLoading })
+            const hasActivePlan = Boolean(vocabPlan && vocabPlan.enabled && vocabPlanBadge)
+            const auto = hasActivePlan ? vocabPlan!.autoCompletion : null
+            const totalWords =
+              auto && auto.totalPlannedWords > 0
+                ? auto.totalPlannedWords
+                : (auto?.maimemoTotalWords && auto.maimemoTotalWords > 0
+                    ? auto.maimemoTotalWords
+                    : maimemo?.progress?.total ?? 0)
+            const finishedWords = auto
+              ? auto.finishedWords
+              : maimemo?.progress?.finished ?? 0
+            const studyMinutes =
+              auto && auto.studyMinutes > 0
+                ? auto.studyMinutes
+                : maimemo?.progress?.studyMinutes ?? 0
+            const barPercent =
+              auto && auto.totalPlannedWords > 0
+                ? Math.max(0, Math.min(100, auto.percent))
+                : maimemoDisplay.percent
+            const streakDays = (overview?.streakDays ?? 0) > 0
+              ? overview!.streakDays
+              : (vocabPlan?.checkedInDays ?? 0)
+            const toneClass = vocabPlanBadge
+              ? `tone-${vocabPlanBadge.tone}`
+              : maimemoDisplay.mode === "ok"
+                ? "tone-active"
+                : maimemoDisplay.mode === "stale"
+                  ? "tone-review"
+                  : "tone-muted"
+            const modeLabel = vocabPlanBadge ? vocabPlanBadge.label : "墨墨背单词"
+            const metricsText =
+              totalWords > 0
+                ? `${finishedWords}/${totalWords} 词${studyMinutes > 0 ? ` · ${studyMinutes}分` : ""}`
+                : maimemoDisplay.headline
+
+            return (
+              <div
+                className={`today-study-unified-vocab mode-${maimemoDisplay.mode} tabular-nums`}
+                data-overview-vocab-summary="true"
+                data-overview-vocab-plan={hasActivePlan ? "true" : undefined}
+                data-vocab-plan-mode={vocabPlan?.mode}
+                data-maimemo-mode={maimemoDisplay.mode}
+              >
+                <div className="today-study-unified-top">
+                  <Link
+                    href="/study"
+                    className="today-study-unified-main"
+                    title={vocabPlan?.headline || maimemoDisplay.headline}
+                  >
+                    <span className={`today-vocab-mode-dot ${toneClass}`} aria-hidden="true" />
+                    <span className="today-vocab-mode-label">{modeLabel}</span>
+                    <span className="today-study-unified-metrics">{metricsText}</span>
+                    {barPercent !== null ? (
+                      <span className="today-study-unified-pct">{barPercent}%</span>
+                    ) : null}
+                  </Link>
+                  <div className="today-study-unified-right">
+                    {vocabPlan?.checkedInToday ? (
+                      <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
+                        今日已自动打卡
+                      </span>
+                    ) : null}
+                    {streakDays > 0 ? (
+                      <span
+                        className="today-vocab-streak-badge"
+                        data-vocab-checked-in-days={vocabPlan?.checkedInDays ?? streakDays}
+                      >
+                        连卡 {streakDays} 天
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="today-maimemo-refresh-btn"
+                      aria-label="刷新墨墨进度"
+                      title={maimemoDisplay.fetchedTimeLabel ? `刷新墨墨进度（${maimemoDisplay.fetchedTimeLabel}）` : "刷新墨墨进度"}
+                      disabled={maimemoRefreshing}
+                      onClick={() => void handleRefreshMaimemo()}
+                    >
+                      <RefreshCw size={10.5} className={maimemoRefreshing ? "spinning" : undefined} aria-hidden="true" />
+                    </button>
+                    <Link href="/study" className="today-study-unified-link">
+                      考研页<ChevronRight size={11} aria-hidden="true" />
+                    </Link>
+                  </div>
+                </div>
+                {barPercent !== null ? (
+                  <div className="today-maimemo-bar-track" aria-hidden="true">
+                    <i style={{ width: `${barPercent}%` }} />
+                  </div>
                 ) : null}
               </div>
-              <div className="today-study-vocab-badges">
-                {vocabPlan.checkedInToday ? (
-                  <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
-                    今日已自动打卡
-                  </span>
-                ) : null}
-                {(overview?.streakDays ?? 0) > 0 ? (
-                  <span
-                    className="today-vocab-streak-badge"
-                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
-                    title={`累计墨墨自动打卡 ${vocabPlan.checkedInDays} 天`}
-                  >
-                    连卡 {overview!.streakDays} 天
-                  </span>
-                ) : vocabPlan.checkedInDays > 0 ? (
-                  <span
-                    className="today-vocab-streak-badge"
-                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
-                  >
-                    连卡 {vocabPlan.checkedInDays} 天
-                  </span>
-                ) : null}
-              </div>
-            </Link>
-          ) : null}
-          <MaimemoProgressStrip
-            data={maimemo}
-            carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-            date={effectiveStudyDate}
-            loading={maimemoLoading}
-            refreshing={maimemoRefreshing}
-            onRefresh={() => void handleRefreshMaimemo()}
-            variant="rail"
-          />
+            )
+          })()}
           <div className="today-rail-scroll today-study-scroll">
             {hasCarryover && carryover ? (
               <div className="today-study-carryover" data-carryover-count={carryover.unfinishedCount}>

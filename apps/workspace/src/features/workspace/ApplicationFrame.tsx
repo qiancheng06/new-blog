@@ -110,6 +110,7 @@ import {
 import { MobileWorkspaceNav } from "./MobileWorkspaceNav"
 import { PaneResizeHandle } from "./PaneResizeHandle"
 import { WebMinimalPortal } from "./WebMinimalPortal"
+import { WorkspaceContextMenuProvider } from "./WorkspaceContextMenu"
 import { WorkspaceDataProvider } from "./WorkspaceDataProvider"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 
@@ -912,7 +913,8 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   return (
     <WorkspaceShellControlsContext.Provider value={shellControls}>
       <WorkspaceChatProvider aiSettings={aiSettings}>
-        <div
+        <WorkspaceContextMenuProvider>
+          <div
           ref={shellRef}
           className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"}${sidebarCollapsed ? " sidebar-collapsed" : ""}${isResizing ? " is-resizing" : ""} ${className}`}
           data-desktop-shell={tauriDesktop ? "tauri" : undefined}
@@ -1286,6 +1288,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
           platform={hotkeyPlatform}
           onClose={() => setHotkeysHelpOpen(false)}
         />
+        </WorkspaceContextMenuProvider>
       </WorkspaceChatProvider>
     </WorkspaceShellControlsContext.Provider>
   )

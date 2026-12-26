@@ -5,13 +5,19 @@ import { usePathname, useRouter } from "next/navigation"
 import {
   Archive,
   Check,
+  Copy,
   MessageSquare,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RotateCcw,
   Search,
   X,
 } from "lucide-react"
+import { useWorkspaceShellControls } from "@/features/workspace/ApplicationFrame"
+import { writeClipboardText } from "@/features/workspace/clipboardUtils"
+import { useWorkspaceContextMenu } from "@/features/workspace/WorkspaceContextMenu"
 import {
   formatOriginBadge,
   isProtectedDefaultConversation,
@@ -39,6 +45,8 @@ function formatRelativeUpdatedAt(value: string): string {
 
 export function ConversationHistoryModal() {
   const chat = useOptionalWorkspaceChatContext()
+  const { pinnedSessionIds, togglePinnedSession } = useWorkspaceShellControls()
+  const { openContextMenu } = useWorkspaceContextMenu()
   const pathname = normalizeWorkspacePathname(usePathname())
   const router = useRouter()
 
@@ -296,6 +304,7 @@ export function ConversationHistoryModal() {
             const isProtected = isProtectedDefaultConversation(item.conversationId, item)
             const isEditing = editingId === item.conversationId
             const isBusy = busyId === item.conversationId
+            const isPinned = pinnedSessionIds.includes(item.conversationId)
             const originBadge = formatOriginBadge(item.lastOrigin)
             const timeLabel = formatRelativeUpdatedAt(item.updatedAt)
 
@@ -305,6 +314,51 @@ export function ConversationHistoryModal() {
                 role="listitem"
                 className={`conv-history-row${isActive ? " active" : ""}${isArchived ? " archived" : ""}`}
                 data-conversation-id={item.conversationId}
+                onContextMenu={(event) => {
+                  if (isEditing) return
+                  openContextMenu(
+                    event,
+                    [
+                      {
+                        id: "history-pin",
+                        label: isPinned ? "取消置顶" : "置顶对话",
+                        icon: isPinned ? <PinOff size={12.5} /> : <Pin size={12.5} />,
+                        onSelect: () => togglePinnedSession(item.conversationId),
+                      },
+                      {
+                        id: "history-rename",
+                        label: "重命名",
+                        icon: <Pencil size={12.5} />,
+                        disabled: isBusy,
+                        onSelect: () => startRename(item),
+                      },
+                      {
+                        id: "history-copy-title",
+                        label: "复制标题",
+                        icon: <Copy size={12.5} />,
+                        onSelect: () => writeClipboardText(item.title),
+                      },
+                      { type: "separator", id: "history-sep-1" },
+                      isArchived
+                        ? {
+                            id: "history-restore",
+                            label: "恢复对话",
+                            icon: <RotateCcw size={12.5} />,
+                            disabled: isBusy,
+                            onSelect: () => void handleRestore(item),
+                          }
+                        : {
+                            id: "history-archive",
+                            label: isProtected ? "默认对话不可归档" : "归档对话",
+                            icon: <Archive size={12.5} />,
+                            danger: !isProtected,
+                            disabled: isProtected || isBusy,
+                            onSelect: () => void handleArchive(item),
+                          },
+                    ],
+                    { label: `对话操作：${item.title}` },
+                  )
+                }}
               >
                 {isEditing ? (
                   <form

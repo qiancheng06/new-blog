@@ -11,7 +11,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
-  Flag,
   Flame,
   Link2,
   Pencil,
@@ -55,11 +54,11 @@ import {
   patchStudySubject,
   rescheduleStudyCarryoverBatch,
   resolveEffectiveStudyDate,
+  resolveStudyWeekTargetMinutes,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_OUTLINE_STEP_OPTIONS,
   STUDY_STAGE_OPTIONS,
   studyOutlineStepLabel,
-  studySlotLabel,
   summarizeStudyBlocksDuration,
   type CarryoverBatchRescheduleResponse,
   type CreateStudyBlockInput,
@@ -82,13 +81,19 @@ import {
   type VocabPlanResponse,
 } from "./studyApi"
 import { MaimemoDiagnosisPanel } from "./MaimemoDiagnosisPanel"
-import { MaimemoProgressStrip } from "./MaimemoProgressStrip"
 import { SmartVocabPlanCard } from "./SmartVocabPlanCard"
 import { StudyOutlinePanel } from "./StudyOutlinePanel"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
 
 type StudyViewMode = "day" | "week"
+export type StudySecondaryTab = "outline" | "diagnosis" | "schedule"
+
+const STUDY_SECONDARY_TABS: ReadonlyArray<{ id: StudySecondaryTab; label: string }> = [
+  { id: "outline", label: "知识大纲" },
+  { id: "diagnosis", label: "深度诊断" },
+  { id: "schedule", label: "排程与课表" },
+]
 
 type TimelineEntry =
   | { kind: "course"; sortKey: string; orderIndex: number; date: string; course: StudyCourseOccurrence }
@@ -150,10 +155,18 @@ export function StudyWorkspacePage() {
   const [banner, setBanner] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>("")
-  const [plannedExpanded, setPlannedExpanded] = useState(false)
-  const [completedExpanded, setCompletedExpanded] = useState(false)
+  const [activeTab, setActiveTab] = useState<StudySecondaryTab>("outline")
+  const [subjectPopoverOpen, setSubjectPopoverOpen] = useState(false)
   const [outlineBySubject, setOutlineBySubject] = useState<Record<string, StudyOutlineResponse>>({})
   const [outlineLoading, setOutlineLoading] = useState(false)
+
+  const subjectPopoverRef = useRef<HTMLDivElement>(null)
+  const tabPanelRef = useRef<HTMLDivElement>(null)
+  const tabBtnRefs = useRef<Record<StudySecondaryTab, HTMLButtonElement | null>>({
+    outline: null,
+    diagnosis: null,
+    schedule: null,
+  })
 
   const [planEditing, setPlanEditing] = useState(false)
   const [planDraft, setPlanDraft] = useState<PlanDraft>({
@@ -199,10 +212,40 @@ export function StudyWorkspacePage() {
   const [maimemoLoading, setMaimemoLoading] = useState(true)
   const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
 
-  const [diagnosisOpen, setDiagnosisOpen] = useState(false)
   const [diagnosis, setDiagnosis] = useState<MaimemoDiagnosisResponse | null>(null)
   const [diagnosisLoading, setDiagnosisLoading] = useState(true)
   const [diagnosisRefreshing, setDiagnosisRefreshing] = useState(false)
+
+  useEffect(() => {
+    if (!subjectPopoverOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (subjectPopoverRef.current && !subjectPopoverRef.current.contains(event.target as Node)) {
+        setSubjectPopoverOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSubjectPopoverOpen(false)
+      }
+    }
+    window.addEventListener("mousedown", onPointerDown)
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown)
+      window.removeEventListener("keydown", onKeyDown)
+    }
+  }, [subjectPopoverOpen])
+
+  const openDiagnosisTab = useCallback(() => {
+    setActiveTab("diagnosis")
+    if (!diagnosis && !diagnosisLoading) {
+      void loadDiagnosis(false)
+    }
+    window.requestAnimationFrame(() => {
+      tabPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      tabBtnRefs.current.diagnosis?.focus()
+    })
+  }, [diagnosis, diagnosisLoading])
 
   const [vocabPlan, setVocabPlan] = useState<VocabPlanResponse | null>(null)
   const [vocabPlanLoading, setVocabPlanLoading] = useState(true)
@@ -967,70 +1010,269 @@ export function StudyWorkspacePage() {
   const activeSubjects = partitionedSubjects.active
   const plannedSubjects = partitionedSubjects.planned
   const completedSubjects = partitionedSubjects.completed
+  const weekDoneMinutes = overview?.weekSummary.doneMinutes ?? 0
+  const weekTargetMinutes = useMemo(
+    () => resolveStudyWeekTargetMinutes(overview?.weekSummary, overview?.subjects ?? []),
+    [overview?.weekSummary, overview?.subjects],
+  )
+  const hasSecondarySubjects = plannedSubjects.length > 0 || completedSubjects.length > 0
+  const previewingInactiveSubject =
+    selectedSubject && selectedSubject.activationState !== "active" ? selectedSubject : null
+
+  function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) {
+    let nextIdx = currentIdx
+    if (event.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % STUDY_SECONDARY_TABS.length
+    } else if (event.key === "ArrowLeft") {
+      nextIdx = (currentIdx - 1 + STUDY_SECONDARY_TABS.length) % STUDY_SECONDARY_TABS.length
+    } else if (event.key === "Home") {
+      nextIdx = 0
+    } else if (event.key === "End") {
+      nextIdx = STUDY_SECONDARY_TABS.length - 1
+    } else {
+      return
+    }
+    event.preventDefault()
+    const nextTab = STUDY_SECONDARY_TABS[nextIdx]!
+    setActiveTab(nextTab.id)
+    tabBtnRefs.current[nextTab.id]?.focus()
+  }
 
   return (
     <main className="study-page" aria-label="28 考研大纲与强时间盒工作台">
-      {/* 1. 顶部紧凑总览条 */}
-      <header className="study-hero-bar">
+      {/* 1. 单行极简顶栏（含行内科目切换与 +N 待开启浮层 + 唯一本周口径） */}
+      <header className="study-hero-bar study-hero-single-line" data-study-single-header="true">
         <div className="study-hero-left">
-          <div className="study-hero-title-row">
-            <h1>{overview?.plan.title ?? "2028 考研"}</h1>
-            <span className="study-countdown-pill tabular-nums">{examCountdownLabel}</span>
+          <h1>{overview?.plan.title ?? "2028 考研"}</h1>
+          <span className="study-countdown-pill tabular-nums">{examCountdownLabel}</span>
+          {overview?.dayCutoffHour != null ? (
             <span
               className="study-cutoff-badge tabular-nums"
-              data-study-cutoff-hour={overview?.dayCutoffHour ?? 3}
-              data-study-current-date={overview?.currentStudyDate ?? todayKey}
-              title={`按上海时间每日 ${String(overview?.dayCutoffHour ?? 3).padStart(2, "0")}:00 切日，凌晨 ${overview?.dayCutoffHour ?? 3} 点前归属前一天`}
+              data-study-cutoff-hour={overview.dayCutoffHour}
+              data-study-current-date={overview.currentStudyDate ?? todayKey}
+              title={`按上海时间每日 ${String(overview.dayCutoffHour).padStart(2, "0")}:00 切日`}
             >
-              {formatStudyCutoffBadge(overview?.dayCutoffHour)}
+              {formatStudyCutoffBadge(overview.dayCutoffHour)}
             </span>
-            <div className="study-stage-pills" role="group" aria-label="备考阶段">
-              {STUDY_STAGE_OPTIONS.map((option) => {
-                const active = overview?.plan.stage === option.value
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={`study-stage-pill${active ? " active" : ""}`}
-                    aria-pressed={active}
-                    disabled={!overview || savingPlan}
-                    onClick={() => void handleSwitchStage(option.value)}
-                  >
-                    {option.label}
-                  </button>
-                )
-              })}
-            </div>
+          ) : null}
+
+          <div className="study-stage-pills" role="group" aria-label="备考阶段">
+            {STUDY_STAGE_OPTIONS.map((option) => {
+              const active = overview?.plan.stage === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`study-stage-pill${active ? " active" : ""}`}
+                  aria-pressed={active}
+                  disabled={!overview || savingPlan}
+                  onClick={() => void handleSwitchStage(option.value)}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
           </div>
 
-          <div className="study-goal-meta">
-            <span>{overview?.plan.targetSchool || "择校中"}</span>
-            <span className="study-dot-sep" aria-hidden="true">·</span>
-            <span className="tabular-nums">初试 {overview?.plan.examDate ?? "2027-12-18"}</span>
-            <span className="study-dot-sep" aria-hidden="true">·</span>
-            <span className="tabular-nums">日目标 {formatStudyMinutes(overview?.plan.dailyTargetMinutes ?? 360)}</span>
-            <button
-              type="button"
-              className="study-inline-edit-btn"
-              aria-label="编辑考研目标"
-              title="编辑目标院校、初试日期与每日目标"
-              disabled={!overview}
-              onClick={() => (planEditing ? setPlanEditing(false) : openPlanEditor())}
-            >
-              <Pencil size={11} aria-hidden="true" />
-              <span>{planEditing ? "收起" : "编辑"}</span>
-            </button>
+          <span className="study-header-divider" aria-hidden="true" />
+
+          {/* 行内科目切换胶囊 + +N 待开启轻量浮层 */}
+          <div
+            ref={subjectPopoverRef}
+            className="study-inline-subjects"
+            data-study-subject-switcher="true"
+            role="group"
+            aria-label="科目切换"
+          >
+            {activeSubjects.map((subject) => {
+              const isSelected = selectedSubjectId === subject.id
+              return (
+                <button
+                  key={subject.id}
+                  type="button"
+                  className={`study-inline-subject-pill${isSelected ? " is-active" : ""}`}
+                  style={{ "--subject-color": subject.color } as CSSProperties}
+                  aria-pressed={isSelected}
+                  data-subject-pill-id={subject.id}
+                  title={`${subject.name} · 大纲 ${subject.weightedProgressPercent}% · 周目标 ${formatStudyMinutes(subject.weeklyTargetMinutes)}`}
+                  onClick={() => setSelectedSubjectId(subject.id)}
+                >
+                  <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
+                  <span>{subject.name}</span>
+                  <small className="tabular-nums">{subject.weightedProgressPercent}%</small>
+                </button>
+              )
+            })}
+
+            {previewingInactiveSubject ? (
+              <button
+                type="button"
+                className="study-inline-subject-pill is-active is-preview"
+                style={{ "--subject-color": previewingInactiveSubject.color } as CSSProperties}
+                aria-pressed={true}
+                data-subject-pill-id={previewingInactiveSubject.id}
+                onClick={() => setSelectedSubjectId(previewingInactiveSubject.id)}
+              >
+                <span className="study-color-dot" style={{ backgroundColor: previewingInactiveSubject.color }} aria-hidden="true" />
+                <span>{previewingInactiveSubject.name}</span>
+                <small>{previewingInactiveSubject.activationState === "planned" ? "预览" : "已完成"}</small>
+              </button>
+            ) : null}
+
+            {hasSecondarySubjects ? (
+              <div className="study-planned-popover-anchor">
+                <button
+                  type="button"
+                  className={`study-planned-trigger-pill${subjectPopoverOpen ? " is-open" : ""}`}
+                  data-study-planned-popover-trigger="true"
+                  aria-expanded={subjectPopoverOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setSubjectPopoverOpen((curr) => !curr)}
+                >
+                  <span className="tabular-nums">
+                    {plannedSubjects.length > 0
+                      ? `+${plannedSubjects.length} 待开启`
+                      : `已完成 ${completedSubjects.length}`}
+                  </span>
+                  <ChevronDown size={10.5} aria-hidden="true" />
+                </button>
+
+                {subjectPopoverOpen ? (
+                  <div
+                    className="study-planned-popover"
+                    data-study-planned-popover="true"
+                    role="dialog"
+                    aria-label="待开启与已完成科目"
+                  >
+                    {plannedSubjects.length > 0 ? (
+                      <div className="study-popover-group">
+                        <div className="study-popover-group-head">
+                          <strong>待开启科目</strong>
+                          <span className="tabular-nums">{plannedSubjects.length} 科</span>
+                        </div>
+                        <ul className="study-popover-list">
+                          {plannedSubjects.map((subject) => (
+                            <li key={subject.id} className="study-popover-item" data-subject-id={subject.id}>
+                              <div className="study-popover-item-info">
+                                <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
+                                <div>
+                                  <strong>{subject.name}</strong>
+                                  <small className="tabular-nums">
+                                    骨架 {subject.totalNodes} 节点 · 周目标 {formatStudyMinutes(subject.weeklyTargetMinutes)}
+                                  </small>
+                                </div>
+                              </div>
+                              <div className="study-popover-item-actions">
+                                <button
+                                  type="button"
+                                  className="study-action-chip"
+                                  onClick={() => {
+                                    setSelectedSubjectId(subject.id)
+                                    setActiveTab("outline")
+                                    setSubjectPopoverOpen(false)
+                                  }}
+                                >
+                                  <BookOpen size={10} aria-hidden="true" />
+                                  预览
+                                </button>
+                                <button
+                                  type="button"
+                                  className="study-action-chip is-done"
+                                  disabled={busySubjectId === subject.id}
+                                  onClick={() => {
+                                    void handleChangeSubjectActivation(subject, "active")
+                                    setSubjectPopoverOpen(false)
+                                  }}
+                                >
+                                  <Play size={10} aria-hidden="true" />
+                                  开启
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+
+                    {completedSubjects.length > 0 ? (
+                      <div className="study-popover-group">
+                        <div className="study-popover-group-head">
+                          <strong>已完成科目</strong>
+                          <span className="tabular-nums">{completedSubjects.length} 科</span>
+                        </div>
+                        <ul className="study-popover-list">
+                          {completedSubjects.map((subject) => (
+                            <li key={subject.id} className="study-popover-item" data-subject-id={subject.id}>
+                              <div className="study-popover-item-info">
+                                <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
+                                <div>
+                                  <strong>{subject.name}</strong>
+                                  <small className="tabular-nums">三步进度 {subject.weightedProgressPercent}%</small>
+                                </div>
+                              </div>
+                              <div className="study-popover-item-actions">
+                                <button
+                                  type="button"
+                                  className="study-action-chip"
+                                  onClick={() => {
+                                    setSelectedSubjectId(subject.id)
+                                    setActiveTab("outline")
+                                    setSubjectPopoverOpen(false)
+                                  }}
+                                >
+                                  查看
+                                </button>
+                                <button
+                                  type="button"
+                                  className="study-action-chip is-done"
+                                  disabled={busySubjectId === subject.id}
+                                  onClick={() => {
+                                    void handleChangeSubjectActivation(subject, "active")
+                                    setSubjectPopoverOpen(false)
+                                  }}
+                                >
+                                  <RotateCcw size={10} aria-hidden="true" />
+                                  恢复
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+
+                    {selectedSubject && selectedSubject.activationState === "active" ? (
+                      <div className="study-popover-foot">
+                        <button
+                          type="button"
+                          className="study-btn-quiet"
+                          onClick={() => {
+                            startEditSubject(selectedSubject)
+                            setSubjectPopoverOpen(false)
+                          }}
+                        >
+                          <Pencil size={10.5} aria-hidden="true" />
+                          调整「{selectedSubject.name}」周目标
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </div>
 
         <div className="study-hero-stats">
-          <div className="study-stat-chip tabular-nums" title="本周已完成 / 已排时长">
+          <div
+            className="study-stat-chip tabular-nums"
+            data-study-week-summary="true"
+            title={`本周已完成 ${formatStudyMinutes(weekDoneMinutes)} / 目标 ${formatStudyMinutes(weekTargetMinutes)}`}
+          >
             <Clock3 size={12} aria-hidden="true" />
             <span>本周</span>
             <strong>
-              {formatStudyMinutes(overview?.weekSummary.doneMinutes ?? 0)}
-              {" / "}
-              {formatStudyMinutes(overview?.weekSummary.scheduledMinutes ?? 0)}
+              {formatStudyMinutes(weekDoneMinutes)} / {formatStudyMinutes(weekTargetMinutes)}
             </strong>
           </div>
           <div className="study-stat-chip is-streak tabular-nums" title="连续打卡天数">
@@ -1038,6 +1280,16 @@ export function StudyWorkspacePage() {
             <span>连续</span>
             <strong>{overview?.streakDays ?? 0} 天</strong>
           </div>
+          <button
+            type="button"
+            className="study-icon-btn"
+            aria-label="编辑考研目标"
+            title={`目标：${overview?.plan.targetSchool || "择校中"} · 初试 ${overview?.plan.examDate ?? "2027-12-18"} · 点击编辑`}
+            disabled={!overview}
+            onClick={() => (planEditing ? setPlanEditing(false) : openPlanEditor())}
+          >
+            <Pencil size={12} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className="study-icon-btn"
@@ -1107,6 +1359,43 @@ export function StudyWorkspacePage() {
         </form>
       ) : null}
 
+      {editingSubject ? (
+        <form className="study-inline-form study-plan-editor" onSubmit={(event) => void handleSaveSubject(event)}>
+          <label>
+            <span>周目标（分钟）</span>
+            <input
+              type="number"
+              min={0}
+              max={10080}
+              step={30}
+              value={editingSubject.weeklyTargetMinutes}
+              aria-label="科目周目标分钟"
+              onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, weeklyTargetMinutes: event.target.value } : null)}
+            />
+          </label>
+          <label>
+            <span>当前重点</span>
+            <input
+              type="text"
+              maxLength={300}
+              value={editingSubject.currentFocus}
+              placeholder="如：长难句与阅读"
+              aria-label="科目当前重点"
+              onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, currentFocus: event.target.value } : null)}
+            />
+          </label>
+          <div className="study-inline-form-actions">
+            <button type="submit" className="study-btn-primary" disabled={busySubjectId === editingSubject.id}>
+              <Check size={12} aria-hidden="true" />
+              保存
+            </button>
+            <button type="button" className="study-btn-quiet" onClick={() => setEditingSubject(null)}>
+              取消
+            </button>
+          </div>
+        </form>
+      ) : null}
+
       {unavailable ? (
         <p className="study-banner error" role="alert">
           Persona API 暂未连接，请启动后端后刷新重试。
@@ -1118,252 +1407,17 @@ export function StudyWorkspacePage() {
         </p>
       ) : null}
 
-      {/* 2. 按阶段聚焦科目区（突出 active 激活科目，折叠 planned / completed 科目） */}
-      <section className="study-phased-subjects" aria-label="阶段聚焦科目">
-        {activeSubjects.length > 0 ? (
-          <div
-            className="study-subjects-grid study-active-subjects-grid"
-            data-active-count={activeSubjects.length}
-            aria-label="当前进行中科目"
-          >
-            {activeSubjects.map((subject) => {
-              const isEditing = editingSubject?.id === subject.id
-              const isSelected = selectedSubjectId === subject.id
-              const weekTarget = Math.max(0, subject.weeklyTargetMinutes)
-              const weekPct = weekTarget > 0 ? Math.min(100, Math.round((subject.weekDoneMinutes / weekTarget) * 100)) : 0
-              return (
-                <article
-                  key={subject.id}
-                  className={`study-subject-card${isSelected ? " is-selected" : ""}`}
-                  style={{ "--subject-color": subject.color } as CSSProperties}
-                  data-subject-id={subject.id}
-                  data-activation-state={subject.activationState}
-                >
-                  <span className="study-subject-bar" aria-hidden="true" />
-                  <div className="study-subject-body">
-                    <div className="study-subject-head">
-                      <button
-                        type="button"
-                        className="study-subject-select-btn"
-                        aria-pressed={isSelected}
-                        onClick={() => setSelectedSubjectId(subject.id)}
-                      >
-                        <strong>{subject.name}</strong>
-                        <span className="study-active-state-dot">进行中</span>
-                      </button>
-                      <span className="study-slot-tag">{studySlotLabel(subject.preferredSlot)}</span>
-                      {subject.needsReviewCount > 0 ? (
-                        <span className="study-subject-weak-pill tabular-nums" title="薄弱待二刷节点数">
-                          <Flag size={9.5} aria-hidden="true" />
-                          薄弱 {subject.needsReviewCount}
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="study-subject-edit-btn"
-                        aria-label={`编辑${subject.name}`}
-                        title="编辑周目标与当前重点"
-                        onClick={() => (isEditing ? setEditingSubject(null) : startEditSubject(subject))}
-                      >
-                        <Pencil size={11} aria-hidden="true" />
-                      </button>
-                    </div>
-
-                    {isEditing && editingSubject ? (
-                      <form className="study-subject-edit-form" onSubmit={(event) => void handleSaveSubject(event)}>
-                        <div className="study-subject-edit-row is-two-col">
-                          <label>
-                            <span>周目标(m)</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={10080}
-                              step={30}
-                              value={editingSubject.weeklyTargetMinutes}
-                              onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, weeklyTargetMinutes: event.target.value } : null)}
-                            />
-                          </label>
-                          <label>
-                            <span>当前重点</span>
-                            <input
-                              type="text"
-                              maxLength={300}
-                              value={editingSubject.currentFocus}
-                              placeholder="如：长难句与阅读"
-                              onChange={(event) => setEditingSubject((prev) => prev ? { ...prev, currentFocus: event.target.value } : null)}
-                            />
-                          </label>
-                        </div>
-                        <div className="study-subject-edit-actions">
-                          <button type="submit" className="study-btn-primary" disabled={busySubjectId === subject.id}>保存</button>
-                          <button type="button" className="study-btn-quiet" onClick={() => setEditingSubject(null)}>取消</button>
-                        </div>
-                      </form>
-                    ) : (
-                      <>
-                        <div className="study-subject-metric">
-                          <span className="tabular-nums">
-                            大纲三步进度 · {subject.totalNodes} 节点
-                          </span>
-                          <span className="study-subject-pct tabular-nums">{subject.weightedProgressPercent}%</span>
-                        </div>
-                        <div className="study-progress-track" aria-hidden="true">
-                          <i style={{ width: `${subject.weightedProgressPercent}%` }} />
-                        </div>
-
-                        <div className="study-subject-step-stats tabular-nums">
-                          <span>听课 {subject.lectureDoneCount}/{subject.totalNodes}</span>
-                          <span>刷题 {subject.practiceDoneCount}/{subject.totalNodes}</span>
-                          <span>二刷 {subject.reviewDoneCount}/{subject.totalNodes}</span>
-                          <span className="study-subject-week-stat">
-                            本周 {formatStudyMinutes(subject.weekDoneMinutes)}/{formatStudyMinutes(weekTarget)} ({weekPct}%)
-                          </span>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </article>
-              )
-            })}
-          </div>
-        ) : overview ? (
-          <div className="study-no-active-note">
-            <span>当前暂无进行中科目，可在下方待开启科目中一键开启。</span>
-          </div>
-        ) : null}
-
-        {/* 待开启科目紧凑折叠条 */}
-        {plannedSubjects.length > 0 ? (
-          <div className="study-collapsed-group" data-study-planned-group="true">
-            <button
-              type="button"
-              className="study-collapsed-group-bar"
-              aria-expanded={plannedExpanded}
-              onClick={() => setPlannedExpanded((curr) => !curr)}
-            >
-              {plannedExpanded ? <ChevronDown size={12.5} aria-hidden="true" /> : <ChevronRight size={12.5} aria-hidden="true" />}
-              <span className="study-collapsed-group-title tabular-nums">
-                待开启科目（{plannedSubjects.length} 科 · {plannedSubjects.map((s) => s.name).join(" / ")}）
-              </span>
-              <span className="study-collapsed-group-hint">
-                {plannedExpanded ? "收起" : "展开预览或一键开启"}
-              </span>
-            </button>
-
-            {plannedExpanded ? (
-              <div className="study-collapsed-cards">
-                {plannedSubjects.map((subject) => {
-                  const isSelected = selectedSubjectId === subject.id
-                  return (
-                    <article
-                      key={subject.id}
-                      className={`study-planned-card${isSelected ? " is-selected" : ""}`}
-                      style={{ "--subject-color": subject.color } as CSSProperties}
-                      data-subject-id={subject.id}
-                      data-activation-state="planned"
-                    >
-                      <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
-                      <div className="study-planned-card-main">
-                        <strong>{subject.name}</strong>
-                        <span className="tabular-nums">
-                          骨架 {subject.totalNodes} 节点 · 三步进度 {subject.weightedProgressPercent}% · 周目标 {formatStudyMinutes(subject.weeklyTargetMinutes)}
-                        </span>
-                      </div>
-                      <div className="study-planned-card-actions">
-                        <button
-                          type="button"
-                          className="study-action-chip"
-                          onClick={() => setSelectedSubjectId(subject.id)}
-                        >
-                          <BookOpen size={10.5} aria-hidden="true" />
-                          预览大纲
-                        </button>
-                        <button
-                          type="button"
-                          className="study-action-chip is-done"
-                          disabled={busySubjectId === subject.id}
-                          onClick={() => void handleChangeSubjectActivation(subject, "active")}
-                        >
-                          <Play size={10} aria-hidden="true" />
-                          开启学习
-                        </button>
-                      </div>
-                    </article>
-                  )
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* 已完成科目紧凑折叠条 */}
-        {completedSubjects.length > 0 ? (
-          <div className="study-collapsed-group is-completed" data-study-completed-group="true">
-            <button
-              type="button"
-              className="study-collapsed-group-bar"
-              aria-expanded={completedExpanded}
-              onClick={() => setCompletedExpanded((curr) => !curr)}
-            >
-              {completedExpanded ? <ChevronDown size={12.5} aria-hidden="true" /> : <ChevronRight size={12.5} aria-hidden="true" />}
-              <span className="study-collapsed-group-title tabular-nums">
-                已完成科目（{completedSubjects.length} 科 · {completedSubjects.map((s) => s.name).join(" / ")}）
-              </span>
-              <span className="study-collapsed-group-hint">
-                {completedExpanded ? "收起" : "展开查看或切回进行中"}
-              </span>
-            </button>
-
-            {completedExpanded ? (
-              <div className="study-collapsed-cards">
-                {completedSubjects.map((subject) => (
-                  <article
-                    key={subject.id}
-                    className={`study-planned-card${selectedSubjectId === subject.id ? " is-selected" : ""}`}
-                    style={{ "--subject-color": subject.color } as CSSProperties}
-                    data-subject-id={subject.id}
-                    data-activation-state="completed"
-                  >
-                    <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
-                    <div className="study-planned-card-main">
-                      <strong>{subject.name}</strong>
-                      <span className="tabular-nums">
-                        三步进度 {subject.weightedProgressPercent}% · 节点 {subject.totalNodes}
-                        {subject.needsReviewCount > 0 ? ` · 薄弱 ${subject.needsReviewCount}` : ""}
-                      </span>
-                    </div>
-                    <div className="study-planned-card-actions">
-                      <button
-                        type="button"
-                        className="study-action-chip"
-                        onClick={() => setSelectedSubjectId(subject.id)}
-                      >
-                        <BookOpen size={10.5} aria-hidden="true" />
-                        查看大纲
-                      </button>
-                      <button
-                        type="button"
-                        className="study-action-chip is-done"
-                        disabled={busySubjectId === subject.id}
-                        onClick={() => void handleChangeSubjectActivation(subject, "active")}
-                      >
-                        <RotateCcw size={10} aria-hidden="true" />
-                        恢复进行
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-
-      {/* 3. 智能背词自动规划与自动结算卡 + 墨墨进度与深度诊断（英语一主区） */}
+      {/* 2. 首屏唯一视觉重心：3 合 1 今日背词与墨墨焦点主卡 */}
       <SmartVocabPlanCard
         plan={vocabPlan}
+        maimemo={maimemo}
+        maimemoCarryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+        maimemoLoading={maimemoLoading}
+        studyDate={anchorDate}
+        diagnosisRiskBadge={diagnosisRiskPreview}
+        onOpenDiagnosis={openDiagnosisTab}
         loading={vocabPlanLoading}
-        refreshing={vocabPlanRefreshing}
+        refreshing={vocabPlanRefreshing || maimemoRefreshing}
         onRefresh={() => {
           void loadVocabPlan(true)
           void loadMaimemo(true)
@@ -1378,44 +1432,87 @@ export function StudyWorkspacePage() {
         }}
       />
 
-      <MaimemoProgressStrip
-        data={maimemo}
-        carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-        date={anchorDate}
-        loading={maimemoLoading}
-        refreshing={maimemoRefreshing || diagnosisRefreshing}
-        onRefresh={() => {
-          void loadMaimemo(true)
-          void loadDiagnosis(true)
-          void loadVocabPlan(true)
-        }}
-        variant="study"
-        extraActions={
-          <button
-            type="button"
-            className={`study-maimemo-diagnosis-btn${diagnosisOpen ? " is-open" : ""}`}
-            aria-expanded={diagnosisOpen}
-            data-maimemo-diagnosis-toggle="true"
-            onClick={() => {
-              const nextOpen = !diagnosisOpen
-              setDiagnosisOpen(nextOpen)
-              if (nextOpen && !diagnosis && !diagnosisLoading) {
-                void loadDiagnosis(false)
-              }
-            }}
-          >
-            <Activity size={11} aria-hidden="true" />
-            <span>深度诊断</span>
-            {diagnosisRiskPreview ? (
-              <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskPreview.tone}`}>
-                {diagnosisRiskPreview.label}
-              </span>
-            ) : null}
-            {diagnosisOpen ? <ChevronDown size={10.5} aria-hidden="true" /> : <ChevronRight size={10.5} aria-hidden="true" />}
-          </button>
-        }
+      {/* 3. 次级分 Tab 导航（默认「知识大纲」） */}
+      <div className="study-secondary-tabs" data-study-tabs="true" role="tablist" aria-label="考研次级视图">
+        {STUDY_SECONDARY_TABS.map((tab, idx) => {
+          const isSelected = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabBtnRefs.current[tab.id] = el
+              }}
+              id={`study-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={`study-tabpanel-${tab.id}`}
+              tabIndex={isSelected ? 0 : -1}
+              data-study-tab={tab.id}
+              className={`study-secondary-tab${isSelected ? " is-active" : ""}`}
+              onClick={() => {
+                setActiveTab(tab.id)
+                if (tab.id === "diagnosis" && !diagnosis && !diagnosisLoading) {
+                  void loadDiagnosis(false)
+                }
+              }}
+              onKeyDown={(event) => handleTabKeyDown(event, idx)}
+            >
+              {tab.id === "outline" ? <BookOpen size={12.5} aria-hidden="true" /> : null}
+              {tab.id === "diagnosis" ? <Activity size={12.5} aria-hidden="true" /> : null}
+              {tab.id === "schedule" ? <CalendarDays size={12.5} aria-hidden="true" /> : null}
+              <span>{tab.label}</span>
+              {tab.id === "diagnosis" && diagnosisRiskPreview ? (
+                <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskPreview.tone}`}>
+                  {diagnosisRiskPreview.label}
+                </span>
+              ) : null}
+              {tab.id === "schedule" && hasCarryover && carryover ? (
+                <span
+                  className="study-tab-badge tabular-nums"
+                  data-study-tab-carryover-badge="true"
+                  title={`待弹性补学 ${carryover.unfinishedCount} 项`}
+                >
+                  {carryover.unfinishedCount}
+                </span>
+              ) : null}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* 4. 分 Tab 次级内容区 */}
+      <div
+        ref={tabPanelRef}
+        id={`study-tabpanel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`study-tab-${activeTab}`}
+        className="study-secondary-tabpanel"
+        data-study-active-tab={activeTab}
       >
-        {diagnosisOpen ? (
+        {activeTab === "outline" ? (
+          selectedSubject ? (
+            <StudyOutlinePanel
+              subject={selectedSubject}
+              outline={selectedOutline}
+              loading={outlineLoading}
+              busyActivation={busySubjectId === selectedSubject.id}
+              onChangeActivationState={(nextState) => handleChangeSubjectActivation(selectedSubject, nextState)}
+              onMutated={async () => {
+                await Promise.all([
+                  loadOutlineForSubject(selectedSubject.id, false),
+                  loadData(),
+                ])
+              }}
+            />
+          ) : (
+            <div className="study-no-active-note">
+              <span>当前暂无可选科目，点击顶栏「待开启」即可一键开启科目。</span>
+            </div>
+          )
+        ) : null}
+
+        {activeTab === "diagnosis" ? (
           <MaimemoDiagnosisPanel
             diagnosis={diagnosis}
             loading={diagnosisLoading}
@@ -1423,28 +1520,12 @@ export function StudyWorkspacePage() {
             onRefresh={() => void loadDiagnosis(true)}
           />
         ) : null}
-      </MaimemoProgressStrip>
 
-      {/* 4. 选中科目的可编辑两级大纲树 + 三步勾选 + 薄弱待二刷清单 */}
-      {selectedSubject ? (
-        <StudyOutlinePanel
-          subject={selectedSubject}
-          outline={selectedOutline}
-          loading={outlineLoading}
-          busyActivation={busySubjectId === selectedSubject.id}
-          onChangeActivationState={(nextState) => handleChangeSubjectActivation(selectedSubject, nextState)}
-          onMutated={async () => {
-            await Promise.all([
-              loadOutlineForSubject(selectedSubject.id, false),
-              loadData(),
-            ])
-          }}
-        />
-      ) : null}
-
-      {/* 5. 考研弹性结转区（零未完成时完全隐藏） */}
-      {hasCarryover && carryover ? (
-        <section className="study-carryover-panel" aria-label="待弹性补学">
+        {activeTab === "schedule" ? (
+          <div className="study-schedule-tab-stack">
+            {/* 考研弹性结转区（零未完成时完全隐藏） */}
+            {hasCarryover && carryover ? (
+              <section className="study-carryover-panel" aria-label="待弹性补学">
           <div className="study-carryover-head">
             <div className="study-carryover-title-group">
               <strong className="tabular-nums">
@@ -2215,6 +2296,9 @@ export function StudyWorkspacePage() {
           )}
         </div>
       </section>
+          </div>
+        ) : null}
+      </div>
     </main>
   )
 }

@@ -5380,11 +5380,13 @@ assert(
 // 5. Verify Today, /study, and /calendar all wire overnight formatting, duration summary, and independent MaiMemo fetch
 assert(
   overview.includes("fetchMaimemoProgress")
-    && overview.includes("MaimemoProgressStrip")
+    && overview.includes("data-overview-vocab-summary")
+    && !overview.includes("<MaimemoProgressStrip")
     && overview.includes("formatStudyBlockTimeRange")
     && overview.includes("summarizeStudyBlocksDuration")
     && studyPageSource.includes("fetchMaimemoProgress")
-    && studyPageSource.includes("MaimemoProgressStrip")
+    && studyPageSource.includes("<SmartVocabPlanCard")
+    && !studyPageSource.includes("<MaimemoProgressStrip")
     && studyPageSource.includes("formatStudyBlockTimeRange")
     && studyPageSource.includes("summarizeStudyBlocksDuration")
     && studyPageSource.includes("getStudyEntrySortKey")
@@ -5392,7 +5394,7 @@ assert(
     && calendarWorkspace.includes("summarizeStudyBlocksDuration")
     && calendarWorkspace.includes("getStudyEntrySortKey")
     && calendarWorkspace.includes("calendar-overnight-row"),
-  "Today, /study, and /calendar must all wire overnight dayOffset labels, durationMinutes summaries, and independent MaiMemo progress",
+  "Today, /study, and /calendar must all wire overnight dayOffset labels, durationMinutes summaries, and unified MaiMemo progress without duplicate strips",
 )
 
 // ===== Item 103: Plan 1 MaiMemo Rhythm + Flexible Study Carryover =====
@@ -9209,6 +9211,302 @@ assert(
       && overview.includes("data-overview-vocab-plan"),
     "WorkspaceOverview and normalizeStudyOverview must display vocabPlan progress & auto check-in badges while degrading silently on legacy servers",
   )
+}
+
+// ============================================================================
+// v1.6.0 UX Subtraction & Desktop Native Feel (Items 138 + 139 + 140)
+// ============================================================================
+{
+  const {
+    clampContextMenuPosition,
+    findNextEnabledMenuIndex,
+    normalizeContextMenuItems,
+    shouldBypassWorkspaceContextMenu,
+  } = await import("../src/features/workspace/WorkspaceContextMenu")
+  const { buildSmartVocabSingleAlert } = await import("../src/features/study/SmartVocabPlanCard")
+  const {
+    normalizeVocabAutoCompletion,
+    resolveStudyWeekTargetMinutes,
+  } = await import("../src/features/study/studyApi")
+  const {
+    buildOrcaBridgePowerShellCommand,
+    describeOrcaConfigError,
+    generateOrcaSyncToken,
+  } = await import("../src/features/system/systemManagementApi")
+  const {
+    formatOrcaSyncTokenSourceLabel,
+    normalizeOrcaConfig,
+    normalizeSystemStatus,
+  } = await import("../src/features/system/systemStatus")
+
+  const clipboardUtilsSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "clipboardUtils.ts"),
+    "utf8",
+  )
+  const contextMenuSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "WorkspaceContextMenu.tsx"),
+    "utf8",
+  )
+  const followUpCardSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "TodayFollowUpCard.tsx"),
+    "utf8",
+  )
+  const convHistoryModalSource = readFileSync(
+    join(workspaceRoot, "src", "features", "chat", "ConversationHistoryModal.tsx"),
+    "utf8",
+  )
+  const runtimeProjectsSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
+    "utf8",
+  )
+  const runtimeTodosSource = readFileSync(
+    join(workspaceRoot, "src", "features", "todos", "RuntimeTodosPanel.tsx"),
+    "utf8",
+  )
+  const studyOutlineSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "StudyOutlinePanel.tsx"),
+    "utf8",
+  )
+  const smartVocabSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "SmartVocabPlanCard.tsx"),
+    "utf8",
+  )
+  const topologyControlSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf8",
+  )
+
+  // 1. Item 140: Global single-portal context menu clamping, keyboard nav & clipboard utils
+  const posNormal = clampContextMenuPosition({
+    x: 120,
+    y: 140,
+    menuWidth: 200,
+    menuHeight: 180,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  })
+  const posBottomRight = clampContextMenuPosition({
+    x: 1420,
+    y: 880,
+    menuWidth: 220,
+    menuHeight: 200,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  })
+  const posTopLeft = clampContextMenuPosition({
+    x: -10,
+    y: -5,
+    menuWidth: 200,
+    menuHeight: 160,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  })
+  assert(
+    posNormal.left === 120
+      && posNormal.top === 140
+      && posBottomRight.left >= 8
+      && posBottomRight.left + 220 <= 1440 - 8
+      && posBottomRight.top >= 8
+      && posBottomRight.top + 200 <= 900 - 8
+      && posTopLeft.left === 8
+      && posTopLeft.top === 8,
+    "clampContextMenuPosition must clamp menu cleanly inside all 4 viewport edges",
+  )
+
+  const sampleMenuItems = normalizeContextMenuItems([
+    { type: "separator", id: "s0" },
+    { id: "a", label: "A", disabled: true, onSelect: () => {} },
+    { id: "b", label: "B", onSelect: () => {} },
+    { type: "separator", id: "s1" },
+    { type: "separator", id: "s2" },
+    { id: "c", label: "C", onSelect: () => {} },
+    { type: "separator", id: "s3" },
+  ])
+  assert(
+    sampleMenuItems.length === 4
+      && sampleMenuItems[0]?.id === "a"
+      && sampleMenuItems[2]?.type === "separator"
+      && findNextEnabledMenuIndex(sampleMenuItems, -1, 1) === 1
+      && findNextEnabledMenuIndex(sampleMenuItems, 1, 1) === 3
+      && findNextEnabledMenuIndex(sampleMenuItems, 3, 1) === 1
+      && findNextEnabledMenuIndex(sampleMenuItems, 1, -1) === 3
+      && shouldBypassWorkspaceContextMenu({ shiftKey: true }) === true
+      && shouldBypassWorkspaceContextMenu({ shiftKey: false }) === false,
+    "Context menu helpers must strip duplicate/edge separators, skip disabled/separator items cyclically, and honor Shift+Right-Click escape hatch",
+  )
+
+  assert(
+    clipboardUtilsSource.includes("navigator.clipboard?.writeText")
+      && clipboardUtilsSource.includes("navigator.clipboard?.readText")
+      && clipboardUtilsSource.includes('execCommand("copy")')
+      && clipboardUtilsSource.includes("Object.getOwnPropertyDescriptor")
+      && clipboardUtilsSource.includes("HTMLTextAreaElement.prototype")
+      && clipboardUtilsSource.includes("HTMLInputElement.prototype")
+      && clipboardUtilsSource.includes("setRangeText")
+      && clipboardUtilsSource.includes('new Event("input", { bubbles: true })')
+      && contextMenuSource.includes("createPortal")
+      && contextMenuSource.includes("document.body")
+      && applicationFrame.includes("<WorkspaceContextMenuProvider>")
+      && workspaceSidebar.includes("useWorkspaceContextMenu")
+      && convHistoryModalSource.includes("useWorkspaceContextMenu")
+      && runtimeProjectsSource.includes("useWorkspaceContextMenu")
+      && runtimeTodosSource.includes("useWorkspaceContextMenu")
+      && overview.includes("useWorkspaceContextMenu")
+      && studyOutlineSourceV160.includes("useWorkspaceContextMenu")
+      && chatDock.includes("useWorkspaceContextMenu")
+      && todayAgentCanvas.includes("useWorkspaceContextMenu")
+      && !workspaceSidebar.includes("draggable=")
+      && !overview.includes("draggable="),
+    "Item 140 must mount single-portal WorkspaceContextMenuProvider, sync controlled inputs via prototype setter + setRangeText + bubbling input event, wire all business objects, and keep pointer reorder free of HTML5 DnD",
+  )
+
+  // 2. Item 139 (Home): independent two-column Flex layout, compact empty cards, and single unified Kaoyan bar
+  assert(
+    overview.includes('data-independent-cols="true"')
+      && overview.includes('data-overview-vocab-summary="true"')
+      && !overview.includes("<MaimemoProgressStrip")
+      && overview.includes("PaneResizeHandle")
+      && overview.includes("usePointerReorder")
+      && followUpCardSource.includes("data-followup-empty")
+      && followUpCardSource.includes("today-followup-compact-empty")
+      && compactStyles.includes('.today-center-grid[data-independent-cols="true"]')
+      && compactStyles.includes(".today-study-unified-vocab"),
+    "Item 139 (Home) must use independent flex columns, compact empty cards, and a single unified Kaoyan summary bar",
+  )
+
+  // 3. Item 139 (/study): 1-line topbar, +N planned popover, activeTargetMinutes, 3-in-1 hero card (max 1 alert), 3 tabs
+  const overviewWithActiveTarget = normalizeStudyOverview({
+    plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
+    daysUntilExam: 356,
+    subjects: [
+      { id: "s1", planId: "p", key: "english", activationState: "active", name: "英语一", color: "#4A6349", weeklyTargetMinutes: 420, preferredSlot: "morning", unitLabel: "节", totalUnits: 0, completedUnits: 0, currentFocus: "", sortOrder: 0, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 90, totalDoneMinutes: 90 },
+    ],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 1, doneBlocks: 1, scheduledMinutes: 120, doneMinutes: 90, activeTargetMinutes: 480 },
+    streakDays: 5,
+  })
+  const vocabWithMaimemoTotal = normalizeVocabAutoCompletion({
+    percent: 45,
+    completed: false,
+    finishedWords: 50,
+    totalPlannedWords: 110,
+    maimemoTotalWords: 400,
+    remainingWords: 60,
+    trueNewCount: 24,
+    trueNewCap: 90,
+    studyMinutes: 65,
+    estimatedRemainingMinutes: 35,
+  })
+  const mergedAlert = buildSmartVocabSingleAlert({
+    riskBanner: { level: "avalanche_risk", title: "复习雪崩警戒", reasons: ["明日到期 290 词"], action: "暂停新词" },
+    degraded: true,
+    stale: false,
+    partial: true,
+    asOfLabel: "14:20",
+  })
+  const noAlert = buildSmartVocabSingleAlert({
+    riskBanner: null,
+    degraded: false,
+    stale: false,
+    partial: false,
+    asOfLabel: "14:20",
+  })
+  assert(
+    overviewWithActiveTarget !== null
+      && overviewWithActiveTarget.weekSummary.activeTargetMinutes === 480
+      && resolveStudyWeekTargetMinutes(overviewWithActiveTarget.weekSummary, overviewWithActiveTarget.subjects) === 480
+      && resolveStudyWeekTargetMinutes({ weekStart: "", weekEnd: "", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 120, doneMinutes: 90 }, overviewWithActiveTarget.subjects) === 420
+      && resolveStudyWeekTargetMinutes({ weekStart: "", weekEnd: "", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 120, doneMinutes: 90 }, []) === 120
+      && vocabWithMaimemoTotal.maimemoTotalWords === 400
+      && mergedAlert !== null
+      && mergedAlert.tone === "alert"
+      && mergedAlert.text.includes("复习雪崩警戒")
+      && mergedAlert.text.includes("暂停新词")
+      && mergedAlert.text.includes("部分不完整")
+      && noAlert === null
+      && studyPageSource.includes('data-study-single-header="true"')
+      && studyPageSource.includes('data-study-subject-switcher="true"')
+      && studyPageSource.includes('data-study-planned-popover-trigger="true"')
+      && studyPageSource.includes('data-study-tabs="true"')
+      && studyPageSource.includes("知识大纲")
+      && studyPageSource.includes("深度诊断")
+      && studyPageSource.includes("排程与课表")
+      && !studyPageSource.includes("study-phased-subjects")
+      && !studyPageSource.includes("<MaimemoProgressStrip")
+      && smartVocabSourceV160.includes('data-vocab-single-alert="true"')
+      && !smartVocabSourceV160.includes("study-vocab-degraded-bar")
+      && !studyOutlineSourceV160.includes("study-outline-counts"),
+    "Item 139 (/study) must enforce 1-line header, +N planned popover, activeTargetMinutes & maimemoTotalWords forward compatibility, max 1 merged alert bar, and 3 secondary tabs",
+  )
+
+  // 4. Item 138: Orca unconfigured disambiguation, source.syncToken=none, sync_token_required, 64-hex keygen & bridge guide
+  const orcaUnconfiguredCfg = normalizeOrcaConfig({
+    enabled: false,
+    configured: false,
+    staleAfterSeconds: 900,
+    maskedToken: null,
+    source: { enabled: "env", staleAfterSeconds: "env", syncToken: "none" },
+  })
+  const sysWithUnconfiguredOrca = normalizeSystemStatus({
+    apiBaseUrl: "http://127.0.0.1:4318",
+    workspaceUrl: "http://127.0.0.1:5173",
+    statusPayload: { status: "ok", ready: true },
+    readyPayload: null,
+    healthPayload: null,
+    failedJobs: [],
+    orcaConfigOverride: orcaUnconfiguredCfg,
+  })
+  const orcaTopologyNode = sysWithUnconfiguredOrca.nodes.find((node) => node.id === "orca")
+  const generatedToken = generateOrcaSyncToken()
+  const cmdWithToken = buildOrcaBridgePowerShellCommand({ syncToken: generatedToken, apiBaseUrl: "https://api.example.com" })
+  const cmdWithMask = buildOrcaBridgePowerShellCommand({ syncToken: "********" })
+  const syncTokenRequiredMsg = describeOrcaConfigError(
+    new PersonaApiError("sync_token_required", 400, { error: "sync_token_required" }, "sync_token_required"),
+    "fallback",
+  )
+  assert(
+    orcaUnconfiguredCfg !== null
+      && orcaUnconfiguredCfg.source.syncToken === "none"
+      && formatOrcaSyncTokenSourceLabel("none", false) === "未配置凭据"
+      && formatOrcaSyncTokenSourceLabel("env", false) === "未配置凭据"
+      && formatOrcaSyncTokenSourceLabel("db", true) === "DB 覆盖"
+      && formatOrcaSyncTokenSourceLabel("env", true) === "环境变量"
+      && orcaTopologyNode?.detail === "未配置 syncToken"
+      && /^[0-9a-f]{64}$/.test(generatedToken)
+      && cmdWithToken.includes(generatedToken)
+      && cmdWithToken.includes("ORCA_BRIDGE_ROOT")
+      && cmdWithToken.includes("ORCA_BRIDGE_CONFIG")
+      && cmdWithToken.includes("node apps/persona/scripts/orca-bridge.mjs --poll 30")
+      && !cmdWithMask.includes("********")
+      && cmdWithMask.includes("$env:ORCA_SYNC_TOKEN = '<你的 syncToken>'")
+      && syncTokenRequiredMsg.includes("一键生成")
+      && topologyControlSourceV160.includes("配置 syncToken 后自动生效")
+      && topologyControlSourceV160.includes("请先点击「一键生成」或输入至少 16 字节的 syncToken")
+      && topologyControlSourceV160.includes("一键随机生成")
+      && topologyControlSourceV160.includes("本机桥接启动指引"),
+    "Item 138 must disambiguate unconfigured Orca state, support source.syncToken=none and sync_token_required, generate 64-hex tokens, and provide safe PowerShell bridge launch command",
+  )
+
+  // 5. Global zero native browser dialog check across all v1.6.0 touched/created files
+  for (const [label, src] of [
+    ["clipboardUtils.ts", clipboardUtilsSource],
+    ["WorkspaceContextMenu.tsx", contextMenuSource],
+    ["TodayFollowUpCard.tsx", followUpCardSource],
+    ["ConversationHistoryModal.tsx", convHistoryModalSource],
+    ["RuntimeProjectsPanel.tsx", runtimeProjectsSource],
+    ["RuntimeTodosPanel.tsx", runtimeTodosSource],
+    ["StudyOutlinePanel.tsx", studyOutlineSourceV160],
+    ["SmartVocabPlanCard.tsx", smartVocabSourceV160],
+    ["StudyWorkspacePage.tsx", studyPageSource],
+    ["TopologyControlPanel.tsx", topologyControlSourceV160],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must never call window.confirm/alert/prompt`,
+    )
+  }
 }
 
 function assert(condition: unknown, message: string): asserts condition {
