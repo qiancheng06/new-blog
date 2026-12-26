@@ -1,4 +1,4 @@
-import { addDays, daysBetween } from "./time.js"
+import { addDays, daysBetween, studyDay } from "./time.js"
 
 export type Word = {
   voc_id: string
@@ -82,7 +82,7 @@ export function diagnose(asOf: string, progress: { finished: number; total: numb
   const summary = { finished: progress.finished, total: progress.total, studyMinutes: Math.round(progress.study_time / 60000),
     newCount, reviewCount: words.length - newCount, unstartedCount, inProgressCount: unfinished.length - unstartedCount,
     trueNewCount: vague + forget, knownRate, trueNewDensity }
-  const day = shanghai(asOf)
+  const day = studyDay(Date.parse(asOf))
   const due = Array<number>(7).fill(0)
   const added = new Map<string, string>()
   for (const record of records) {

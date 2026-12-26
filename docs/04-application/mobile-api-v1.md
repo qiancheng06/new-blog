@@ -32,7 +32,7 @@ Workspace 的设备管理和 Android、Windows 配对设备数据同步使用两
 
 [学习计划与课表契约](study-plan.md) 提供双端完整 JSON、时区与空档规则、打卡去重和管理写入样例。学习接口与每日复盘校验设备令牌时不更新最近访问时间，预览和复盘不写库。
 
-W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标注根路径的除外。代理在转给 Persona 前剥离外部前缀 `/persona-api`。例如外部 `GET /persona-api/api/mobile/v1/health` 对应后端 `GET /api/mobile/v1/health`。W 沿用工作台网关与各路由的来源限制。除配对、刷新和 CORS 预检外，M 先验设备访问令牌，缺失、错误、过期、已撤销均为 `401`，有效令牌带不受信任的 Origin 为 `403`。Web 管理面拒绝设备凭据，M 未列出的方法或路由为 `404`。设备种类不改变权限。
+W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标注根路径的除外。代理在转给 Persona 前剥离外部前缀 `/persona-api`。例如外部 `GET /persona-api/api/mobile/v1/health` 对应后端 `GET /api/mobile/v1/health`。W 沿用工作台网关与各路由的来源限制。除配对、刷新和 CORS 预检外，M 先验设备访问令牌，缺失、错误、过期、已撤销均为 `401`，有效令牌带不受信任的 Origin 为 `403`。Web 管理面拒绝设备凭据，M 未列出的方法或路由为 `404`。新增管理权限仅对已配对 Windows 设备开放，见下节。
 
 | W 方法与路径 | M 方法与路径 | 参数、结果及边界 |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
-| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。计划修改返回 {plan} |
+| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。返回 dayCutoffHour=3 和实际 currentStudyDate。计划修改返回 {plan} |
 | POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
 | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | 200 {subjectId,activationState,nodes,progress,needsReview}，整科写支持 replace 和 merge |
 | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | 201/200 {node}，删除 200 {id,deleted}。详见[三步大纲](study-plan.md#科目聚焦与三步大纲) |
@@ -94,6 +94,22 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | GET、POST /blog · GET、PUT、PATCH /blog/:id | — | Workspace Next.js 本机博客发布，不经 Persona 设备接口 |
 
 写入使用 `application/json`。除头像外正文仍限 64 KiB。项目、待办、工作状态、审核都沿用原用例和审计事务。设备数据接口省略归档路径，含可识别密钥、凭据或本机路径的展示字段会被遮盖。记忆列表先按可见性和状态筛选，再计算 total 和分页。总结列表按原分页窗口剔除不可见来源，可能出现短页。复盘、生成、读取和归档均核对当日可见性，无法安全展示的总结不下发。设备审核别名沿用相同校验、默认理由和审计，只有接受时可以修订键和值。
+
+## Windows 管理入口
+
+以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study 路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置与调度 PUT。没有设备管理、脚本上传、进程或发布管理权限。
+
+| 两端方法及后缀 | 请求与响应摘要 |
+| --- | --- |
+| GET /status | topology 含 maimemo、orca、queues、schedulers、telegram、llm。保留旧字段和 M 最近事件过滤 |
+| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test | PUT `{"dailyGoal":50}`，测试 `{}` → `{"ok":true,"status":"ok","errorMessage":null}` |
+| GET、PUT /integrations/orca/config | `{"enabled":false,"staleAfterSeconds":900}`，syncToken 可清除，返回 maskedToken |
+| GET、PUT /integrations/telegram/config，POST /integrations/telegram/test | `{"enabled":false,"botToken":null,"allowedChatIds":[]}`，返回实际 status、requiresRestart 和掩码；测试 `{}` 返回 ok、username、errorMessage |
+| GET、PUT /integrations/llm/config，POST /integrations/llm/test | `{"model":"deepseek-chat"}`，换 baseUrl 需授权端点及新 apiKey。测试 `{}` 返回 ok、status、latencyMs、model、errorMessage |
+| GET /system/schedulers，PUT /system/schedulers/:id，POST /system/schedulers/:id/run | `{"schedulers":[]}` 结构，id 为 daily_summary 或 obsidian_snapshot，PUT `{"scheduleTime":"03:15"}` 重订时器，run `{}` 返回 ok 及任务字段，允许停用时运行 |
+| GET /system/queues/failures?queue=all&limit=30，POST /system/queues/:queue/retry 和 /clear-failed | 返回 items 和 limit，操作指定 background、analysis 或 conversation，传 `{"jobId":"j1"}` 或 `{"all":true}`，返回 succeeded、skipped、failed、reasons |
+
+[完整请求与响应、错误码和运行边界](management.md)。DB 逐项优先，省略保留。新集成凭据传 null 屏蔽环境值，墨墨 clearApiKey=true 回退环境。主进程热更新，单独 API 缺少轮询管理器时按 requiresRestart 提示启动完整进程。学习接口的日期规则见[上海学习日](study-plan.md#上海学习日)。
 
 ## 数据接口
 
@@ -388,7 +404,7 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 - status=ok 时 errorMessage 为 null。finished、total、studyTimeMs 为非负整数，remaining 最低为 0，completionPercent 四舍五入到整数、最高 100、总量为零时为 0。studyMinutes 为毫秒除 60000 后四舍五入。fetchedAt 是最近成功的 UTC ISO 时间。
 - cached 表示复用快照或缓存结果。TTL 默认 90 秒，强刷与失败均有 15 秒冷却。过期或跨日快照 status=stale，stale=true。跨日提示“非今日”，不可当作今日进度。失败时 status 为 unauthorized（上游 401/403）、rate_limited（429）或 error，errorMessage 为脱敏中文。保留上次进度时 stale=true，无快照时 progress 和 fetchedAt 为 null、stale=false。无服务端凭据下发。
 
-专用 GET 与 overview.maimemo 都含 carryover。按 PERSONA_TIME_ZONE（默认 Asia/Shanghai）从每日 01:00 起算，00:00–00:59 归前一天。昨日缺快照时 yesterdayDate 为 null，昨日三项为 0。过去七天只累计有快照且余词为正的日期，不含当前学习日。两端回环示例摘录如下。
+专用 GET 与 overview.maimemo 都含 carryover。按 Asia/Shanghai 从每日 03:00 起算，00:00–02:59:59.999 归前一天。昨日缺快照时 yesterdayDate 为 null，昨日三项为 0。过去七天只累计有快照且余词为正的日期，不含当前学习日。两端回环示例摘录如下。
 
 ```json
 {"carryover":{"yesterdayDate":"2026-12-23","yesterdayFinished":41,"yesterdayTotal":100,"yesterdayRemaining":59,"recentUnfinishedDays":2,"recentRemainingTotal":64}}
@@ -434,16 +450,16 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 {"configured":true,"status":"error","cached":false,"stale":false,"errorMessage":"墨墨进度暂时不可用，请稍后重试"}
 ```
 
-超时、传输、格式错误或上游 HTTP 200 但 errors 非空或 success=false 时使用 error。上游 401/403 使用 unauthorized（墨墨 API Key 无效或已过期，请检查后重试），上游 429 或本地超限使用 rate_limited（墨墨请求过于频繁，请稍后重试）。同配置当天有完整快照时，在上述失败状态下返回原 asOf、partial=false 和原五段，cached 与 stale 均为 true。须展示旧数据提示，不能按当前安全状态解释。请求中切换配置或跨上海日界返回 HTTP 409 `{"error":"configuration_changed"}`，重新读取。
+超时、传输、格式错误或上游 HTTP 200 但 errors 非空或 success=false 时使用 error。上游 401/403 使用 unauthorized（墨墨 API Key 无效或已过期，请检查后重试），上游 429 或本地超限使用 rate_limited（墨墨请求过于频繁，请稍后重试）。同配置当天有完整快照时，在上述失败状态下返回原 asOf、partial=false 和原五段，cached 与 stale 均为 true。须展示旧数据提示，不能按当前安全状态解释。请求中切换配置或跨上海 03:00 学习日界返回 HTTP 409 `{"error":"configuration_changed"}`，重新读取。
 
 ### 落地口径
 
-- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海日期隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 01:00 余词口径。诊断明细不落盘。
+- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海学习日隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 03:00 余词口径。诊断明细不落盘。
 - Today 对外保持 GET。后端只读调用墨墨 POST JSON RPC，默认路径前缀为 `https://open.maimemo.com/open/api/v1/memo/study/`。get_study_progress 发送空对象，取 progress 或直接返回的三个字段。get_today_items 取 today_items，query_study_records 取 records，两者均传空 voc_ids、spellings 和 limit=1000。记录默认 as_count=false，标签缺失或记录不完整时在预算内用 tags=["STICKING"] 和 as_count=true 补查 count。三路均优先读取 data，缺失或为 null 时读取外层。
 - 官方 SDK 1.3.1 未声明 offset。仅在响应明确提供 next_offset 或回显 offset 时续页，按 voc_id 去重。满页无法确认完整性、重复、缺行或仅有非零计数而无明细时提示 partial。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
 - 按 voc_id 去重，保留首条有效记录。重复、无效行、缺页、页数截断、总量或完成数不一致、今日词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
 - finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
-- next_study_date 以 Asia/Shanghai 零点切日，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
+- D 为 asOf 所在的上海学习日（03:00 换日），上游 next_study_date 仍按其上海公历日期归桶，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
 - 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
 - 仅可信个人会话按本轮墨墨速度、背词进度或复习压力等线索开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据，普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
 

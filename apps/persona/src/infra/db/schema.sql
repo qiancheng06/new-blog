@@ -805,3 +805,9 @@ CREATE TABLE IF NOT EXISTS timetable_overrides (
      OR (action = 'reschedule' AND new_date IS NOT NULL AND new_start_time IS NOT NULL
          AND new_end_time IS NOT NULL AND new_end_time > new_start_time))
 );
+
+-- JSON contains only explicitly set fields. Missing fields inherit startup defaults.
+CREATE TABLE IF NOT EXISTS runtime_settings (
+  scope TEXT PRIMARY KEY,
+  overrides TEXT NOT NULL CHECK (json_valid(overrides) AND json_type(overrides) = 'object')
+);

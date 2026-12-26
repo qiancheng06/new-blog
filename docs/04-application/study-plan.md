@@ -29,17 +29,26 @@
 | POST /study/timetable/overrides | 仅 W | 201 `{override}` |
 | GET /reviews/daily | W、M | 200 既有复盘增加可选 studySummary |
 
-W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本机环境使用，省略 Origin 和 Authorization。携带设备凭据访问 W 返回 403。学习 PUT 预检仅对 W 课表及标准整科大纲路径开放。M 在解析请求体前检查 [配对 Bearer](mobile-api-v1.md)，缺失、错误、过期、撤销均为 401，有效令牌加不可信 Origin 或尝试课表管理写入为 403。M 延用设备敏感字符串脱敏。学习及复盘路由不更新设备最近访问时间。
+W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本机环境使用，省略 Origin 和 Authorization。携带设备凭据访问 W 返回 403。学习 PUT 预检对 W 课表及标准整科大纲路径开放，Tauri 可预检 M 整科大纲路径。M 在解析请求体前检查 [配对 Bearer](mobile-api-v1.md)，缺失、错误、过期、撤销均为 401，有效令牌加不可信 Origin 或尝试课表管理写入为 403。M 延用设备敏感字符串脱敏。学习及复盘路由不更新设备最近访问时间。
 
 写入提交 `Content-Type: application/json` 对象，除整科大纲外最大 64 KiB。布尔值使用 JSON true/false，分钟、计数、周次、排序、年份为整数，日期是 `YYYY-MM-DD`，时分是 `HH:mm`，时间戳为带偏移的字符串。所有 ID 都按不透明字符串处理。下例将服务端生成的 UUID 缩为 p、s1、b 等，调用时使用实际响应值。示例均为模拟数据，按节独立说明。
 
+## 上海学习日
+
+学习日固定为 Asia/Shanghai 每日 03:00 至次日 03:00 前。2029-01-01 02:59:59.999 仍是 2028-12-31，03:00:00 起进入 2029-01-01 和新一周。W 和 M 的 GET /study/overview 始终返回 `{"dayCutoffHour":3,"currentStudyDate":"2028-12-31"}` 等字段，即使传 date 或 weekStart，currentStudyDate 也只表示请求当时的学习日。
+
+- todayBlocks、周一至周日的周汇总、streakDays、弹性补学、学习上下文和复盘中的 studySummary 按归属日期。显式查询日直接使用。旧记录不批量改写，打卡不重新计算归属。自然日复盘的其他内容、原日历和课程时间不偏移，默认 todayCourses 取当前自然日，显式 date 取该自然日。
+- 例如 POST /study/blocks 传 `{"subjectId":"s1","startsAt":"2029-01-01T02:30:00+08:00","endsAt":"2029-01-01T03:30:00+08:00"}`，响应 block 中 date 为 2028-12-31，dayOffset 为 1，时长 60 分钟，真实起止不变。改开始时间和顺延同理。按实际时刻检查相邻日期冲突，自动排程时间窗仍按自然时间，跨 03:00 时拆分空档并分别扣减配额。
+- 墨墨今日进度快照、昨日余词、诊断缓存和预测起点都按当前学习日。跨 03:00 的旧进度标记 stale，诊断在途请求返回 409 configuration_changed。
+
 ## 概览与统计
 
-`GET /study/overview?date=2027-03-01&weekStart=2027-03-01`。date 默认 `PERSONA_TIME_ZONE` 的今天（默认 Asia/Shanghai），weekStart 默认该日所在周周一。可独立传另一周的周一，影响周统计。日期按公历校验，学习接口年份范围 1900–9998。首次读取在同一立即事务内复查、创建计划与四科。重复读取不补种、不重置编辑。学校、专业、激活学期缺失时为 null。
+`GET /study/overview?date=2027-03-01&weekStart=2027-03-01`。date 默认当前学习日，weekStart 默认该日所在周周一。可独立传另一周的周一，影响周统计。日期按公历校验，学习接口年份范围 1900–9998。首次读取在同一立即事务内复查、创建计划与四科。重复读取不补种、不重置编辑。学校、专业、激活学期缺失时为 null。
 
 ```json
 {
   "plan":{"id":"p","title":"2028 考研","examYear":2028,"examDate":"2027-12-18","targetSchool":null,"targetMajor":null,"stage":"foundation","dailyTargetMinutes":360,"createdAt":"2027-03-01T00:00:00.000Z","updatedAt":"2027-03-01T00:00:00.000Z"},
+  "dayCutoffHour":3,"currentStudyDate":"2027-03-01",
   "daysUntilExam":292,
   "subjects":[
     {"id":"s1","planId":"p","key":"math1","activationState":"planned","totalNodes":3,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"数学一","color":"#4A6349","weeklyTargetMinutes":900,"preferredSlot":"morning","unitLabel":"讲","totalUnits":36,"completedUnits":0,"currentFocus":"","sortOrder":0,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0},
@@ -158,7 +167,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 ## 时间盒、课次与空档
 
-`GET /study/blocks?startDate=2027-03-01&endDate=2027-03-01&dayStart=08:00&dayEnd=12:00`。区间含首尾，最多 400 日。startDate 默认本地今天，endDate 默认 startDate。时间窗默认 08:00–22:30，必须同日递增，仅限制空档和自动排程。请求整周传周一到周日。未导入课表时 courses 为空数组。
+`GET /study/blocks?startDate=2027-03-01&endDate=2027-03-01&dayStart=08:00&dayEnd=12:00`。区间含首尾，最多 400 日。startDate 默认当前学习日，endDate 默认 startDate。时间窗默认 08:00–22:30，必须同日递增，仅限制空档和自动排程。请求整周传周一到周日。未导入课表时 courses 为空数组。
 
 ```json
 {
@@ -173,7 +182,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 空档按半开区间计算，裁剪窗口并合并相邻或重叠占用。扣除投影课程、所有相交且未删除的定时日历事件（含跨日及已完成，不含全天）、非 skipped 学习块及其前后各 15 分钟、午休 12:00–13:30、晚餐 18:00–19:00。非整分钟占用向外取整。空档不足 60 分钟仍展示。
 
-`POST /study/blocks` 最小请求和 201 响应如下。时间戳用带偏移 RFC3339，支持 Z，精确到整分钟。服务端按真实瞬间转换到配置时区，普通块在 date 当天开始，最晚结束于次日 00:00，结束晚于开始。新建或改时自动计算 durationMinutes，传入时须与实际差值相同。已有块仅打卡等不改时操作保留原计划分钟。可显式传 dayOffset=1 将次日收尾归属 date，实际起止须在次日，最晚到再下一天零点。默认 dayOffset=0。手动块不受自动时长或作息限制。title 默认科目名，最长 80 字符，notes 最长 1000 字符，status 默认 scheduled，也可为 done 或 skipped。source 由服务端决定，只可能为 manual 或 auto。
+`POST /study/blocks` 最小请求和 201 响应如下。时间戳用带偏移 RFC3339，支持 Z，精确到整分钟。服务端按真实瞬间转换到 Asia/Shanghai，最晚结束于次日 00:00，结束晚于开始。新建或改时自动计算 durationMinutes，传入时须与实际差值相同。已有块仅打卡等不改时操作保留原计划分钟。date 可省略，也可传开始自然日或已经算好的学习日。新建或移动开始时间时由服务端计算 date 和 dayOffset，不重复减一天。手动块不受自动时长或作息限制。title 默认科目名，最长 80 字符，notes 最长 1000 字符，status 默认 scheduled，也可为 done 或 skipped。source 由服务端决定，只可能为 manual 或 auto。
 
 ```json
 {"subjectId":"s1","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}
@@ -222,7 +231,7 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 确认时将同一请求中的 dryRun 改成 false。服务端在立即事务内重新读取占用、计算并落库。预览不预留资源，中间有修改时以提交结果为准。两次响应都只返回拟新增或实际新增的块，按开始时间排序。提交时 dryRun 为 false，块的 id、createdAt、updatedAt 为实际字符串。generatedMinutes 仅合计新增分钟。replacedIds 列出拟移除或已移除的块，开启替换且窗口太窄时可能只删除而没有新增。
 
 - 只替换指定日期范围内未绑定节点的 auto 且 scheduled 的块。manual、done、skipped 及日期范围外的块均保留。时间窗只约束新排班，替换按日期执行。
-- 每周单独从未归档且 active 科目的目标中扣除该自然周所有保留占用，包括请求区间外的任务。每天也扣除该日已占用的学习时长。同日优先覆盖可用的偏好时段，其次按较大的剩余缺口、科目顺序分配，无法匹配时使用其他空档。12 点前为上午，12 至 18 点为下午，此后为晚上。
+- 每周单独从未归档且 active 科目的目标中扣除该学习周所有保留占用，包括请求区间外的任务。每天也扣除该日已占用的学习时长。同日优先覆盖可用的偏好时段，其次按较大的剩余缺口、科目顺序分配，无法匹配时使用其他空档。12 点前为上午，12 至 18 点为下午，此后为晚上。
 - 每块 60–120 分钟，两学习块间至少留 15 分钟，不跨餐休、课程或定时事件。日目标、周目标或空档不足 60 分钟时保留缺口。weeks 每周列出排完后各有效科目的非负剩余分钟。缺口不跨周结转。预览不写表、不追加 Event。
 
 ## 课表管理和读取
@@ -283,11 +292,11 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
 
 ## 弹性补学
 
-`GET /study/overview?date=YYYY-MM-DD` 的 carryover 包含 windowDays=7、unfinishedCount、unfinishedMinutes、blocks 和 bySubject。只计查询日前七个自然日（含第七日、不含查询日）归属的 scheduled 块，按日期倒序、开始时间升序。块返回 id、date、subjectId、subjectName、title、startsAt、endsAt、dayOffset、durationMinutes、status、outlineNodeId、outlineStep、notes（空为 null）。bySubject 按 subjectId 和 subjectName 汇总数量与计划分钟。空队列返回两个 0 和两个空数组。
+`GET /study/overview?date=YYYY-MM-DD` 的 carryover 包含 windowDays=7、unfinishedCount、unfinishedMinutes、blocks 和 bySubject。只计查询日前七个学习日（含第七日、不含查询日）归属的 scheduled 块，按日期倒序、开始时间升序。块返回 id、date、subjectId、subjectName、title、startsAt、endsAt、dayOffset、durationMinutes、status、outlineNodeId、outlineStep、notes（空为 null）。bySubject 按 subjectId 和 subjectName 汇总数量与计划分钟。空队列返回两个 0 和两个空数组。
 
 单条 POST 传 `{"action":"complete"}` 补勾并记录 completedAt，按原日累计完成分钟，不额外增加科目单位。传 `{"action":"dismiss"}` 跳过并追加备注。传 `{"action":"reschedule","targetDate":"2026-12-25"}` 保留科目、标题和计划分钟，新建 manual 块并跳过原块，两边备注记录来源或去向。返回 `{block}`，顺延另含 replacement。实际写入要求原块仍为 scheduled、归属日早于当地今天且实际已结束。重复处理或未过期返回 409，缺失为 404。
 
-targetDate 默认当地今天，不能早于今天。可成对指定 startsAt 和 endsAt，按普通块校验实际时长、课表、定时日历和学习块冲突。省略时从 09:30–23:30 尚未过去的空档中选第一个足够长的时段，沿用用餐和学习块间隔规则。参数非法为 400，冲突或无空档为 409，原块不变。
+targetDate 默认当前学习日，手动指定时段则默认按开始时间归属，不能早于当前学习日。凌晨自动顺延在当前自然日剩余的 00:00–03:00 窗口找空档。可成对指定 startsAt 和 endsAt，按普通块校验实际时长、课表、定时日历和学习块冲突。其他情况省略时从 09:30–23:30 尚未过去的空档中选第一个足够长的时段，沿用用餐和学习块间隔规则。参数非法为 400，冲突或无空档为 409，原块不变。
 
 批量 POST 传 `{}` 默认处理今天之前七日队列，或传 `{"targetDate":"2026-12-25","blockIds":["b1","b2"]}` 按指定顺序去重处理。立即事务内逐项分配，返回 targetDate、rescheduledCount、unplacedCount、rescheduled（每项含 block、replacement）、unplaced（每项含 id、reason）。未放入项保留原状态，异常回滚。所有操作均保留历史。
 
@@ -354,16 +363,16 @@ targetDate 默认当地今天，不能早于今天。可成对指定 startsAt �
 {"configured":true,"status":"error","cached":false,"stale":false,"errorMessage":"墨墨进度暂时不可用，请稍后重试"}
 ```
 
-超时、传输、格式错误或上游 HTTP 200 但 errors 非空或 success=false 时使用 error。上游 401/403 使用 unauthorized（墨墨 API Key 无效或已过期，请检查后重试），上游 429 或本地超限使用 rate_limited（墨墨请求过于频繁，请稍后重试）。同配置当天有完整快照时，在上述失败状态下返回原 asOf、partial=false 和原五段，cached 与 stale 均为 true。须展示旧数据提示，不能按当前安全状态解释。请求中切换配置或跨上海日界返回 HTTP 409 `{"error":"configuration_changed"}`，重新读取。
+超时、传输、格式错误或上游 HTTP 200 但 errors 非空或 success=false 时使用 error。上游 401/403 使用 unauthorized（墨墨 API Key 无效或已过期，请检查后重试），上游 429 或本地超限使用 rate_limited（墨墨请求过于频繁，请稍后重试）。同配置当天有完整快照时，在上述失败状态下返回原 asOf、partial=false 和原五段，cached 与 stale 均为 true。须展示旧数据提示，不能按当前安全状态解释。请求中切换配置或跨上海 03:00 学习日界返回 HTTP 409 `{"error":"configuration_changed"}`，重新读取。
 
 ### 落地口径
 
-- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海日期隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 01:00 余词口径。诊断明细不落盘。
+- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海学习日隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 03:00 余词口径。诊断明细不落盘。
 - Today 对外保持 GET。后端只读调用墨墨 POST JSON RPC，默认路径前缀为 `https://open.maimemo.com/open/api/v1/memo/study/`。get_study_progress 发送空对象，取 progress 或直接返回的三个字段。get_today_items 取 today_items，query_study_records 取 records，两者均传空 voc_ids、spellings 和 limit=1000。记录默认 as_count=false，标签缺失或记录不完整时在预算内用 tags=["STICKING"] 和 as_count=true 补查 count。三路均优先读取 data，缺失或为 null 时读取外层。
 - 官方 SDK 1.3.1 未声明 offset。仅在响应明确提供 next_offset 或回显 offset 时续页，按 voc_id 去重。满页无法确认完整性、重复、缺行或仅有非零计数而无明细时提示 partial。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
 - 按 voc_id 去重，保留首条有效记录。重复、无效行、缺页、页数截断、总量或完成数不一致、今日词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
 - finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
-- next_study_date 以 Asia/Shanghai 零点切日，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
+- D 为 asOf 所在的上海学习日（03:00 换日），上游 next_study_date 仍按其上海公历日期归桶，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
 - 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
 - 仅可信个人会话按本轮墨墨速度、背词进度或复习压力等线索开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据，普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
 

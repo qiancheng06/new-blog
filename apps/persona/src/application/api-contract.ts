@@ -852,7 +852,7 @@ async function verifyStatusSignals(portNumber: number): Promise<void> {
   const chatId = -98261547901
   const secret = `${contractTag}-private`
   const read = async (path: string, expected: number) => {
-    const response = await fetch(base + path, { headers: { Origin: "https://untrusted.example" } })
+    const response = await fetch(base + path, { headers: path === "/api/status" ? {} : { Origin: "https://untrusted.example" } })
     assert(response.status === expected, `${path} unexpected HTTP status`)
     assert(!response.headers.has("access-control-allow-origin"), "status probes must preserve origin policy")
     const text = await response.text()
@@ -881,6 +881,8 @@ async function verifyStatusSignals(portNumber: number): Promise<void> {
       hermesApiEndpoint: "http://127.0.0.1:8642/v1/chat/completions",
       openaiApiKey: secret, analysisApiKey: secret, telegramToken: secret, telegramAllowedChatIds: [chatId],
     })
+    assert((await fetch(base + "/api/status", { headers: { Origin: "https://untrusted.example" } })).status === 403,
+      "management topology requires a trusted origin")
     const body = await read("/api/status", 200)
     assert(body.ready && body.status === "degraded", "failed jobs should degrade without blocking readiness")
     deepStrictEqual(body.runtime, { apiListening: true, timeZone: "Asia/Shanghai", sqliteConnected: true })

@@ -1,7 +1,10 @@
 import { assertRuntimeConfig, config } from "../config/index.js"
 import { z } from "zod"
 
-const API_URL = "https://api.deepseek.com/v1/chat/completions"
+export const API_URL = "https://api.deepseek.com/v1/chat/completions"
+
+// The independent analysis connection must never inherit a rotated Companion credential.
+const analysisFallback = () => config.analysisFallbackKey ?? config.openaiApiKey
 
 export interface RecallCall {
   id: string
@@ -236,7 +239,8 @@ async function createChatCompletion(options: ChatCompletionOptions): Promise<str
     ? options.apiKey
     : usesHermes
       ? config.hermesApiKey
-      : options.jsonResponse && options.apiKey ? options.apiKey : config.openaiApiKey
+      : options.jsonResponse || options.actionSignal ? options.apiKey || analysisFallback() : config.openaiApiKey
+  if (!options.endpoint && !apiKey) throw new Error("LLM credentials unavailable")
   const model = options.model ?? (usesHermes ? config.hermesModel : config.llmModel)
 
   const body = JSON.stringify({
@@ -341,7 +345,7 @@ export async function callChatActions(
   if (config.llmProvider === "mock") return { actions: [] }
   const content = await createChatCompletion({
     endpoint: connection.endpoint || config.analysisEndpoint || undefined,
-    apiKey: connection.endpoint ? connection.apiKey : config.analysisApiKey || config.openaiApiKey || undefined,
+    apiKey: connection.endpoint ? connection.apiKey : config.analysisApiKey || analysisFallback() || undefined,
     model: connection.endpoint ? connection.model : config.analysisModel,
     messages: [
       { role: "system", content: systemPrompt },
@@ -367,7 +371,7 @@ export async function callAnalysis(
   const historyText = history?.trim()
   const content = await createChatCompletion({
     endpoint: connection.endpoint ?? (config.analysisEndpoint || undefined),
-    apiKey: connection.apiKey ?? (config.analysisApiKey || config.openaiApiKey || undefined),
+    apiKey: connection.endpoint ? connection.apiKey : config.analysisApiKey || analysisFallback() || undefined,
     model: connection.model ?? config.analysisModel,
     messages: [
       { role: "system", content: systemPrompt },
