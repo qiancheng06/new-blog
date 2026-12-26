@@ -82,19 +82,27 @@ export function overview({ date, weekStart, currentStudyDate, courseDate }: Retu
   }
 
   const table = readTimetable()
+  const subjectViews = bySubject.map(({ subject, week }) => {
+    const isEnglish = englishSubject?.id === subject.id
+    return {
+      ...subject, ...outlineProgress(subject.id),
+      weekScheduledMinutes: week.scheduledMinutes,
+      weekDoneMinutes: week.doneMinutes + (isEnglish ? englishExtraWeekMinutes : 0),
+      totalDoneMinutes: (totals.find(row => row.subjectId === subject.id)?.minutes ?? 0) + (isEnglish ? englishExtraTotalMinutes : 0),
+    }
+  })
+  const mergedWeekSummary = {
+    ...weekSummary,
+    doneMinutes: subjectViews.reduce((sum, subject) => sum + subject.weekDoneMinutes, 0),
+    activeTargetMinutes: subjectViews
+      .filter(subject => !subject.archived && subject.activationState === "active")
+      .reduce((sum, subject) => sum + subject.weeklyTargetMinutes, 0),
+  }
   return {
     plan, currentStudyDate, dayCutoffHour, daysUntilExam: daysBetween(date, plan.examDate),
-    subjects: bySubject.map(({ subject, week }) => {
-      const isEnglish = englishSubject?.id === subject.id
-      return {
-        ...subject, ...outlineProgress(subject.id),
-        weekScheduledMinutes: week.scheduledMinutes,
-        weekDoneMinutes: week.doneMinutes + (isEnglish ? englishExtraWeekMinutes : 0),
-        totalDoneMinutes: (totals.find(row => row.subjectId === subject.id)?.minutes ?? 0) + (isEnglish ? englishExtraTotalMinutes : 0),
-      }
-    }),
+    subjects: subjectViews,
     activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(courseDate, courseDate, table),
-    weekSummary, streakDays, carryover: carryover(plan.id, date),
+    weekSummary: mergedWeekSummary, streakDays, carryover: carryover(plan.id, date),
     vocabPlan: getVocabPlanOverview(date),
   }
 }

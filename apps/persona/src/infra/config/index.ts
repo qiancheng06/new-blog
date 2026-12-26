@@ -226,6 +226,10 @@ export function parseOrcaSyncToken(value = ""): string {
   return isPlaceholderOrEmpty(value) || placeholder.test(value) ? "" : value
 }
 
+export function validateOrcaSyncToken(value: string): boolean {
+  return Boolean(parseOrcaSyncToken(value))
+}
+
 function parseOrcaStaleSeconds(value = ""): number {
   const seconds = Number(value)
   return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(seconds * 1000) ? seconds : 900

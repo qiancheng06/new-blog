@@ -727,6 +727,21 @@ CREATE TABLE IF NOT EXISTS study_vocab_daily_checkins (
   PRIMARY KEY(account, date)
 );
 
+CREATE TABLE IF NOT EXISTS study_vocab_plan_snapshots (
+  account TEXT NOT NULL,
+  date TEXT NOT NULL,
+  data_status TEXT NOT NULL,
+  partial INTEGER NOT NULL DEFAULT 0 CHECK(partial IN (0,1)),
+  as_of TEXT,
+  maimemo_finished INTEGER NOT NULL DEFAULT 0 CHECK(maimemo_finished >= 0),
+  maimemo_total INTEGER NOT NULL DEFAULT 0 CHECK(maimemo_total >= 0),
+  study_time_ms INTEGER NOT NULL DEFAULT 0 CHECK(study_time_ms >= 0),
+  diagnosis_json TEXT,
+  word_breakdown_json TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(account, date)
+);
+
 CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots (
   account TEXT NOT NULL,
   date TEXT NOT NULL,

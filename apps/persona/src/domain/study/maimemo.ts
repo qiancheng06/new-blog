@@ -392,14 +392,68 @@ export function remainingWords(date = studyDay()) {
 }
 
 export type Diagnosis = ReturnType<typeof diagnose>
+export type WordBreakdown = {
+  newTotal: number
+  newFinished: number
+  newStarted: number
+  reviewTotal: number
+  reviewFinished: number
+  reviewUnfinished: number
+  screeningDone: boolean
+}
 type DiagnosisSession = {
   identity: string
   day: string
   snapshot?: Diagnosis
-  lastWords?: { newTotal: number; newFinished: number; newStarted: number; reviewTotal: number; reviewFinished: number; reviewUnfinished: number; screeningDone: boolean }
+  lastWords?: WordBreakdown
   pending?: ReturnType<typeof refreshDiagnosis>
 }
 let session: DiagnosisSession | undefined
+
+export function saveVocabPlanSnapshot(entry: {
+  account: string
+  date: string
+  dataStatus: string
+  partial: boolean
+  asOf: string
+  maimemoFinished: number
+  maimemoTotal: number
+  studyTimeMs: number
+  diagnosis: Diagnosis
+  wordBreakdown: WordBreakdown
+}) {
+  run(
+    `INSERT INTO study_vocab_plan_snapshots(
+       account, date, data_status, partial, as_of,
+       maimemo_finished, maimemo_total, study_time_ms,
+       diagnosis_json, word_breakdown_json, updated_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(account, date) DO UPDATE SET
+       data_status=excluded.data_status,
+       partial=excluded.partial,
+       as_of=excluded.as_of,
+       maimemo_finished=excluded.maimemo_finished,
+       maimemo_total=excluded.maimemo_total,
+       study_time_ms=excluded.study_time_ms,
+       diagnosis_json=excluded.diagnosis_json,
+       word_breakdown_json=excluded.word_breakdown_json,
+       updated_at=excluded.updated_at
+     WHERE excluded.updated_at >= study_vocab_plan_snapshots.updated_at`,
+    [
+      entry.account,
+      entry.date,
+      entry.dataStatus,
+      entry.partial ? 1 : 0,
+      entry.asOf,
+      Math.max(0, Math.round(entry.maimemoFinished)),
+      Math.max(0, Math.round(entry.maimemoTotal)),
+      Math.max(0, Math.round(entry.studyTimeMs)),
+      JSON.stringify(entry.diagnosis),
+      JSON.stringify(entry.wordBreakdown),
+      entry.asOf,
+    ],
+  )
+}
 
 export function cachedDiagnosisSnapshot() {
   const { identity, configured } = settings()
@@ -423,7 +477,7 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
     const { total, finished, study_time: studyTimeMs } = data.progress
     const newWords = data.words.filter(w => w.is_new)
     const reviewWords = data.words.filter(w => !w.is_new)
-    const details = {
+    const details: WordBreakdown = {
       newTotal: newWords.length,
       newFinished: newWords.filter(w => w.is_finished).length,
       newStarted: newWords.filter(w => w.first_response !== "STUDY_RESPONSE_UNSPECIFIED").length,
@@ -436,6 +490,18 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
     withImmediateTransaction(() => {
       if (!current()) throw new StudyError("configuration_changed", 409)
       saveSnapshot({ total, finished, remaining: total - finished, studyTimeMs }, asOf)
+      saveVocabPlanSnapshot({
+        account: settings().account,
+        date: studyDay(Date.parse(asOf)),
+        dataStatus: result.partial ? "partial" : "ok",
+        partial: result.partial,
+        asOf,
+        maimemoFinished: finished,
+        maimemoTotal: total,
+        studyTimeMs,
+        diagnosis: result,
+        wordBreakdown: details,
+      })
     })
     owner.snapshot = result.partial ? undefined : result
     owner.lastWords = result.partial ? undefined : details

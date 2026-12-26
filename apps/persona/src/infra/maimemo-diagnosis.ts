@@ -61,6 +61,11 @@ export async function fetchDiagnosis(
         if (!parsed.success || rows.has(parsed.data.voc_id)) { partial = true; continue }
         rows.set(parsed.data.voc_id, parsed.data)
       }
+      // If today_items hits the request limit without confirmed pagination continuation, treat as suspected truncation.
+      if (kind === "today" && data.next_offset == null && items.length >= 1000) {
+        partial = true
+        break
+      }
       if (expected !== undefined && offset + items.length >= expected) break
       // The official SDK has only limit. Continue only when the server advertises pagination.
       if (data.next_offset == null && items.length < 1000) break
@@ -73,7 +78,8 @@ export async function fetchDiagnosis(
   }
   const { progress } = progressSchema.parse(await get("get_study_progress"))
   if (progress.finished > progress.total) throw new StudyUnavailable("error")
-  const { rows: words, partial: incompleteWords } = await pages("today", word, progress.total)
+  // progress.total is the MaiMemo app's loose daily cap, not the exact length of get_today_items.
+  const { rows: words, partial: incompleteWords } = await pages("today", word)
   // Only allow ordinary spellings into the derived output. Never forward echoes.
   const secrets = secretsToRedact().filter(Boolean).map(s => s.toLowerCase())
   for (const w of words) {

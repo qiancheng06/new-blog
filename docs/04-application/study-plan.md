@@ -58,16 +58,16 @@ W 使用既有网关和可信 Origin 限制。直连脚本仅在受保护的本�
     {"id":"s4","planId":"p","key":"control_eng","activationState":"planned","totalNodes":3,"lectureDoneCount":0,"practiceDoneCount":0,"reviewDoneCount":0,"needsReviewCount":0,"weightedProgressPercent":0,"name":"控制工程","color":"#6F5B8E","weeklyTargetMinutes":720,"preferredSlot":"afternoon","unitLabel":"章","totalUnits":12,"completedUnits":0,"currentFocus":"","sortOrder":3,"archived":false,"updatedAt":"2027-03-01T00:00:00.000Z","weekScheduledMinutes":0,"weekDoneMinutes":0,"totalDoneMinutes":0}
   ],
   "activeSemester":null,"todayBlocks":[],"todayCourses":[],
-  "weekSummary":{"weekStart":"2027-03-01","weekEnd":"2027-03-07","scheduledBlocks":0,"doneBlocks":0,"scheduledMinutes":0,"doneMinutes":0},
+  "weekSummary":{"weekStart":"2027-03-01","weekEnd":"2027-03-07","scheduledBlocks":0,"doneBlocks":0,"scheduledMinutes":0,"doneMinutes":0,"activeTargetMinutes":420},
   "streakDays":0,
   "carryover":{"windowDays":7,"unfinishedCount":0,"unfinishedMinutes":0,"blocks":[],"bySubject":[]},
-  "vocabPlan":{"enabled":true,"phase":"1A_screening_and_start","currentStudyDate":"2027-03-01","mode":"unconfigured","headline":"尚未配置墨墨凭据，请先导入 OIDC refresh_token 或配置 API Key 以开启英语一自动规划。","dataStatus":"unconfigured","degraded":false,"autoCompletion":{"percent":0,"completed":false,"finishedWords":0,"totalPlannedWords":0,"remainingWords":0,"trueNewCount":0,"trueNewCap":90,"studyMinutes":0,"estimatedRemainingMinutes":0},"riskBanner":null,"checkedInToday":false,"checkedInDays":0},
+  "vocabPlan":{"enabled":true,"phase":"1A_screening_and_start","currentStudyDate":"2027-03-01","mode":"unconfigured","headline":"尚未配置墨墨凭据，请先导入 OIDC refresh_token 或配置 API Key 以开启英语一自动规划。","dataStatus":"unconfigured","degraded":false,"autoCompletion":{"percent":0,"completed":false,"finishedWords":0,"totalPlannedWords":0,"remainingWords":0,"maimemoTotalWords":0,"maimemoFinishedWords":0,"trueNewCount":0,"trueNewCap":90,"studyMinutes":0,"estimatedRemainingMinutes":0},"riskBanner":null,"checkedInToday":false,"checkedInDays":0},
   "maimemo":{"carryover":{"yesterdayDate":null,"yesterdayFinished":0,"yesterdayTotal":0,"yesterdayRemaining":0,"recentUnfinishedDays":0,"recentRemainingTotal":0}}
 }
 ```
 
 - `daysUntilExam` 为初试日减查询日的自然日差，考后为负。`streakDays` 从查询日回溯连续学习日天数，合并当日至少一个 `done` 学习块与墨墨自动打卡日（当日达标或有效学习 ≥15 分钟，启用词汇规划时生效），按上海 03:00 学习日去重，当天无记录则为 0。`overview.vocabPlan` 仅读本地 SQLite 与内存缓存，绝不发起上游请求。
-- 归属日期取学习块的 date。scheduledBlocks、scheduledMinutes 和 weekScheduledMinutes 包括 scheduled 与 done。doneBlocks、doneMinutes、weekDoneMinutes 只算 done。totalDoneMinutes 是全计划该科所有 done 的时长。计数按块相加，显式允许重叠也各计一次。
+- 归属日期取学习块的 date。`scheduledBlocks`、`scheduledMinutes` 和 `weekScheduledMinutes` 包括 `scheduled` 与 `done`。`doneBlocks` 统计本周 `done` 静态学习块数；各科 `weekDoneMinutes` 已按上海 03:00 学习日合并墨墨有效学习分钟与手工 `done` 块（英语一同日取 `max(当日手工done块分钟, 墨墨学习分钟)`，绝不双计）；`weekSummary.doneMinutes` **严格等于本响应 `subjects[]` 各科 `weekDoneMinutes` 之和**（例如无已完成静态块而 `english1` 墨墨完成 65 分钟、其余科目为 0 时，`weekSummary.doneMinutes` 为 `65`）。`weekSummary.activeTargetMinutes` 为本响应中未归档且 `activationState === "active"` 的各科 `weeklyTargetMinutes` 之和（默认仅 `english1` 激活时为 `420`，其余 `planned`/`completed`/已归档科目不计入）。`totalDoneMinutes` 是全计划该科所有 `done` 与按日去重墨墨有效分钟的累计时长。计数按块相加，显式允许重叠也各计一次。
 - skipped 保留在明细中，不占时间、不计目标、不计完成。归档科目保留在概览和历史统计，停止自动分配。科目按 sortOrder 升序、同序按创建顺序排列。周为周一到周日，todayBlocks 和 todayCourses 使用下文区间中的相同对象。
 
 ## 修改目标与科目
@@ -371,8 +371,8 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
 
 - 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海学习日隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 03:00 余词口径。诊断明细不落盘。
 - Today 对外保持 GET。后端只读调用墨墨 POST JSON RPC，默认路径前缀为 `https://open.maimemo.com/open/api/v1/memo/study/`。get_study_progress 发送空对象，取 progress 或直接返回的三个字段。get_today_items 取 today_items，query_study_records 取 records，两者均传空 voc_ids、spellings 和 limit=1000。记录默认 as_count=false，标签缺失或记录不完整时在预算内用 tags=["STICKING"] 和 as_count=true 补查 count。三路均优先读取 data，缺失或为 null 时读取外层。
-- 官方 SDK 1.3.1 未声明 offset。仅在响应明确提供 next_offset 或回显 offset 时续页，按 voc_id 去重。满页无法确认完整性、重复、缺行或仅有非零计数而无明细时提示 partial。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
-- 按 voc_id 去重，保留首条有效记录。重复、无效行、缺页、页数截断、总量或完成数不一致、今日词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
+- 官方 SDK 1.3.1 未声明 offset。仅在响应明确提供 next_offset 或回显 offset 时续页，按 voc_id 去重。`get_study_progress.total` 是墨墨 App 的宽松日上限（例如 400），**绝不因 `today_items.length < progress.total` 判 `partial`**。三端点均成功、`today_items` 未触达单页上限（`< 1000`）、明细能够覆盖 `progress.finished` 且 `records` 完整关联时，返回 `status="ok"`、`partial=false`、`errorMessage=null`。仅在真实异常时标 `partial=true` 或降级：上游请求失败/超时/业务错误、`today_items` 达到请求上限（`>= 1000`）且无续页确认（疑似截断）、`today_items` 数量或其中 `is_finished=true` 数量无法覆盖 `progress.finished`（如 `finished > 0` 但 `today_items` 为空）、重复或非法行、页预算耗尽、`records` 仅返回非零计数无明细、或今日词缺 `add_date` 关联。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
+- 按 voc_id 去重，保留首条有效记录。满足上述真实异常条件时标 `status=partial`、`partial=true`、`errorMessage=墨墨数据不完整，仅供参考`，`cached` 和 `stale` 为 `false`。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为健康诊断结果（仍写入账户+学习日诊断快照供概览同步反映降级状态）。
 - finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
 - D 为 asOf 所在的上海学习日（03:00 换日），上游 next_study_date 仍按其上海公历日期归桶，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
 - 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
@@ -403,19 +403,32 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
 - **阶段切换规则**：`PUT /study/vocab-plan` 须传非空严格对象（拒绝未知字段，400）。当 `phase` 从其它阶段切入 `1A_screening_and_start` 或 `1B_maintain_and_boost` 且本次未显式传 `examTrackNewTarget` 时，自动切换为对应阶段默认值（`35` 或 `60`）；若本次显式传入 `examTrackNewTarget` 则以显式值为准。切换到 `custom` 或未切换阶段时，所有省略字段均保持已有持久化值。
 - **停用行为**：`{"enabled":false}` 保留所有参数与已有打卡历史可随时恢复；`GET/PUT /study/vocab-plan` 与 `GET /study/overview` 不发上游请求、不改变真实 `authMode`、不产生新结算。两处均返回 `mode:"unconfigured"`（严格保持五种枚举不变），通过 `config.enabled:false` / `vocabPlan.enabled:false`、`dataStatus:"disabled"` 与明确的主动停用文案区分「主动关闭」与「从未授权」。
 
-### `todayPlan` 判定优先级与响应示例
+### `todayPlan` 判定优先级、双接口一致性与计算口径
 
-`GET /study/vocab-plan` 复用深度诊断单飞与 90 秒缓存，避免重复拉取 `get_study_progress` 或超额请求。`todayPlan.mode` 与 `overview.vocabPlan.mode` 任何分支均严格限定在以下五种枚举内，按优先级确定性判定：
+`GET /study/vocab-plan` 复用深度诊断单飞与 90 秒缓存，避免重复拉取 `get_study_progress` 或超额请求；`GET /study/overview` 的 `vocabPlan` 与 `GET /study/vocab-plan` 的 `todayPlan` **共用同一计算函数（`computeVocabTodayPlan`）、同一上海 03:00 学习日与同一账户隔离数据源**。每次诊断完成后在同一事务内按 `(account, date)` 持久化精简快照表 `study_vocab_plan_snapshots`，`GET /study/overview` 仅读取本地 SQLite 与内存缓存、绝不发起上游请求；在相同数据下，两接口（Web `/api` 与 Mobile `/api/mobile/v1`）的 `autoCompletion.percent`、`totalPlannedWords`、`remainingWords`、`estimatedRemainingMinutes`、`maimemoTotalWords`、`maimemoFinishedWords` 逐项严格相等，且在强刷、进程重启、跨 03:00 切日、旧快照回退与切换账户后均不分叉、不泄漏。
+
+`todayPlan.mode` 与 `overview.vocabPlan.mode` 任何分支均严格限定在以下五种枚举内，按优先级确定性判定：
 
 1. `unconfigured`：`config.enabled === false`（主动停用，此时 `dataStatus="disabled"`、不误报丢失授权）或未配置墨墨凭据（`authMode === "none"`，`dataStatus="unconfigured"`）。
-2. `goal_completed`：非降级（`status==="ok"`、`!partial`、`!stale`）、`totalPlannedWords > 0`，且（全部规划词已完成 `finishedWords >= totalPlannedWords && remainingWords === 0` 或非雪崩状态且待复习清零且 `trueNewCount >= trueNewDailyCap`）。**降级、过期、不完整或零目标绝不虚报达标**（`completed=false`，非零目标降级时 `percent` 上限 99）。
+2. `goal_completed`：非降级（`status==="ok"`、`!partial`、`!stale`）、`totalPlannedWords > 0`，且（全部规划词已完成 `finishedWords >= totalPlannedWords` 或非雪崩状态且待复习清零且 `trueNewCount >= trueNewDailyCap`）。**降级、过期、不完整或零目标绝不虚报达标**（`completed=false`，非零目标未达标时 `percent` 上限 `99`）。
 3. `avalanche_protect`：诊断风险为 `avalanche_risk`（今日未完成复习词 ≥250 或未来 3 天单日到期 ≥250），强制暂停两轨新词。
 4. `sunday_review_only`：`config.sundayReviewOnly === true` 且 `currentStudyDate` 为周日（`dayOfWeek === 7`），强制不加新词。
 5. `normal_dual_track`：其余常态双轨推进日。
 
-- `autoCompletion`：`percent` 取完成词比例与真生词配额比例较大值（0–100）；`estimatedRemainingMinutes` 在 `finishedWords >= 5 && studyMinutes >= 3` 时按真实速率推算，否则按每真生词 1.5 分钟兜底。
-- `tracks[]` 固定包含 `foundation_3500`（高中 3500 快筛/维护）、`exam_core`（考研核心词）、`anti_forgetting_review`（抗遗忘复习）、`cognate_wrapup`（同根词与薄弱词收尾），给出 `recommendedWords`、`recommendedMinutes` 与自动状态 `auto_done | in_progress | pending | paused_by_risk`；雪崩或周日停新时前两轨为 `paused_by_risk` 且建议词量为 0。
+- **四轨可执行目标与不反转约束**：停新标记 `pauseNew` 仅由底层风险与周日规则判定（`riskLevel === "avalanche_risk" || (sundayReviewOnly && dayOfWeek === 7)`），不依赖 `mode`，确保周日或雪崩日达标进入 `goal_completed` 后新词轨道仍保持 `0`，不会因模式切换发生计划口径反转。
+- **`autoCompletion` 精确计算口径与上下限/取整说明**：
+  - `maimemoTotalWords`、`maimemoFinishedWords`：保留墨墨 `get_study_progress` 原始 `total` 与 `finished` 作为参考（未配置/停用为 `0`），`finishedWords` 等于 `maimemoFinishedWords`。
+  - `totalPlannedWords`（可执行今日计划词量）：取非重叠三轨之和 `nonOverlappingTrackWords = foundation_3500.recommendedWords + exam_core.recommendedWords + anti_forgetting_review.recommendedWords`（`cognate_wrapup` 与前三轨词量重叠，不重复叠加）；当上游 `maimemoTotalWords > 0` 时取 `Math.min(maimemoTotalWords, nonOverlappingTrackWords)`，兼顾「上游有效目标低（如 40 词）」与「墨墨 App 宽松上限高（如 400 词）」；上游零目标时为 `0`。旧库仅存 `maimemo_daily_snapshots` 且无诊断快照时，`anti_forgetting_review` 词量按常态 `0`、停新日 `Math.min(maimemoTotalWords, Math.max(trueNewDailyCap, finishedWords))` 兜底，避免放大至 400 词。
+  - `remainingWords`：`completed` 时为 `0`，否则为 `Math.max(0, totalPlannedWords - finishedWords)`。
+  - `percent`：`totalPlannedWords <= 0` 时为 `0`；`completed` 时为 `100`；其余取 `Math.min(99, Math.round(100 * max(finishedWords / totalPlannedWords, trueNewCount / trueNewDailyCap, studyMinutes / totalTrackMinutes)))`（其中 `totalTrackMinutes` 为四轨 `recommendedMinutes` 之和，含 10 分钟睡前同根词收尾）。
+  - `estimatedRemainingMinutes`（取整统一使用 `Math.round`）：`completed` 或 `remainingWords === 0` 时为 `0`；否则同时受实际/兜底词速估算 `paceMinutes` 与四轨可执行剩余时间预算 `trackBudgetRemaining` 双重约束，取 `Math.max(1, Math.min(paceMinutes, trackBudgetRemaining))`：
+    - `paceMinutes`：当 `finishedWords >= 5 && studyMinutes >= 3` 时，实测词速钳制在 `[0.25, 2.5]` 分钟/词，取 `Math.max(1, Math.round(remainingWords * clamp(studyMinutes / finishedWords, 0.25, 2.5)))`；否则按每有效真生词 `1.5` 分钟兜底（`Math.max(1, Math.round(effectiveTrueNew * 1.5))`）。
+    - `trackBudgetRemaining`：当 `totalTrackMinutes > 0` 时为 `Math.max(1, totalTrackMinutes - studyMinutes)`（下限 `1` 分钟，避免超时后跳升或未完成却归零；上限不超过四轨总建议剩余时长，避免对 400 词宽松上限线性外推出 455 分钟）。
+- `tracks[]` 固定包含 `foundation_3500`（高中 3500 快筛/维护）、`exam_core`（考研核心词）、`anti_forgetting_review`（抗遗忘复习）、`cognate_wrapup`（同根词与薄弱词收尾），给出 `recommendedWords`、`recommendedMinutes` 与自动状态 `auto_done | in_progress | pending | paused_by_risk`；雪崩或周日停新时前两轨为 `paused_by_risk` 且建议词量与时长均为 `0`。
 - `riskBanner` 在 `avalanche_risk`、`watch` 或实时数据降级时返回 `{level,title,reasons[],action}`，安全且无降级时为 `null`。
+- **前端与 Android 对齐要点**：进度卡片、概览徽标与词汇规划详情页直接消费服务端 `autoCompletion` 字段，无需客户端重算百分比或剩余分钟；如需展示墨墨 App 原始设置上限，读取 `maimemoFinishedWords` / `maimemoTotalWords`，主进度分母使用 `totalPlannedWords`。
+
+真实统计样例（2026-12-27 00:54+08:00，上海 03:00 学习日 `2026-12-26`，墨墨 `progress: finished=50, total=400, study_time=3900000` 即 65m，`today_items=77` 为 13 新词 + 64 复习词且已完成 50 复习词、真生词 25、四轨总建议 123m）下，`GET /study/vocab-plan` 与 `GET /study/overview` 的 `autoCompletion` 完全一致：
 
 ```json
 {
@@ -429,7 +442,7 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
     "sleepCutoff": "01:00",
     "targetMilestoneDate": "2027-03-01",
     "targetTotalWords": 4800,
-    "updatedAt": "2026-12-26T02:00:00.000Z"
+    "updatedAt": "2026-12-26T16:54:00.000Z"
   },
   "todayPlan": {
     "currentStudyDate": "2026-12-26",
@@ -441,23 +454,25 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
     "cached": false,
     "stale": false,
     "partial": false,
-    "asOf": "2026-12-26T02:00:00.000Z",
+    "asOf": "2026-12-26T16:54:00.000Z",
     "autoCompletion": {
-      "percent": 50,
+      "percent": 53,
       "completed": false,
-      "finishedWords": 20,
-      "totalPlannedWords": 40,
-      "remainingWords": 20,
-      "trueNewCount": 12,
+      "finishedWords": 50,
+      "totalPlannedWords": 154,
+      "remainingWords": 104,
+      "maimemoTotalWords": 400,
+      "maimemoFinishedWords": 50,
+      "trueNewCount": 25,
       "trueNewCap": 90,
-      "studyMinutes": 20,
-      "estimatedRemainingMinutes": 20
+      "studyMinutes": 65,
+      "estimatedRemainingMinutes": 58
     },
     "tracks": [
       {"id":"foundation_3500","title":"高中 3500 快筛","recommendedWords":55,"recommendedMinutes":50,"status":"in_progress","detail":"限时 50 分钟，熟词快速标认识/太简单"},
       {"id":"exam_core","title":"考研核心词","recommendedWords":35,"recommendedMinutes":53,"status":"in_progress","detail":"目标 35 新词，首轮轻量记发音与核心考义（真生词总上限 90）"},
-      {"id":"anti_forgetting_review","title":"抗遗忘复习","recommendedWords":10,"recommendedMinutes":10,"status":"in_progress","detail":"当前剩余 5 个待复习词，优先清空防遗忘"},
-      {"id":"cognate_wrapup","title":"同根词与薄弱词收尾","recommendedWords":2,"recommendedMinutes":10,"status":"pending","detail":"睡前 01:00 前集中串联 1 组同根词（exhibit/exhibition）"}
+      {"id":"anti_forgetting_review","title":"抗遗忘复习","recommendedWords":64,"recommendedMinutes":10,"status":"in_progress","detail":"当前剩余 14 个待复习词，优先清空防遗忘"},
+      {"id":"cognate_wrapup","title":"同根词与薄弱词收尾","recommendedWords":0,"recommendedMinutes":10,"status":"pending","detail":"01:00 前预留 10 分钟快速回忆模糊与忘记词"}
     ],
     "riskBanner": null,
     "milestone": {"targetDate":"2027-03-01","daysRemaining":65,"targetTotalWords":4800}
@@ -498,6 +513,8 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
       "finishedWords": 0,
       "totalPlannedWords": 0,
       "remainingWords": 0,
+      "maimemoTotalWords": 0,
+      "maimemoFinishedWords": 0,
       "trueNewCount": 0,
       "trueNewCap": 90,
       "studyMinutes": 0,

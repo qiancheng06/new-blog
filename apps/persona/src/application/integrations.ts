@@ -1,18 +1,22 @@
 import { createHash } from "node:crypto"
 import { z } from "zod"
-import { config, isPlaceholderOrEmpty, parseOrcaSyncToken, validateHermesEndpoint, validateProviderEndpoint } from "../infra/config/index.js"
+import { config, isPlaceholderOrEmpty, parseOrcaSyncToken, validateHermesEndpoint, validateOrcaSyncToken, validateProviderEndpoint } from "../infra/config/index.js"
 import { API_URL } from "../infra/llm/deepseek.js"
-import { queryOne } from "../infra/db/pool.js"
+import { queryOne, run } from "../infra/db/pool.js"
 import { unsafeDisplayText } from "../domain/event/visibility.js"
 import { containsBotCredential } from "./bot-credentials.js"
 import { maimemoSecrets, settings } from "../domain/study/maimemo.js"
 import { patch, persist, saved, SettingsError, sources } from "./runtime-settings.js"
 import { getTelegramRuntimeStatus, publicModel } from "./runtime-health.js"
 
+export { validateOrcaSyncToken }
+
+const ORCA_SYNC_TOKEN_REQUIRED_MESSAGE = "启用 Orca 协同前请先配置至少 16 字节的 syncToken。"
+
 const secret = z.string().trim().min(1).max(4096).refine(s => !/[*•…\s]/.test(s) && !isPlaceholderOrEmpty(s))
 const orca = z.strictObject({
   enabled: z.boolean(), staleAfterSeconds: z.int().min(1).max(9007199254740),
-  syncToken: secret.refine(s => !!parseOrcaSyncToken(s)).nullable(),
+  syncToken: secret.refine(validateOrcaSyncToken).nullable(),
 }).partial()
 const telegram = z.strictObject({
   enabled: z.boolean(), botToken: secret.regex(/^\d+:[A-Za-z0-9_-]+$/).nullable(),
@@ -72,10 +76,131 @@ function applyLlm(values: z.infer<typeof llm>) {
   }
 }
 
+type StoredOrca = {
+  enabled?: boolean
+  staleAfterSeconds?: number
+  syncToken?: string | null
+}
+
+type EffectiveOrcaState = {
+  token: string
+  configured: boolean
+  enabled: boolean
+  staleAfterSeconds: number
+  source: {
+    enabled: "db" | "env"
+    staleAfterSeconds: "db" | "env"
+    syncToken: "db" | "env" | "none"
+  }
+  hasRow: boolean
+  hasDbTokenKey: boolean
+  hasDbEnabledKey: boolean
+  hasDbStaleKey: boolean
+  rawEnabled?: boolean
+  needsLegacyCleanup: boolean
+}
+
+function readRawOrca(): { raw: Record<string, unknown>; hasRow: boolean; invalidJson: boolean } {
+  const row = queryOne<{ overrides: string }>("SELECT overrides FROM runtime_settings WHERE scope='orca'")
+  if (!row) return { raw: {}, hasRow: false, invalidJson: false }
+  try {
+    const parsed = JSON.parse(row.overrides)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { raw: parsed as Record<string, unknown>, hasRow: true, invalidJson: false }
+    }
+  } catch { /* Treat corrupted legacy rows safely without crashing reads. */ }
+  return { raw: {}, hasRow: true, invalidJson: true }
+}
+
+function isValidStaleSeconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 9007199254740
+}
+
+function resolveEffectiveOrca(envFallback = config.orcaSyncToken, staleFallback = config.orcaSnapshotStaleSeconds): EffectiveOrcaState {
+  const { raw, hasRow, invalidJson } = readRawOrca()
+  const hasDbTokenKey = Object.hasOwn(raw, "syncToken")
+  let token = ""
+  let tokenSource: "db" | "env" | "none" = "none"
+  let invalidDbToken = false
+  if (hasDbTokenKey) {
+    if (typeof raw.syncToken === "string") {
+      const trimmed = raw.syncToken.trim()
+      const parsed = trimmed ? parseOrcaSyncToken(trimmed) : ""
+      if (parsed) {
+        token = parsed
+        tokenSource = "db"
+      } else {
+        invalidDbToken = true
+      }
+    } else if (raw.syncToken !== null) {
+      invalidDbToken = true
+    }
+  } else {
+    const envToken = parseOrcaSyncToken(envFallback)
+    if (envToken) {
+      token = envToken
+      tokenSource = "env"
+    }
+  }
+
+  const hasDbStaleKey = Object.hasOwn(raw, "staleAfterSeconds") && isValidStaleSeconds(raw.staleAfterSeconds)
+  const invalidDbStale = Object.hasOwn(raw, "staleAfterSeconds") && !hasDbStaleKey
+  const staleAfterSeconds = hasDbStaleKey ? (raw.staleAfterSeconds as number) : staleFallback
+  const staleSource: "db" | "env" = hasDbStaleKey ? "db" : "env"
+
+  const configured = token.length > 0
+  const hasDbEnabledKey = Object.hasOwn(raw, "enabled") && typeof raw.enabled === "boolean"
+  const invalidDbEnabled = Object.hasOwn(raw, "enabled") && !hasDbEnabledKey
+  const rawEnabled = hasDbEnabledKey ? (raw.enabled as boolean) : undefined
+  const orphanEnabled = !configured && rawEnabled === true
+
+  let enabled: boolean
+  let enabledSource: "db" | "env"
+  if (!configured) {
+    enabled = false
+    enabledSource = hasDbEnabledKey && rawEnabled === false ? "db" : "env"
+  } else if (hasDbEnabledKey) {
+    enabled = rawEnabled as boolean
+    enabledSource = "db"
+  } else {
+    enabled = true
+    enabledSource = "env"
+  }
+
+  return {
+    token,
+    configured,
+    enabled,
+    staleAfterSeconds,
+    source: {
+      enabled: enabledSource,
+      staleAfterSeconds: staleSource,
+      syncToken: tokenSource,
+    },
+    hasRow,
+    hasDbTokenKey,
+    hasDbEnabledKey,
+    hasDbStaleKey,
+    rawEnabled,
+    needsLegacyCleanup: hasRow && (invalidJson || invalidDbToken || invalidDbStale || invalidDbEnabled || orphanEnabled),
+  }
+}
+
+function buildSanitizedStoredOrca(state: EffectiveOrcaState): StoredOrca {
+  const cleaned: StoredOrca = {}
+  if (state.hasDbStaleKey) cleaned.staleAfterSeconds = state.staleAfterSeconds
+  if (state.hasDbTokenKey) cleaned.syncToken = state.source.syncToken === "db" ? state.token : null
+  if (state.hasDbEnabledKey) cleaned.enabled = state.configured ? Boolean(state.rawEnabled) : false
+  return cleaned
+}
+
 function applyMessaging() {
-  const o = saved("orca", orca)
-  config.orcaSyncToken = o.syncToken === undefined ? initial.orcaSyncToken : o.syncToken ?? ""
-  config.orcaSnapshotStaleSeconds = o.staleAfterSeconds ?? initial.orcaSnapshotStaleSeconds
+  const effective = resolveEffectiveOrca(initial.orcaSyncToken, initial.orcaSnapshotStaleSeconds)
+  config.orcaSyncToken = effective.token
+  config.orcaSnapshotStaleSeconds = effective.staleAfterSeconds
+  if (effective.needsLegacyCleanup) {
+    run("UPDATE runtime_settings SET overrides=? WHERE scope='orca'", [JSON.stringify(buildSanitizedStoredOrca(effective))])
+  }
   const t = saved("telegram", telegram)
   config.telegramToken = t.botToken === undefined ? initial.telegramToken : t.botToken ?? ""
   config.telegramAllowedChatIds = t.allowedChatIds === undefined ? initial.telegramAllowedChatIds : t.allowedChatIds ?? []
@@ -88,11 +213,19 @@ export function loadIntegrations() {
   return { clearedLlm: values.apiKey === null || (!!values.baseUrl && !permitted(values.baseUrl)) }
 }
 
+export function effectiveOrcaSyncToken(): string {
+  return resolveEffectiveOrca().token
+}
+
 export function orcaConfig() {
-  const values = saved("orca", orca)
-  const configured = !!config.orcaSyncToken
-  return { configured, enabled: values.enabled ?? configured, staleAfterSeconds: config.orcaSnapshotStaleSeconds,
-    maskedToken: mask(config.orcaSyncToken), source: sources(orca.shape, values) }
+  const state = resolveEffectiveOrca()
+  return {
+    configured: state.configured,
+    enabled: state.enabled,
+    staleAfterSeconds: state.staleAfterSeconds,
+    maskedToken: mask(state.token),
+    source: state.source,
+  }
 }
 
 let reconnect: (() => Promise<void>) | undefined
@@ -124,8 +257,20 @@ export function llmConfig() {
 export async function updateIntegration(name: string, input: unknown) {
   if (name === "orca") {
     const delta = patch(orca, input)
-    checkCredential(delta.syncToken, config.orcaSyncToken)
-    persist(name, { ...saved(name, orca), ...delta })
+    const current = resolveEffectiveOrca()
+    checkCredential(delta.syncToken, current.token)
+    const next: StoredOrca = { ...buildSanitizedStoredOrca(current), ...delta }
+    const nextToken = Object.hasOwn(next, "syncToken")
+      ? (typeof next.syncToken === "string" ? parseOrcaSyncToken(next.syncToken) : "")
+      : current.token
+    const nextConfigured = nextToken.length > 0
+    if (delta.enabled === true && !nextConfigured) {
+      throw new SettingsError("sync_token_required", 400, ORCA_SYNC_TOKEN_REQUIRED_MESSAGE)
+    }
+    if (delta.syncToken === null || (!nextConfigured && next.enabled === true)) {
+      next.enabled = false
+    }
+    persist(name, next)
     applyMessaging()
     return orcaConfig()
   }

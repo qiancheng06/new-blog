@@ -49,6 +49,42 @@ function metrics() {
   const backlog = test(words.map(w => ({ ...w, is_new: false })), words.map((_, i) => row(i, asOf)))
   assert.equal(backlog.forecast.riskLevel, "avalanche_risk")
   assert.equal(backlog.recommendations[0].code, "pause")
+
+  // Real loose-cap scenario: 2026-12-27 00:54+08:00 (study day 2026-12-26), progress=50/400 (65m), 77 items (13 new + 64 review)
+  const realAsOf = "2026-12-26T16:54:00.000Z"
+  const realWords: Word[] = [
+    ...Array.from({ length: 13 }, (_, i) => ({
+      voc_id: `rn-${i}`, voc_spelling: `newword${i}`, first_response: (i < 5 ? "VAGUE" : "STUDY_RESPONSE_UNSPECIFIED") as Word["first_response"],
+      is_new: true, is_finished: false,
+    })),
+    ...Array.from({ length: 64 }, (_, i) => ({
+      voc_id: `rr-${i}`, voc_spelling: `revword${i}`, first_response: (i < 20 ? "FORGET" : "FAMILIAR") as Word["first_response"],
+      is_new: false, is_finished: i < 50,
+    })),
+  ]
+  const realRecords = realWords.map(w => ({ voc_id: w.voc_id, add_date: "2026-12-26T01:00:00Z", next_study_date: "2026-12-28", tags: [] }))
+  const realHealthy = diagnose(realAsOf, { finished: 50, total: 400, study_time: 3900000 }, realWords, realRecords, 0)
+  assert.equal(realHealthy.partial, false, "loose app cap (total=400 vs 77 items) must not trigger partial")
+  assert.equal(realHealthy.summary.finished, 50)
+  assert.equal(realHealthy.summary.total, 400)
+  assert.equal(realHealthy.summary.studyMinutes, 65)
+  assert.equal(realHealthy.summary.newCount, 13)
+  assert.equal(realHealthy.summary.reviewCount, 64)
+  assert.equal(realHealthy.forecast.riskLevel, "safe")
+
+  // Real anomalies MUST still mark partial: finished>0 with empty items, or items cannot cover finished.
+  const missingEmpty = diagnose(realAsOf, { finished: 50, total: 400, study_time: 3900000 }, [], [], 0)
+  assert.equal(missingEmpty.partial, true)
+  assert.equal(missingEmpty.forecast.riskLevel, "watch")
+  const missingFinished = diagnose(
+    realAsOf,
+    { finished: 50, total: 400, study_time: 3900000 },
+    realWords.map((w, i) => ({ ...w, is_finished: i < 30 })),
+    realRecords,
+    0,
+  )
+  assert.equal(missingFinished.partial, true)
+  assert.equal(missingFinished.forecast.riskLevel, "watch")
 }
 
 type Call = (route: string, body?: unknown, code?: number, token?: string, method?: string, origin?: string) => Promise<any>
@@ -88,6 +124,70 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     if (mode === "burst" && req.url === progress) { startBurst(); await burstGate }
     if (mode === "timeout") return
     if (mode === "fail") return res.writeHead(500).end(key)
+    if (mode === "real_loose_cap" || mode === "missing_finished") {
+      if (req.url === progress && isDeepStrictEqual(body, {})) return send({ data: { progress: { finished: 50, total: 400, study_time: 3900000 } } })
+      const realIds = mode === "missing_finished" ? [] : Array.from({ length: 77 }, (_, i) => i)
+      const filter = { voc_ids: [], spellings: [], limit: 1000 }
+      if (req.url === today && isDeepStrictEqual(body, filter)) {
+        return send({
+          data: {
+            today_items: realIds.map(i => ({
+              voc_id: String(i + 1),
+              voc_spelling: i < 13 ? `newword${i}` : `revword${i}`,
+              order: i,
+              is_new: i < 13,
+              is_finished: i >= 13 && i < 63,
+              first_response: i < 5 ? "VAGUE" : i < 13 ? "STUDY_RESPONSE_UNSPECIFIED" : i < 33 ? "FORGET" : "FAMILIAR",
+            })),
+          },
+        })
+      }
+      if (req.url === records && isDeepStrictEqual(body, { ...filter, as_count: false })) {
+        return send({
+          data: {
+            count: realIds.length,
+            records: realIds.map(i => ({
+              voc_id: String(i + 1),
+              add_date: "2026-12-26T01:00:00Z",
+              next_study_date: "2026-12-28",
+              tags: [],
+            })),
+          },
+        })
+      }
+    }
+    if (mode === "at_limit_1000") {
+      if (req.url === progress && isDeepStrictEqual(body, {})) return send({ data: { progress: { finished: 50, total: 1000, study_time: 3900000 } } })
+      const filter = { voc_ids: [], spellings: [], limit: 1000 }
+      const fullIds = Array.from({ length: 1000 }, (_, i) => i)
+      if (req.url === today && isDeepStrictEqual(body, filter)) {
+        return send({
+          data: {
+            today_items: fullIds.map(i => ({
+              voc_id: String(i + 1),
+              voc_spelling: `capword${i}`,
+              order: i,
+              is_new: true,
+              is_finished: i < 50,
+              first_response: i < 50 ? "FAMILIAR" : "STUDY_RESPONSE_UNSPECIFIED",
+            })),
+          },
+        })
+      }
+      if (req.url === records && isDeepStrictEqual(body, { ...filter, as_count: false })) {
+        return send({
+          data: {
+            count: 1000,
+            records: fullIds.map(i => ({
+              voc_id: String(i + 1),
+              add_date: "2026-12-26T01:00:00Z",
+              next_study_date: "2026-12-28",
+              tags: [],
+            })),
+          },
+        })
+      }
+    }
     const total = ["pages", "gap", "limited"].includes(mode) ? 1001 : 2
     if (req.url === progress && isDeepStrictEqual(body, {})) return send({ finished: 0, total, study_time: 90000 })
     const second = mode === "pages" && body.offset === 1000
@@ -210,6 +310,32 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     const morning = await call(web)
     assert.equal(morning.cached, false)
     assert.equal(morning.forecast.next3Days[0].date, "2027-01-02")
+    // Verify real loose-cap scenario (50/400, 65m, 77 items) is healthy (status=ok, partial=false)
+    // and real anomalies (missing finished items, >=limit truncation) stay partial=true.
+    mock.timers.setTime(Date.parse("2026-12-27T00:54:00+08:00"))
+    mode = "real_loose_cap"
+    const realOk = await call(refresh)
+    assert.equal(realOk.status, "ok")
+    assert.equal(realOk.partial, false)
+    assert.equal(realOk.stale, false)
+    assert.equal(realOk.errorMessage, null)
+    assert.equal(realOk.summary.finished, 50)
+    assert.equal(realOk.summary.total, 400)
+    assert.equal(realOk.summary.studyMinutes, 65)
+    assert.equal(realOk.summary.newCount, 13)
+    assert.equal(realOk.summary.reviewCount, 64)
+    assert.equal(realOk.forecast.riskLevel, "safe")
+    mode = "missing_finished"
+    const missing = await call(refresh)
+    assert.equal(missing.status, "partial")
+    assert.equal(missing.partial, true)
+    assert.equal(missing.forecast.riskLevel, "watch")
+    mode = "at_limit_1000"
+    const atLimit = await call(refresh)
+    assert.equal(atLimit.status, "partial")
+    assert.equal(atLimit.partial, true)
+    assert.equal(atLimit.summary.newCount, 1000)
+    mode = "normal"
     assert.equal(invalid, 0)
     run("UPDATE mobile_access_tokens SET expires_at='2001-01-01'")
     await call(mobile, undefined, 401, bearer)

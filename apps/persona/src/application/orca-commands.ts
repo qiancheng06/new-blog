@@ -192,9 +192,7 @@ export function overview(id: string) {
   const binding = project(id).orcaBinding
   const state = getOrcaSnapshot()
   const topology = orcaTopology()
-  const { enabled } = orcaConfig()
-  return { binding, orcaStatus: { ...topology, enabled, connected: enabled && topology.status === "fresh",
-    status: !enabled && topology.configured ? "disabled" : topology.status },
+  return { binding, orcaStatus: { ...topology, connected: topology.enabled && topology.status === "fresh" },
     availableGroups: state.snapshot?.groups ?? [], availableBots: state.snapshot?.bots ?? [],
     matchedItems: binding ? scope(binding, state).items : [], recentCommands: history(id).items }
 }

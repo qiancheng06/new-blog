@@ -3,7 +3,7 @@ import { queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 import { insertEvent } from "../domain/event/store.js"
 
 export class SettingsError extends Error {
-  constructor(message = "invalid_config", readonly status = 400) { super(message) }
+  constructor(message = "invalid_config", readonly status = 400, readonly detail?: string) { super(message) }
 }
 
 export function saved<T extends z.ZodType>(scope: string, schema: T): z.infer<T> {

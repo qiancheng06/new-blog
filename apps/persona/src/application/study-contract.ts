@@ -66,6 +66,8 @@ export async function verifyStudy(port: number, token?: string) {
   assert.equal(initial.daysUntilExam, 292)
   assert.equal(initial.activeSemester, null)
   assert.deepEqual(initial.todayCourses, [])
+  assert.equal(initial.weekSummary.activeTargetMinutes, 420)
+  assert.equal(initial.weekSummary.doneMinutes, 0)
   assert.deepEqual(initial.subjects.map((s: any) => [
     s.name, s.key, s.color, s.weeklyTargetMinutes, s.preferredSlot, s.unitLabel, s.totalUnits, s.completedUnits,
   ]), [
@@ -285,8 +287,17 @@ async function verifyBlocks(call: Call, subjectId: string, archived: string) {
   assert.equal(result.subjects[0].totalDoneMinutes, 60)
   assert.equal(result.subjects[0].weekScheduledMinutes, 60)
   assert.deepEqual(result.weekSummary, {
-    weekStart: first, weekEnd: "2027-03-07", scheduledBlocks: 1, doneBlocks: 1, scheduledMinutes: 60, doneMinutes: 60,
+    weekStart: first, weekEnd: "2027-03-07", scheduledBlocks: 1, doneBlocks: 1, scheduledMinutes: 60, doneMinutes: 60, activeTargetMinutes: 2280,
   })
+  const englishId = result.subjects.find((s: any) => s.key === "english1").id
+  const engBlock = (await call(path, "POST", { subjectId: englishId, ...span(first, "15:00", "15:30"), status: "done" }, 201)).block
+  await call("/study/subjects/" + englishId, "PATCH", { activationState: "completed" })
+  const multi = await overview()
+  assert.equal(multi.weekSummary.doneMinutes, multi.subjects.reduce((sum: number, s: any) => sum + s.weekDoneMinutes, 0))
+  assert.equal(multi.weekSummary.doneMinutes, 90)
+  assert.equal(multi.weekSummary.activeTargetMinutes, 1860)
+  await call("/study/subjects/" + englishId, "PATCH", { activationState: "active" })
+  await call(path + "/" + engBlock.id, "DELETE")
   const count = changes()
   assert.deepEqual((await call("/reviews/daily?date=" + first)).studySummary, {
     daysUntilExam: 293, stage: "sprint", carryover: { unfinishedCount: 0, unfinishedMinutes: 0, yesterdayRemaining: 0 }, scheduledBlocks: 1, doneBlocks: 1, doneMinutes: 60, targetMinutes: 300,
