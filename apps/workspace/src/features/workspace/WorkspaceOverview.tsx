@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from "react"
 import Link from "next/link"
 import { Check, ChevronDown, ChevronLeft, ChevronRight, PanelRightClose, PanelRightOpen, Plus, RefreshCw } from "lucide-react"
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
@@ -29,7 +29,16 @@ import {
   type StudyCarryoverBlock,
   type StudyOverviewResponse,
 } from "@/features/study/studyApi"
+import {
+  RIGHT_RAIL_WIDTH_MAX,
+  RIGHT_RAIL_WIDTH_MIN,
+  TODAY_CARD_HEIGHT_LIMITS,
+  TODAY_SPLIT_PERCENT_MAX,
+  TODAY_SPLIT_PERCENT_MIN,
+  type WorkspaceTodayCardKey,
+} from "./appearance"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
+import { PaneResizeHandle } from "./PaneResizeHandle"
 import {
   compareCalendarApiEvents,
   getCalendarEventLocalDateKeys,
@@ -59,10 +68,38 @@ export function WorkspaceOverview() {
     runtimeErrors,
     refreshRuntime,
   } = useWorkspaceSnapshot()
-  const { todayRailOpen, toggleTodayRail, homeLayout, toggleHomeLayout } = useWorkspaceShellControls()
+  const {
+    todayRailOpen,
+    toggleTodayRail,
+    homeLayout,
+    toggleHomeLayout,
+    effectiveRightWidth,
+    previewRightWidth,
+    commitRightWidth,
+    resetRightWidth,
+    restoreShellCssVars,
+    setIsResizing,
+    todayCenterSplitPercent,
+    commitTodayCenterSplitPercent,
+    resetTodayCenterSplitPercent,
+    todayCardHeights,
+    commitTodayCardHeight,
+  } = useWorkspaceShellControls()
   const now = useLocalNow(() => {
     void refreshRuntime()
   })
+
+  const centerGridRef = useRef<HTMLDivElement>(null)
+  const leftColRef = useRef<HTMLDivElement>(null)
+  const rightColRef = useRef<HTMLDivElement>(null)
+  const todosCardRef = useRef<HTMLElement>(null)
+  const studyCardRef = useRef<HTMLElement>(null)
+  const calendarCardRef = useRef<HTMLElement>(null)
+  const dragStartRightRef = useRef<number>(effectiveRightWidth)
+  const liveRightWidthRef = useRef<number>(effectiveRightWidth)
+  const liveSplitPercentRef = useRef<number>(todayCenterSplitPercent)
+  const dragStartCardHeightRef = useRef<number>(120)
+  const liveCardHeightRef = useRef<number>(120)
 
   const [newTitle, setNewTitle] = useState("")
   const [creating, setCreating] = useState(false)
@@ -154,6 +191,121 @@ export function WorkspaceOverview() {
     : "今天"
 
   const isTodayCenter = homeLayout === "today-center"
+  const todoDensity: "empty" | "sparse" | "normal" = open.length === 0
+    ? "empty"
+    : open.length <= 3
+      ? "sparse"
+      : "normal"
+
+  function beginCardResize(
+    cardKey: WorkspaceTodayCardKey,
+    cardRef: RefObject<HTMLElement | null>,
+    fallbackHeight: number,
+  ) {
+    const measured = Math.round(cardRef.current?.getBoundingClientRect().height ?? fallbackHeight)
+    const { min, max } = TODAY_CARD_HEIGHT_LIMITS[cardKey]
+    const initial = Math.min(max, Math.max(min, measured))
+    dragStartCardHeightRef.current = initial
+    liveCardHeightRef.current = initial
+    setIsResizing(true)
+  }
+
+  function moveCardResize(
+    cardKey: WorkspaceTodayCardKey,
+    cardRef: RefObject<HTMLElement | null>,
+    colRef: RefObject<HTMLDivElement | null>,
+    reserveBelowPx: number,
+    clientY: number,
+    startY: number,
+  ) {
+    const card = cardRef.current
+    if (!card) return
+    const { min, max } = TODAY_CARD_HEIGHT_LIMITS[cardKey]
+    const colHeight = colRef.current?.clientHeight ?? 0
+    const dynamicMax = colHeight > 0 ? Math.max(min, Math.min(max, colHeight - reserveBelowPx)) : max
+    const nextHeight = Math.round(Math.min(dynamicMax, Math.max(min, dragStartCardHeightRef.current + (clientY - startY))))
+    liveCardHeightRef.current = nextHeight
+    card.classList.add("has-custom-height")
+    card.style.setProperty("--card-custom-height", `${nextHeight}px`)
+  }
+
+  function endCardResize(
+    cardKey: WorkspaceTodayCardKey,
+    cardRef: RefObject<HTMLElement | null>,
+    committed: boolean,
+  ) {
+    setIsResizing(false)
+    if (committed) {
+      commitTodayCardHeight(cardKey, liveCardHeightRef.current)
+      return
+    }
+    const card = cardRef.current
+    if (!card) return
+    const persisted = todayCardHeights[cardKey]
+    if (persisted) {
+      card.classList.add("has-custom-height")
+      card.style.setProperty("--card-custom-height", `${persisted}px`)
+    } else {
+      card.classList.remove("has-custom-height")
+      card.style.removeProperty("--card-custom-height")
+    }
+  }
+
+  function stepCardHeight(
+    cardKey: WorkspaceTodayCardKey,
+    cardRef: RefObject<HTMLElement | null>,
+    fallbackHeight: number,
+    delta: number,
+  ) {
+    const current = todayCardHeights[cardKey] ?? Math.round(cardRef.current?.getBoundingClientRect().height ?? fallbackHeight)
+    commitTodayCardHeight(cardKey, current + delta)
+  }
+
+  function resetCardHeight(
+    cardKey: WorkspaceTodayCardKey,
+    cardRef: RefObject<HTMLElement | null>,
+  ) {
+    const card = cardRef.current
+    if (card) {
+      card.classList.remove("has-custom-height")
+      card.style.removeProperty("--card-custom-height")
+    }
+    commitTodayCardHeight(cardKey, null)
+  }
+
+  const renderHomeRightResizeHandle = () => (
+    <PaneResizeHandle
+      orientation="vertical"
+      label={isTodayCenter ? "调整右侧 Agent 栏宽度" : "调整右侧今日上下文栏宽度"}
+      value={effectiveRightWidth}
+      min={RIGHT_RAIL_WIDTH_MIN}
+      max={RIGHT_RAIL_WIDTH_MAX}
+      step={8}
+      unit="px"
+      className="today-right-handle"
+      dataHandleId={isTodayCenter ? "home-right-agent" : "home-right-today"}
+      onDragStart={() => {
+        dragStartRightRef.current = effectiveRightWidth
+        liveRightWidthRef.current = effectiveRightWidth
+        setIsResizing(true)
+      }}
+      onDragMove={(clientX, startX) => {
+        liveRightWidthRef.current = previewRightWidth(dragStartRightRef.current + (startX - clientX))
+      }}
+      onDragEnd={(_clientX, _startX, committed) => {
+        setIsResizing(false)
+        if (committed) {
+          commitRightWidth(liveRightWidthRef.current)
+        } else {
+          restoreShellCssVars()
+        }
+      }}
+      onStep={(delta) => {
+        commitRightWidth(effectiveRightWidth - delta)
+      }}
+      onReset={resetRightWidth}
+    />
+  )
 
   const todoListContent = (
     <>
@@ -257,9 +409,27 @@ export function WorkspaceOverview() {
             {feedback ? <p className="today-rail-banner" role="status">{feedback}</p> : null}
             {feedbackError ? <p className="today-rail-banner error" role="alert">{feedbackError}</p> : null}
 
-            <div className="today-center-grid">
-              <div className="today-center-col today-center-col-left">
-                <section className="today-stage-card today-stage-todos" aria-label="今日待办">
+            <div
+              ref={centerGridRef}
+              className="today-center-grid"
+              data-split-percent={todayCenterSplitPercent}
+              style={{
+                "--today-split-left": `${todayCenterSplitPercent}fr`,
+                "--today-split-right": `${100 - todayCenterSplitPercent}fr`,
+              } as CSSProperties}
+            >
+              <div ref={leftColRef} className="today-center-col today-center-col-left">
+                <section
+                  ref={todosCardRef}
+                  className={`today-stage-card today-stage-todos is-${todoDensity}${todayCardHeights.todos ? " has-custom-height" : ""}`}
+                  data-todo-density={todoDensity}
+                  style={
+                    todayCardHeights.todos
+                      ? ({ "--card-custom-height": `${todayCardHeights.todos}px` } as CSSProperties)
+                      : undefined
+                  }
+                  aria-label="今日待办"
+                >
                   <header className="today-rail-sec-head">
                     <div className="today-card-title">
                       <h2>今日待办</h2>
@@ -274,13 +444,57 @@ export function WorkspaceOverview() {
                   </div>
                 </section>
 
+                {!studyCollapsed || !followUpCollapsed ? (
+                  <PaneResizeHandle
+                    orientation="horizontal"
+                    label="调整今日待办卡片高度"
+                    value={todayCardHeights.todos ?? (todoDensity === "empty" ? 64 : todoDensity === "sparse" ? 116 : 190)}
+                    min={TODAY_CARD_HEIGHT_LIMITS.todos.min}
+                    max={TODAY_CARD_HEIGHT_LIMITS.todos.max}
+                    step={12}
+                    unit="px"
+                    className="today-card-resize-handle"
+                    dataHandleId="today-card-todos"
+                    onDragStart={() => beginCardResize("todos", todosCardRef, 120)}
+                    onDragMove={(clientY, startY) => moveCardResize("todos", todosCardRef, leftColRef, 160, clientY, startY)}
+                    onDragEnd={(_y, _sy, committed) => endCardResize("todos", todosCardRef, committed)}
+                    onStep={(delta) => stepCardHeight("todos", todosCardRef, 120, delta)}
+                    onReset={() => resetCardHeight("todos", todosCardRef)}
+                  />
+                ) : (
+                  <div className="today-card-resize-spacer" aria-hidden="true" />
+                )}
+
                 <OverviewStudyStrip
                   todayKey={todayKey}
                   refreshTick={refreshTick}
                   collapsed={studyCollapsed}
                   onToggleCollapse={() => setStudyCollapsed((current) => !current)}
                   variant="stage"
+                  cardRef={studyCardRef}
+                  customHeight={todayCardHeights.study ?? null}
                 />
+
+                {!studyCollapsed && !followUpCollapsed ? (
+                  <PaneResizeHandle
+                    orientation="horizontal"
+                    label="调整 28 考研卡片高度"
+                    value={todayCardHeights.study ?? 240}
+                    min={TODAY_CARD_HEIGHT_LIMITS.study.min}
+                    max={TODAY_CARD_HEIGHT_LIMITS.study.max}
+                    step={12}
+                    unit="px"
+                    className="today-card-resize-handle"
+                    dataHandleId="today-card-study"
+                    onDragStart={() => beginCardResize("study", studyCardRef, 240)}
+                    onDragMove={(clientY, startY) => moveCardResize("study", studyCardRef, leftColRef, 148, clientY, startY)}
+                    onDragEnd={(_y, _sy, committed) => endCardResize("study", studyCardRef, committed)}
+                    onStep={(delta) => stepCardHeight("study", studyCardRef, 240, delta)}
+                    onReset={() => resetCardHeight("study", studyCardRef)}
+                  />
+                ) : (
+                  <div className="today-card-resize-spacer" aria-hidden="true" />
+                )}
 
                 <div className={`today-stage-followup-wrap${followUpCollapsed ? " is-collapsed" : ""}`}>
                   <TodayFollowUpCard
@@ -296,8 +510,80 @@ export function WorkspaceOverview() {
                 </div>
               </div>
 
-              <div className="today-center-col today-center-col-right">
-                <OverviewCalendar now={now} refreshTick={refreshTick} variant="stage" />
+              <PaneResizeHandle
+                orientation="vertical"
+                label="调整今日左列与右列宽度比例"
+                value={todayCenterSplitPercent}
+                min={TODAY_SPLIT_PERCENT_MIN}
+                max={TODAY_SPLIT_PERCENT_MAX}
+                step={2}
+                unit="%"
+                className="today-split-handle"
+                dataHandleId="today-center-split"
+                onDragStart={() => {
+                  liveSplitPercentRef.current = todayCenterSplitPercent
+                  setIsResizing(true)
+                }}
+                onDragMove={(clientX) => {
+                  const grid = centerGridRef.current
+                  if (!grid) return
+                  const rect = grid.getBoundingClientRect()
+                  const styles = window.getComputedStyle(grid)
+                  const padLeft = parseFloat(styles.paddingLeft) || 0
+                  const padRight = parseFloat(styles.paddingRight) || 0
+                  const innerWidth = Math.max(1, rect.width - padLeft - padRight - 10)
+                  const rawPct = ((clientX - rect.left - padLeft) / innerWidth) * 100
+                  const clampedPct = Math.round(
+                    Math.min(TODAY_SPLIT_PERCENT_MAX, Math.max(TODAY_SPLIT_PERCENT_MIN, rawPct)),
+                  )
+                  liveSplitPercentRef.current = clampedPct
+                  grid.style.setProperty("--today-split-left", `${clampedPct}fr`)
+                  grid.style.setProperty("--today-split-right", `${100 - clampedPct}fr`)
+                }}
+                onDragEnd={(_x, _sx, committed) => {
+                  setIsResizing(false)
+                  if (committed) {
+                    commitTodayCenterSplitPercent(liveSplitPercentRef.current)
+                  } else if (centerGridRef.current) {
+                    centerGridRef.current.style.setProperty("--today-split-left", `${todayCenterSplitPercent}fr`)
+                    centerGridRef.current.style.setProperty("--today-split-right", `${100 - todayCenterSplitPercent}fr`)
+                  }
+                }}
+                onStep={(delta) => {
+                  commitTodayCenterSplitPercent(todayCenterSplitPercent + delta)
+                }}
+                onReset={resetTodayCenterSplitPercent}
+              />
+
+              <div ref={rightColRef} className="today-center-col today-center-col-right">
+                <OverviewCalendar
+                  now={now}
+                  refreshTick={refreshTick}
+                  variant="stage"
+                  cardRef={calendarCardRef}
+                  customHeight={todayCardHeights.calendar ?? null}
+                />
+
+                {!summaryCollapsed ? (
+                  <PaneResizeHandle
+                    orientation="horizontal"
+                    label="调整日程卡片高度"
+                    value={todayCardHeights.calendar ?? 320}
+                    min={TODAY_CARD_HEIGHT_LIMITS.calendar.min}
+                    max={TODAY_CARD_HEIGHT_LIMITS.calendar.max}
+                    step={12}
+                    unit="px"
+                    className="today-card-resize-handle"
+                    dataHandleId="today-card-calendar"
+                    onDragStart={() => beginCardResize("calendar", calendarCardRef, 320)}
+                    onDragMove={(clientY, startY) => moveCardResize("calendar", calendarCardRef, rightColRef, 110, clientY, startY)}
+                    onDragEnd={(_y, _sy, committed) => endCardResize("calendar", calendarCardRef, committed)}
+                    onStep={(delta) => stepCardHeight("calendar", calendarCardRef, 320, delta)}
+                    onReset={() => resetCardHeight("calendar", calendarCardRef)}
+                  />
+                ) : (
+                  <div className="today-card-resize-spacer" aria-hidden="true" />
+                )}
 
                 <div id="daily-note" className={`today-stage-summary-wrap${summaryCollapsed ? " is-collapsed" : ""}`}>
                   <DailySummaryPanel
@@ -313,12 +599,15 @@ export function WorkspaceOverview() {
           </section>
 
           {todayRailOpen ? (
-            <TodayAgentCanvas
-              now={now}
-              runtimeLoading={runtimeLoading}
-              onRefreshAll={handleRefreshAll}
-              placement="rail"
-            />
+            <>
+              {renderHomeRightResizeHandle()}
+              <TodayAgentCanvas
+                now={now}
+                runtimeLoading={runtimeLoading}
+                onRefreshAll={handleRefreshAll}
+                placement="rail"
+              />
+            </>
           ) : null}
         </>
       ) : (
@@ -331,7 +620,9 @@ export function WorkspaceOverview() {
           />
 
           {todayRailOpen ? (
-            <aside id="today-context-rail" className="today-context-rail" aria-label="今日上下文栏">
+            <>
+              {renderHomeRightResizeHandle()}
+              <aside id="today-context-rail" className="today-context-rail" aria-label="今日上下文栏">
               <header className="today-rail-header">
                 <div className="today-rail-header-title">
                   <strong>今日上下文</strong>
@@ -433,6 +724,7 @@ export function WorkspaceOverview() {
                 </section>
               </div>
             </aside>
+            </>
           ) : null}
         </>
       )}
@@ -444,10 +736,14 @@ function OverviewCalendar({
   now,
   refreshTick,
   variant = "rail",
+  cardRef,
+  customHeight = null,
 }: {
   now: Date | null
   refreshTick: number
   variant?: "rail" | "stage"
+  cardRef?: RefObject<HTMLElement | null>
+  customHeight?: number | null
 }) {
   const todayKey = now ? toLocalDateKey(now) : ""
   const [cursor, setCursor] = useState<Date | null>(null)
@@ -532,7 +828,13 @@ function OverviewCalendar({
 
   return (
     <section
-      className={variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}
+      ref={cardRef}
+      className={`${variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}${variant === "stage" && customHeight ? " has-custom-height" : ""}`}
+      style={
+        variant === "stage" && customHeight
+          ? ({ "--card-custom-height": `${customHeight}px` } as CSSProperties)
+          : undefined
+      }
       aria-label="迷你日历与今日日程"
     >
       <header className="today-rail-sec-head">
@@ -597,12 +899,16 @@ function OverviewStudyStrip({
   collapsed,
   onToggleCollapse,
   variant = "rail",
+  cardRef,
+  customHeight = null,
 }: {
   todayKey: string
   refreshTick: number
   collapsed: boolean
   onToggleCollapse: () => void
   variant?: "rail" | "stage"
+  cardRef?: RefObject<HTMLElement | null>
+  customHeight?: number | null
 }) {
   const [overview, setOverview] = useState<StudyOverviewResponse | null>(null)
   const [unavailable, setUnavailable] = useState(false)
@@ -788,7 +1094,13 @@ function OverviewStudyStrip({
 
   return (
     <section
-      className={`${variant === "stage" ? "today-stage-card today-stage-study" : "today-rail-section today-rail-study"}${collapsed ? " is-collapsed" : ""}${carryoverOpen && hasCarryover ? " has-carryover-open" : ""}`}
+      ref={cardRef}
+      className={`${variant === "stage" ? "today-stage-card today-stage-study" : "today-rail-section today-rail-study"}${collapsed ? " is-collapsed" : ""}${carryoverOpen && hasCarryover ? " has-carryover-open" : ""}${variant === "stage" && !collapsed && customHeight ? " has-custom-height" : ""}`}
+      style={
+        variant === "stage" && !collapsed && customHeight
+          ? ({ "--card-custom-height": `${customHeight}px` } as CSSProperties)
+          : undefined
+      }
       aria-label="28 考研今日条"
     >
       <header className="today-rail-sec-head">

@@ -11108,3 +11108,154 @@ body.workspace-pane-resizing-row * {
     display: none;
   }
 }
+
+
+/* ==========================================================================
+   Item 122: Today-Center Resizable Split Grid, Empty-Todo Adaptive Allocation
+   & Vertical Adjacent-Card Resize Handles
+   ========================================================================== */
+@media (min-width: 961px) {
+  .demo-shell .today-center-grid {
+    grid-template-columns: minmax(0, var(--today-split-left, 50fr)) 10px minmax(0, var(--today-split-right, 50fr));
+    gap: 0;
+  }
+  .demo-shell .today-center-col {
+    gap: 0;
+  }
+  .demo-shell .pane-resize-handle.today-split-handle {
+    width: 10px;
+    flex: 0 0 10px;
+    padding: 4px 0;
+  }
+  .demo-shell .today-card-resize-spacer {
+    flex: 0 0 10px;
+    height: 10px;
+    pointer-events: none;
+  }
+
+  /* Adaptive space allocation: empty/sparse todos shrink tightly so 28 Study expands naturally */
+  .demo-shell .today-stage-todos.is-empty {
+    flex: 0 0 auto;
+    min-height: 0;
+  }
+  .demo-shell .today-stage-todos.is-empty .today-rail-scroll {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  .demo-shell .today-stage-todos.is-empty .today-empty {
+    margin: 0;
+    padding: 2px 0 1px;
+  }
+  .demo-shell .today-stage-todos.is-sparse {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 36%;
+  }
+  .demo-shell .today-stage-todos.is-sparse .today-rail-scroll {
+    flex: 0 1 auto;
+  }
+  .demo-shell .today-stage-todos.is-normal {
+    flex: 1 1 0;
+    min-height: 108px;
+  }
+  .demo-shell .today-stage-study {
+    flex: 1.38 1 0;
+    min-height: 120px;
+  }
+  .demo-shell .today-stage-study.has-carryover-open {
+    flex: 1.6 1 0;
+  }
+  .demo-shell .today-stage-followup-wrap {
+    flex: 0.92 1 0;
+    min-height: 96px;
+  }
+  .demo-shell .today-stage-calendar {
+    flex: 1.36 1 0;
+    min-height: 204px;
+  }
+  .demo-shell .today-stage-summary-wrap {
+    flex: 1 1 0;
+    min-height: 112px;
+  }
+
+  /* Persisted custom card heights override adaptive flex cleanly with safe vertical guards */
+  .demo-shell .today-stage-todos.has-custom-height {
+    flex: 0 0 var(--card-custom-height);
+    height: var(--card-custom-height);
+    min-height: 56px;
+    max-height: calc(100% - 160px);
+  }
+  .demo-shell .today-stage-todos.has-custom-height .today-rail-scroll {
+    flex: 1 1 0;
+    overflow-y: auto;
+  }
+  .demo-shell .today-stage-study.has-custom-height:not(.is-collapsed) {
+    flex: 0 0 var(--card-custom-height);
+    height: var(--card-custom-height);
+    min-height: 96px;
+    max-height: calc(100% - 148px);
+  }
+  .demo-shell .today-stage-calendar.has-custom-height {
+    flex: 0 0 var(--card-custom-height);
+    height: var(--card-custom-height);
+    min-height: 176px;
+    max-height: calc(100% - 110px);
+  }
+
+  /* Keep card headings crisp and never break titles vertically inside narrow split columns */
+  .demo-shell .today-stage-card .today-rail-sec-head,
+  .demo-shell .today-stage-summary-wrap .today-card-head,
+  .demo-shell .today-stage-followup-wrap .today-card-head {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    min-width: 0;
+  }
+  .demo-shell .today-stage-card .today-rail-sec-head h2,
+  .demo-shell .today-stage-summary-wrap .today-card-head h2,
+  .demo-shell .today-stage-followup-wrap .today-card-head h2,
+  .demo-shell .today-stage-summary-wrap .today-count-pill {
+    white-space: nowrap;
+  }
+}
+
+@media (max-height: 820px) and (min-width: 961px) {
+  .demo-shell .today-center-grid {
+    grid-template-columns: minmax(0, var(--today-split-left, 50fr)) 8px minmax(0, var(--today-split-right, 50fr));
+    gap: 0;
+  }
+  .demo-shell .pane-resize-handle.today-split-handle {
+    width: 8px;
+    flex: 0 0 8px;
+  }
+  .demo-shell .today-center-col {
+    gap: 0;
+  }
+  .demo-shell .pane-resize-handle.today-card-resize-handle,
+  .demo-shell .today-card-resize-spacer {
+    flex: 0 0 8px;
+    height: 8px;
+  }
+}
+
+@media (max-width: 960px) {
+  .demo-shell .today-center-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .demo-shell .today-center-col {
+    gap: 10px;
+  }
+  .demo-shell .today-right-handle,
+  .demo-shell .today-split-handle,
+  .demo-shell .today-card-resize-handle,
+  .demo-shell .today-card-resize-spacer {
+    display: none;
+  }
+  .demo-shell .today-stage-todos.has-custom-height,
+  .demo-shell .today-stage-study.has-custom-height,
+  .demo-shell .today-stage-calendar.has-custom-height {
+    flex: 0 0 auto;
+    height: auto;
+    max-height: none;
+  }
+}
