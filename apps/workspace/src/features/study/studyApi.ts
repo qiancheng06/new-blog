@@ -349,6 +349,8 @@ export interface StudyWeekSummary {
   doneBlocks: number
   scheduledMinutes: number
   doneMinutes: number
+  /** Active subjects' combined weekly target minutes (forward-compatible v1.6.0 backend field). */
+  activeTargetMinutes?: number
 }
 
 export interface StudyCarryoverBlock {
@@ -459,6 +461,8 @@ export interface VocabAutoCompletion {
   completed: boolean
   finishedWords: number
   totalPlannedWords: number
+  /** Raw MaiMemo daily total words when reported by backend (forward-compatible v1.6.0 field). */
+  maimemoTotalWords?: number | null
   remainingWords: number
   trueNewCount: number
   trueNewCap: number
@@ -1849,6 +1853,12 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     ? (obj.weekSummary as Record<string, unknown>)
     : {}
 
+  const rawActiveTarget = rawWeek.activeTargetMinutes
+  const activeTargetMinutes =
+    typeof rawActiveTarget === "number" && Number.isFinite(rawActiveTarget) && rawActiveTarget >= 0
+      ? Math.trunc(rawActiveTarget)
+      : undefined
+
   const weekSummary: StudyWeekSummary = {
     weekStart: readString(rawWeek.weekStart),
     weekEnd: readString(rawWeek.weekEnd),
@@ -1856,6 +1866,7 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     doneBlocks: readNonNegativeInt(rawWeek.doneBlocks, 0),
     scheduledMinutes: readNonNegativeInt(rawWeek.scheduledMinutes, 0),
     doneMinutes: readNonNegativeInt(rawWeek.doneMinutes, 0),
+    ...(activeTargetMinutes !== undefined ? { activeTargetMinutes } : {}),
   }
 
   const rawMaimemo = obj.maimemo && typeof obj.maimemo === "object" && !Array.isArray(obj.maimemo)
@@ -2673,6 +2684,13 @@ export function normalizeVocabAutoCompletion(
     : {}
   const finishedWords = readNonNegativeInt(row.finishedWords, 0)
   const totalPlannedWords = readNonNegativeInt(row.totalPlannedWords, 0)
+  const rawMaimemoTotal = row.maimemoTotalWords
+  const maimemoTotalWords =
+    typeof rawMaimemoTotal === "number" && Number.isFinite(rawMaimemoTotal) && rawMaimemoTotal >= 0
+      ? Math.trunc(rawMaimemoTotal)
+      : rawMaimemoTotal === null
+        ? null
+        : undefined
   const remainingWords = typeof row.remainingWords === "number" && Number.isFinite(row.remainingWords) && row.remainingWords >= 0
     ? Math.trunc(row.remainingWords)
     : Math.max(0, totalPlannedWords - finishedWords)
@@ -2691,6 +2709,7 @@ export function normalizeVocabAutoCompletion(
     completed,
     finishedWords,
     totalPlannedWords,
+    ...(maimemoTotalWords !== undefined ? { maimemoTotalWords } : {}),
     remainingWords,
     trueNewCount,
     trueNewCap,

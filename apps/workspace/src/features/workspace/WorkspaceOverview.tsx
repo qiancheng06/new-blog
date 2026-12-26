@@ -13,7 +13,6 @@ import {
   type OrcaSnapshotResponse,
 } from "@/features/orca/orcaSnapshotApi"
 import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
-import { MaimemoProgressStrip } from "@/features/study/MaimemoProgressStrip"
 import {
   carryStudyBlock,
   extractStudyCarryoverErrorMessage,
@@ -24,6 +23,7 @@ import {
   partitionSubjectsByActivation,
   patchStudyBlock,
   resolveEffectiveStudyDate,
+  resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
@@ -449,17 +449,15 @@ export function WorkspaceOverview() {
   function moveCardResize(
     cardKey: WorkspaceTodayCardKey,
     cardRef: RefObject<HTMLElement | null>,
-    colRef: RefObject<HTMLDivElement | null>,
-    reserveBelowPx: number,
+    _colRef: RefObject<HTMLDivElement | null>,
+    _reserveBelowPx: number,
     clientY: number,
     startY: number,
   ) {
     const card = cardRef.current
     if (!card) return
     const { min, max } = TODAY_CARD_HEIGHT_LIMITS[cardKey]
-    const colHeight = colRef.current?.clientHeight ?? 0
-    const dynamicMax = colHeight > 0 ? Math.max(min, Math.min(max, colHeight - reserveBelowPx)) : max
-    const nextHeight = Math.round(Math.min(dynamicMax, Math.max(min, dragStartCardHeightRef.current + (clientY - startY))))
+    const nextHeight = Math.round(Math.min(max, Math.max(min, dragStartCardHeightRef.current + (clientY - startY))))
     liveCardHeightRef.current = nextHeight
     card.classList.add("has-custom-height")
     card.style.setProperty("--card-custom-height", `${nextHeight}px`)
@@ -920,10 +918,13 @@ export function WorkspaceOverview() {
             <div
               ref={centerGridRef}
               className="today-center-grid"
+              data-independent-cols="true"
               data-split-percent={todayCenterSplitPercent}
               style={{
                 "--today-split-left": `${todayCenterSplitPercent}fr`,
                 "--today-split-right": `${100 - todayCenterSplitPercent}fr`,
+                "--today-split-left-weight": String(todayCenterSplitPercent),
+                "--today-split-right-weight": String(100 - todayCenterSplitPercent),
               } as CSSProperties}
             >
               {renderTodayStageColumn("left")}
@@ -957,6 +958,8 @@ export function WorkspaceOverview() {
                   liveSplitPercentRef.current = clampedPct
                   grid.style.setProperty("--today-split-left", `${clampedPct}fr`)
                   grid.style.setProperty("--today-split-right", `${100 - clampedPct}fr`)
+                  grid.style.setProperty("--today-split-left-weight", String(clampedPct))
+                  grid.style.setProperty("--today-split-right-weight", String(100 - clampedPct))
                 }}
                 onResizeEnd={(_x, _sx, committed) => {
                   setIsResizing(false)
@@ -965,6 +968,8 @@ export function WorkspaceOverview() {
                   } else if (centerGridRef.current) {
                     centerGridRef.current.style.setProperty("--today-split-left", `${todayCenterSplitPercent}fr`)
                     centerGridRef.current.style.setProperty("--today-split-right", `${100 - todayCenterSplitPercent}fr`)
+                    centerGridRef.current.style.setProperty("--today-split-left-weight", String(todayCenterSplitPercent))
+                    centerGridRef.current.style.setProperty("--today-split-right-weight", String(100 - todayCenterSplitPercent))
                   }
                 }}
                 onStep={(delta) => {
@@ -1230,10 +1235,13 @@ function OverviewCalendar({
     return todayKey && isCalendarEventOnLocalDate(event, todayKey) ? "全天" : event.schedule.startDate.slice(5)
   }
 
+  const isScheduleEmpty = upcomingList.length === 0
+
   return (
     <section
       ref={cardRef}
-      className={`${variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}${collapsed ? " is-collapsed" : ""}${variant === "stage" && !collapsed && customHeight ? " has-custom-height" : ""}`}
+      className={`${variant === "stage" ? "today-stage-card today-stage-calendar" : "today-rail-section today-rail-calendar"}${collapsed ? " is-collapsed" : ""}${isScheduleEmpty ? " is-schedule-empty" : ""}${variant === "stage" && !collapsed && customHeight ? " has-custom-height" : ""}`}
+      data-schedule-empty={isScheduleEmpty ? "true" : "false"}
       style={
         variant === "stage" && !collapsed && customHeight
           ? ({ "--card-custom-height": `${customHeight}px` } as CSSProperties)
@@ -1589,57 +1597,101 @@ function OverviewStudyStrip({
 
       {!collapsed ? (
         <>
-          {vocabPlan && vocabPlan.enabled && vocabPlanBadge ? (
-            <Link
-              href="/study"
-              className="today-study-vocab-strip tabular-nums"
-              data-overview-vocab-plan="true"
-              data-vocab-plan-mode={vocabPlan.mode}
-              title={vocabPlan.headline || "查看英语一智能背词规划"}
-            >
-              <div className="today-study-vocab-left">
-                <span className={`today-vocab-mode-dot tone-${vocabPlanBadge.tone}`} aria-hidden="true" />
-                <span className="today-vocab-mode-label">{vocabPlanBadge.label}</span>
-                {vocabPlan.autoCompletion.totalPlannedWords > 0 ? (
-                  <span className="today-vocab-pct">
-                    {vocabPlan.autoCompletion.percent}%（{vocabPlan.autoCompletion.finishedWords}/{vocabPlan.autoCompletion.totalPlannedWords}词）
-                  </span>
+          {(() => {
+            const maimemoDisplay = resolveMaimemoDisplay(maimemo, { loading: maimemoLoading })
+            const hasActivePlan = Boolean(vocabPlan && vocabPlan.enabled && vocabPlanBadge)
+            const auto = hasActivePlan ? vocabPlan!.autoCompletion : null
+            const totalWords =
+              auto && auto.totalPlannedWords > 0
+                ? auto.totalPlannedWords
+                : (auto?.maimemoTotalWords && auto.maimemoTotalWords > 0
+                    ? auto.maimemoTotalWords
+                    : maimemo?.progress?.total ?? 0)
+            const finishedWords = auto
+              ? auto.finishedWords
+              : maimemo?.progress?.finished ?? 0
+            const studyMinutes =
+              auto && auto.studyMinutes > 0
+                ? auto.studyMinutes
+                : maimemo?.progress?.studyMinutes ?? 0
+            const barPercent =
+              auto && auto.totalPlannedWords > 0
+                ? Math.max(0, Math.min(100, auto.percent))
+                : maimemoDisplay.percent
+            const streakDays = (overview?.streakDays ?? 0) > 0
+              ? overview!.streakDays
+              : (vocabPlan?.checkedInDays ?? 0)
+            const toneClass = vocabPlanBadge
+              ? `tone-${vocabPlanBadge.tone}`
+              : maimemoDisplay.mode === "ok"
+                ? "tone-active"
+                : maimemoDisplay.mode === "stale"
+                  ? "tone-review"
+                  : "tone-muted"
+            const modeLabel = vocabPlanBadge ? vocabPlanBadge.label : "墨墨背单词"
+            const metricsText =
+              totalWords > 0
+                ? `${finishedWords}/${totalWords} 词${studyMinutes > 0 ? ` · ${studyMinutes}分` : ""}`
+                : maimemoDisplay.headline
+
+            return (
+              <div
+                className={`today-study-unified-vocab mode-${maimemoDisplay.mode} tabular-nums`}
+                data-overview-vocab-summary="true"
+                data-overview-vocab-plan={hasActivePlan ? "true" : undefined}
+                data-vocab-plan-mode={vocabPlan?.mode}
+                data-maimemo-mode={maimemoDisplay.mode}
+              >
+                <div className="today-study-unified-top">
+                  <Link
+                    href="/study"
+                    className="today-study-unified-main"
+                    title={vocabPlan?.headline || maimemoDisplay.headline}
+                  >
+                    <span className={`today-vocab-mode-dot ${toneClass}`} aria-hidden="true" />
+                    <span className="today-vocab-mode-label">{modeLabel}</span>
+                    <span className="today-study-unified-metrics">{metricsText}</span>
+                    {barPercent !== null ? (
+                      <span className="today-study-unified-pct">{barPercent}%</span>
+                    ) : null}
+                  </Link>
+                  <div className="today-study-unified-right">
+                    {vocabPlan?.checkedInToday ? (
+                      <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
+                        已自动打卡
+                      </span>
+                    ) : null}
+                    {streakDays > 0 ? (
+                      <span
+                        className="today-vocab-streak-badge"
+                        data-vocab-checked-in-days={vocabPlan?.checkedInDays ?? streakDays}
+                      >
+                        连卡 {streakDays} 天
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="today-maimemo-refresh-btn"
+                      aria-label="刷新墨墨进度"
+                      title={maimemoDisplay.fetchedTimeLabel ? `刷新墨墨进度（${maimemoDisplay.fetchedTimeLabel}）` : "刷新墨墨进度"}
+                      disabled={maimemoRefreshing}
+                      onClick={() => void handleRefreshMaimemo()}
+                    >
+                      <RefreshCw size={10.5} className={maimemoRefreshing ? "spinning" : undefined} aria-hidden="true" />
+                    </button>
+                    <Link href="/study" className="today-study-unified-link">
+                      考研页<ChevronRight size={11} aria-hidden="true" />
+                    </Link>
+                  </div>
+                </div>
+                {barPercent !== null ? (
+                  <div className="today-maimemo-bar-track" aria-hidden="true">
+                    <i style={{ width: `${barPercent}%` }} />
+                  </div>
                 ) : null}
               </div>
-              <div className="today-study-vocab-badges">
-                {vocabPlan.checkedInToday ? (
-                  <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
-                    今日已自动打卡
-                  </span>
-                ) : null}
-                {(overview?.streakDays ?? 0) > 0 ? (
-                  <span
-                    className="today-vocab-streak-badge"
-                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
-                    title={`累计墨墨自动打卡 ${vocabPlan.checkedInDays} 天`}
-                  >
-                    连卡 {overview!.streakDays} 天
-                  </span>
-                ) : vocabPlan.checkedInDays > 0 ? (
-                  <span
-                    className="today-vocab-streak-badge"
-                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
-                  >
-                    连卡 {vocabPlan.checkedInDays} 天
-                  </span>
-                ) : null}
-              </div>
-            </Link>
-          ) : null}
-          <MaimemoProgressStrip
-            data={maimemo}
-            carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-            date={effectiveStudyDate}
-            loading={maimemoLoading}
-            refreshing={maimemoRefreshing}
-            onRefresh={() => void handleRefreshMaimemo()}
-            variant="rail"
-          />
+            )
+          })()}
           <div className="today-rail-scroll today-study-scroll">
             {hasCarryover && carryover ? (
               <div className="today-study-carryover" data-carryover-count={carryover.unfinishedCount}>
