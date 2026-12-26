@@ -90,8 +90,10 @@ interface StudyApi {
 
 @Serializable data class StudyWeek(
   val weekStart: String, val weekEnd: String, val scheduledBlocks: Int, val doneBlocks: Int,
-  val scheduledMinutes: Int, val doneMinutes: Int,
-)
+  val scheduledMinutes: Int, val doneMinutes: Int, val activeTargetMinutes: Int? = null,
+) {
+  val targetMinutes get() = activeTargetMinutes ?: scheduledMinutes
+}
 
 @Serializable data class StudyOverview(
   val plan: StudyPlan, val daysUntilExam: Int, val subjects: List<StudySubject>,

@@ -235,6 +235,26 @@ export interface MaimemoDiagnosisRecommendation {
   detail: string
 }
 
+export interface LexiconTrackBreakdown {
+  lexiconTotal: number
+  todayTotal: number
+  todayFinished: number
+  todayKnown: number
+  todayTrueNew: number
+  cumulativeMastered: number
+}
+
+export interface ExtendedLexiconBreakdown {
+  todayTotal: number
+  todayFinished: number
+}
+
+export interface LexiconBreakdown {
+  highschool3500: LexiconTrackBreakdown
+  kaoyanCore: LexiconTrackBreakdown
+  extended: ExtendedLexiconBreakdown
+}
+
 export interface MaimemoDiagnosisResponse {
   configured: boolean
   status: MaimemoDiagnosisStatus
@@ -248,6 +268,7 @@ export interface MaimemoDiagnosisResponse {
   forecast: MaimemoDiagnosisForecast | null
   cognateClusters: string[][]
   recommendations: MaimemoDiagnosisRecommendation[]
+  lexiconBreakdown?: LexiconBreakdown
 }
 
 export type MaimemoStatus =
@@ -349,6 +370,8 @@ export interface StudyWeekSummary {
   doneBlocks: number
   scheduledMinutes: number
   doneMinutes: number
+  /** Active subjects' combined weekly target minutes (forward-compatible v1.6.0 backend field). */
+  activeTargetMinutes?: number
 }
 
 export interface StudyCarryoverBlock {
@@ -445,6 +468,12 @@ export interface VocabTrack {
   recommendedMinutes: number
   status: VocabTrackStatus
   detail: string
+  todayTotal?: number
+  completedWords?: number
+  knownCount?: number
+  trueNewCount?: number
+  cumulativeMastered?: number
+  lexiconTotal?: number
 }
 
 export interface VocabRiskBanner {
@@ -459,6 +488,8 @@ export interface VocabAutoCompletion {
   completed: boolean
   finishedWords: number
   totalPlannedWords: number
+  /** Raw MaiMemo daily total words when reported by backend (forward-compatible v1.6.0 field). */
+  maimemoTotalWords?: number | null
   remainingWords: number
   trueNewCount: number
   trueNewCap: number
@@ -498,6 +529,7 @@ export interface VocabTodayPlan {
   asOf: string | null
   autoCompletion: VocabAutoCompletion
   tracks: VocabTrack[]
+  lexiconBreakdown?: LexiconBreakdown
   riskBanner: VocabRiskBanner | null
   milestone: VocabPlanMilestone
 }
@@ -528,6 +560,7 @@ export interface VocabPlanOverviewSummary {
   dataStatus: string
   degraded: boolean
   autoCompletion: VocabAutoCompletion
+  lexiconBreakdown?: LexiconBreakdown
   riskBanner: VocabRiskBanner | null
   checkedInToday: boolean
   checkedInDays: number
@@ -720,6 +753,24 @@ export function formatOutlineNodeSourceBadge(
   if (node.source !== "bot") return null
   const author = node.sourceAuthor?.trim()
   return author ? `规划师 · ${author}` : "规划师"
+}
+
+export function resolveStudyWeekTargetMinutes(
+  weekSummary: StudyWeekSummary | null | undefined,
+  subjects: readonly StudySubject[] = [],
+): number {
+  if (
+    typeof weekSummary?.activeTargetMinutes === "number"
+    && Number.isFinite(weekSummary.activeTargetMinutes)
+    && weekSummary.activeTargetMinutes >= 0
+  ) {
+    return Math.trunc(weekSummary.activeTargetMinutes)
+  }
+  const activeSum = subjects
+    .filter((sub) => !sub.archived && sub.activationState === "active")
+    .reduce((sum, sub) => sum + Math.max(0, sub.weeklyTargetMinutes), 0)
+  if (activeSum > 0) return activeSum
+  return Math.max(0, weekSummary?.scheduledMinutes ?? 0)
 }
 
 export function partitionSubjectsByActivation(subjects: readonly StudySubject[]): {
@@ -1849,6 +1900,12 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     ? (obj.weekSummary as Record<string, unknown>)
     : {}
 
+  const rawActiveTarget = rawWeek.activeTargetMinutes
+  const activeTargetMinutes =
+    typeof rawActiveTarget === "number" && Number.isFinite(rawActiveTarget) && rawActiveTarget >= 0
+      ? Math.trunc(rawActiveTarget)
+      : undefined
+
   const weekSummary: StudyWeekSummary = {
     weekStart: readString(rawWeek.weekStart),
     weekEnd: readString(rawWeek.weekEnd),
@@ -1856,6 +1913,7 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     doneBlocks: readNonNegativeInt(rawWeek.doneBlocks, 0),
     scheduledMinutes: readNonNegativeInt(rawWeek.scheduledMinutes, 0),
     doneMinutes: readNonNegativeInt(rawWeek.doneMinutes, 0),
+    ...(activeTargetMinutes !== undefined ? { activeTargetMinutes } : {}),
   }
 
   const rawMaimemo = obj.maimemo && typeof obj.maimemo === "object" && !Array.isArray(obj.maimemo)
@@ -2424,6 +2482,52 @@ export function normalizeMaimemoDiagnosisForecast(raw: unknown): MaimemoDiagnosi
   }
 }
 
+function readOptionalNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined
+  return Math.trunc(value)
+}
+
+function normalizeLexiconTrackBreakdown(raw: unknown): LexiconTrackBreakdown | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const lexiconTotal = readOptionalNonNegativeInt(row.lexiconTotal)
+  if (lexiconTotal === undefined) return null
+  return {
+    lexiconTotal,
+    todayTotal: readNonNegativeInt(row.todayTotal, 0),
+    todayFinished: readNonNegativeInt(row.todayFinished, 0),
+    todayKnown: readNonNegativeInt(row.todayKnown, 0),
+    todayTrueNew: readNonNegativeInt(row.todayTrueNew, 0),
+    cumulativeMastered: readNonNegativeInt(row.cumulativeMastered, 0),
+  }
+}
+
+function normalizeExtendedLexiconBreakdown(raw: unknown): ExtendedLexiconBreakdown | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  if (readOptionalNonNegativeInt(row.todayTotal) === undefined && readOptionalNonNegativeInt(row.todayFinished) === undefined) {
+    return null
+  }
+  return {
+    todayTotal: readNonNegativeInt(row.todayTotal, 0),
+    todayFinished: readNonNegativeInt(row.todayFinished, 0),
+  }
+}
+
+export function normalizeLexiconBreakdown(raw: unknown): LexiconBreakdown | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  const highschool3500 = normalizeLexiconTrackBreakdown(obj.highschool3500)
+  const kaoyanCore = normalizeLexiconTrackBreakdown(obj.kaoyanCore)
+  const extended = normalizeExtendedLexiconBreakdown(obj.extended)
+  if (!highschool3500 || !kaoyanCore || !extended) return undefined
+  return {
+    highschool3500,
+    kaoyanCore,
+    extended,
+  }
+}
+
 export function normalizeMaimemoDiagnosisResponse(raw: unknown): MaimemoDiagnosisResponse | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
@@ -2502,6 +2606,8 @@ export function normalizeMaimemoDiagnosisResponse(raw: unknown): MaimemoDiagnosi
           ? "墨墨数据不完整，仅供参考"
           : null
 
+  const lexiconBreakdown = normalizeLexiconBreakdown(obj.lexiconBreakdown)
+
   return {
     configured,
     status,
@@ -2515,6 +2621,7 @@ export function normalizeMaimemoDiagnosisResponse(raw: unknown): MaimemoDiagnosi
     forecast,
     cognateClusters,
     recommendations,
+    ...(lexiconBreakdown ? { lexiconBreakdown } : {}),
   }
 }
 
@@ -2673,6 +2780,13 @@ export function normalizeVocabAutoCompletion(
     : {}
   const finishedWords = readNonNegativeInt(row.finishedWords, 0)
   const totalPlannedWords = readNonNegativeInt(row.totalPlannedWords, 0)
+  const rawMaimemoTotal = row.maimemoTotalWords
+  const maimemoTotalWords =
+    typeof rawMaimemoTotal === "number" && Number.isFinite(rawMaimemoTotal) && rawMaimemoTotal >= 0
+      ? Math.trunc(rawMaimemoTotal)
+      : rawMaimemoTotal === null
+        ? null
+        : undefined
   const remainingWords = typeof row.remainingWords === "number" && Number.isFinite(row.remainingWords) && row.remainingWords >= 0
     ? Math.trunc(row.remainingWords)
     : Math.max(0, totalPlannedWords - finishedWords)
@@ -2691,6 +2805,7 @@ export function normalizeVocabAutoCompletion(
     completed,
     finishedWords,
     totalPlannedWords,
+    ...(maimemoTotalWords !== undefined ? { maimemoTotalWords } : {}),
     remainingWords,
     trueNewCount,
     trueNewCap,
@@ -2718,6 +2833,12 @@ export function normalizeVocabTrack(raw: unknown): VocabTrack | null {
   const id = readString(row.id)
   const title = readString(row.title)
   if (!id || !title) return null
+  const todayTotal = readOptionalNonNegativeInt(row.todayTotal)
+  const completedWords = readOptionalNonNegativeInt(row.completedWords)
+  const knownCount = readOptionalNonNegativeInt(row.knownCount)
+  const trueNewCount = readOptionalNonNegativeInt(row.trueNewCount)
+  const cumulativeMastered = readOptionalNonNegativeInt(row.cumulativeMastered)
+  const lexiconTotal = readOptionalNonNegativeInt(row.lexiconTotal)
   return {
     id: id as VocabTrackId,
     title,
@@ -2725,6 +2846,12 @@ export function normalizeVocabTrack(raw: unknown): VocabTrack | null {
     recommendedMinutes: readNonNegativeInt(row.recommendedMinutes, 0),
     status: readVocabTrackStatus(row.status),
     detail: readString(row.detail),
+    ...(todayTotal !== undefined ? { todayTotal } : {}),
+    ...(completedWords !== undefined ? { completedWords } : {}),
+    ...(knownCount !== undefined ? { knownCount } : {}),
+    ...(trueNewCount !== undefined ? { trueNewCount } : {}),
+    ...(cumulativeMastered !== undefined ? { cumulativeMastered } : {}),
+    ...(lexiconTotal !== undefined ? { lexiconTotal } : {}),
   }
 }
 
@@ -2770,6 +2897,7 @@ export function normalizeVocabPlanResponse(raw: unknown): VocabPlanResponse | nu
   const tracks = (Array.isArray(tp.tracks) ? tp.tracks : [])
     .map(normalizeVocabTrack)
     .filter((item): item is VocabTrack => item !== null)
+  const lexiconBreakdown = normalizeLexiconBreakdown(tp.lexiconBreakdown)
   const rawMilestone = tp.milestone && typeof tp.milestone === "object" && !Array.isArray(tp.milestone)
     ? (tp.milestone as Record<string, unknown>)
     : {}
@@ -2791,6 +2919,7 @@ export function normalizeVocabPlanResponse(raw: unknown): VocabPlanResponse | nu
         defaultCap: config.trueNewDailyCap,
       }),
       tracks,
+      ...(lexiconBreakdown ? { lexiconBreakdown } : {}),
       riskBanner: normalizeVocabRiskBanner(tp.riskBanner),
       milestone: {
         targetDate: readString(rawMilestone.targetDate) || config.targetMilestoneDate,
@@ -2814,6 +2943,7 @@ export function normalizeVocabPlanOverview(raw: unknown): VocabPlanOverviewSumma
     : degraded && rawMode === "goal_completed"
       ? "normal_dual_track"
       : rawMode
+  const lexiconBreakdown = normalizeLexiconBreakdown(row.lexiconBreakdown)
   return {
     enabled,
     phase: readVocabPlanPhase(row.phase),
@@ -2823,6 +2953,7 @@ export function normalizeVocabPlanOverview(raw: unknown): VocabPlanOverviewSumma
     dataStatus,
     degraded,
     autoCompletion: normalizeVocabAutoCompletion(row.autoCompletion, { degraded }),
+    ...(lexiconBreakdown ? { lexiconBreakdown } : {}),
     riskBanner: normalizeVocabRiskBanner(row.riskBanner),
     checkedInToday: enabled && row.checkedInToday === true,
     checkedInDays: enabled ? readNonNegativeInt(row.checkedInDays, 0) : 0,

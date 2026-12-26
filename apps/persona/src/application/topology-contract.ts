@@ -5,7 +5,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { mock } from "node:test"
-import { randomUUID } from "node:crypto"
+import { getRandomValues, randomUUID } from "node:crypto"
 import { Bot } from "grammy"
 
 const dir = process.env.PERSONA_DATA_DIR
@@ -14,9 +14,10 @@ assert(dir && dirname(dir) === tmpdir() && basename(dir).startsWith("persona-con
 const vault = join(dir, "vault")
 mkdirSync(vault)
 const origin = "http://tauri.localhost"
-const sync = randomUUID(), oldSync = randomUUID(), old = randomUUID(), key = randomUUID(), memo = randomUUID()
+const randomHex64 = () => Array.from(getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("")
+const sync = randomHex64(), sync2 = randomHex64(), oldSync = randomUUID(), old = randomUUID(), key = randomUUID(), memo = randomUUID()
 const token = "123456:" + randomUUID(), chat = 123456789
-const secrets = [sync, oldSync, old, key, memo, token, String(chat), vault]
+const secrets = [sync, sync2, oldSync, old, key, memo, token, String(chat), vault]
 const safe = (raw: string) => { for (const v of secrets) assert(!raw.includes(v), "private data in response or audit") }
 
 const received: { url: string; auth?: string; body: any }[] = []
@@ -64,9 +65,9 @@ globalThis.fetch = async (target, init) => {
   return original(target, init)
 }
 const { startPersonaRuntime } = await import("../main/index.js")
-const { config } = await import("../infra/config/index.js")
+const { config, validateOrcaSyncToken } = await import("../infra/config/index.js")
 const { callCompanion } = await import("../infra/llm/deepseek.js")
-const { query, run } = await import("../infra/db/pool.js")
+const { query, queryOne, run } = await import("../infra/db/pool.js")
 const { updateScheduler, schedulers, stopSchedulers } = await import("./schedulers.js")
 const start = () => startPersonaRuntime({ api: { port: 0 } })
 let runtime = start()
@@ -126,8 +127,29 @@ try {
   assert.deepEqual((await desktop("/status")).topology, (await call("/status")).topology)
   assert.deepEqual(Object.keys((await desktop("/status")).topology).sort(),
     ["llm", "maimemo", "orca", "queues", "schedulers", "telegram"])
+  assert(validateOrcaSyncToken(sync) && validateOrcaSyncToken(sync2), "64-char hex from crypto.getRandomValues must pass validateOrcaSyncToken")
+  assert(!validateOrcaSyncToken("") && !validateOrcaSyncToken(" ".repeat(32)) && !validateOrcaSyncToken("short") && !validateOrcaSyncToken("your_orca_sync_token_here"))
+  // Initial env-backed Orca config shares effective state across Web, Windows, and /status topology.orca
+  const initialOrca = await call(orca)
+  assert.deepEqual(initialOrca, await desktop(orca))
+  assert.deepEqual(initialOrca, {
+    configured: true, enabled: true, staleAfterSeconds: 900, maskedToken: "********",
+    source: { enabled: "env", staleAfterSeconds: "env", syncToken: "env" },
+  })
+  assert.equal((await desktop("/status")).topology.orca.configured, true)
+  assert.equal((await desktop("/status")).topology.orca.enabled, true)
+  assert.equal((await desktop("/status")).topology.orca.status, "unsynced")
   await desktop(orca, { syncToken: win }, "PUT", 400)
-  await desktop(orca, { enabled: true, syncToken: sync, staleAfterSeconds: 10 })
+  await desktop(orca, { syncToken: "********" }, "PUT", 400)
+  await desktop(orca, { syncToken: "   " }, "PUT", 400)
+  await desktop(orca, { syncToken: "short" }, "PUT", 400)
+  await desktop(orca, { syncToken: "your_orca_sync_token_here" }, "PUT", 400)
+  const updatedOrca = await desktop(orca, { enabled: true, syncToken: sync, staleAfterSeconds: 10 })
+  assert.deepEqual(updatedOrca, {
+    configured: true, enabled: true, staleAfterSeconds: 10, maskedToken: "********",
+    source: { enabled: "db", staleAfterSeconds: "db", syncToken: "db" },
+  })
+  assert.deepEqual(await call(orca), updatedOrca)
   const sample = { schemaVersion: 1, generatedAt: new Date().toISOString(), sourceHost: "pc", bots: [], items: [],
     summary: { botsTotal: 1, itemsOpen: 2, needsYou: 1, inProgress: 1, waiting: 0, planned: 0, activeWorkers: 1 } }
   await call("/orca/snapshot", "POST", sample, oldSync, 401)
@@ -216,7 +238,57 @@ try {
   await listen()
   assert.equal((await desktop(llm)).configured, false)
   await assert.rejects(callCompanion("fixture", "hi"))
-  assert.equal((await desktop(orca, { syncToken: null })).configured, false)
+  const clearedOrca = await desktop(orca, { syncToken: null })
+  assert.deepEqual(clearedOrca, {
+    configured: false, enabled: false, staleAfterSeconds: 12, maskedToken: null,
+    source: { enabled: "db", staleAfterSeconds: "db", syncToken: "none" },
+  })
+  assert.deepEqual(await call(orca), clearedOrca)
+  assert.equal((await call("/status")).topology.orca.configured, false)
+  assert.equal((await call("/status")).topology.orca.enabled, false)
+  assert.equal((await call("/status")).topology.orca.status, "unconfigured")
+  // Explicit clear must survive restart without resurrecting ORCA_SYNC_TOKEN from env.
+  await runtime.stop()
+  runtime = start()
+  await listen()
+  assert.deepEqual(await desktop(orca), clearedOrca)
+  assert.equal((await desktop("/status")).topology.orca.enabled, false)
+  // Requesting enabled:true without valid existing or new token must return 400 sync_token_required and not persist.
+  const requiredError = { error: "sync_token_required", message: "启用 Orca 协同前请先配置至少 16 字节的 syncToken。" }
+  assert.deepEqual(await desktop(orca, { enabled: true }, "PUT", 400), requiredError)
+  assert.deepEqual(await call(orca, "PUT", { enabled: true }, undefined, 400), requiredError)
+  assert.deepEqual(await desktop(orca, { syncToken: null, enabled: true }, "PUT", 400), requiredError)
+  assert.deepEqual(await desktop(orca), clearedOrca)
+  // Legacy orphan DB state (!configured && enabled=true, plus whitespace token) must never expose enabled=true and gets cleaned on load.
+  run("INSERT OR REPLACE INTO runtime_settings(scope,overrides) VALUES ('orca', ?)", [JSON.stringify({ enabled: true, syncToken: "   ", staleAfterSeconds: 15 })])
+  const liveSanitized = await call(orca)
+  assert.equal(liveSanitized.configured, false)
+  assert.equal(liveSanitized.enabled, false)
+  assert.equal(liveSanitized.source.syncToken, "none")
+  assert.equal((await desktop("/status")).topology.orca.enabled, false)
+  assert.equal((await desktop("/status")).topology.orca.status, "unconfigured")
+  await runtime.stop()
+  runtime = start()
+  await listen()
+  assert.deepEqual(JSON.parse(queryOne("SELECT overrides FROM runtime_settings WHERE scope='orca'").overrides), {
+    staleAfterSeconds: 15, syncToken: null, enabled: false,
+  })
+  assert.deepEqual(await desktop(orca), {
+    configured: false, enabled: false, staleAfterSeconds: 15, maskedToken: null,
+    source: { enabled: "db", staleAfterSeconds: "db", syncToken: "none" },
+  })
+  // Simultaneous new 64-char hex token + enabled:true succeeds in one PUT and shares effective state everywhere.
+  const reEnabled = await desktop(orca, { syncToken: sync2, enabled: true })
+  assert.deepEqual(reEnabled, {
+    configured: true, enabled: true, staleAfterSeconds: 15, maskedToken: "********",
+    source: { enabled: "db", staleAfterSeconds: "db", syncToken: "db" },
+  })
+  assert.deepEqual(await call(orca), reEnabled)
+  assert.equal((await desktop("/status")).topology.orca.configured, true)
+  assert.equal((await desktop("/status")).topology.orca.enabled, true)
+  await call("/orca/snapshot", "POST", sample, sync2)
+  assert.equal((await call("/status")).topology.orca.status, "fresh")
+  assert.equal((await desktop(orca, { syncToken: null })).enabled, false)
   safe(JSON.stringify(query("SELECT payload,metadata FROM events")))
   run("UPDATE mobile_access_tokens SET expires_at='2001-01-01'")
   await desktop(llm, undefined, "GET", 401)

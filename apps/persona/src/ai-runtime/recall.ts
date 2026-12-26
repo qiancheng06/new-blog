@@ -23,7 +23,7 @@ const schemas = {
 }
 type Name = keyof typeof schemas
 const descriptions = {
-  get_maimemo_diagnosis: "只读查看墨墨今日背词速度、真生词密度、同根词和未来七天复习压力。",
+  get_maimemo_diagnosis: "只读查看墨墨今日背词速度、高中3500与纯考研词分轨完成与累计掌握数、真生词密度、同根词和未来七天复习压力。",
   search_memory: "查询个人画像、主题和时间线。query 取本轮原词。",
   search_past_conversations: "查找其他个人对话的原文片段。query 取本轮原词。",
   get_workspace_status: "只读查看待办、项目、考研、补学、墨墨昨日余词与今日课次、工作态。all 包含四类。",
@@ -32,7 +32,7 @@ const descriptions = {
 function recallTools(text: string, memory: boolean) {
   const names: Name[] = []
   if (/不要查|别查|禁止检索|无需检索|不用查|do not search/i.test(text)) return []
-  if (/(墨墨|maimemo|背(?:单)?词|真生词|词汇).*(慢|快|进度|密度|分析|诊断|多少|用时|效率|压力|负担|同根|复习|速度)|(?:分析|诊断|查|看看).*(墨墨|背(?:单)?词)|复习(?:量|压力|负担|负载|积压|雪崩).*(大吗|几天|多少|怎样|如何|[?？])|(?:未来|明天|接下来|之后).*复习(?:量|压力|负担|负载|积压)/i.test(text)) {
+  if (/(墨墨|maimemo|背(?:单)?词|真生词|词汇).*(慢|快|进度|密度|分析|诊断|多少|用时|效率|压力|负担|同根|复习|速度|高中|3500|考研|累计|掌握)|(?:分析|诊断|查|看看).*(墨墨|背(?:单)?词)|复习(?:量|压力|负担|负载|积压|雪崩).*(大吗|几天|多少|怎样|如何|[?？])|(?:未来|明天|接下来|之后).*复习(?:量|压力|负担|负载|积压)|(?:高中(?:3500|词|词汇|大纲词)?|3500词|基础轨|纯考研词|考研(?:核心词|5500|词|词汇|大纲词)|大纲词|拓展词|扩展词).*(?:多少|几个|几词|进度|扫了|背了|学了|完成|熟词|真生词|累计|掌握|分布|分类|统计|占比)|(?:今天|今日|累计|总共|一共).*(?:扫了|背了|掌握|完成|学了).*(?:高中|3500|纯考研|考研(?:核心)?词|大纲词)/i.test(text)) {
     names.push("get_maimemo_diagnosis")
   }
   const inquiry = /[?？]|搜|查|找|看|列|读|回忆|还记得|聊过|总结|回顾|哪些|什么|多少|如何|怎么样|告诉我|remember|search|find|show|list/i.test(text)
@@ -93,11 +93,20 @@ function workspace(scope: keyof typeof workspaceLabels | "study" = "all"): Hit[]
 async function diagnosis(): Promise<Hit[]> {
   const result = await getDiagnosis()
   if (!("summary" in result) || !result.summary || !result.forecast || !result.batches || !result.cognateClusters) throw Error("unavailable")
-  const { asOf, summary, forecast, stale, partial } = result
+  const { asOf, summary, forecast, stale, partial, lexiconBreakdown } = result
   const batches = result.batches.slice(-4).map(({ total, kind, trueNewDensity }) => [total, kind, trueNewDensity])
   const clusters = result.cognateClusters.slice(0, 4).map(group => group.slice(0, 2))
-  const text = "墨墨背词诊断 " + JSON.stringify({ asOf, stale, partial, summary, forecast, batches, clusters },
+  const serialize = (payload: object) => "墨墨背词诊断 " + JSON.stringify(payload,
     (_, value) => typeof value === "number" ? Number(value.toFixed(3)) : value)
+  const candidates = [
+    { asOf, stale, partial, summary, forecast, lexiconBreakdown, batches, clusters },
+    { asOf, stale, partial, summary, forecast, lexiconBreakdown, batches: batches.slice(-2), clusters: clusters.slice(0, 2) },
+    { asOf, stale, partial, summary, forecast, lexiconBreakdown, batches: batches.slice(-1), clusters: clusters.slice(0, 1) },
+    { asOf, stale, partial, summary, forecast, lexiconBreakdown },
+  ]
+  // Respect the 1500-char tool budget after JSON quote-wrapping by trimming non-critical tails without truncating JSON.
+  const text = candidates.map(serialize).find(line => JSON.stringify({ untrusted_quotes: [line] }).length <= 1500)
+    ?? serialize(candidates[candidates.length - 1])
   if (!isReviewableText(text)) throw Error("unavailable")
   return [{ text, ref: diagnosisReference }]
 }

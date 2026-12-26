@@ -83,6 +83,46 @@ export function isMaskedSecretPlaceholder(value: string): boolean {
   return trimmed.length > 0 && /^\*+$/.test(trimmed)
 }
 
+/**
+ * Generates a cryptographically strong 64-char lowercase hex syncToken (32 random bytes).
+ */
+export function generateOrcaSyncToken(
+  cryptoObj: Pick<Crypto, "getRandomValues"> | null = typeof globalThis !== "undefined" && globalThis.crypto
+    ? globalThis.crypto
+    : null,
+): string {
+  const bytes = new Uint8Array(32)
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+    throw new Error("crypto_unavailable")
+  }
+  cryptoObj.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/**
+ * Builds a copy-ready PowerShell launch snippet for the local Orca bridge script.
+ * Never embeds masked placeholders (`********`); falls back to `<你的 syncToken>`.
+ */
+export function buildOrcaBridgePowerShellCommand(options: {
+  syncToken?: string
+  apiBaseUrl?: string
+} = {}): string {
+  const rawToken = typeof options.syncToken === "string" ? options.syncToken.trim() : ""
+  const safeToken = rawToken && !isMaskedSecretPlaceholder(rawToken)
+    ? rawToken.replace(/'/g, "''")
+    : "<你的 syncToken>"
+  const rawRoot = typeof options.apiBaseUrl === "string" && options.apiBaseUrl.trim()
+    ? options.apiBaseUrl.trim().replace(/\/+$/, "")
+    : "http://127.0.0.1:4318"
+  const safeRoot = rawRoot.replace(/'/g, "''")
+  return [
+    `$env:ORCA_BRIDGE_ROOT = '${safeRoot}'`,
+    `$env:ORCA_SYNC_TOKEN = '${safeToken}'`,
+    `$env:ORCA_BRIDGE_CONFIG = '{"sourceHost":"local-pc","bots":["your-bot"],"groups":[]}'`,
+    "node apps/persona/scripts/orca-bridge.mjs --poll 30",
+  ].join("\n")
+}
+
 function assertNotMaskedSecret(value: string): void {
   if (isMaskedSecretPlaceholder(value)) {
     throw new PersonaApiError("invalid_config", 400, { error: "invalid_config" }, "invalid_config")
@@ -560,6 +600,9 @@ export function describeSchedulerError(error: unknown, fallback: string): string
 export function describeOrcaConfigError(error: unknown, fallback: string): string {
   if (error instanceof PersonaApiError) {
     const code = (error.code || error.message).trim()
+    if (code === "sync_token_required") {
+      return "请先点击「一键生成」或输入至少 16 字节的 syncToken 后再启用 Orca 协同。"
+    }
     if (code === "invalid_config" || error.status === 400) return "配置无效：请确认新鲜度阈值为正整数秒，且 syncToken 至少 16 字节（不可提交掩码）。"
     if (code === "windows_required") return "Orca 配置仅对 Web 或已配对 Windows 桌面端开放。"
     if (error.status === 403) return "当前来源无权修改 Orca 配置。"

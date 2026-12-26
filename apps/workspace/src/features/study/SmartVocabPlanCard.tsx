@@ -3,10 +3,13 @@
 import { useEffect, useState, type FormEvent } from "react"
 import Link from "next/link"
 import {
+  Activity,
   AlertTriangle,
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock3,
   PauseCircle,
   Play,
@@ -17,18 +20,128 @@ import {
 } from "lucide-react"
 import {
   formatIsoTimeHm,
+  formatMaimemoCarryoverHint,
   formatVocabPlanModeBadge,
   formatVocabPlanPhaseLabel,
   formatVocabTrackStatusBadge,
+  getMaimemoReferenceRhythm,
+  resolveMaimemoDisplay,
   updateStudyVocabPlan,
   VOCAB_PLAN_PHASE_OPTIONS,
+  type MaimemoCarryoverSummary,
+  type MaimemoProgressResponse,
   type UpdateVocabPlanInput,
   type VocabPlanPhase,
   type VocabPlanResponse,
+  type VocabRiskBanner,
+  type VocabTrack,
 } from "./studyApi"
+
+export interface VocabTrackCumulativeBadge {
+  label: string
+  percentLabel: string
+  percent: number
+}
+
+/**
+ * Formats the compact cumulative mastery footer badge for dual-track cards
+ * (`foundation_3500` and `exam_core`) strictly from backend-provided `lexiconTotal`.
+ * Returns null on legacy servers missing `cumulativeMastered` / `lexiconTotal`.
+ */
+export function formatVocabTrackCumulativeBadge(
+  track: Pick<VocabTrack, "id" | "cumulativeMastered" | "lexiconTotal">,
+): VocabTrackCumulativeBadge | null {
+  if (track.id !== "foundation_3500" && track.id !== "exam_core") {
+    return null
+  }
+  if (
+    typeof track.cumulativeMastered !== "number"
+    || !Number.isFinite(track.cumulativeMastered)
+    || track.cumulativeMastered < 0
+    || typeof track.lexiconTotal !== "number"
+    || !Number.isFinite(track.lexiconTotal)
+    || track.lexiconTotal <= 0
+  ) {
+    return null
+  }
+  const mastered = Math.trunc(track.cumulativeMastered)
+  const total = Math.trunc(track.lexiconTotal)
+  const verb = track.id === "foundation_3500" ? "累计已扫" : "累计已攻克"
+  const rawPercent = Math.min(100, (mastered / total) * 100)
+  const percentLabel = rawPercent === 0
+    ? "0%"
+    : rawPercent < 1
+      ? `${rawPercent.toFixed(1)}%`
+      : `${Math.round(rawPercent)}%`
+  return {
+    label: `${verb} ${mastered} / ${total}`,
+    percentLabel,
+    percent: rawPercent,
+  }
+}
+
+export interface SmartVocabSingleAlert {
+  tone: "watch" | "alert"
+  text: string
+}
+
+/**
+ * Collapses riskBanner + degraded/stale/partial notices into AT MOST ONE single-line
+ * lightweight alert so the hero focus card never stacks multiple yellow/red banners.
+ */
+export function buildSmartVocabSingleAlert(input: {
+  riskBanner: VocabRiskBanner | null
+  degraded: boolean
+  stale: boolean
+  partial: boolean
+  asOfLabel: string | null
+}): SmartVocabSingleAlert | null {
+  const { riskBanner, degraded, stale, partial, asOfLabel } = input
+  const isDegraded = degraded || stale || partial
+  const degradedReason = stale ? "缓存滞后" : partial ? "部分不完整" : "降级"
+
+  if (riskBanner && isDegraded) {
+    const parts = [
+      riskBanner.title,
+      riskBanner.action ? `建议：${riskBanner.action}` : "",
+      `墨墨数据${degradedReason}${asOfLabel ? `（${asOfLabel}）` : ""}，暂不自动判定达标`,
+    ].filter(Boolean)
+    return {
+      tone: riskBanner.level === "avalanche_risk" ? "alert" : "watch",
+      text: parts.join(" · "),
+    }
+  }
+
+  if (riskBanner) {
+    const parts = [
+      riskBanner.title,
+      riskBanner.reasons[0] || "",
+      riskBanner.action ? `建议：${riskBanner.action}` : "",
+    ].filter(Boolean)
+    return {
+      tone: riskBanner.level === "avalanche_risk" ? "alert" : "watch",
+      text: parts.join(" · "),
+    }
+  }
+
+  if (isDegraded) {
+    return {
+      tone: "watch",
+      text: `墨墨数据${degradedReason}${asOfLabel ? `（采样 ${asOfLabel}）` : ""} · 进度仅供参考，暂不自动判定达标`,
+    }
+  }
+
+  return null
+}
 
 export interface SmartVocabPlanCardProps {
   plan: VocabPlanResponse | null
+  maimemo?: MaimemoProgressResponse | null
+  maimemoCarryover?: MaimemoCarryoverSummary | null
+  maimemoLoading?: boolean
+  studyDate?: string
+  diagnosisRiskBadge?: { label: string; tone: "safe" | "watch" | "alert" } | null
+  onOpenDiagnosis?: () => void
   loading: boolean
   refreshing: boolean
   onRefresh: () => void
@@ -62,14 +175,25 @@ function buildDraftFromConfig(plan: VocabPlanResponse): VocabPlanFormDraft {
   }
 }
 
+/**
+ * 3-in-1 Hero Focus Card for /study: unifies Smart Vocab Plan, live MaiMemo progress,
+ * single collapsed reference rhythm, single deduplicated alert line, and quick Diagnosis trigger.
+ */
 export function SmartVocabPlanCard({
   plan,
+  maimemo = null,
+  maimemoCarryover = null,
+  maimemoLoading = false,
+  studyDate,
+  diagnosisRiskBadge = null,
+  onOpenDiagnosis,
   loading,
   refreshing,
   onRefresh,
   onUpdated,
 }: SmartVocabPlanCardProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [rhythmOpen, setRhythmOpen] = useState(false)
   const [draft, setDraft] = useState<VocabPlanFormDraft | null>(() => (plan ? buildDraftFromConfig(plan) : null))
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
@@ -90,21 +214,110 @@ export function SmartVocabPlanCard({
     plan?.config.updatedAt,
   ])
 
-  if (loading && !plan) {
+  const effectiveCarryover = maimemo?.carryover ?? maimemoCarryover ?? null
+  const carryoverHint = formatMaimemoCarryoverHint(effectiveCarryover)
+  const rhythm = getMaimemoReferenceRhythm(studyDate || plan?.todayPlan.currentStudyDate)
+
+  if (loading && !plan && maimemoLoading && !maimemo) {
     return (
       <section
-        className="study-vocab-plan-card is-loading"
+        className="study-vocab-plan-card study-focus-hero-card is-loading"
         data-smart-vocab-plan="loading"
-        aria-label="英语一智能背词规划"
+        aria-label="今日背词与墨墨焦点"
       >
-        <p className="study-vocab-plan-placeholder">正在加载今日智能背词规划…</p>
+        <p className="study-vocab-plan-placeholder">正在加载今日背词与墨墨焦点…</p>
       </section>
     )
   }
 
-  // Graceful degradation on legacy backends returning 404
+  // Graceful 3-in-1 fallback on legacy backends returning 404 for /api/study/vocab-plan
   if (!plan) {
-    return null
+    const display = resolveMaimemoDisplay(maimemo, { loading: maimemoLoading })
+    return (
+      <section
+        className={`study-vocab-plan-card study-focus-hero-card is-fallback mode-${display.mode}`}
+        data-smart-vocab-plan="fallback"
+        data-maimemo-mode={display.mode}
+        aria-label="今日背词与墨墨焦点"
+      >
+        <header className="study-vocab-head">
+          <div className="study-vocab-head-left">
+            <Sparkles size={13} aria-hidden="true" />
+            <strong>今日背词与墨墨焦点</strong>
+            {display.badge ? (
+              <span className="study-vocab-phase-chip">{display.badge}</span>
+            ) : null}
+          </div>
+          <div className="study-vocab-head-actions">
+            {onOpenDiagnosis ? (
+              <button
+                type="button"
+                className="study-maimemo-rhythm-btn"
+                data-vocab-open-diagnosis="true"
+                onClick={onOpenDiagnosis}
+              >
+                <Activity size={10.5} aria-hidden="true" />
+                <span>深度诊断</span>
+                {diagnosisRiskBadge ? (
+                  <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskBadge.tone}`}>
+                    {diagnosisRiskBadge.label}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`study-maimemo-rhythm-btn${rhythmOpen ? " is-open" : ""}`}
+              aria-expanded={rhythmOpen}
+              data-vocab-rhythm-toggle="true"
+              onClick={() => setRhythmOpen((curr) => !curr)}
+            >
+              <span>参考节奏</span>
+              {rhythmOpen ? <ChevronDown size={10.5} aria-hidden="true" /> : <ChevronRight size={10.5} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className="study-maimemo-action-btn"
+              data-vocab-plan-refresh="true"
+              disabled={refreshing}
+              onClick={onRefresh}
+            >
+              <RefreshCw size={11} className={refreshing ? "spinning" : undefined} aria-hidden="true" />
+              <span>{refreshing ? "同步中" : "刷新"}</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="study-vocab-completion">
+          <div className="study-vocab-completion-top tabular-nums">
+            <div className="study-vocab-completion-label">
+              <strong>{display.headline}</strong>
+              {display.fetchedTimeLabel ? <span className="study-vocab-asof">{display.fetchedTimeLabel}</span> : null}
+            </div>
+            {carryoverHint ? (
+              <span className="study-vocab-carryover-inline" title={carryoverHint.title}>
+                {carryoverHint.primary}
+              </span>
+            ) : null}
+          </div>
+          {display.percent !== null ? (
+            <div className="study-vocab-progress-track" aria-hidden="true">
+              <i style={{ width: `${Math.max(0, Math.min(100, display.percent))}%` }} />
+            </div>
+          ) : null}
+        </div>
+
+        {rhythmOpen ? (
+          <div
+            className="study-maimemo-rhythm-panel"
+            data-maimemo-rhythm={rhythm.isSunday ? "sunday" : "weekday"}
+          >
+            <span className="study-maimemo-rhythm-label">{rhythm.label}</span>
+            <p className="study-maimemo-rhythm-text">{rhythm.text}</p>
+          </div>
+        ) : null}
+      </section>
+    )
   }
 
   const { config, todayPlan } = plan
@@ -114,6 +327,13 @@ export function SmartVocabPlanCard({
   })
   const isDataDegraded = todayPlan.degraded || todayPlan.stale || todayPlan.partial
   const asOfLabel = todayPlan.asOf ? formatIsoTimeHm(todayPlan.asOf) : null
+  const singleAlert = buildSmartVocabSingleAlert({
+    riskBanner: todayPlan.riskBanner,
+    degraded: todayPlan.degraded,
+    stale: todayPlan.stale,
+    partial: todayPlan.partial,
+    asOfLabel,
+  })
 
   async function handleQuickEnable() {
     if (saving) return
@@ -208,7 +428,7 @@ export function SmartVocabPlanCard({
   if (!config.enabled) {
     return (
       <section
-        className="study-vocab-plan-card is-paused"
+        className="study-vocab-plan-card study-focus-hero-card is-paused"
         data-smart-vocab-plan="paused"
         data-vocab-plan-enabled="false"
         aria-label="英语一智能背词规划（已暂停）"
@@ -224,6 +444,12 @@ export function SmartVocabPlanCard({
             </div>
           </div>
           <div className="study-vocab-paused-actions">
+            {onOpenDiagnosis ? (
+              <button type="button" className="study-maimemo-rhythm-btn" onClick={onOpenDiagnosis}>
+                <Activity size={10.5} aria-hidden="true" />
+                <span>深度诊断</span>
+              </button>
+            ) : null}
             <button
               type="button"
               className="study-btn-primary"
@@ -250,21 +476,35 @@ export function SmartVocabPlanCard({
 
   const auto = todayPlan.autoCompletion
   const isUnconfiguredAuth = todayPlan.mode === "unconfigured"
+  const effectiveStudyMinutes = auto.studyMinutes > 0
+    ? auto.studyMinutes
+    : (maimemo?.progress?.studyMinutes ?? 0)
+  const maimemoRawTotal =
+    typeof auto.maimemoTotalWords === "number" && auto.maimemoTotalWords > 0
+      ? auto.maimemoTotalWords
+      : (maimemo?.progress?.total && maimemo.progress.total > 0 ? maimemo.progress.total : null)
+  const displayTotalWords = auto.totalPlannedWords > 0
+    ? auto.totalPlannedWords
+    : (maimemoRawTotal ?? 0)
+  const showMaimemoTotalNote =
+    maimemoRawTotal !== null
+    && auto.totalPlannedWords > 0
+    && maimemoRawTotal !== auto.totalPlannedWords
 
   return (
     <section
-      className={`study-vocab-plan-card mode-${todayPlan.mode}${isDataDegraded ? " is-degraded" : ""}`}
+      className={`study-vocab-plan-card study-focus-hero-card mode-${todayPlan.mode}${isDataDegraded ? " is-degraded" : ""}`}
       data-smart-vocab-plan="active"
       data-vocab-plan-enabled="true"
       data-vocab-plan-mode={todayPlan.mode}
       data-vocab-plan-degraded={isDataDegraded ? "true" : "false"}
-      aria-label="英语一智能背词规划"
+      aria-label="今日背词与墨墨焦点"
     >
-      {/* Top header */}
+      {/* Top header with unified lightweight action bar */}
       <header className="study-vocab-head">
         <div className="study-vocab-head-left">
           <Sparkles size={13} aria-hidden="true" />
-          <strong>今日智能背词规划</strong>
+          <strong>今日背词与墨墨焦点</strong>
           <span className="study-vocab-phase-chip">{formatVocabPlanPhaseLabel(config.phase)}</span>
           <span className={`study-vocab-mode-pill tone-${modeBadge.tone}`} data-vocab-mode-badge={todayPlan.mode}>
             {todayPlan.mode === "goal_completed" ? <CheckCircle2 size={10.5} aria-hidden="true" /> : null}
@@ -273,12 +513,39 @@ export function SmartVocabPlanCard({
           {todayPlan.milestone.targetDate ? (
             <span className="study-vocab-milestone tabular-nums" title={`阶段目标 ${todayPlan.milestone.targetTotalWords} 词`}>
               <CalendarClock size={10.5} aria-hidden="true" />
-              目标 {todayPlan.milestone.targetDate}（剩 {Math.max(0, todayPlan.milestone.daysRemaining)} 天 · {todayPlan.milestone.targetTotalWords} 词）
+              目标 {todayPlan.milestone.targetDate} · 剩 {Math.max(0, todayPlan.milestone.daysRemaining)} 天
             </span>
           ) : null}
         </div>
 
         <div className="study-vocab-head-actions">
+          {onOpenDiagnosis ? (
+            <button
+              type="button"
+              className="study-maimemo-rhythm-btn"
+              data-vocab-open-diagnosis="true"
+              onClick={onOpenDiagnosis}
+            >
+              <Activity size={10.5} aria-hidden="true" />
+              <span>深度诊断</span>
+              {diagnosisRiskBadge ? (
+                <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskBadge.tone}`}>
+                  {diagnosisRiskBadge.label}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`study-maimemo-rhythm-btn${rhythmOpen ? " is-open" : ""}`}
+            aria-expanded={rhythmOpen}
+            data-vocab-rhythm-toggle="true"
+            title={rhythm.label}
+            onClick={() => setRhythmOpen((curr) => !curr)}
+          >
+            <span>参考节奏</span>
+            {rhythmOpen ? <ChevronDown size={10.5} aria-hidden="true" /> : <ChevronRight size={10.5} aria-hidden="true" />}
+          </button>
           <button
             type="button"
             className={`study-maimemo-rhythm-btn${drawerOpen ? " is-open" : ""}`}
@@ -290,7 +557,7 @@ export function SmartVocabPlanCard({
             }}
           >
             <SlidersHorizontal size={10.5} aria-hidden="true" />
-            <span>规划参数微调</span>
+            <span>规划参数</span>
           </button>
           <button
             type="button"
@@ -300,7 +567,7 @@ export function SmartVocabPlanCard({
             onClick={onRefresh}
           >
             <RefreshCw size={11} className={refreshing ? "spinning" : undefined} aria-hidden="true" />
-            <span>{refreshing ? "重算中" : "刷新规划"}</span>
+            <span>{refreshing ? "同步中" : "刷新"}</span>
           </button>
         </div>
       </header>
@@ -312,46 +579,24 @@ export function SmartVocabPlanCard({
         </p>
       ) : null}
 
-      {/* Risk banner */}
-      {todayPlan.riskBanner ? (
+      {/* AT MOST ONE single-line lightweight alert (prevents stacked yellow banner spam) */}
+      {singleAlert ? (
         <div
-          className={`study-vocab-risk-banner level-${todayPlan.riskBanner.level}`}
-          data-vocab-risk-banner={todayPlan.riskBanner.level}
-          role="alert"
+          className={`study-vocab-single-alert tone-${singleAlert.tone}`}
+          data-vocab-single-alert="true"
+          data-vocab-alert-tone={singleAlert.tone}
+          role={singleAlert.tone === "alert" ? "alert" : "status"}
         >
-          <div className="study-vocab-risk-top">
-            {todayPlan.riskBanner.level === "avalanche_risk" ? (
-              <ShieldAlert size={13} aria-hidden="true" />
-            ) : (
-              <AlertTriangle size={13} aria-hidden="true" />
-            )}
-            <strong>{todayPlan.riskBanner.title}</strong>
-          </div>
-          {todayPlan.riskBanner.reasons.length > 0 ? (
-            <ul className="study-vocab-risk-reasons">
-              {todayPlan.riskBanner.reasons.map((reason, idx) => (
-                <li key={idx}>{reason}</li>
-              ))}
-            </ul>
-          ) : null}
-          {todayPlan.riskBanner.action ? (
-            <p className="study-vocab-risk-action">建议：{todayPlan.riskBanner.action}</p>
-          ) : null}
+          {singleAlert.tone === "alert" ? (
+            <ShieldAlert size={12} aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={12} aria-hidden="true" />
+          )}
+          <span className="study-vocab-single-alert-text">{singleAlert.text}</span>
         </div>
       ) : null}
 
-      {/* Degraded / stale / partial notice (never falsely reports completion) */}
-      {isDataDegraded ? (
-        <div className="study-vocab-degraded-bar" data-vocab-degraded-notice="true" role="status">
-          <AlertTriangle size={11.5} aria-hidden="true" />
-          <span>
-            墨墨实时数据处于{todayPlan.stale ? "缓存滞后" : todayPlan.partial ? "部分不完整" : "降级"}态
-            {asOfLabel ? `（采样 ${asOfLabel}）` : ""}，当前进度仅供参考、暂不自动判定达标。
-          </span>
-        </div>
-      ) : null}
-
-      {/* Auto-settlement progress bar & metrics (ZERO manual checkboxes) */}
+      {/* Auto-settlement progress bar & unified MaiMemo metrics (ZERO manual checkboxes) */}
       {isUnconfiguredAuth ? (
         <div className="study-vocab-unconfigured-bar" data-vocab-unconfigured-cta="true">
           <span>完成墨墨 OIDC 自动续期或 API Key 授权后，将自动拉取今日词量并按双轨计划自动结算。</span>
@@ -365,23 +610,29 @@ export function SmartVocabPlanCard({
             <div className="study-vocab-completion-label">
               <span className="study-vocab-auto-tag">
                 {auto.completed && !isDataDegraded ? <Check size={10} aria-hidden="true" /> : <Clock3 size={10} aria-hidden="true" />}
-                <span>{auto.completed && !isDataDegraded ? "系统已自动结算达标" : "系统自动结算"}</span>
+                <span>{auto.completed && !isDataDegraded ? "今日已自动达标" : "墨墨自动结算"}</span>
               </span>
               <strong>{auto.percent}%</strong>
               {asOfLabel ? <span className="study-vocab-asof">采样 {asOfLabel}</span> : null}
+              {carryoverHint ? (
+                <span className="study-vocab-carryover-inline" data-maimemo-carryover="true" title={carryoverHint.title}>
+                  {carryoverHint.primary}
+                </span>
+              ) : null}
             </div>
             <div className="study-vocab-kpis">
               <span>
-                完成 <strong>{auto.finishedWords}/{auto.totalPlannedWords}</strong> 词
+                词数 <strong>{auto.finishedWords}/{displayTotalWords}</strong>
+                {showMaimemoTotalNote ? <small className="study-vocab-maimemo-raw">（墨墨 {maimemoRawTotal}）</small> : null}
               </span>
               <span>
                 真生词 <strong>{auto.trueNewCount}/{auto.trueNewCap}</strong>
               </span>
               <span>
-                已学 <strong>{auto.studyMinutes}</strong> 分钟
+                已学 <strong>{effectiveStudyMinutes}</strong> 分
               </span>
               <span>
-                预计剩余 <strong>{auto.estimatedRemainingMinutes}</strong> 分钟
+                预计余 <strong>{auto.estimatedRemainingMinutes}</strong> 分
               </span>
             </div>
           </div>
@@ -394,11 +645,23 @@ export function SmartVocabPlanCard({
         </div>
       )}
 
+      {/* Collapsible read-only reference rhythm (collapsed by default) */}
+      {rhythmOpen ? (
+        <div
+          className="study-maimemo-rhythm-panel"
+          data-maimemo-rhythm={rhythm.isSunday ? "sunday" : "weekday"}
+        >
+          <span className="study-maimemo-rhythm-label">{rhythm.label}</span>
+          <p className="study-maimemo-rhythm-text">{rhythm.text}</p>
+        </div>
+      ) : null}
+
       {/* 4 Auto-tracked vocabulary tracks (ZERO manual checkboxes) */}
       {todayPlan.tracks.length > 0 ? (
         <div className="study-vocab-tracks-grid" data-vocab-tracks="true" aria-label="今日四轨自动任务">
           {todayPlan.tracks.map((track) => {
             const badge = formatVocabTrackStatusBadge(track.status)
+            const cumulativeBadge = formatVocabTrackCumulativeBadge(track)
             return (
               <article
                 key={track.id}
@@ -418,13 +681,22 @@ export function SmartVocabPlanCard({
                   <span>约 {track.recommendedMinutes} 分钟</span>
                 </div>
                 {track.detail ? <p className="study-vocab-track-detail">{track.detail}</p> : null}
+                {cumulativeBadge ? (
+                  <div
+                    className="study-vocab-track-cumulative tabular-nums"
+                    data-vocab-track-cumulative={track.id}
+                  >
+                    <span className="study-vocab-track-cumulative-label">{cumulativeBadge.label}</span>
+                    <span className="study-vocab-track-cumulative-pct">{cumulativeBadge.percentLabel}</span>
+                  </div>
+                ) : null}
               </article>
             )
           })}
         </div>
       ) : null}
 
-      {/* Expandable settings drawer */}
+      {/* Expandable settings drawer (collapsed by default) */}
       {drawerOpen && draft ? (
         <form
           className="study-vocab-settings-drawer"

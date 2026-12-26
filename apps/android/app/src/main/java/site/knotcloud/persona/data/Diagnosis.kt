@@ -11,6 +11,7 @@ import retrofit2.HttpException
   val summary: WordSummary? = null, val batches: List<WordBatch?>? = null,
   val forecast: Forecast? = null, val cognateClusters: List<List<String>>? = null,
   val recommendations: List<Advice>? = null,
+  val lexiconBreakdown: LexiconBreakdown? = null,
 ) {
   val unconfigured get() = configured == false || status == "unconfigured"
   val historical get() = stale || status !in listOf("ok", "partial")

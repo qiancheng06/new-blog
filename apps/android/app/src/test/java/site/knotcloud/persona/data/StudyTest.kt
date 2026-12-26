@@ -35,6 +35,49 @@ class StudyTest {
     "startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}]}"""
   private fun error(code: Int, body: String = "{}") = HttpException(Response.error<Unit>(code, body.toResponseBody()))
 
+  @Test fun lexiconAcrossStudyResponsesAndTracks() {
+    val breakdown = """{"highschool3500":{"lexiconTotal":3674,"todayTotal":3,"todayFinished":1,
+      "todayKnown":2,"todayTrueNew":1,"cumulativeMastered":2},"kaoyanCore":{"lexiconTotal":2470,
+      "todayTotal":2,"todayFinished":1,"todayKnown":0,"todayTrueNew":1,"cumulativeMastered":1},
+      "extended":{"todayTotal":2,"todayFinished":1}}"""
+    val today = """{"lexiconBreakdown":$breakdown,"tracks":[{"todayTotal":3,"completedWords":1,
+      "knownCount":0,"trueNewCount":2,"cumulativeMastered":6,"lexiconTotal":800}]}"""
+    val plan = json.decodeFromString<VocabPlan>("""{"todayPlan":$today}""").todayPlan!!
+    val overviewBody = json.encodeToString(overview).dropLast(1) + ""","vocabPlan":$today}"""
+    assertEquals(plan, json.decodeFromString<StudyOverview>(overviewBody).vocabPlan)
+    val diagnosis = json.decodeFromString<Diagnosis>("""{"status":"ok","lexiconBreakdown":$breakdown}""")
+    val stats = plan.lexiconBreakdown!!
+    assertEquals(stats, diagnosis.lexiconBreakdown)
+    assertEquals(LexiconStats(3674, 2, 3, 1, 2, 1), stats.highschool3500)
+    assertEquals(0, stats.kaoyanCore!!.todayKnown)
+    assertEquals(1, stats.extended!!.todayFinished)
+    assertEquals(VocabTrack(todayTotal = 3, completedWords = 1, knownCount = 0, trueNewCount = 2,
+      cumulativeMastered = 6, lexiconTotal = 800), plan.tracks!!.single())
+    assertEquals("词表分轨：高中 2/3674（今日 3） · 考研核心 1/2470（今日 2） · 拓展 2", stats.line)
+  }
+
+  @Test fun lexiconLineUsesOnlyAvailableCounts() {
+    val stats = json.decodeFromString<LexiconBreakdown>("""{"highschool3500":{"cumulativeMastered":0,
+      "lexiconTotal":901,"todayTotal":0},"kaoyanCore":{"todayTotal":4,"lexiconTotal":null},
+      "extended":{"todayTotal":0}}""")
+    assertEquals("词表分轨：高中 0/901（今日 0） · 考研核心 今日 4 · 拓展 0", stats.line)
+    assertEquals("词表分轨：高中 已掌握 5 · 考研核心 共 77",
+      LexiconBreakdown(LexiconStats(cumulativeMastered = 5), LexiconStats(lexiconTotal = 77)).line)
+    assertNull(json.decodeFromString<LexiconBreakdown>(
+      """{"highschool3500":null,"kaoyanCore":{},"extended":{"todayFinished":1}}""").line)
+  }
+
+  @Test fun lexiconMissingOrNullOnOlderServers() {
+    for (fields in listOf("", ""","lexiconBreakdown":null""")) {
+      val today = """{"tracks":[{"todayTotal":null,"knownCount":null}]$fields}"""
+      val plan = json.decodeFromString<VocabPlan>("""{"todayPlan":$today}""").todayPlan!!
+      assertNull(plan.lexiconBreakdown)
+      assertEquals(VocabTrack(), plan.tracks!!.single())
+      val body = json.encodeToString(overview).dropLast(1) + ""","vocabPlan":$today}"""
+      assertNull(json.decodeFromString<StudyOverview>(body).vocabPlan!!.lexiconBreakdown)
+      assertNull(json.decodeFromString<Diagnosis>("""{"status":"ok"$fields}""").lexiconBreakdown)
+    }
+  }
   @Test fun vocabModesUseServerDecisionAndSeparateDisabled() {
     for ((mode, label) in mapOf("normal_dual_track" to "双轨推进", "sunday_review_only" to "周日纯复习",
       "avalanche_protect" to "雪崩保护", "goal_completed" to "今日已达标", "unconfigured" to "未配置")) {
@@ -46,6 +89,47 @@ class StudyTest {
     assertEquals("已停用", missing.copy(dataStatus = "disabled").modeLabel())
     assertEquals(listOf("自动完成", "进行中", "待开始", "已暂停"),
       listOf("auto_done", "in_progress", "pending", "paused_by_risk").map { VocabTrack(status = it).label })
+  }
+
+  @Test fun vocabWarningSelectsOneUsefulLine() {
+    val fallback = "数据不完整，仅供参考"
+    assertNull(VocabToday().warning)
+    assertNull(VocabToday(degraded = false, partial = false, dataStatus = "ok").warning)
+    assertEquals(fallback, VocabToday(degraded = true).warning)
+    assertEquals(fallback, VocabToday(partial = true).warning)
+    assertEquals(fallback, VocabToday(dataStatus = "partial").warning)
+    val both = json.decodeFromString<VocabToday>("""{"partial":true,"degraded":true}""")
+    assertEquals(fallback, both.warning)
+    assertNull(both.copy(headline = fallback).advice)
+    assertEquals("控速", both.copy(headline = "墨墨数据暂处于降级状态，请刷新确认；控速").advice)
+    val risk = VocabRisk(title = " 复习\n积压 ", reasons = listOf("复习积压", "复习积压"), action = "暂停新词")
+    assertEquals("复习 积压", VocabToday(riskBanner = risk).warning)
+    assertEquals("复习 积压", both.copy(riskBanner = risk).warning)
+    assertEquals("暂停新词", both.copy(riskBanner = risk.copy(title = " ")).warning)
+    assertEquals("过量", both.copy(riskBanner = VocabRisk(reasons = listOf(null, "", "过量"))).warning)
+    assertEquals(fallback, both.copy(riskBanner = VocabRisk()).warning)
+  }
+
+  @Test fun weekTargetOnlyFallsBackForMissingOrNull() {
+    val week = json.encodeToString(overview.weekSummary)
+    assertEquals(60, json.decodeFromString<StudyWeek>(week).targetMinutes)
+    fun target(value: String) = json.decodeFromString<StudyWeek>(
+      week.dropLast(1) + ""","activeTargetMinutes":$value}""").targetMinutes
+    assertEquals(60, target("null"))
+    assertEquals(900, target("900"))
+    assertEquals(0, target("0"))
+  }
+
+  @Test fun maimemoCountsAreOptionalAndIndependentOfPlanCounts() {
+    val old = json.decodeFromString<VocabToday>("""{"autoCompletion":{"finishedWords":7}}""").autoCompletion!!
+    assertNull(old.maimemoTotalWords)
+    assertNull(old.maimemoFinishedWords)
+    val progress = json.decodeFromString<VocabToday>("""{"autoCompletion":{"finishedWords":7,
+      "totalPlannedWords":30,"maimemoTotalWords":120,"maimemoFinishedWords":0}}""").autoCompletion!!
+    assertEquals(120, progress.maimemoTotalWords)
+    assertEquals(0, progress.maimemoFinishedWords)
+    assertEquals(7, progress.finishedWords)
+    assertEquals(30, progress.totalPlannedWords)
   }
 
   @Test fun vocabChangesAreStrictAndPartial() {

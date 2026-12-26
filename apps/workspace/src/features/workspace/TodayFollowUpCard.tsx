@@ -68,9 +68,20 @@ export function TodayFollowUpCard({
   }, [loadProposals])
 
   const totalCount = waitingTodos.length + proposals.length + (extraSlot ? Math.max(0, extraCount) : 0)
+  const isCompactEmpty =
+    !runtimeLoading
+    && !proposalsLoading
+    && !proposalsUnavailable
+    && waitingTodos.length === 0
+    && proposals.length === 0
+    && !extraSlot
 
   return (
-    <article className={`today-card today-followup-card${collapsed ? " is-collapsed" : ""}`} aria-label="待跟进">
+    <article
+      className={`today-card today-followup-card${collapsed ? " is-collapsed" : ""}${isCompactEmpty ? " is-empty" : ""}`}
+      data-followup-empty={isCompactEmpty ? "true" : "false"}
+      aria-label="待跟进"
+    >
       <header className="today-card-head">
         <div className="today-card-title">
           {headerPrefix}
@@ -98,6 +109,14 @@ export function TodayFollowUpCard({
       </header>
 
       {!collapsed ? (
+        isCompactEmpty ? (
+          <div className="today-followup-compact-empty">
+            <p className="today-empty-inline">暂无等待中任务与待审提案</p>
+            <Link href="/ai/memory" className="text-button">
+              记忆审核<ChevronRight size={11} aria-hidden="true" />
+            </Link>
+          </div>
+        ) : (
         <div className={`today-card-scroll today-followup-body${extraSlot ? " has-extension" : ""}`}>
           <section className="today-followup-section" aria-label="等待中任务">
             <div className="today-followup-subhead">
@@ -167,6 +186,7 @@ export function TodayFollowUpCard({
             </div>
           ) : null}
         </div>
+        )
       ) : null}
     </article>
   )

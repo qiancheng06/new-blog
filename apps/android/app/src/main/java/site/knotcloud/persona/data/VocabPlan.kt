@@ -37,8 +37,28 @@ internal val vocabPhases = mapOf(
   val enabled: Boolean? = null, val phase: String? = null, val dataStatus: String? = null,
   val checkedInToday: Boolean? = null, val degraded: Boolean? = null,
   val autoCompletion: VocabCompletion? = null, val tracks: List<VocabTrack?>? = null,
-  val riskBanner: VocabRisk? = null,
+  val riskBanner: VocabRisk? = null, val partial: Boolean? = null,
+  val lexiconBreakdown: LexiconBreakdown? = null,
 ) {
+  val warning: String? get() {
+    val risk = riskBanner
+    val message = (listOf(risk?.title, risk?.action) + risk?.reasons.orEmpty())
+      .firstOrNull { !it.isNullOrBlank() }
+    return when {
+      message != null -> message.trim().replace(Regex("\\s+"), " ")
+      degraded == true || partial == true || dataStatus == "partial" -> "数据不完整，仅供参考"
+      risk != null -> "风险提示"
+      else -> null
+    }
+  }
+
+  // The server can prepend the same degradation notice to the daily advice.
+  val advice: String? get() {
+    val notice = warning ?: return headline
+    return headline?.trim()?.removePrefix("墨墨数据暂处于降级状态，请刷新确认；")
+      ?.takeUnless { it.isBlank() || it == notice }
+  }
+
   fun modeLabel(config: VocabConfig? = null) = when {
     config?.enabled == false || enabled == false || dataStatus == "disabled" -> "已停用"
     mode == "normal_dual_track" -> "双轨推进"
@@ -50,9 +70,36 @@ internal val vocabPhases = mapOf(
   }
 }
 
+@Serializable data class LexiconBreakdown(
+  val highschool3500: LexiconStats? = null, val kaoyanCore: LexiconStats? = null,
+  val extended: LexiconStats? = null,
+) {
+  val line: String? get() = listOfNotNull(
+    highschool3500?.summary("高中"),
+    kaoyanCore?.summary("考研核心"),
+    extended?.todayTotal?.let { "拓展 $it" },
+  ).takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "词表分轨：")
+}
+
+@Serializable data class LexiconStats(
+  val lexiconTotal: Int? = null, val cumulativeMastered: Int? = null,
+  val todayTotal: Int? = null, val todayFinished: Int? = null,
+  val todayKnown: Int? = null, val todayTrueNew: Int? = null,
+) {
+  internal fun summary(name: String): String? {
+    val progress = when {
+      cumulativeMastered != null && lexiconTotal != null -> "$cumulativeMastered/$lexiconTotal"
+      cumulativeMastered != null -> "已掌握 $cumulativeMastered"
+      lexiconTotal != null -> "共 $lexiconTotal"
+      else -> return todayTotal?.let { "$name 今日 $it" }
+    }
+    return "$name $progress" + (todayTotal?.let { "（今日 $it）" } ?: "")
+  }
+}
 @Serializable data class VocabCompletion(
   val percent: Int? = null, val finishedWords: Int? = null, val totalPlannedWords: Int? = null,
   val trueNewCount: Int? = null, val trueNewCap: Int? = null, val estimatedRemainingMinutes: Int? = null,
+  val maimemoTotalWords: Int? = null, val maimemoFinishedWords: Int? = null,
 )
 
 @Serializable data class VocabRisk(
@@ -62,6 +109,8 @@ internal val vocabPhases = mapOf(
 @Serializable data class VocabTrack(
   val title: String? = null, val status: String? = null, val detail: String? = null,
   val recommendedWords: Int? = null, val recommendedMinutes: Int? = null,
+  val todayTotal: Int? = null, val completedWords: Int? = null, val knownCount: Int? = null,
+  val trueNewCount: Int? = null, val cumulativeMastered: Int? = null, val lexiconTotal: Int? = null,
 ) {
   val label get() = when (status) {
     "auto_done" -> "自动完成"

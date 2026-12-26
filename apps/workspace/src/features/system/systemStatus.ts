@@ -56,6 +56,7 @@ export interface MaimemoTestResult {
 
 export type OrcaTopologyStatus = "fresh" | "stale" | "unsynced" | "unconfigured" | "disabled" | "error"
 export type ConfigFieldSource = "db" | "env"
+export type OrcaSyncTokenSource = "db" | "env" | "none"
 
 export interface OrcaTopologyPayload {
   configured: boolean
@@ -77,7 +78,7 @@ export interface OrcaConfigPayload {
   source: {
     enabled?: ConfigFieldSource
     staleAfterSeconds?: ConfigFieldSource
-    syncToken?: ConfigFieldSource
+    syncToken?: OrcaSyncTokenSource
   }
 }
 
@@ -428,6 +429,7 @@ export function normalizeOrcaConfig(raw: unknown): OrcaConfigPayload | null {
   const sourceObj = row.source && typeof row.source === "object" && !Array.isArray(row.source)
     ? (row.source as Record<string, unknown>)
     : {}
+  const rawSyncTokenSource = readOrcaSyncTokenSource(sourceObj.syncToken)
   return {
     enabled,
     configured,
@@ -436,7 +438,7 @@ export function normalizeOrcaConfig(raw: unknown): OrcaConfigPayload | null {
     source: {
       enabled: readConfigSource(sourceObj.enabled),
       staleAfterSeconds: readConfigSource(sourceObj.staleAfterSeconds),
-      syncToken: readConfigSource(sourceObj.syncToken),
+      syncToken: rawSyncTokenSource ?? (configured ? undefined : "none"),
     },
   }
 }
@@ -556,10 +558,21 @@ export function formatSchedulerLastStatus(status: SchedulerLastStatus): string {
   return "未运行"
 }
 
-export function formatConfigSourceLabel(source: ConfigFieldSource | undefined): string {
+export function formatConfigSourceLabel(source: ConfigFieldSource | OrcaSyncTokenSource | undefined): string {
   if (source === "db") return "DB 覆盖"
   if (source === "env") return "环境变量"
+  if (source === "none") return "未配置凭据"
   return "默认"
+}
+
+export function formatOrcaSyncTokenSourceLabel(
+  source: OrcaSyncTokenSource | undefined,
+  configured: boolean,
+): string {
+  if (!configured || source === "none") return "未配置凭据"
+  if (source === "db") return "DB 覆盖"
+  if (source === "env") return "环境变量"
+  return "未配置凭据"
 }
 
 export function normalizeQueueFailuresResponse(
@@ -1290,7 +1303,7 @@ function buildOrcaNode(orca: OrcaTopologyPayload | null): TopologyNodeSummary {
         ? "已停用"
         : orca.configured
           ? "等待首次快照"
-          : "未启用",
+          : "未配置 syncToken",
     meta: metaParts.join(" · "),
   }
 }
@@ -1413,6 +1426,11 @@ function schedulerItemToCardSummary(item: SchedulerItemPayload): SchedulerCardSu
 
 function readConfigSource(value: unknown): ConfigFieldSource | undefined {
   if (value === "db" || value === "env") return value
+  return undefined
+}
+
+function readOrcaSyncTokenSource(value: unknown): OrcaSyncTokenSource | undefined {
+  if (value === "db" || value === "env" || value === "none") return value
   return undefined
 }
 

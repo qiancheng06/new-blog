@@ -2,14 +2,16 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import ReactMarkdown from "react-markdown"
-import { Check, History, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Send, Sparkles, X } from "lucide-react"
+import { Check, Copy, History, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Send, Sparkles, X } from "lucide-react"
 import { ChatActionCards } from "@/features/chat/ChatActionCards"
 import { InjectedMemoriesBadge } from "@/features/chat/InjectedMemoriesBadge"
 import { validateConversationTitle } from "@/features/chat/chatSyncApi"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { HOTKEY_FOCUS_AGENT_EVENT } from "@/features/hotkeys/hotkeys"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
+import { writeClipboardText } from "./clipboardUtils"
 import { TodayFocus } from "./TodayFocus"
+import { useWorkspaceContextMenu } from "./WorkspaceContextMenu"
 
 const STARTER_PROMPTS = [
   "梳理今天最值得优先推进的三件事",
@@ -43,6 +45,7 @@ export function TodayAgentCanvas({
   placement = "center",
 }: TodayAgentCanvasProps) {
   const { aiSettings, todayRailOpen, toggleTodayRail, toggleHomeLayout } = useWorkspaceShellControls()
+  const { openContextMenu } = useWorkspaceContextMenu()
   const isRail = placement === "rail"
   const {
     messages,
@@ -407,6 +410,34 @@ export function TodayAgentCanvas({
               className={`agent-turn ${message.role}${message.error ? " is-error" : ""}${message.pending ? " pending" : ""}`}
               role={message.error ? "alert" : undefined}
               data-job-id={message.jobId}
+              onContextMenu={(event) => {
+                const selected = window.getSelection()?.toString() ?? ""
+                const items = selected.trim().length > 0
+                  ? [
+                      {
+                        id: "agent-copy-selection",
+                        label: "复制选中文本",
+                        shortcut: "Ctrl+C",
+                        icon: <Copy size={12.5} />,
+                        onSelect: () => writeClipboardText(selected),
+                      },
+                      {
+                        id: "agent-copy-message",
+                        label: "复制整条消息",
+                        icon: <Copy size={12.5} />,
+                        onSelect: () => writeClipboardText(message.text),
+                      },
+                    ]
+                  : [
+                      {
+                        id: "agent-copy-message",
+                        label: "复制消息文本",
+                        icon: <Copy size={12.5} />,
+                        onSelect: () => writeClipboardText(message.text),
+                      },
+                    ]
+                openContextMenu(event, items, { label: "消息操作" })
+              }}
             >
               {message.role === "user" ? (
                 <div className="agent-user-bubble-wrap">

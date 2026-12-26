@@ -3,8 +3,13 @@
 import { useEffect, useState, type FormEvent } from "react"
 import {
   AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Clock3,
+  Copy,
   Cpu,
+  Dices,
   KeyRound,
   Lock,
   Play,
@@ -13,17 +18,22 @@ import {
   RotateCw,
   Send,
   ShieldCheck,
+  Terminal,
   Trash2,
   X,
   Zap,
 } from "lucide-react"
+import { writeClipboardText } from "@/features/workspace/clipboardUtils"
+import { PERSONA_API_BASE } from "@/shared/api/personaApi"
 import {
+  buildOrcaBridgePowerShellCommand,
   describeLlmConfigError,
   describeMaimemoConfigError,
   describeMaimemoRefreshError,
   describeOrcaConfigError,
   describeSchedulerError,
   describeTelegramConfigError,
+  generateOrcaSyncToken,
   isMaskedSecretPlaceholder,
   isValidScheduleTimeHm,
   parseTelegramAllowedChatIds,
@@ -44,6 +54,7 @@ import {
   formatMaimemoAuthModeLabel,
   formatMaimemoErrorMessage,
   formatMaimemoSourceLabel,
+  formatOrcaSyncTokenSourceLabel,
   formatSchedulerLabel,
   formatSchedulerLastStatus,
   type LlmConfigPayload,
@@ -888,9 +899,21 @@ function OrcaControlPanel({
   const [enabled, setEnabled] = useState(current?.enabled ?? false)
   const [staleSecondsInput, setStaleSecondsInput] = useState(String(current?.staleAfterSeconds ?? 900))
   const [syncTokenInput, setSyncTokenInput] = useState("")
+  const [tokenRevealed, setTokenRevealed] = useState(false)
+  const [bridgeGuideOpen, setBridgeGuideOpen] = useState(false)
+  const [copiedTarget, setCopiedTarget] = useState<"" | "token" | "command">("")
   const [busy, setBusy] = useState<"" | "save" | "clear">("")
   const [clearConfirm, setClearConfirm] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+
+  const configured = current?.configured === true
+  const syncTokenSourceLabel = formatOrcaSyncTokenSourceLabel(current?.source.syncToken, configured)
+  const trimmedToken = syncTokenInput.trim()
+  const hasCopyableDraftToken = trimmedToken.length > 0 && !isMaskedSecretPlaceholder(trimmedToken)
+  const bridgePowerShellCommand = buildOrcaBridgePowerShellCommand({
+    syncToken: hasCopyableDraftToken ? trimmedToken : undefined,
+    apiBaseUrl: PERSONA_API_BASE,
+  })
 
   useEffect(() => {
     if (!current) return
@@ -898,15 +921,51 @@ function OrcaControlPanel({
     setStaleSecondsInput(String(current.staleAfterSeconds))
   }, [current?.enabled, current?.staleAfterSeconds])
 
+  function handleGenerateToken() {
+    if (busy) return
+    try {
+      const nextToken = generateOrcaSyncToken()
+      setSyncTokenInput(nextToken)
+      setTokenRevealed(true)
+      setNotice({ tone: "ok", text: "已生成 64 位随机 syncToken，建议先复制再点击「保存配置」。" })
+    } catch {
+      setNotice({ tone: "error", text: "当前运行环境不支持安全随机数生成，请手动输入至少 16 字节随机串。" })
+    }
+  }
+
+  async function handleCopyDraftToken() {
+    if (!hasCopyableDraftToken) return
+    const ok = await writeClipboardText(trimmedToken)
+    if (ok) {
+      setCopiedTarget("token")
+      window.setTimeout(() => setCopiedTarget((cur) => (cur === "token" ? "" : cur)), 2000)
+    }
+  }
+
+  async function handleCopyBridgeCommand() {
+    const ok = await writeClipboardText(bridgePowerShellCommand)
+    if (ok) {
+      setCopiedTarget("command")
+      window.setTimeout(() => setCopiedTarget((cur) => (cur === "command" ? "" : cur)), 2000)
+    }
+  }
+
   async function handleSave(event: FormEvent) {
     event.preventDefault()
     if (busy) return
     setNotice(null)
     setClearConfirm(false)
 
-    const trimmedToken = syncTokenInput.trim()
     if (trimmedToken && isMaskedSecretPlaceholder(trimmedToken)) {
       setNotice({ tone: "error", text: "不可提交掩码占位符，请留空以保留当前 syncToken。" })
+      return
+    }
+    if (!configured && !trimmedToken) {
+      setNotice({ tone: "error", text: "请先点击「一键生成」或输入至少 16 字节的 syncToken" })
+      return
+    }
+    if (trimmedToken && new TextEncoder().encode(trimmedToken).length < 16) {
+      setNotice({ tone: "error", text: "syncToken 长度至少需 16 字节，建议直接点击「一键随机生成」。" })
       return
     }
     const parsedSeconds = Number(staleSecondsInput.trim())
@@ -918,7 +977,12 @@ function OrcaControlPanel({
     const payload: { enabled?: boolean; staleAfterSeconds?: number; syncToken?: string } = {}
     if (!current || enabled !== current.enabled) payload.enabled = enabled
     if (!current || parsedSeconds !== current.staleAfterSeconds) payload.staleAfterSeconds = parsedSeconds
-    if (trimmedToken) payload.syncToken = trimmedToken
+    if (trimmedToken) {
+      payload.syncToken = trimmedToken
+      if (!configured) {
+        payload.enabled = true
+      }
+    }
 
     if (Object.keys(payload).length === 0) {
       setNotice({ tone: "error", text: "未检测到配置变更。" })
@@ -929,6 +993,7 @@ function OrcaControlPanel({
     try {
       const updated = await updateOrcaConfig(payload)
       setSyncTokenInput("")
+      setTokenRevealed(false)
       if (updated) onUpdated(updated)
       setNotice({ tone: "ok", text: "Orca 协同配置已更新。" })
       await onReloadAll()
@@ -946,6 +1011,7 @@ function OrcaControlPanel({
     try {
       const updated = await updateOrcaConfig({ syncToken: null })
       setSyncTokenInput("")
+      setTokenRevealed(false)
       setClearConfirm(false)
       if (updated) onUpdated(updated)
       setNotice({ tone: "ok", text: "已清空 Orca syncToken，重启后亦不再回退环境凭据。" })
@@ -958,18 +1024,25 @@ function OrcaControlPanel({
   }
 
   return (
-    <form className="system-maimemo-panel system-topology-drawer" data-topology-drawer="orca" onSubmit={(event) => void handleSave(event)}>
+    <form
+      className="system-maimemo-panel system-topology-drawer"
+      data-topology-drawer="orca"
+      data-orca-configured={configured ? "true" : "false"}
+      data-orca-token-source={current?.source.syncToken ?? (configured ? "db" : "none")}
+      onSubmit={(event) => void handleSave(event)}
+    >
       <div className="system-maimemo-panel-head">
         <div>
           <Radio size={13} aria-hidden="true" />
           <strong>Orca 协同配置</strong>
-          <span className="system-maimemo-meta">
-            {current?.configured ? `已配置 · ${current.maskedToken || "********"}` : "未配置凭据"}
-            {current?.source.syncToken ? ` · ${formatConfigSourceLabel(current.source.syncToken)}` : ""}
+          <span className="system-maimemo-meta" data-orca-meta-summary="true">
+            {configured
+              ? `已配置 · ${current?.maskedToken || "********"} · ${syncTokenSourceLabel}`
+              : syncTokenSourceLabel}
           </span>
         </div>
         <div className="system-drawer-head-actions">
-          {current?.configured ? (
+          {configured ? (
             <button type="button" className="system-mini-btn danger" disabled={busy !== ""} onClick={() => setClearConfirm((v) => !v)}>
               <Trash2 size={11} aria-hidden="true" />
               <span>清空 Token</span>
@@ -981,7 +1054,7 @@ function OrcaControlPanel({
         </div>
       </div>
 
-      <div className="system-topology-fields-3">
+      <div className="system-topology-fields-3 system-orca-fields">
         <div className="system-maimemo-field">
           <span>启用状态</span>
           <div className="system-switch-field-row">
@@ -996,7 +1069,13 @@ function OrcaControlPanel({
             >
               <span />
             </button>
-            <small>{enabled ? "已启用" : "已停用（保留凭据）"}</small>
+            <small data-orca-enable-hint={configured ? (enabled ? "enabled" : "disabled") : "unconfigured"}>
+              {!configured
+                ? "配置 syncToken 后自动生效"
+                : enabled
+                  ? "已启用"
+                  : "已停用（保留凭据）"}
+            </small>
           </div>
         </div>
         <label className="system-maimemo-field">
@@ -1011,18 +1090,83 @@ function OrcaControlPanel({
             onChange={(event) => setStaleSecondsInput(event.target.value)}
           />
         </label>
-        <label className="system-maimemo-field">
-          <span>新 syncToken（至少 16 字节，留空保留）</span>
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={syncTokenInput}
-            placeholder="输入独立随机同步凭据"
-            aria-label="Orca syncToken"
-            disabled={busy !== ""}
-            onChange={(event) => setSyncTokenInput(event.target.value)}
-          />
-        </label>
+        <div className="system-maimemo-field system-orca-token-field">
+          <span>新 syncToken（至少 16 字节{configured ? "，留空保留" : ""}）</span>
+          <div className="system-orca-token-input-row">
+            <input
+              type={tokenRevealed ? "text" : "password"}
+              autoComplete="new-password"
+              value={syncTokenInput}
+              placeholder="点击右侧「一键随机生成」或手动输入"
+              aria-label="Orca syncToken"
+              disabled={busy !== ""}
+              onChange={(event) => {
+                setSyncTokenInput(event.target.value)
+                if (!event.target.value) setTokenRevealed(false)
+              }}
+            />
+            <button
+              type="button"
+              className="system-mini-btn"
+              data-orca-generate-token="true"
+              title="使用安全随机数生成 64 位小写十六进制 syncToken"
+              disabled={busy !== ""}
+              onClick={handleGenerateToken}
+            >
+              <Dices size={11} aria-hidden="true" />
+              <span>一键随机生成</span>
+            </button>
+            {hasCopyableDraftToken ? (
+              <button
+                type="button"
+                className="system-mini-btn"
+                data-orca-copy-token="true"
+                title="复制刚生成/输入的 syncToken（保存后将不再回显）"
+                disabled={busy !== ""}
+                onClick={() => void handleCopyDraftToken()}
+              >
+                {copiedTarget === "token" ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                <span>{copiedTarget === "token" ? "已复制" : "复制"}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {/* Collapsible local bridge launch guide */}
+      <div className="system-orca-bridge-guide" data-orca-bridge-guide="true">
+        <button
+          type="button"
+          className="system-orca-bridge-toggle"
+          data-orca-bridge-guide-toggle="true"
+          aria-expanded={bridgeGuideOpen}
+          onClick={() => setBridgeGuideOpen((curr) => !curr)}
+        >
+          {bridgeGuideOpen ? <ChevronDown size={11.5} aria-hidden="true" /> : <ChevronRight size={11.5} aria-hidden="true" />}
+          <Terminal size={11.5} aria-hidden="true" />
+          <span>本机桥接启动指引（PowerShell）</span>
+          <small>{hasCopyableDraftToken ? "已自动带入当前新 syncToken" : "展开查看并一键复制命令"}</small>
+        </button>
+
+        {bridgeGuideOpen ? (
+          <div className="system-orca-bridge-body" data-orca-bridge-guide-body="true">
+            <pre className="system-orca-bridge-code"><code>{bridgePowerShellCommand}</code></pre>
+            <div className="system-orca-bridge-foot">
+              <span className="system-orca-bridge-tip">
+                请将 <code>your-bot</code> 替换为本机实际 Orca Bot 名称，在已登录 Orca 的终端中执行。
+              </span>
+              <button
+                type="button"
+                className="system-mini-btn"
+                data-orca-copy-bridge-cmd="true"
+                onClick={() => void handleCopyBridgeCommand()}
+              >
+                {copiedTarget === "command" ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                <span>{copiedTarget === "command" ? "已复制启动命令" : "一键复制启动命令"}</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {clearConfirm ? (

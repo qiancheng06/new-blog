@@ -5380,11 +5380,13 @@ assert(
 // 5. Verify Today, /study, and /calendar all wire overnight formatting, duration summary, and independent MaiMemo fetch
 assert(
   overview.includes("fetchMaimemoProgress")
-    && overview.includes("MaimemoProgressStrip")
+    && overview.includes("data-overview-vocab-summary")
+    && !overview.includes("<MaimemoProgressStrip")
     && overview.includes("formatStudyBlockTimeRange")
     && overview.includes("summarizeStudyBlocksDuration")
     && studyPageSource.includes("fetchMaimemoProgress")
-    && studyPageSource.includes("MaimemoProgressStrip")
+    && studyPageSource.includes("<SmartVocabPlanCard")
+    && !studyPageSource.includes("<MaimemoProgressStrip")
     && studyPageSource.includes("formatStudyBlockTimeRange")
     && studyPageSource.includes("summarizeStudyBlocksDuration")
     && studyPageSource.includes("getStudyEntrySortKey")
@@ -5392,7 +5394,7 @@ assert(
     && calendarWorkspace.includes("summarizeStudyBlocksDuration")
     && calendarWorkspace.includes("getStudyEntrySortKey")
     && calendarWorkspace.includes("calendar-overnight-row"),
-  "Today, /study, and /calendar must all wire overnight dayOffset labels, durationMinutes summaries, and independent MaiMemo progress",
+  "Today, /study, and /calendar must all wire overnight dayOffset labels, durationMinutes summaries, and unified MaiMemo progress without duplicate strips",
 )
 
 // ===== Item 103: Plan 1 MaiMemo Rhythm + Flexible Study Carryover =====
@@ -9208,6 +9210,545 @@ assert(
       && overview.includes("今日已自动打卡")
       && overview.includes("data-overview-vocab-plan"),
     "WorkspaceOverview and normalizeStudyOverview must display vocabPlan progress & auto check-in badges while degrading silently on legacy servers",
+  )
+}
+
+// ============================================================================
+// v1.6.0 UX Subtraction & Desktop Native Feel (Items 138 + 139 + 140)
+// ============================================================================
+{
+  const {
+    clampContextMenuPosition,
+    findNextEnabledMenuIndex,
+    normalizeContextMenuItems,
+    shouldBypassWorkspaceContextMenu,
+  } = await import("../src/features/workspace/WorkspaceContextMenu")
+  const { buildSmartVocabSingleAlert } = await import("../src/features/study/SmartVocabPlanCard")
+  const {
+    normalizeVocabAutoCompletion,
+    resolveStudyWeekTargetMinutes,
+  } = await import("../src/features/study/studyApi")
+  const {
+    buildOrcaBridgePowerShellCommand,
+    describeOrcaConfigError,
+    generateOrcaSyncToken,
+  } = await import("../src/features/system/systemManagementApi")
+  const {
+    formatOrcaSyncTokenSourceLabel,
+    normalizeOrcaConfig,
+    normalizeSystemStatus,
+  } = await import("../src/features/system/systemStatus")
+
+  const clipboardUtilsSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "clipboardUtils.ts"),
+    "utf8",
+  )
+  const contextMenuSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "WorkspaceContextMenu.tsx"),
+    "utf8",
+  )
+  const followUpCardSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "TodayFollowUpCard.tsx"),
+    "utf8",
+  )
+  const convHistoryModalSource = readFileSync(
+    join(workspaceRoot, "src", "features", "chat", "ConversationHistoryModal.tsx"),
+    "utf8",
+  )
+  const runtimeProjectsSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
+    "utf8",
+  )
+  const runtimeTodosSource = readFileSync(
+    join(workspaceRoot, "src", "features", "todos", "RuntimeTodosPanel.tsx"),
+    "utf8",
+  )
+  const studyOutlineSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "StudyOutlinePanel.tsx"),
+    "utf8",
+  )
+  const smartVocabSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "SmartVocabPlanCard.tsx"),
+    "utf8",
+  )
+  const topologyControlSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf8",
+  )
+
+  // 1. Item 140: Global single-portal context menu clamping, keyboard nav & clipboard utils
+  const posNormal = clampContextMenuPosition({
+    x: 120,
+    y: 140,
+    menuWidth: 200,
+    menuHeight: 180,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  })
+  const posBottomRight = clampContextMenuPosition({
+    x: 1420,
+    y: 880,
+    menuWidth: 220,
+    menuHeight: 200,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  })
+  const posTopLeft = clampContextMenuPosition({
+    x: -10,
+    y: -5,
+    menuWidth: 200,
+    menuHeight: 160,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  })
+  assert(
+    posNormal.left === 120
+      && posNormal.top === 140
+      && posBottomRight.left >= 8
+      && posBottomRight.left + 220 <= 1440 - 8
+      && posBottomRight.top >= 8
+      && posBottomRight.top + 200 <= 900 - 8
+      && posTopLeft.left === 8
+      && posTopLeft.top === 8,
+    "clampContextMenuPosition must clamp menu cleanly inside all 4 viewport edges",
+  )
+
+  const sampleMenuItems = normalizeContextMenuItems([
+    { type: "separator", id: "s0" },
+    { id: "a", label: "A", disabled: true, onSelect: () => {} },
+    { id: "b", label: "B", onSelect: () => {} },
+    { type: "separator", id: "s1" },
+    { type: "separator", id: "s2" },
+    { id: "c", label: "C", onSelect: () => {} },
+    { type: "separator", id: "s3" },
+  ])
+  assert(
+    sampleMenuItems.length === 4
+      && sampleMenuItems[0]?.id === "a"
+      && sampleMenuItems[2]?.type === "separator"
+      && findNextEnabledMenuIndex(sampleMenuItems, -1, 1) === 1
+      && findNextEnabledMenuIndex(sampleMenuItems, 1, 1) === 3
+      && findNextEnabledMenuIndex(sampleMenuItems, 3, 1) === 1
+      && findNextEnabledMenuIndex(sampleMenuItems, 1, -1) === 3
+      && shouldBypassWorkspaceContextMenu({ shiftKey: true }) === true
+      && shouldBypassWorkspaceContextMenu({ shiftKey: false }) === false,
+    "Context menu helpers must strip duplicate/edge separators, skip disabled/separator items cyclically, and honor Shift+Right-Click escape hatch",
+  )
+
+  assert(
+    clipboardUtilsSource.includes("navigator.clipboard?.writeText")
+      && clipboardUtilsSource.includes("navigator.clipboard?.readText")
+      && clipboardUtilsSource.includes('execCommand("copy")')
+      && clipboardUtilsSource.includes("Object.getOwnPropertyDescriptor")
+      && clipboardUtilsSource.includes("HTMLTextAreaElement.prototype")
+      && clipboardUtilsSource.includes("HTMLInputElement.prototype")
+      && clipboardUtilsSource.includes("setRangeText")
+      && clipboardUtilsSource.includes('new Event("input", { bubbles: true })')
+      && contextMenuSource.includes("createPortal")
+      && contextMenuSource.includes("document.body")
+      && applicationFrame.includes("<WorkspaceContextMenuProvider>")
+      && workspaceSidebar.includes("useWorkspaceContextMenu")
+      && convHistoryModalSource.includes("useWorkspaceContextMenu")
+      && runtimeProjectsSource.includes("useWorkspaceContextMenu")
+      && runtimeTodosSource.includes("useWorkspaceContextMenu")
+      && overview.includes("useWorkspaceContextMenu")
+      && studyOutlineSourceV160.includes("useWorkspaceContextMenu")
+      && chatDock.includes("useWorkspaceContextMenu")
+      && todayAgentCanvas.includes("useWorkspaceContextMenu")
+      && !workspaceSidebar.includes("draggable=")
+      && !overview.includes("draggable="),
+    "Item 140 must mount single-portal WorkspaceContextMenuProvider, sync controlled inputs via prototype setter + setRangeText + bubbling input event, wire all business objects, and keep pointer reorder free of HTML5 DnD",
+  )
+
+  // 2. Item 139 (Home): independent two-column Flex layout, compact empty cards, and single unified Kaoyan bar
+  assert(
+    overview.includes('data-independent-cols="true"')
+      && overview.includes('data-overview-vocab-summary="true"')
+      && !overview.includes("<MaimemoProgressStrip")
+      && overview.includes("PaneResizeHandle")
+      && overview.includes("usePointerReorder")
+      && followUpCardSource.includes("data-followup-empty")
+      && followUpCardSource.includes("today-followup-compact-empty")
+      && compactStyles.includes('.today-center-grid[data-independent-cols="true"]')
+      && compactStyles.includes(".today-study-unified-vocab"),
+    "Item 139 (Home) must use independent flex columns, compact empty cards, and a single unified Kaoyan summary bar",
+  )
+
+  // 3. Item 139 (/study): 1-line topbar, +N planned popover, activeTargetMinutes, 3-in-1 hero card (max 1 alert), 3 tabs
+  const overviewWithActiveTarget = normalizeStudyOverview({
+    plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
+    daysUntilExam: 356,
+    subjects: [
+      { id: "s1", planId: "p", key: "english", activationState: "active", name: "英语一", color: "#4A6349", weeklyTargetMinutes: 420, preferredSlot: "morning", unitLabel: "节", totalUnits: 0, completedUnits: 0, currentFocus: "", sortOrder: 0, archived: false, updatedAt: "", weekScheduledMinutes: 0, weekDoneMinutes: 90, totalDoneMinutes: 90 },
+    ],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 1, doneBlocks: 1, scheduledMinutes: 120, doneMinutes: 90, activeTargetMinutes: 480 },
+    streakDays: 5,
+  })
+  const vocabWithMaimemoTotal = normalizeVocabAutoCompletion({
+    percent: 45,
+    completed: false,
+    finishedWords: 50,
+    totalPlannedWords: 110,
+    maimemoTotalWords: 400,
+    remainingWords: 60,
+    trueNewCount: 24,
+    trueNewCap: 90,
+    studyMinutes: 65,
+    estimatedRemainingMinutes: 35,
+  })
+  const mergedAlert = buildSmartVocabSingleAlert({
+    riskBanner: { level: "avalanche_risk", title: "复习雪崩警戒", reasons: ["明日到期 290 词"], action: "暂停新词" },
+    degraded: true,
+    stale: false,
+    partial: true,
+    asOfLabel: "14:20",
+  })
+  const noAlert = buildSmartVocabSingleAlert({
+    riskBanner: null,
+    degraded: false,
+    stale: false,
+    partial: false,
+    asOfLabel: "14:20",
+  })
+  assert(
+    overviewWithActiveTarget !== null
+      && overviewWithActiveTarget.weekSummary.activeTargetMinutes === 480
+      && resolveStudyWeekTargetMinutes(overviewWithActiveTarget.weekSummary, overviewWithActiveTarget.subjects) === 480
+      && resolveStudyWeekTargetMinutes({ weekStart: "", weekEnd: "", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 120, doneMinutes: 90 }, overviewWithActiveTarget.subjects) === 420
+      && resolveStudyWeekTargetMinutes({ weekStart: "", weekEnd: "", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 120, doneMinutes: 90 }, []) === 120
+      && vocabWithMaimemoTotal.maimemoTotalWords === 400
+      && mergedAlert !== null
+      && mergedAlert.tone === "alert"
+      && mergedAlert.text.includes("复习雪崩警戒")
+      && mergedAlert.text.includes("暂停新词")
+      && mergedAlert.text.includes("部分不完整")
+      && noAlert === null
+      && studyPageSource.includes('data-study-single-header="true"')
+      && studyPageSource.includes('data-study-subject-switcher="true"')
+      && studyPageSource.includes('data-study-planned-popover-trigger="true"')
+      && studyPageSource.includes('data-study-tabs="true"')
+      && studyPageSource.includes("知识大纲")
+      && studyPageSource.includes("深度诊断")
+      && studyPageSource.includes("排程与课表")
+      && !studyPageSource.includes("study-phased-subjects")
+      && !studyPageSource.includes("<MaimemoProgressStrip")
+      && smartVocabSourceV160.includes('data-vocab-single-alert="true"')
+      && !smartVocabSourceV160.includes("study-vocab-degraded-bar")
+      && !studyOutlineSourceV160.includes("study-outline-counts"),
+    "Item 139 (/study) must enforce 1-line header, +N planned popover, activeTargetMinutes & maimemoTotalWords forward compatibility, max 1 merged alert bar, and 3 secondary tabs",
+  )
+
+  // 4. Item 138: Orca unconfigured disambiguation, source.syncToken=none, sync_token_required, 64-hex keygen & bridge guide
+  const orcaUnconfiguredCfg = normalizeOrcaConfig({
+    enabled: false,
+    configured: false,
+    staleAfterSeconds: 900,
+    maskedToken: null,
+    source: { enabled: "env", staleAfterSeconds: "env", syncToken: "none" },
+  })
+  const sysWithUnconfiguredOrca = normalizeSystemStatus({
+    apiBaseUrl: "http://127.0.0.1:4318",
+    workspaceUrl: "http://127.0.0.1:5173",
+    statusPayload: { status: "ok", ready: true },
+    readyPayload: null,
+    healthPayload: null,
+    failedJobs: [],
+    orcaConfigOverride: orcaUnconfiguredCfg,
+  })
+  const orcaTopologyNode = sysWithUnconfiguredOrca.nodes.find((node) => node.id === "orca")
+  const generatedToken = generateOrcaSyncToken()
+  const cmdWithToken = buildOrcaBridgePowerShellCommand({ syncToken: generatedToken, apiBaseUrl: "https://api.example.com" })
+  const cmdWithMask = buildOrcaBridgePowerShellCommand({ syncToken: "********" })
+  const syncTokenRequiredMsg = describeOrcaConfigError(
+    new PersonaApiError("sync_token_required", 400, { error: "sync_token_required" }, "sync_token_required"),
+    "fallback",
+  )
+  assert(
+    orcaUnconfiguredCfg !== null
+      && orcaUnconfiguredCfg.source.syncToken === "none"
+      && formatOrcaSyncTokenSourceLabel("none", false) === "未配置凭据"
+      && formatOrcaSyncTokenSourceLabel("env", false) === "未配置凭据"
+      && formatOrcaSyncTokenSourceLabel("db", true) === "DB 覆盖"
+      && formatOrcaSyncTokenSourceLabel("env", true) === "环境变量"
+      && orcaTopologyNode?.detail === "未配置 syncToken"
+      && /^[0-9a-f]{64}$/.test(generatedToken)
+      && cmdWithToken.includes(generatedToken)
+      && cmdWithToken.includes("ORCA_BRIDGE_ROOT")
+      && cmdWithToken.includes("ORCA_BRIDGE_CONFIG")
+      && cmdWithToken.includes("node apps/persona/scripts/orca-bridge.mjs --poll 30")
+      && !cmdWithMask.includes("********")
+      && cmdWithMask.includes("$env:ORCA_SYNC_TOKEN = '<你的 syncToken>'")
+      && syncTokenRequiredMsg.includes("一键生成")
+      && topologyControlSourceV160.includes("配置 syncToken 后自动生效")
+      && topologyControlSourceV160.includes("请先点击「一键生成」或输入至少 16 字节的 syncToken")
+      && topologyControlSourceV160.includes("一键随机生成")
+      && topologyControlSourceV160.includes("本机桥接启动指引"),
+    "Item 138 must disambiguate unconfigured Orca state, support source.syncToken=none and sync_token_required, generate 64-hex tokens, and provide safe PowerShell bridge launch command",
+  )
+
+  // 5. Global zero native browser dialog check across all v1.6.0 touched/created files
+  for (const [label, src] of [
+    ["clipboardUtils.ts", clipboardUtilsSource],
+    ["WorkspaceContextMenu.tsx", contextMenuSource],
+    ["TodayFollowUpCard.tsx", followUpCardSource],
+    ["ConversationHistoryModal.tsx", convHistoryModalSource],
+    ["RuntimeProjectsPanel.tsx", runtimeProjectsSource],
+    ["RuntimeTodosPanel.tsx", runtimeTodosSource],
+    ["StudyOutlinePanel.tsx", studyOutlineSourceV160],
+    ["SmartVocabPlanCard.tsx", smartVocabSourceV160],
+    ["StudyWorkspacePage.tsx", studyPageSource],
+    ["TopologyControlPanel.tsx", topologyControlSourceV160],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `${label} must never call window.confirm/alert/prompt`,
+    )
+  }
+
+  // 6. Item 144: lexiconBreakdown & dual-track cumulative mastery normalization + UI helpers
+  const { formatVocabTrackCumulativeBadge } = await import("../src/features/study/SmartVocabPlanCard")
+  const { buildDiagnosisLexiconSegments } = await import("../src/features/study/MaimemoDiagnosisPanel")
+  const { normalizeLexiconBreakdown } = await import("../src/features/study/studyApi")
+  const diagnosisPanelSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "MaimemoDiagnosisPanel.tsx"),
+    "utf8",
+  )
+
+  const sampleLexicon = {
+    highschool3500: {
+      lexiconTotal: 3674,
+      todayTotal: 3,
+      todayFinished: 1,
+      todayKnown: 2,
+      todayTrueNew: 1,
+      cumulativeMastered: 2,
+    },
+    kaoyanCore: {
+      lexiconTotal: 2470,
+      todayTotal: 2,
+      todayFinished: 1,
+      todayKnown: 0,
+      todayTrueNew: 1,
+      cumulativeMastered: 1,
+    },
+    extended: {
+      todayTotal: 2,
+      todayFinished: 1,
+    },
+  }
+
+  const normalizedLexicon = normalizeLexiconBreakdown(sampleLexicon)
+  assert(
+    normalizedLexicon !== undefined
+      && normalizedLexicon.highschool3500.lexiconTotal === 3674
+      && normalizedLexicon.highschool3500.cumulativeMastered === 2
+      && normalizedLexicon.kaoyanCore.lexiconTotal === 2470
+      && normalizedLexicon.kaoyanCore.todayTrueNew === 1
+      && normalizedLexicon.extended.todayFinished === 1
+      && normalizedLexicon.extended.todayTotal === 2
+      && normalizeLexiconBreakdown(undefined) === undefined
+      && normalizeLexiconBreakdown(null) === undefined
+      && normalizeLexiconBreakdown({ highschool3500: { todayTotal: 1 }, kaoyanCore: {}, extended: {} }) === undefined,
+    "normalizeLexiconBreakdown must normalize complete payloads and return undefined when absent or missing lexiconTotal",
+  )
+
+  const vocabPlanWithLexicon = normalizeVocabPlanResponse({
+    config: {
+      enabled: true,
+      phase: "1A_screening_and_start",
+      trueNewDailyCap: 90,
+      foundationTrackMinutes: 50,
+      examTrackNewTarget: 35,
+      sundayReviewOnly: true,
+      sleepCutoff: "01:00",
+      targetMilestoneDate: "2027-03-01",
+      targetTotalWords: 4800,
+      updatedAt: "2026-12-27T01:00:00.000Z",
+    },
+    todayPlan: {
+      currentStudyDate: "2026-12-27",
+      dayOfWeek: 7,
+      mode: "normal_dual_track",
+      headline: "精准分轨",
+      dataStatus: "ok",
+      degraded: false,
+      cached: false,
+      stale: false,
+      partial: false,
+      asOf: "2026-12-27T01:00:00.000Z",
+      autoCompletion: {
+        percent: 43,
+        completed: false,
+        finishedWords: 3,
+        totalPlannedWords: 7,
+        remainingWords: 4,
+        trueNewCount: 2,
+        trueNewCap: 90,
+        studyMinutes: 18,
+        estimatedRemainingMinutes: 20,
+      },
+      tracks: [
+        {
+          id: "foundation_3500",
+          title: "高中 3500 快筛",
+          recommendedWords: 55,
+          recommendedMinutes: 50,
+          status: "in_progress",
+          detail: "推进中",
+          todayTotal: 3,
+          completedWords: 1,
+          knownCount: 2,
+          trueNewCount: 1,
+          cumulativeMastered: 2,
+          lexiconTotal: 3674,
+        },
+        {
+          id: "exam_core",
+          title: "考研核心词",
+          recommendedWords: 35,
+          recommendedMinutes: 53,
+          status: "in_progress",
+          detail: "推进中",
+          todayTotal: 2,
+          completedWords: 1,
+          knownCount: 0,
+          trueNewCount: 1,
+          cumulativeMastered: 1,
+          lexiconTotal: 2470,
+        },
+        {
+          id: "anti_forgetting_review",
+          title: "抗遗忘复习",
+          recommendedWords: 10,
+          recommendedMinutes: 15,
+          status: "pending",
+          detail: "待开始",
+        },
+      ],
+      lexiconBreakdown: sampleLexicon,
+      riskBanner: null,
+      milestone: { targetDate: "2027-03-01", daysRemaining: 64, targetTotalWords: 4800 },
+    },
+  })
+  const overviewWithLexicon = normalizeStudyOverview({
+    plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
+    daysUntilExam: 356,
+    subjects: [],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 3,
+    vocabPlan: {
+      enabled: true,
+      phase: "1A_screening_and_start",
+      currentStudyDate: "2026-12-27",
+      mode: "normal_dual_track",
+      headline: "双轨推进",
+      dataStatus: "ok",
+      degraded: false,
+      autoCompletion: { percent: 43, completed: false, finishedWords: 3, totalPlannedWords: 7, remainingWords: 4, trueNewCount: 2, trueNewCap: 90, studyMinutes: 18, estimatedRemainingMinutes: 20 },
+      lexiconBreakdown: sampleLexicon,
+      riskBanner: null,
+      checkedInToday: true,
+      checkedInDays: 5,
+    },
+  })
+  const diagnosisWithLexicon = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "ok",
+    cached: false,
+    stale: false,
+    errorMessage: null,
+    asOf: "2026-12-27T01:00:00.000Z",
+    partial: false,
+    summary: { finished: 3, total: 7, studyMinutes: 18, newCount: 5, reviewCount: 2, unstartedCount: 2, inProgressCount: 2, trueNewCount: 2, knownRate: 0.4, trueNewDensity: 0.4 },
+    batches: [],
+    forecast: { next3Days: [{ date: "2026-12-28", due: 40 }], next3dTotal: 40, next7dTotal: 90, stickingCount: 1, riskLevel: "safe" },
+    cognateClusters: [],
+    recommendations: [],
+    lexiconBreakdown: sampleLexicon,
+  })
+  const diagnosisLegacyWithoutLexicon = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "ok",
+    cached: false,
+    stale: false,
+    errorMessage: null,
+    asOf: "2026-12-27T01:00:00.000Z",
+    partial: false,
+    summary: { finished: 3, total: 7, studyMinutes: 18, newCount: 5, reviewCount: 2, unstartedCount: 2, inProgressCount: 2, trueNewCount: 2, knownRate: 0.4, trueNewDensity: 0.4 },
+    batches: [],
+    forecast: null,
+    cognateClusters: [],
+    recommendations: [],
+  })
+
+  assert(
+    vocabPlanWithLexicon !== null
+      && vocabPlanWithLexicon.todayPlan.lexiconBreakdown?.highschool3500.lexiconTotal === 3674
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.cumulativeMastered === 2
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.lexiconTotal === 3674
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.todayTotal === 3
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.completedWords === 1
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.knownCount === 2
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.trueNewCount === 1
+      && vocabPlanWithLexicon.todayPlan.tracks[1]?.cumulativeMastered === 1
+      && vocabPlanWithLexicon.todayPlan.tracks[1]?.lexiconTotal === 2470
+      && vocabPlanWithLexicon.todayPlan.tracks[2]?.cumulativeMastered === undefined
+      && vocabPlanWithLexicon.todayPlan.tracks[2]?.lexiconTotal === undefined
+      && overviewWithLexicon?.vocabPlan?.lexiconBreakdown?.kaoyanCore.lexiconTotal === 2470
+      && diagnosisWithLexicon?.lexiconBreakdown?.highschool3500.cumulativeMastered === 2
+      && diagnosisLegacyWithoutLexicon?.lexiconBreakdown === undefined,
+    "All 3 study endpoints (vocab-plan, overview, diagnosis) and VocabTrack must normalize lexiconBreakdown & optional track counters while keeping legacy responses undefined",
+  )
+
+  const badgeHs = formatVocabTrackCumulativeBadge({ id: "foundation_3500", cumulativeMastered: 2, lexiconTotal: 3674 })
+  const badgeKy = formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 1, lexiconTotal: 2470 })
+  const badgeDynamic = formatVocabTrackCumulativeBadge({ id: "foundation_3500", cumulativeMastered: 15, lexiconTotal: 4123 })
+  const badgeDynamicKy = formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 9, lexiconTotal: 1987 })
+  assert(
+    badgeHs?.label === "累计已扫 2 / 3674"
+      && badgeKy?.label === "累计已攻克 1 / 2470"
+      && badgeDynamic?.label === "累计已扫 15 / 4123"
+      && badgeDynamicKy?.label === "累计已攻克 9 / 1987"
+      && formatVocabTrackCumulativeBadge({ id: "foundation_3500" }) === null
+      && formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 1, lexiconTotal: 0 }) === null
+      && formatVocabTrackCumulativeBadge({ id: "anti_forgetting_review", cumulativeMastered: 1, lexiconTotal: 100 }) === null
+      && !/\b(?:3674|2470|2100)\b/.test(smartVocabSourceV160)
+      && smartVocabSourceV160.includes("data-vocab-track-cumulative"),
+    "SmartVocabPlanCard track cumulative badge must read lexiconTotal dynamically without hardcoded denominators and degrade silently when absent",
+  )
+
+  const diagSegments = buildDiagnosisLexiconSegments(diagnosisWithLexicon?.lexiconBreakdown)
+  const diagSegmentsDynamic = buildDiagnosisLexiconSegments({
+    highschool3500: { lexiconTotal: 4123, todayTotal: 5, todayFinished: 3, todayKnown: 2, todayTrueNew: 1, cumulativeMastered: 88 },
+    kaoyanCore: { lexiconTotal: 1987, todayTotal: 4, todayFinished: 2, todayKnown: 1, todayTrueNew: 2, cumulativeMastered: 42 },
+    extended: { todayTotal: 3, todayFinished: 2 },
+  })
+  assert(
+    diagSegments !== null
+      && diagSegments.length === 3
+      && diagSegments[0]?.label === "高中 3500"
+      && diagSegments[0]?.todayText === "今日 1/3 · 熟 2 / 生 1"
+      && diagSegments[0]?.cumulativeText === "累计 2/3674"
+      && diagSegments[1]?.label === "纯考研核心"
+      && diagSegments[1]?.todayText === "今日 1/2 · 熟 0 / 生 1"
+      && diagSegments[1]?.cumulativeText === "累计 1/2470"
+      && diagSegments[2]?.label === "拓展词"
+      && diagSegments[2]?.todayText === "今日 1/2"
+      && diagSegments[2]?.cumulativeText === null
+      && diagSegmentsDynamic?.[0]?.cumulativeText === "累计 88/4123"
+      && diagSegmentsDynamic?.[1]?.cumulativeText === "累计 42/1987"
+      && buildDiagnosisLexiconSegments(undefined) === null
+      && diagnosisPanelSourceV160.includes('data-diagnosis-lexicon-strip="true"')
+      && diagnosisPanelSourceV160.includes("词表精准分轨")
+      && !/\b(?:3674|2470|2100)\b/.test(diagnosisPanelSourceV160)
+      && !/window\.(confirm|alert|prompt)\(/.test(diagnosisPanelSourceV160),
+    "MaimemoDiagnosisPanel must render 3-segment single-line lexicon strip dynamically from lexiconTotal and hide cleanly when lexiconBreakdown is absent",
   )
 }
 

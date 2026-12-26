@@ -121,6 +121,7 @@ const oidcServer = createServer(async (req, res) => {
 let studyCalls = 0
 let acceptedBearer = at2
 let study401Remaining = 0
+let studyScenario: "default" | "real_50_400" = "default"
 const studyServer = createServer(async (req, res) => {
   if (req.method !== "POST") return res.writeHead(404).end()
   studyCalls++
@@ -134,6 +135,37 @@ const studyServer = createServer(async (req, res) => {
     return res.writeHead(401).end(JSON.stringify({ error: "unauthorized" }))
   }
   res.writeHead(200, { "Content-Type": "application/json" })
+  if (studyScenario === "real_50_400") {
+    if (req.url?.endsWith("/get_study_progress")) {
+      return res.end(JSON.stringify({ data: { progress: { finished: 50, total: 400, study_time: 3900000 } } }))
+    }
+    if (req.url?.endsWith("/get_today_items")) {
+      return res.end(JSON.stringify({
+        data: {
+          today_items: Array.from({ length: 77 }, (_, i) => ({
+            voc_id: String(i + 1),
+            voc_spelling: i < 13 ? `oidcn${i}` : `oidcr${i}`,
+            is_new: i < 13,
+            is_finished: i >= 13 && i < 63,
+            first_response: i < 5 ? "VAGUE" : i < 13 ? "STUDY_RESPONSE_UNSPECIFIED" : i < 33 ? "FORGET" : "FAMILIAR",
+          })),
+        },
+      }))
+    }
+    if (req.url?.endsWith("/query_study_records")) {
+      return res.end(JSON.stringify({
+        data: {
+          count: 77,
+          records: Array.from({ length: 77 }, (_, i) => ({
+            voc_id: String(i + 1),
+            add_date: "2026-12-26T01:00:00Z",
+            next_study_date: "2026-12-28",
+            tags: [],
+          })),
+        },
+      }))
+    }
+  }
   if (req.url?.endsWith("/get_study_progress")) {
     return res.end(JSON.stringify({ data: { progress: { finished: 1, total: 2, study_time: 600000 } } }))
   }
@@ -657,9 +689,49 @@ try {
   assert.equal(importSummary.hasRefreshToken, true)
   assert.equal(importSummary.refresh.ok, true)
 
+  // 15. OIDC mode + real loose-cap scenario (2026-12-27 00:54+08:00 -> study day 2026-12-26, 50/400, 65m, 77 items)
+  // Verify diagnosis is healthy (partial=false), vocab-plan & overview match across Web & Windows M, and weekSummary=65m.
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-27T00:54:00+08:00") })
+  acceptedBearer = at3
+  studyScenario = "real_50_400"
+  const oidcDiag = await call("/study/maimemo/diagnosis?refresh=1")
+  assert.equal(oidcDiag.status, "ok")
+  assert.equal(oidcDiag.partial, false)
+  assert.equal(oidcDiag.summary.finished, 50)
+  assert.equal(oidcDiag.summary.total, 400)
+  assert.equal(oidcDiag.summary.studyMinutes, 65)
+  assert.equal(oidcDiag.summary.newCount, 13)
+  assert.equal(oidcDiag.summary.reviewCount, 64)
+  const oidcVocabWeb = await call("/study/vocab-plan")
+  const oidcVocabWin = await call(m + "/study/vocab-plan", undefined, 200, "GET", winToken, tauriOrigin)
+  const oidcOverviewWeb = await call("/study/overview")
+  const oidcOverviewWin = await call(m + "/study/overview", undefined, 200, "GET", winToken, tauriOrigin)
+  assert.equal(oidcVocabWeb.todayPlan.dataStatus, "ok")
+  assert.equal(oidcVocabWeb.todayPlan.partial, false)
+  assert.equal(oidcVocabWeb.todayPlan.degraded, false)
+  assert.deepEqual(oidcVocabWeb.todayPlan.autoCompletion, oidcVocabWin.todayPlan.autoCompletion)
+  assert.deepEqual(oidcOverviewWeb.vocabPlan.autoCompletion, oidcVocabWeb.todayPlan.autoCompletion)
+  assert.deepEqual(oidcOverviewWin.vocabPlan.autoCompletion, oidcVocabWeb.todayPlan.autoCompletion)
+  assert.equal(oidcVocabWeb.todayPlan.autoCompletion.totalPlannedWords, 154)
+  assert.equal(oidcVocabWeb.todayPlan.autoCompletion.remainingWords, 104)
+  assert.equal(oidcVocabWeb.todayPlan.autoCompletion.estimatedRemainingMinutes, 58)
+  assert.equal(oidcVocabWeb.todayPlan.autoCompletion.percent, 53)
+  assert.equal(oidcVocabWeb.todayPlan.autoCompletion.maimemoTotalWords, 400)
+  assert.equal(oidcVocabWeb.todayPlan.autoCompletion.maimemoFinishedWords, 50)
+  assert.equal(oidcOverviewWeb.weekSummary.doneMinutes, 65)
+  assert.equal(oidcOverviewWeb.weekSummary.activeTargetMinutes, 420)
+  assert.deepEqual(oidcOverviewWin.weekSummary, oidcOverviewWeb.weekSummary)
+  // Switching OIDC account isolates persisted snapshots with zero cross-account leakage.
+  await call(cfgPath, { refreshToken: rt3 }, 200, "PUT")
+  const switchedOidcOverview = await call("/study/overview")
+  assert.equal(switchedOidcOverview.vocabPlan.dataStatus, "stale")
+  assert.equal(switchedOidcOverview.vocabPlan.autoCompletion.finishedWords, 0)
+  studyScenario = "default"
+
   // Final secret scan on events & snapshots
   assertSafe(query("SELECT payload, metadata FROM events"), "events table")
   assertSafe(query("SELECT * FROM maimemo_daily_snapshots"), "snapshots table")
+  assertSafe(query("SELECT * FROM study_vocab_plan_snapshots"), "vocab plan snapshots table")
   assertSafe(query("SELECT * FROM maimemo_requests"), "requests table")
 
   console.log("Maimemo OIDC contract passed")

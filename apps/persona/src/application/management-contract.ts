@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { getRandomValues, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { basename, dirname } from "node:path"
 import { tmpdir } from "node:os"
@@ -186,10 +186,56 @@ try {
   assert.equal((await counts()).workingState, 0)
   await device(work, { reason, pinned: true }, 404, "PATCH")
   await verifyQueues(accessToken)
+  await verifyOrcaManagement(accessToken)
   assert.deepEqual(query("PRAGMA foreign_key_check"), [])
   console.log("Management contract passed")
 } finally {
   server.close()
+}
+
+async function verifyOrcaManagement(androidToken: string) {
+  const { code } = await call("/mobile/pairing-code", {}, 201)
+  const { accessToken: winToken } = await call(mobile + "/pair", { code, platform: "windows" }, 201)
+  const desktop = (path: string, body?: object, status = 200, method = body ? "PUT" : "GET") =>
+    call(mobile + path, body, status, method, winToken, "http://tauri.localhost")
+  const orcaPath = "/integrations/orca/config"
+  const hexToken = Array.from(getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("")
+
+  await call(mobile + orcaPath, undefined, 403, "GET", androidToken)
+  await call(mobile + orcaPath, { enabled: false }, 403, "PUT", androidToken)
+  const empty = {
+    configured: false, enabled: false, staleAfterSeconds: 900, maskedToken: null,
+    source: { enabled: "env", staleAfterSeconds: "env", syncToken: "none" },
+  }
+  assert.deepEqual(await call(orcaPath), empty)
+  assert.deepEqual(await desktop(orcaPath), empty)
+  const statusBefore = await desktop("/status")
+  assert.equal(statusBefore.topology.orca.configured, false)
+  assert.equal(statusBefore.topology.orca.enabled, false)
+  assert.equal(statusBefore.topology.orca.status, "unconfigured")
+
+  const requiredErr = { error: "sync_token_required", message: "启用 Orca 协同前请先配置至少 16 字节的 syncToken。" }
+  assert.deepEqual(await call(orcaPath, { enabled: true }, 400, "PUT"), requiredErr)
+  assert.deepEqual(await desktop(orcaPath, { enabled: true }, 400, "PUT"), requiredErr)
+  assert.deepEqual(await call(orcaPath), empty)
+
+  run("INSERT OR REPLACE INTO runtime_settings(scope,overrides) VALUES ('orca', '{\"enabled\":true}')")
+  assert.equal((await call(orcaPath)).enabled, false)
+  assert.equal((await desktop("/status")).topology.orca.enabled, false)
+
+  const configured = await desktop(orcaPath, { syncToken: hexToken, enabled: true })
+  assert.deepEqual(configured, {
+    configured: true, enabled: true, staleAfterSeconds: 900, maskedToken: "********",
+    source: { enabled: "db", staleAfterSeconds: "env", syncToken: "db" },
+  })
+  assert.deepEqual(await call(orcaPath), configured)
+  assert.equal((await call("/status")).topology.orca.enabled, true)
+  const cleared = await call(orcaPath, { syncToken: null }, 200, "PUT")
+  assert.deepEqual(cleared, {
+    configured: false, enabled: false, staleAfterSeconds: 900, maskedToken: null,
+    source: { enabled: "db", staleAfterSeconds: "env", syncToken: "none" },
+  })
+  assert(!JSON.stringify({ configured, cleared }).includes(hexToken))
 }
 
 async function verifyQueues(token: string) {

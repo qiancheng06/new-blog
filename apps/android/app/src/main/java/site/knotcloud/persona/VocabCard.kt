@@ -1,5 +1,6 @@
 package site.knotcloud.persona
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -8,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
 
@@ -34,12 +36,10 @@ internal fun VocabCard(study: Study, state: StudyState) {
         val phase = vocabPhases[config?.phase ?: today.phase]
         Text(listOfNotNull(phase, today.modeLabel(config), today.currentStudyDate).joinToString(" · "),
           color = colors.primary, style = type.titleSmall)
-        today.headline?.let { Text(it, style = type.bodyMedium) }
-        if (today.degraded == true) Text("数据不完整，仅供参考", color = colors.error)
-        today.riskBanner?.let { risk ->
-          Text(risk.title ?: "风险提示", color = colors.error, style = type.titleSmall)
-          risk.reasons.orEmpty().filterNotNull().forEach { Text("• $it", style = type.bodySmall) }
-          risk.action?.let { Text(it, style = type.bodyMedium) }
+        today.advice?.let { Text(it, style = type.bodyMedium) }
+        today.warning?.let {
+          Text(it, Modifier.fillMaxWidth(), color = colors.error, style = type.bodySmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val progress = today.autoCompletion
         VocabProgress("自动结算", progress?.percent)
@@ -53,6 +53,10 @@ internal fun VocabCard(study: Study, state: StudyState) {
         }
         Text(listOfNotNull("预计剩余 ${progress?.estimatedRemainingMinutes ?: "—"} 分钟", checkIn)
           .joinToString(" · "), style = type.bodySmall)
+        today.lexiconBreakdown?.line?.let {
+          Text(it, Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), style = type.bodySmall,
+            maxLines = 1, softWrap = false)
+        }
         val tracks = today.tracks.orEmpty().filterNotNull()
         if (tracks.isNotEmpty()) {
           HorizontalDivider()

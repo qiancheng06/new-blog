@@ -60,8 +60,8 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
-| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。返回 dayCutoffHour=3、实际 currentStudyDate 与精简 vocabPlan（零上游请求），streakDays 自动合并墨墨达标或 ≥15 分钟打卡日并按学习日去重。计划修改返回 {plan} |
-| GET、PUT /study/vocab-plan | GET、PUT /study/vocab-plan | 200 `{config,todayPlan}`，支持 `?refresh=1`，两端与 Tauri 均支持 PUT 预检。`mode` 恒为 5 种枚举之一（停用时 `enabled:false` + `mode:"unconfigured"` + `dataStatus:"disabled"`）。详见[英语一自动词汇规划与结算](study-plan.md#英语一自动词汇规划与结算) |
+| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。返回 dayCutoffHour=3、实际 currentStudyDate 与 `vocabPlan`（零上游请求，与 `GET /study/vocab-plan` 共享 `autoCompletion`、`tracks` 及 `lexiconBreakdown`），streakDays 自动合并墨墨达标或 ≥15 分钟打卡日并按学习日去重。计划修改返回 {plan} |
+| GET、PUT /study/vocab-plan | GET、PUT /study/vocab-plan | 200 `{config,todayPlan}`，支持 `?refresh=1`，两端与 Tauri 均支持 PUT 预检。`mode` 恒为 5 种枚举之一（停用时 `enabled:false` + `mode:"unconfigured"` + `dataStatus:"disabled"`）；`todayPlan` 附带 `tracks`（含高中 3500 / 纯考研词结构化实测计数）与 `lexiconBreakdown`。详见[英语一自动词汇规划与结算](study-plan.md#英语一自动词汇规划与结算) |
 | POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
 | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | 200 {subjectId,activationState,nodes,progress,needsReview}，整科写支持 replace 和 merge |
 | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | 201/200 {node}，删除 200 {id,deleted}。详见[三步大纲](study-plan.md#科目聚焦与三步大纲) |
@@ -440,7 +440,12 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
   "recommendations": [{"code":"cap","level":"info","title":"按真生词控量","detail":"两轨合计每天以模糊和忘记 80–100 词为上限，达到上限就停新。"},
     {"code":"screen","level":"info","title":"熟词筛选","detail":"每天限时 45–60 分钟，熟词快速标记太简单或认识。筛选时每分钟 3–4 词不能外推到密集批次。"},
     {"code":"dense","level":"info","title":"密集轨轻量首轮","detail":"纯生词每词 1–2.5 分钟属常见节奏。每天 60 分钟、30–50 新词，首轮每词 40–60 秒，只记发音和一个核心考义，拼写与偏义留给复习。"},
-    {"code":"sleep","level":"info","title":"守住就寝时间","detail":"按作息截止，最后 10 分钟回忆薄弱词，未开始的词移到明天。"}]
+    {"code":"sleep","level":"info","title":"守住就寝时间","detail":"按作息截止，最后 10 分钟回忆薄弱词，未开始的词移到明天。"}],
+  "lexiconBreakdown": {
+    "highschool3500": {"lexiconTotal":3674,"todayTotal":1,"todayFinished":0,"todayKnown":0,"todayTrueNew":1,"cumulativeMastered":0},
+    "kaoyanCore": {"lexiconTotal":2470,"todayTotal":1,"todayFinished":0,"todayKnown":0,"todayTrueNew":0,"cumulativeMastered":0},
+    "extended": {"todayTotal":0,"todayFinished":0}
+  }
 }
 ```
 
@@ -465,6 +470,7 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 - finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
 - D 为 asOf 所在的上海学习日（03:00 换日），上游 next_study_date 仍按其上海公历日期归桶，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
 - 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
-- 仅可信个人会话按本轮墨墨速度、背词进度或复习压力等线索开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据，普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
+- 响应附带确定性 `lexiconBreakdown`（与 `GET /study/vocab-plan` 的 `todayPlan.lexiconBreakdown` 及 `GET /study/overview` 的 `vocabPlan.lexiconBreakdown` 严格同构），内置两份可溯源大纲纯词头并静态编译进产物（高中 `highschool-3500.txt` 3,674 词来自 MIT 许可的 `skywind3000/ECDICT` `gk` 标签；考研 `kaoyan-5500.txt` 5,523 词来自 CC BY-NC-SA 4.0 许可的 `exam-data/NETEMVocabulary` 主词表；两表交集 3,053 词优先归入 `highschool_3500`，纯考研差集 `kaoyanCore.lexiconTotal` 为 2,470）。仅持久化账户维度已达熟悉或完成的高中/纯考研规范词头至 `study_vocab_mastered_words`，不落盘拓展词或私密内容，同 OIDC 账户轮换保留、换账号隔离。详见[大纲词表分类、累计掌握与编译保障](study-plan.md#大纲词表分类累计掌握与编译保障)。
+- 仅可信个人会话按本轮墨墨速度、背词进度、复习压力或高中 3500 / 纯考研词分轨与累计掌握等线索按需开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据（含与 `GET /study/maimemo/diagnosis` 同构的 `lexiconBreakdown`（`highschool3500` / `kaoyanCore` / `extended`），严格控在 1500 字符预算内且不截断 JSON），普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
 
-离线验收使用 `node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts` 与 `npm.cmd run contract:api`。
+离线验收使用 `node apps/persona/scripts/sync-wordlists.mjs --check`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/lexicon-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts` 与 `npm.cmd run contract:api`。
