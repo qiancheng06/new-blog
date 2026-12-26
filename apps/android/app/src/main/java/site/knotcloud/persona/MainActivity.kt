@@ -1,15 +1,18 @@
 package site.knotcloud.persona
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,7 +72,12 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
-    enableEdgeToEdge()
+    if (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) {
+      val darkBar = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+      enableEdgeToEdge(statusBarStyle = darkBar, navigationBarStyle = darkBar)
+    } else {
+      enableEdgeToEdge()
+    }
     try {
       if (state == null) receive(intent)
       else if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) setIntent(Intent(this, MainActivity::class.java))
@@ -230,12 +238,19 @@ private fun PersonaRail(route: String, update: Boolean, navigate: (String) -> Un
 
 @Composable
 private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNavigate: (String) -> Unit, onAdd: () -> Unit) {
+  val colors = MaterialTheme.colorScheme
+  val itemColors = if (isSystemInDarkTheme()) {
+    NavigationBarItemDefaults.colors(
+      indicatorColor = colors.primary, selectedIconColor = colors.onPrimary, selectedTextColor = colors.primary,
+    )
+  } else NavigationBarItemDefaults.colors()
   NavigationBar(
-    containerColor = MaterialTheme.colorScheme.surface,
+    containerColor = colors.surface,
     tonalElevation = 3.dp,
   ) {
     destinations.take(2).forEach { destination ->
       NavigationBarItem(
+        colors = itemColors,
         selected = selectedRoute == destination.route,
         onClick = { onNavigate(destination.route) },
         icon = { Icon(destination.icon, contentDescription = null) },
@@ -254,6 +269,7 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
     }
     destinations.drop(2).forEach { destination ->
       NavigationBarItem(
+        colors = itemColors,
         selected = selectedRoute == destination.route,
         onClick = { onNavigate(destination.route) },
         icon = {
