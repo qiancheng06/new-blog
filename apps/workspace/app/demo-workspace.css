@@ -10952,3 +10952,159 @@ body {
   color: var(--muted);
   font-size: 11px;
 }
+
+
+/* ==========================================================================
+   Item 122: Resizable Multi-Pane Shell & Narrow-Viewport Anti-Clipping
+   ========================================================================== */
+body.workspace-pane-resizing,
+body.workspace-pane-resizing * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.workspace-pane-resizing-col,
+body.workspace-pane-resizing-col * {
+  cursor: col-resize !important;
+}
+body.workspace-pane-resizing-row,
+body.workspace-pane-resizing-row * {
+  cursor: row-resize !important;
+}
+
+.demo-shell .pane-resize-handle {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+}
+.demo-shell .pane-resize-handle.is-vertical {
+  width: 8px;
+  flex: 0 0 8px;
+  height: 100%;
+  padding: 6px 0;
+  cursor: col-resize;
+}
+.demo-shell .pane-resize-handle.is-vertical.shell-left-handle {
+  width: 6px;
+  flex: 0 0 6px;
+  padding: 10px 0;
+}
+.demo-shell .pane-resize-handle.is-vertical.shell-right-handle {
+  width: 8px;
+  flex: 0 0 8px;
+  padding: 6px 0 14px;
+}
+.demo-shell .pane-resize-handle.is-horizontal {
+  width: 100%;
+  height: 10px;
+  flex: 0 0 10px;
+  padding: 0 8px;
+  cursor: row-resize;
+}
+.demo-shell .pane-resize-handle-line {
+  display: block;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 140ms ease, opacity 140ms ease;
+  pointer-events: none;
+}
+.demo-shell .pane-resize-handle.is-vertical .pane-resize-handle-line {
+  width: 2px;
+  height: 100%;
+}
+.demo-shell .pane-resize-handle.is-horizontal .pane-resize-handle-line {
+  width: 100%;
+  height: 2px;
+}
+.demo-shell .pane-resize-handle:hover .pane-resize-handle-line {
+  background: color-mix(in srgb, var(--accent) 52%, transparent);
+}
+.demo-shell .pane-resize-handle.is-dragging .pane-resize-handle-line,
+.demo-shell .pane-resize-handle:focus-visible .pane-resize-handle-line {
+  background: var(--accent);
+}
+.demo-shell .pane-resize-handle:focus-visible {
+  outline: none;
+}
+.demo-shell .pane-resize-spacer.left-handle-spacer {
+  width: 6px;
+  pointer-events: none;
+}
+
+/* Narrow desktop anti-clipping: enforce 100% container fit, min-width: 0 & dynamic clamped widths */
+.demo-shell[class] {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.demo-shell .workspace-content,
+.demo-shell .workspace-stage,
+.demo-shell .workspace-scroll,
+.demo-shell .topbar,
+.demo-shell .today-planb-layout,
+.demo-shell .today-center-stage,
+.demo-shell .today-agent-canvas,
+.demo-shell .today-context-rail,
+.demo-shell .today-agent-composer-wrap,
+.demo-shell .today-agent-composer,
+.demo-shell .today-agent-composer textarea,
+.demo-shell .today-agent-composer-foot,
+.demo-shell .assistant-shell,
+.demo-shell .assistant-sidebar,
+.demo-shell .assistant-footer,
+.demo-shell .assistant-footer .composer,
+.demo-shell .assistant-footer .composer textarea {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.demo-shell .topbar {
+  overflow: hidden;
+}
+.demo-shell .command-bar {
+  min-width: 96px;
+  flex: 1 1 140px;
+}
+
+@media (min-width: 901px) {
+  .demo-shell[class] {
+    grid-template-columns: var(--left-width) 6px minmax(0, 1fr);
+  }
+  .demo-shell .workspace-stage.has-desktop-assistant {
+    grid-template-columns: minmax(0, 1fr) 8px var(--right-width);
+    padding-right: 8px;
+  }
+  .demo-shell .assistant-shell.desktop-open {
+    margin: 0 0 8px 0;
+    width: 100%;
+  }
+}
+
+@media (min-width: 961px) {
+  .demo-shell.today-home-frame .today-planb-layout {
+    gap: 0;
+  }
+  .demo-shell .today-agent-canvas.is-rail {
+    flex: 0 0 var(--today-right-width, 364px);
+    width: var(--today-right-width, 364px);
+  }
+  .demo-shell .today-context-rail {
+    flex: 0 0 var(--today-right-width, 324px);
+    width: var(--today-right-width, 324px);
+  }
+}
+
+@media (max-width: 900px) {
+  .demo-shell .pane-resize-handle,
+  .demo-shell .pane-resize-spacer {
+    display: none;
+  }
+}

@@ -17,7 +17,6 @@ import {
   Bell,
   Command,
   Download,
-  GripVertical,
   MessageCircle,
   Moon,
   PanelLeftOpen,
@@ -42,16 +41,29 @@ import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/
 import { isDesktopBundleBuild, isLegacyRemoteDesktopShell } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
+  computeEffectiveShellWidths,
   defaultWorkspaceAppearance,
   parseWorkspaceAppearance,
   readWorkspaceAppearance,
+  RIGHT_RAIL_WIDTH_AGENT_DEFAULT,
+  RIGHT_RAIL_WIDTH_MAX,
+  RIGHT_RAIL_WIDTH_MIN,
+  RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  TODAY_SPLIT_PERCENT_DEFAULT,
   toggleWorkspaceHomeLayoutValue,
   updateWorkspaceHomeLayout,
+  updateWorkspacePaneLayout,
   updateWorkspaceSidebarCollapsed,
   updateWorkspaceSidebarProjectsCollapsed,
+  updateWorkspaceTodayCardHeight,
   WORKSPACE_APPEARANCE_CHANGE_EVENT,
   WORKSPACE_APPEARANCE_KEY,
   type WorkspaceHomeLayout,
+  type WorkspaceTodayCardHeights,
+  type WorkspaceTodayCardKey,
 } from "./appearance"
 import { DesktopPairingGate, useDesktopSession } from "./DesktopPairingGate"
 import {
@@ -65,6 +77,7 @@ import {
   toggleMaximizeWindow,
 } from "./desktopWindowControls"
 import { MobileWorkspaceNav } from "./MobileWorkspaceNav"
+import { PaneResizeHandle } from "./PaneResizeHandle"
 import { WorkspaceDataProvider } from "./WorkspaceDataProvider"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 
@@ -87,6 +100,18 @@ export interface WorkspaceShellControls {
   sidebarProjectsCollapsed: boolean
   setSidebarProjectsCollapsed: (next: boolean) => void
   toggleSidebarProjectsCollapsed: () => void
+  effectiveRightWidth: number
+  requestedRightWidth: number
+  previewRightWidth: (nextWidth: number) => number
+  commitRightWidth: (nextWidth: number) => void
+  resetRightWidth: () => void
+  restoreShellCssVars: () => void
+  setIsResizing: (resizing: boolean) => void
+  todayCenterSplitPercent: number
+  commitTodayCenterSplitPercent: (nextPercent: number) => void
+  resetTodayCenterSplitPercent: () => void
+  todayCardHeights: WorkspaceTodayCardHeights
+  commitTodayCardHeight: (cardKey: WorkspaceTodayCardKey, heightPx: number | null) => void
 }
 
 const WorkspaceShellControlsContext = createContext<WorkspaceShellControls | null>(null)
@@ -108,16 +133,29 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
       sidebarProjectsCollapsed: defaultWorkspaceAppearance.sidebarProjectsCollapsed,
       setSidebarProjectsCollapsed: () => {},
       toggleSidebarProjectsCollapsed: () => {},
+      effectiveRightWidth: RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
+      requestedRightWidth: RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
+      previewRightWidth: (nextWidth) => nextWidth,
+      commitRightWidth: () => {},
+      resetRightWidth: () => {},
+      restoreShellCssVars: () => {},
+      setIsResizing: () => {},
+      todayCenterSplitPercent: TODAY_SPLIT_PERCENT_DEFAULT,
+      commitTodayCenterSplitPercent: () => {},
+      resetTodayCenterSplitPercent: () => {},
+      todayCardHeights: {},
+      commitTodayCardHeight: () => {},
     }
   }
   return ctx
 }
 
-const WIDTHS_STORAGE_KEY = "persona-panel-widths-v3"
 const LEGACY_DESKTOP_BANNER_DISMISSED_KEY = "persona.workspace.legacyDesktopBannerDismissed"
-const DEFAULT_LEFT_WIDTH = 180
 const COLLAPSED_LEFT_WIDTH = 56
-const DEFAULT_RIGHT_WIDTH = 324
+
+function sameCardHeights(a: WorkspaceTodayCardHeights, b: WorkspaceTodayCardHeights): boolean {
+  return a.todos === b.todos && a.study === b.study && a.calendar === b.calendar
+}
 
 export function ApplicationFrame(props: ApplicationFrameProps) {
   return (
@@ -129,7 +167,7 @@ export function ApplicationFrame(props: ApplicationFrameProps) {
   )
 }
 
-/** Plan B unified warm-sage desktop shell with Agent C-position home & default-collapsed module dock. */
+/** Plan B unified warm-sage desktop shell with resizable panes, narrow-window clamping, & default-collapsed module dock. */
 function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const { isDesktop } = useDesktopSession()
   const pathname = normalizeWorkspacePathname(usePathname())
@@ -149,8 +187,17 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const [sidebarProjectsCollapsed, setSidebarProjectsCollapsedState] = useState<boolean>(
     defaultWorkspaceAppearance.sidebarProjectsCollapsed,
   )
+  const [sidebarWidth, setSidebarWidth] = useState<number>(defaultWorkspaceAppearance.sidebarWidth)
+  const [rightRailWidthToday, setRightRailWidthToday] = useState<number>(defaultWorkspaceAppearance.rightRailWidthToday)
+  const [rightRailWidthAgent, setRightRailWidthAgent] = useState<number>(defaultWorkspaceAppearance.rightRailWidthAgent)
+  const [todayCenterSplitPercent, setTodayCenterSplitPercentState] = useState<number>(
+    defaultWorkspaceAppearance.todayCenterSplitPercent,
+  )
+  const [todayCardHeights, setTodayCardHeightsState] = useState<WorkspaceTodayCardHeights>(
+    defaultWorkspaceAppearance.todayCardHeights,
+  )
+  const [viewportWidth, setViewportWidth] = useState<number | null>(null)
   const [isResizing, setIsResizing] = useState(false)
-  const [widths, setWidths] = useState({ left: DEFAULT_LEFT_WIDTH, right: DEFAULT_RIGHT_WIDTH })
   const [aiSettings, setAiSettings] = useState(defaultAiSettings)
 
   const searchRef = useRef<HTMLInputElement>(null)
@@ -159,6 +206,10 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const assistantPanelRef = useRef<HTMLDivElement>(null)
   const shellRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const dragStartLeftRef = useRef<number>(SIDEBAR_WIDTH_DEFAULT)
+  const liveLeftWidthRef = useRef<number>(SIDEBAR_WIDTH_DEFAULT)
+  const dragStartRightRef = useRef<number>(RIGHT_RAIL_WIDTH_AGENT_DEFAULT)
+  const liveRightWidthRef = useRef<number>(RIGHT_RAIL_WIDTH_AGENT_DEFAULT)
 
   const toggleTodayRail = useCallback(() => {
     setTodayRailOpen((current) => !current)
@@ -269,27 +320,46 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       setSidebarProjectsCollapsedState((current) =>
         current === appearance.sidebarProjectsCollapsed ? current : appearance.sidebarProjectsCollapsed,
       )
+      setSidebarWidth((current) => (current === appearance.sidebarWidth ? current : appearance.sidebarWidth))
+      setRightRailWidthToday((current) =>
+        current === appearance.rightRailWidthToday ? current : appearance.rightRailWidthToday,
+      )
+      setRightRailWidthAgent((current) =>
+        current === appearance.rightRailWidthAgent ? current : appearance.rightRailWidthAgent,
+      )
+      setTodayCenterSplitPercentState((current) =>
+        current === appearance.todayCenterSplitPercent ? current : appearance.todayCenterSplitPercent,
+      )
+      setTodayCardHeightsState((current) =>
+        sameCardHeights(current, appearance.todayCardHeights) ? current : appearance.todayCardHeights,
+      )
       setAiSettings({
         ...parseAiSettings(localStorage.getItem(AI_SETTINGS_KEY)),
         apiKey: sessionStorage.getItem(AI_API_KEY_SESSION_KEY) ?? "",
       })
     }
     sync()
-    try {
-      const saved = JSON.parse(localStorage.getItem(WIDTHS_STORAGE_KEY) ?? "null")
-      if (saved) {
-        setWidths({
-          left: Math.max(168, Math.min(240, Number(saved.left) || DEFAULT_LEFT_WIDTH)),
-          right: Math.max(292, Math.min(440, Number(saved.right) || DEFAULT_RIGHT_WIDTH)),
-        })
+
+    const measureViewport = () => {
+      const shellWidth = shellRef.current?.clientWidth ?? 0
+      const next = shellWidth > 0 ? Math.floor(shellWidth) : Math.floor(window.innerWidth)
+      if (next > 0) {
+        setViewportWidth((current) => (current === next ? current : next))
       }
-    } catch {
-      /* Use Plan B compact defaults when saved dimensions are invalid. */
     }
+    measureViewport()
+
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== "undefined" && shellRef.current) {
+      observer = new ResizeObserver(() => measureViewport())
+      observer.observe(shellRef.current)
+    }
+
     const media = matchMedia("(prefers-color-scheme: dark)")
     const events = [WORKSPACE_APPEARANCE_CHANGE_EVENT, "persona-ai-settings-change", "storage", "focus"]
     media.addEventListener("change", sync)
     events.forEach((name) => window.addEventListener(name, sync))
+    window.addEventListener("resize", measureViewport, { passive: true })
     const shortcuts = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault()
@@ -298,8 +368,10 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     }
     window.addEventListener("keydown", shortcuts)
     return () => {
+      observer?.disconnect()
       media.removeEventListener("change", sync)
       events.forEach((name) => window.removeEventListener(name, sync))
+      window.removeEventListener("resize", measureViewport)
       window.removeEventListener("keydown", shortcuts)
     }
   }, [])
@@ -342,19 +414,92 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     }
   }, [assistantOpen])
 
-  function resize(side: "left" | "right", value: number) {
-    setWidths((current) => {
-      const next = {
-        ...current,
-        [side]: Math.max(
-          side === "left" ? 168 : 292,
-          Math.min(side === "left" ? 240 : 440, value),
-        ),
+  const showDesktopDock = allowRightCompanionDock && desktopAssistantOpen
+  const hasRightPane = (isHome && todayRailOpen) || showDesktopDock
+  const useTodayRightWidthKey = isHome && homeLayout === "today-center"
+  const requestedRightWidth = useTodayRightWidthKey ? rightRailWidthToday : rightRailWidthAgent
+
+  const effectiveShell = useMemo(
+    () =>
+      computeEffectiveShellWidths({
+        viewportWidth: viewportWidth ?? 1440,
+        requestedLeftWidth: sidebarWidth,
+        requestedRightWidth,
+        sidebarCollapsed,
+        hasRightPane,
+      }),
+    [viewportWidth, sidebarWidth, requestedRightWidth, sidebarCollapsed, hasRightPane],
+  )
+
+  const applyShellCssVars = useCallback((leftPx: number, rightPx: number) => {
+    const el = shellRef.current
+    if (!el) return
+    el.style.setProperty("--left-width", `${leftPx}px`)
+    el.style.setProperty("--right-width", `${rightPx}px`)
+    el.style.setProperty("--today-right-width", `${rightPx}px`)
+  }, [])
+
+  const restoreShellCssVars = useCallback(() => {
+    const effectiveLeft = sidebarCollapsed ? COLLAPSED_LEFT_WIDTH : effectiveShell.leftWidth
+    const effectiveRight = hasRightPane ? effectiveShell.rightWidth : requestedRightWidth
+    applyShellCssVars(effectiveLeft, effectiveRight)
+  }, [applyShellCssVars, effectiveShell.leftWidth, effectiveShell.rightWidth, hasRightPane, requestedRightWidth, sidebarCollapsed])
+
+  const previewRightWidth = useCallback(
+    (nextRawWidth: number) => {
+      const clamped = Math.min(RIGHT_RAIL_WIDTH_MAX, Math.max(RIGHT_RAIL_WIDTH_MIN, Math.round(nextRawWidth)))
+      const liveViewport = shellRef.current?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1440)
+      const next = computeEffectiveShellWidths({
+        viewportWidth: liveViewport,
+        requestedLeftWidth: sidebarWidth,
+        requestedRightWidth: clamped,
+        sidebarCollapsed,
+        hasRightPane: true,
+      })
+      applyShellCssVars(sidebarCollapsed ? COLLAPSED_LEFT_WIDTH : next.leftWidth, next.rightWidth)
+      return next.rightWidth
+    },
+    [applyShellCssVars, sidebarCollapsed, sidebarWidth],
+  )
+
+  const commitRightWidth = useCallback(
+    (nextRawWidth: number) => {
+      const clamped = Math.min(RIGHT_RAIL_WIDTH_MAX, Math.max(RIGHT_RAIL_WIDTH_MIN, Math.round(nextRawWidth)))
+      if (useTodayRightWidthKey) {
+        const saved = updateWorkspacePaneLayout({ rightRailWidthToday: clamped })
+        setRightRailWidthToday(saved.rightRailWidthToday)
+      } else {
+        const saved = updateWorkspacePaneLayout({ rightRailWidthAgent: clamped })
+        setRightRailWidthAgent(saved.rightRailWidthAgent)
       }
-      localStorage.setItem(WIDTHS_STORAGE_KEY, JSON.stringify(next))
-      return next
-    })
-  }
+    },
+    [useTodayRightWidthKey],
+  )
+
+  const resetRightWidth = useCallback(() => {
+    if (useTodayRightWidthKey) {
+      const saved = updateWorkspacePaneLayout({ rightRailWidthToday: RIGHT_RAIL_WIDTH_TODAY_DEFAULT })
+      setRightRailWidthToday(saved.rightRailWidthToday)
+    } else {
+      const saved = updateWorkspacePaneLayout({ rightRailWidthAgent: RIGHT_RAIL_WIDTH_AGENT_DEFAULT })
+      setRightRailWidthAgent(saved.rightRailWidthAgent)
+    }
+  }, [useTodayRightWidthKey])
+
+  const commitTodayCenterSplitPercent = useCallback((nextPercent: number) => {
+    const saved = updateWorkspacePaneLayout({ todayCenterSplitPercent: Math.round(nextPercent) })
+    setTodayCenterSplitPercentState(saved.todayCenterSplitPercent)
+  }, [])
+
+  const resetTodayCenterSplitPercent = useCallback(() => {
+    const saved = updateWorkspacePaneLayout({ todayCenterSplitPercent: TODAY_SPLIT_PERCENT_DEFAULT })
+    setTodayCenterSplitPercentState(saved.todayCenterSplitPercent)
+  }, [])
+
+  const commitTodayCardHeight = useCallback((cardKey: WorkspaceTodayCardKey, heightPx: number | null) => {
+    const saved = updateWorkspaceTodayCardHeight(cardKey, heightPx)
+    setTodayCardHeightsState(saved.todayCardHeights)
+  }, [])
 
   function toggleTheme() {
     const appearance = parseWorkspaceAppearance(localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
@@ -362,54 +507,11 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       WORKSPACE_APPEARANCE_KEY,
       JSON.stringify({ ...appearance, theme: dark ? "light" : "dark" }),
     )
-    window.dispatchEvent(new Event("persona-appearance-change"))
+    window.dispatchEvent(new Event(WORKSPACE_APPEARANCE_CHANGE_EVENT))
   }
 
-  const separator = (side: "left" | "right") => (
-    <div
-      className={`resize-handle ${side}-handle`}
-      role="separator"
-      aria-label={side === "left" ? "调整左侧栏宽度" : "调整 AI 侧栏宽度"}
-      aria-orientation="vertical"
-      aria-valuemin={side === "left" ? 168 : 292}
-      aria-valuemax={side === "left" ? 240 : 440}
-      aria-valuenow={widths[side]}
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-          event.preventDefault()
-          resize(side, widths[side] + (event.key === "ArrowRight" ? 12 : -12) * (side === "left" ? 1 : -1))
-        }
-      }}
-      onPointerDown={(event) => {
-        event.preventDefault()
-        setIsResizing(true)
-        event.currentTarget.setPointerCapture(event.pointerId)
-      }}
-      onPointerMove={(event) => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          const container = side === "left" ? shellRef.current : stageRef.current
-          if (!container) return
-          const bounds = container.getBoundingClientRect()
-          resize(side, side === "left" ? event.clientX - bounds.left : bounds.right - event.clientX)
-        }
-      }}
-      onPointerUp={(event) => {
-        setIsResizing(false)
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId)
-        }
-      }}
-      onPointerCancel={(event) => {
-        setIsResizing(false)
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId)
-        }
-      }}
-    >
-      <GripVertical size={12} />
-    </div>
-  )
+  const effectiveLeftWidth = sidebarCollapsed ? COLLAPSED_LEFT_WIDTH : effectiveShell.leftWidth
+  const effectiveRightWidth = hasRightPane ? effectiveShell.rightWidth : requestedRightWidth
 
   const shellControls = useMemo<WorkspaceShellControls>(
     () => ({
@@ -426,6 +528,18 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       sidebarProjectsCollapsed,
       setSidebarProjectsCollapsed,
       toggleSidebarProjectsCollapsed,
+      effectiveRightWidth,
+      requestedRightWidth,
+      previewRightWidth,
+      commitRightWidth,
+      resetRightWidth,
+      restoreShellCssVars,
+      setIsResizing,
+      todayCenterSplitPercent,
+      commitTodayCenterSplitPercent,
+      resetTodayCenterSplitPercent,
+      todayCardHeights,
+      commitTodayCardHeight,
     }),
     [
       aiSettings,
@@ -440,6 +554,17 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       sidebarProjectsCollapsed,
       setSidebarProjectsCollapsed,
       toggleSidebarProjectsCollapsed,
+      effectiveRightWidth,
+      requestedRightWidth,
+      previewRightWidth,
+      commitRightWidth,
+      resetRightWidth,
+      restoreShellCssVars,
+      todayCenterSplitPercent,
+      commitTodayCenterSplitPercent,
+      resetTodayCenterSplitPercent,
+      todayCardHeights,
+      commitTodayCardHeight,
     ],
   )
 
@@ -449,9 +574,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     setWindowMaximized(next)
   }, [])
 
-  const showDesktopDock = allowRightCompanionDock && desktopAssistantOpen
   const showLegacyDesktopBanner = !isDesktop && legacyRemoteDesktopBannerOpen
-  const effectiveLeftWidth = sidebarCollapsed ? COLLAPSED_LEFT_WIDTH : widths.left
 
   return (
     <WorkspaceShellControlsContext.Provider value={shellControls}>
@@ -461,10 +584,65 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
           className={`demo-shell plan-b-shell theme-${dark ? "dark" : "light"}${sidebarCollapsed ? " sidebar-collapsed" : ""}${isResizing ? " is-resizing" : ""} ${className}`}
           data-desktop-shell={tauriDesktop ? "tauri" : undefined}
           data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
-          style={{ "--left-width": `${effectiveLeftWidth}px`, "--right-width": `${widths.right}px` } as CSSProperties}
+          style={{
+            "--left-width": `${effectiveLeftWidth}px`,
+            "--right-width": `${effectiveRightWidth}px`,
+            "--today-right-width": `${effectiveRightWidth}px`,
+          } as CSSProperties}
         >
         <WorkspaceSidebar />
-        {sidebarCollapsed ? <div className="resize-handle left-handle is-disabled" aria-hidden="true" /> : separator("left")}
+        {sidebarCollapsed ? (
+          <div className="pane-resize-spacer left-handle-spacer" aria-hidden="true" />
+        ) : (
+          <PaneResizeHandle
+            orientation="vertical"
+            label="调整左侧导航栏宽度"
+            value={effectiveLeftWidth}
+            min={SIDEBAR_WIDTH_MIN}
+            max={SIDEBAR_WIDTH_MAX}
+            step={8}
+            unit="px"
+            className="left-handle shell-left-handle"
+            dataHandleId="shell-left"
+            onDragStart={() => {
+              dragStartLeftRef.current = effectiveLeftWidth
+              liveLeftWidthRef.current = effectiveLeftWidth
+              setIsResizing(true)
+            }}
+            onDragMove={(clientX, startX) => {
+              const rawNext = Math.round(dragStartLeftRef.current + (clientX - startX))
+              const clamped = Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, rawNext))
+              const liveViewport = shellRef.current?.clientWidth || window.innerWidth
+              const next = computeEffectiveShellWidths({
+                viewportWidth: liveViewport,
+                requestedLeftWidth: clamped,
+                requestedRightWidth,
+                sidebarCollapsed: false,
+                hasRightPane,
+              })
+              liveLeftWidthRef.current = next.leftWidth
+              applyShellCssVars(next.leftWidth, hasRightPane ? next.rightWidth : requestedRightWidth)
+            }}
+            onDragEnd={(_clientX, _startX, committed) => {
+              setIsResizing(false)
+              if (committed) {
+                const saved = updateWorkspacePaneLayout({ sidebarWidth: liveLeftWidthRef.current })
+                setSidebarWidth(saved.sidebarWidth)
+              } else {
+                restoreShellCssVars()
+              }
+            }}
+            onStep={(delta) => {
+              const next = Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, effectiveLeftWidth + delta))
+              const saved = updateWorkspacePaneLayout({ sidebarWidth: next })
+              setSidebarWidth(saved.sidebarWidth)
+            }}
+            onReset={() => {
+              const saved = updateWorkspacePaneLayout({ sidebarWidth: SIDEBAR_WIDTH_DEFAULT })
+              setSidebarWidth(saved.sidebarWidth)
+            }}
+          />
+        )}
         <section
           className={`workspace-content${showLegacyDesktopBanner ? " has-legacy-desktop-banner" : ""}`}
           aria-label="工作区内容"
@@ -681,7 +859,39 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
             <div className="workspace-scroll" inert={assistantOpen ? true : undefined}>
               {children}
             </div>
-            {showDesktopDock ? separator("right") : null}
+            {showDesktopDock ? (
+              <PaneResizeHandle
+                orientation="vertical"
+                label="调整 Companion 侧栏宽度"
+                value={effectiveRightWidth}
+                min={RIGHT_RAIL_WIDTH_MIN}
+                max={RIGHT_RAIL_WIDTH_MAX}
+                step={8}
+                unit="px"
+                className="right-handle shell-right-handle"
+                dataHandleId="shell-right-dock"
+                onDragStart={() => {
+                  dragStartRightRef.current = effectiveRightWidth
+                  liveRightWidthRef.current = effectiveRightWidth
+                  setIsResizing(true)
+                }}
+                onDragMove={(clientX, startX) => {
+                  liveRightWidthRef.current = previewRightWidth(dragStartRightRef.current + (startX - clientX))
+                }}
+                onDragEnd={(_clientX, _startX, committed) => {
+                  setIsResizing(false)
+                  if (committed) {
+                    commitRightWidth(liveRightWidthRef.current)
+                  } else {
+                    restoreShellCssVars()
+                  }
+                }}
+                onStep={(delta) => {
+                  commitRightWidth(effectiveRightWidth - delta)
+                }}
+                onReset={resetRightWidth}
+              />
+            ) : null}
             {allowRightCompanionDock ? (
               <>
                 <button
