@@ -742,6 +742,19 @@ CREATE TABLE IF NOT EXISTS study_vocab_plan_snapshots (
   PRIMARY KEY(account, date)
 );
 
+CREATE TABLE IF NOT EXISTS study_vocab_mastered_words (
+  account TEXT NOT NULL,
+  track TEXT NOT NULL CHECK(track IN ('highschool_3500', 'kaoyan_core')),
+  canonical_word TEXT NOT NULL CHECK(length(canonical_word) BETWEEN 1 AND 64),
+  mastery_state TEXT NOT NULL CHECK(mastery_state IN ('familiar', 'finished')),
+  first_seen_date TEXT NOT NULL,
+  last_seen_date TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(account, track, canonical_word)
+);
+CREATE INDEX IF NOT EXISTS idx_study_vocab_mastered_account_track
+  ON study_vocab_mastered_words(account, track);
+
 CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots (
   account TEXT NOT NULL,
   date TEXT NOT NULL,

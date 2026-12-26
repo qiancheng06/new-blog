@@ -1,3 +1,4 @@
+import { classifyTodayItems, type CumulativeMasteredCounts } from "./lexicon.js"
 import { addDays, daysBetween, studyDay } from "./time.js"
 
 export type Word = {
@@ -74,8 +75,10 @@ function advice(risk: string, cliff: boolean) {
 }
 
 export function diagnose(asOf: string, progress: { finished: number; total: number; study_time: number },
-  words: Word[], records: RecordRow[], stickingCount: number, incomplete = false) {
+  words: Word[], records: RecordRow[], stickingCount: number, incomplete = false,
+  cumulative: CumulativeMasteredCounts = { highschool3500: 0, kaoyanCore: 0 }) {
   const { vague, forget, knownRate, trueNewDensity, finished } = counts(words)
+  const { breakdown: lexiconBreakdown } = classifyTodayItems(words, cumulative)
   const newCount = words.filter(w => w.is_new).length
   const unfinished = words.filter(w => !w.is_finished)
   const unstartedCount = unfinished.filter(w => w.first_response === "STUDY_RESPONSE_UNSPECIFIED").length
@@ -116,5 +119,5 @@ export function diagnose(asOf: string, progress: { finished: number; total: numb
     next3Days: due.slice(0, 3).map((due, i) => ({ date: addDays(day, i + 1), due })),
     next3dTotal: due[0] + due[1] + due[2], next7dTotal: due.reduce((a, b) => a + b), stickingCount, riskLevel,
   }
-  return { asOf, partial, summary, batches, forecast, cognateClusters: clusters(words), recommendations: advice(riskLevel, cliff) }
+  return { asOf, partial, summary, batches, forecast, cognateClusters: clusters(words), recommendations: advice(riskLevel, cliff), lexiconBreakdown }
 }

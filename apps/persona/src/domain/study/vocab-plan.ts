@@ -1,5 +1,7 @@
 import { z } from "zod"
 import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
+import { emptyLexiconBreakdown, LEXICON_STATS, type CumulativeMasteredCounts, type LexiconBreakdown } from "./lexicon.js"
+import { getCumulativeMasteredCounts } from "./lexicon-store.js"
 import { cachedDiagnosisSnapshot, getDiagnosis, settings, type Diagnosis, type WordBreakdown } from "./maimemo.js"
 import { dateField, daysBetween, studyDay, StudyError, timeField } from "./time.js"
 
@@ -159,6 +161,12 @@ export interface VocabTrack {
   recommendedMinutes: number
   status: VocabTrackStatus
   detail: string
+  todayTotal?: number
+  completedWords?: number
+  knownCount?: number
+  trueNewCount?: number
+  cumulativeMastered?: number
+  lexiconTotal?: number
 }
 
 export interface VocabRiskBanner {
@@ -195,6 +203,7 @@ export interface VocabTodayPlan {
   asOf: string | null
   autoCompletion: VocabAutoCompletion
   tracks: VocabTrack[]
+  lexiconBreakdown: LexiconBreakdown
   riskBanner: VocabRiskBanner | null
   milestone: {
     targetDate: string
@@ -212,6 +221,8 @@ export interface VocabPlanOverview {
   dataStatus: string
   degraded: boolean
   autoCompletion: VocabAutoCompletion
+  tracks: VocabTrack[]
+  lexiconBreakdown: LexiconBreakdown
   riskBanner: VocabRiskBanner | null
   checkedInToday: boolean
   checkedInDays: number
@@ -241,6 +252,7 @@ type PlanDataInput = {
   studyMinutes: number
   diagnosis?: Diagnosis
   wordBreakdown?: WordBreakdown
+  cumulativeMastered?: CumulativeMasteredCounts
 }
 
 function isoDayOfWeek(date: string): number {
@@ -265,14 +277,12 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
   const degraded = input.dataStatus !== "ok" || input.partial || input.stale
 
   const hasDiagnosis = Boolean(input.diagnosis || input.wordBreakdown)
+  const hasLexiconData = Boolean(input.diagnosis?.lexiconBreakdown)
   const reviewTotal = input.wordBreakdown?.reviewTotal ?? input.diagnosis?.summary.reviewCount ?? 0
   const newTotal = input.wordBreakdown?.newTotal ?? input.diagnosis?.summary.newCount ?? 0
-  const newFinished = input.wordBreakdown?.newFinished ?? 0
-  const newStarted = input.wordBreakdown?.newStarted ?? 0
   const reviewFinished = input.wordBreakdown?.reviewFinished ?? 0
   const reviewUnfinished = input.wordBreakdown?.reviewUnfinished
     ?? (input.diagnosis ? Math.max(0, input.diagnosis.summary.reviewCount - Math.min(finishedWords, input.diagnosis.summary.reviewCount)) : 0)
-  const screeningDone = input.wordBreakdown?.screeningDone ?? false
   const riskLevel = input.diagnosis?.forecast.riskLevel ?? "safe"
   const stickingCount = input.diagnosis?.forecast.stickingCount ?? 0
   const cognateClusters = input.diagnosis?.cognateClusters ?? []
@@ -303,12 +313,14 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
         estimatedRemainingMinutes: 0,
       },
       tracks: [],
+      lexiconBreakdown: emptyLexiconBreakdown(),
       riskBanner: null,
       milestone,
     }
   }
 
   if (!input.configured || input.dataStatus === "unconfigured") {
+    const emptyBreakdown = emptyLexiconBreakdown()
     return {
       currentStudyDate: input.currentStudyDate,
       dayOfWeek,
@@ -341,6 +353,12 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
           recommendedMinutes: config.foundationTrackMinutes,
           status: "pending",
           detail: "配置墨墨后自动同步快筛进度",
+          todayTotal: 0,
+          completedWords: 0,
+          knownCount: 0,
+          trueNewCount: 0,
+          cumulativeMastered: 0,
+          lexiconTotal: LEXICON_STATS.highschoolTotal,
         },
         {
           id: "exam_core",
@@ -349,6 +367,12 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
           recommendedMinutes: Math.round(config.examTrackNewTarget * 1.5),
           status: "pending",
           detail: "配置墨墨后按真生词配额自动推进",
+          todayTotal: 0,
+          completedWords: 0,
+          knownCount: 0,
+          trueNewCount: 0,
+          cumulativeMastered: 0,
+          lexiconTotal: LEXICON_STATS.kaoyanCoreTotal,
         },
         {
           id: "anti_forgetting_review",
@@ -367,10 +391,41 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
           detail: `每晚 ${config.sleepCutoff} 前预留 10 分钟回忆薄弱词`,
         },
       ],
+      lexiconBreakdown: emptyBreakdown,
       riskBanner: null,
       milestone,
     }
   }
+
+  const rawBreakdown = input.diagnosis?.lexiconBreakdown
+  const cumulative = input.cumulativeMastered ?? {
+    highschool3500: rawBreakdown?.highschool3500.cumulativeMastered ?? 0,
+    kaoyanCore: rawBreakdown?.kaoyanCore.cumulativeMastered ?? 0,
+  }
+  const lexiconBreakdown: LexiconBreakdown = rawBreakdown
+    ? {
+      highschool3500: {
+        lexiconTotal: LEXICON_STATS.highschoolTotal,
+        todayTotal: rawBreakdown.highschool3500.todayTotal,
+        todayFinished: rawBreakdown.highschool3500.todayFinished,
+        todayKnown: rawBreakdown.highschool3500.todayKnown,
+        todayTrueNew: rawBreakdown.highschool3500.todayTrueNew,
+        cumulativeMastered: cumulative.highschool3500,
+      },
+      kaoyanCore: {
+        lexiconTotal: LEXICON_STATS.kaoyanCoreTotal,
+        todayTotal: rawBreakdown.kaoyanCore.todayTotal,
+        todayFinished: rawBreakdown.kaoyanCore.todayFinished,
+        todayKnown: rawBreakdown.kaoyanCore.todayKnown,
+        todayTrueNew: rawBreakdown.kaoyanCore.todayTrueNew,
+        cumulativeMastered: cumulative.kaoyanCore,
+      },
+      extended: {
+        todayTotal: rawBreakdown.extended.todayTotal,
+        todayFinished: rawBreakdown.extended.todayFinished,
+      },
+    }
+    : emptyLexiconBreakdown(cumulative)
 
   // Derive pauseNew from underlying risk/schedule BEFORE mode so goal_completed never reverses track targets.
   const isAvalanche = riskLevel === "avalanche_risk"
@@ -523,19 +578,32 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     }
   }
 
+  const hs = lexiconBreakdown.highschool3500
+  const hsAttempted = hs.todayKnown + hs.todayTrueNew
+  const hsKnownRate = hsAttempted > 0 ? hs.todayKnown / hsAttempted : 0
+  const hsHasActivity = hs.todayFinished > 0 || hsAttempted > 0
   const foundationStatus: VocabTrackStatus = pauseNew
     ? "paused_by_risk"
-    : !degraded && (completed || screeningDone)
+    : !degraded && hs.todayFinished > 0 && (
+      (foundationWords > 0 && hs.todayFinished >= foundationWords) ||
+      (hs.todayTotal > 0 && hs.todayFinished >= hs.todayTotal && (completed || hsKnownRate >= 0.65))
+    )
       ? "auto_done"
-      : finishedWords > 0 || studyMinutes > 0
+      : hsHasActivity
         ? "in_progress"
         : "pending"
 
+  const ky = lexiconBreakdown.kaoyanCore
+  const kyAttempted = ky.todayKnown + ky.todayTrueNew
+  const kyHasActivity = ky.todayFinished > 0 || kyAttempted > 0
   const examStatus: VocabTrackStatus = pauseNew
     ? "paused_by_risk"
-    : !degraded && (completed || (newTotal > 0 && newFinished >= newTotal) || trueNewCount >= trueNewCap)
+    : !degraded && ky.todayFinished > 0 && (
+      (examWords > 0 && ky.todayFinished >= examWords) ||
+      (ky.todayTotal > 0 && ky.todayFinished >= ky.todayTotal && (completed || (trueNewCap > 0 && trueNewCount >= trueNewCap)))
+    )
       ? "auto_done"
-      : newStarted > 0 || finishedWords > 0
+      : kyHasActivity
         ? "in_progress"
         : "pending"
 
@@ -551,6 +619,30 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
       ? "in_progress"
       : "pending"
 
+  const foundationDetail = isAvalanche
+    ? "雪崩保护期暂停基础轨新词，先清复习积压"
+    : isSundayReviewOnly
+      ? "周日仅做抗遗忘复习，不新增快筛词"
+      : !hasLexiconData
+        ? `限时 ${config.foundationTrackMinutes} 分钟，待刷新墨墨明细以统计高中 3500 分轨进度（累计掌握 ${hs.cumulativeMastered}/${hs.lexiconTotal}）`
+        : hs.todayTotal === 0
+          ? `今日暂未命中高中 3500 词（限时 ${config.foundationTrackMinutes} 分钟，累计掌握 ${hs.cumulativeMastered}/${hs.lexiconTotal}）`
+          : hsHasActivity
+            ? `今日高中 3500 已完成 ${hs.todayFinished}/${hs.todayTotal} 词（熟词 ${hs.todayKnown}、真生词 ${hs.todayTrueNew}），累计掌握 ${hs.cumulativeMastered}/${hs.lexiconTotal}`
+            : `今日队列含 ${hs.todayTotal} 个高中 3500 词待开始（限时 ${config.foundationTrackMinutes} 分钟，累计掌握 ${hs.cumulativeMastered}/${hs.lexiconTotal}）`
+
+  const examDetail = isAvalanche
+    ? "复习雪崩保护中，暂停考研核心词新增"
+    : isSundayReviewOnly
+      ? "周日停新巩固，专注已学核心词复习"
+      : !hasLexiconData
+        ? `目标 ${config.examTrackNewTarget} 新词，待刷新墨墨明细以统计纯考研词进度（累计掌握 ${ky.cumulativeMastered}/${ky.lexiconTotal}）`
+        : ky.todayTotal === 0
+          ? `今日暂未命中纯考研词（目标 ${config.examTrackNewTarget} 新词，累计掌握 ${ky.cumulativeMastered}/${ky.lexiconTotal}）`
+          : kyHasActivity
+            ? `今日纯考研词已完成 ${ky.todayFinished}/${ky.todayTotal} 词（熟词 ${ky.todayKnown}、真生词 ${ky.todayTrueNew}），累计掌握 ${ky.cumulativeMastered}/${ky.lexiconTotal}`
+            : `今日队列含 ${ky.todayTotal} 个纯考研词待开始（目标 ${config.examTrackNewTarget} 新词，累计掌握 ${ky.cumulativeMastered}/${ky.lexiconTotal}）`
+
   const tracks: VocabTrack[] = [
     {
       id: "foundation_3500",
@@ -558,11 +650,13 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
       recommendedWords: foundationWords,
       recommendedMinutes: foundationMinutes,
       status: foundationStatus,
-      detail: isAvalanche
-        ? "雪崩保护期暂停基础轨新词，先清复习积压"
-        : isSundayReviewOnly
-          ? "周日仅做抗遗忘复习，不新增快筛词"
-          : `限时 ${config.foundationTrackMinutes} 分钟，熟词快速标认识/太简单`,
+      detail: foundationDetail,
+      todayTotal: hs.todayTotal,
+      completedWords: hs.todayFinished,
+      knownCount: hs.todayKnown,
+      trueNewCount: hs.todayTrueNew,
+      cumulativeMastered: hs.cumulativeMastered,
+      lexiconTotal: hs.lexiconTotal,
     },
     {
       id: "exam_core",
@@ -570,11 +664,13 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
       recommendedWords: examWords,
       recommendedMinutes: examMinutes,
       status: examStatus,
-      detail: isAvalanche
-        ? "复习雪崩保护中，暂停考研核心词新增"
-        : isSundayReviewOnly
-          ? "周日停新巩固，专注已学核心词复习"
-          : `目标 ${config.examTrackNewTarget} 新词，首轮轻量记发音与核心考义（真生词总上限 ${trueNewCap}）`,
+      detail: examDetail,
+      todayTotal: ky.todayTotal,
+      completedWords: ky.todayFinished,
+      knownCount: ky.todayKnown,
+      trueNewCount: ky.todayTrueNew,
+      cumulativeMastered: ky.cumulativeMastered,
+      lexiconTotal: ky.lexiconTotal,
     },
     {
       id: "anti_forgetting_review",
@@ -630,6 +726,7 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     asOf: input.asOf,
     autoCompletion,
     tracks,
+    lexiconBreakdown,
     riskBanner,
     milestone,
   }
@@ -869,6 +966,7 @@ function buildLocalVocabPlanInput(account: string, currentStudyDate: string): Pl
     studyMinutes,
     diagnosis: baseDiagnosis,
     wordBreakdown: baseBreakdown,
+    cumulativeMastered: getCumulativeMasteredCounts(account),
   }
 }
 
@@ -927,6 +1025,7 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
     forecast?: Diagnosis["forecast"]
     cognateClusters?: Diagnosis["cognateClusters"]
     recommendations?: Diagnosis["recommendations"]
+    lexiconBreakdown?: Diagnosis["lexiconBreakdown"]
   }
   const latestSettings = settings()
   if (latestSettings.identity !== initialSettings.identity || studyDay() !== currentStudyDate) {
@@ -935,6 +1034,7 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
 
   const cachedState = cachedDiagnosisSnapshot()
   const persisted = readPersistedPlanSnapshot(latestSettings.account, currentStudyDate)
+  const cumulativeMastered = getCumulativeMasteredCounts(latestSettings.account)
   const liveDiagnosis: Diagnosis | undefined = diagResult.summary && diagResult.forecast && diagResult.batches && diagResult.asOf
     ? {
       asOf: diagResult.asOf,
@@ -944,6 +1044,7 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
       forecast: diagResult.forecast,
       cognateClusters: diagResult.cognateClusters ?? [],
       recommendations: diagResult.recommendations ?? [],
+      lexiconBreakdown: diagResult.lexiconBreakdown ?? emptyLexiconBreakdown(cumulativeMastered),
     }
     : undefined
   const diagnosis = liveDiagnosis ?? persisted?.diagnosis
@@ -977,6 +1078,7 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
     studyMinutes,
     diagnosis,
     wordBreakdown,
+    cumulativeMastered,
   })
 
   if (!todayPlan.degraded && todayPlan.autoCompletion.totalPlannedWords > 0 && (todayPlan.autoCompletion.completed || studyTimeMs >= EFFECTIVE_STUDY_MS_THRESHOLD)) {
@@ -1025,6 +1127,8 @@ export function getVocabPlanOverview(referenceDate = studyDay()): VocabPlanOverv
       dataStatus: plan.dataStatus,
       degraded: plan.degraded,
       autoCompletion: plan.autoCompletion,
+      tracks: plan.tracks,
+      lexiconBreakdown: plan.lexiconBreakdown,
       riskBanner: plan.riskBanner,
       checkedInToday: false,
       checkedInDays: 0,
@@ -1053,6 +1157,8 @@ export function getVocabPlanOverview(referenceDate = studyDay()): VocabPlanOverv
       dataStatus: plan.dataStatus,
       degraded: plan.degraded,
       autoCompletion: plan.autoCompletion,
+      tracks: plan.tracks,
+      lexiconBreakdown: plan.lexiconBreakdown,
       riskBanner: plan.riskBanner,
       checkedInToday: false,
       checkedInDays: 0,
@@ -1070,6 +1176,8 @@ export function getVocabPlanOverview(referenceDate = studyDay()): VocabPlanOverv
     dataStatus: plan.dataStatus,
     degraded: plan.degraded,
     autoCompletion: plan.autoCompletion,
+    tracks: plan.tracks,
+    lexiconBreakdown: plan.lexiconBreakdown,
     riskBanner: plan.riskBanner,
     checkedInToday: qualified.has(referenceDate),
     checkedInDays: qualified.size,
