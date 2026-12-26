@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -31,7 +32,10 @@ import java.time.format.DateTimeFormatter
 
 
 @Composable
-internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study, now: Instant, add: (AddMode) -> Unit) {
+internal fun TodayScreen(
+  calendar: CalendarViewModel, todos: Todos, study: Study, now: Instant, add: (AddMode) -> Unit,
+  wide: Boolean, companion: @Composable () -> Unit,
+) {
   val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
   val cache by calendar.cache.collectAsState()
@@ -40,11 +44,11 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study
   val snapshot = state.snapshot(cache)
   val zone = ZoneId.systemDefault()
   val today = now.atZone(zone).toLocalDate()
-  val server = remember(snapshot.timeZone, cache.timeZone) {
-    runCatching { ZoneId.of(snapshot.timeZone ?: cache.timeZone ?: "Asia/Shanghai") }.getOrDefault(zone)
-  }
+  val server = ZoneId.of("Asia/Shanghai")
   val local = now.atZone(server)
-  val dates = StudyDates(local.toLocalDate(), page.date, server, zone, local.wordDay())
+  val dates = StudyDates(local.wordDay(), page.date, server, zone, local.toLocalDate())
+  val scroll = rememberLazyListState()
+  var expanded by rememberSaveable { mutableStateOf(false) }
   val plan by study.state.collectAsState()
   LaunchedEffect(study, demo, dates) { if (!demo) study.show(dates) }
   val overview = plan.overview?.takeIf { !demo && plan.dates?.today == dates.today }
@@ -53,7 +57,7 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study
   if (!demo) StudyDialogs(study, plan)
   if (detail && overview != null) {
     BackHandler { detail = false }
-    StudyDetails(study, plan, overview) { detail = false }
+    StudyDetails(study, plan, overview, wide) { detail = false }
     return
   }
   val data = if (demo) remember(today, zone) {
@@ -72,112 +76,120 @@ internal fun TodayScreen(calendar: CalendarViewModel, todos: Todos, study: Study
   val day = plan.day.takeIf { !demo && plan.dates == dates }
   val items = remember(selected, day, page.date, zone) { agenda(page.date, zone, selected, day) }
   val groups = remember(list.items) { list.items.groups() }
-  var expanded by rememberSaveable { mutableStateOf(false) }
   val colors = MaterialTheme.colorScheme
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    item {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Today", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-        if (demo) Text("演示数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else RefreshButton(state.loading || list.loading || plan.loading || plan.writing, "刷新日历、学习计划和待办") {
-          calendar.refresh()
-          todos.refresh()
-          study.show(dates, refresh = true)
-        }
-        IconButton(onClick = { calendar.show(page.copy(month = !page.month)) }) {
-          if (page.month) Icon(Icons.Outlined.ViewWeek, "切换到周视图")
-          else Icon(Icons.Outlined.CalendarMonth, "切换到完整月历")
-        }
-      }
-    }
-    if (overview != null) item {
-      Surface(onClick = { detail = true }, shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
-          verticalAlignment = Alignment.CenterVertically) {
-          Text("${overview.capsule} · ${overview.plannedMinutes} 分钟", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-          Icon(Icons.Outlined.ChevronRight, "查看考研计划")
-        }
-      }
-    }
-    if (!demo && plan.dates?.wordDay == dates.wordDay && plan.showMaimemo) {
-      item { MaimemoRow(plan, study::retryProgress) }
-    }
-    overview?.pending?.let { pending ->
-      item { CarryoverCard(pending, study, plan.ready, compact = true) }
-    }
-    item { CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show) }
-    state.error?.let { error ->
+  Row(Modifier.fillMaxSize()) {
+    LazyColumn(
+      state = scroll, modifier = Modifier.weight(if (wide) .48f else 1f).fillMaxHeight(),
+      contentPadding = PaddingValues(horizontal = if (wide) 10.dp else 16.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
       item {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(if (selected.isEmpty()) error else "显示缓存 · $error", Modifier.weight(1f),
-            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-          TextButton(onClick = calendar::refresh) { Text("重试") }
+          Text("Today", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+          if (demo) Text("演示数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
+          else RefreshButton(state.loading || list.loading || plan.loading || plan.writing, "刷新日历、学习计划和待办") {
+            calendar.refresh()
+            todos.refresh()
+            study.show(dates, refresh = true)
+          }
+          IconButton(onClick = { calendar.show(page.copy(month = !page.month)) }) {
+            if (page.month) Icon(Icons.Outlined.ViewWeek, "切换到周视图")
+            else Icon(Icons.Outlined.CalendarMonth, "切换到完整月历")
+          }
         }
       }
-    }
-    item {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        val title = if (page.date == today) "今日日程" else page.date.format(DateTimeFormatter.ofPattern("M月d日 日程"))
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = { add(AddMode.Event) }) { Text("＋日程") }
+      if (overview != null) item {
+        Surface(onClick = { detail = true }, shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
+          Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("${overview.capsule} · ${overview.plannedMinutes} 分钟", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            Icon(Icons.Outlined.ChevronRight, "查看考研计划")
+          }
+        }
       }
-    }
-    state.writeError?.let { item { Text(it, color = colors.error) } }
-    if (state.reviewDate != null) item { CalendarReview(state, calendar) }
-    if (!demo && plan.draft == null && (plan.loading || plan.writing || plan.message != null || plan.readError != null)) {
-      item { StudyNotice(study, plan) }
-    }
-    if (items.isEmpty() && state.error == null && !state.loading && !plan.loading && plan.readError == null) {
-      item { Text("这一天没有安排", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
-    }
-    items(items, key = { it.key }) { item ->
-      when (item) {
-        is AgendaItem.Event -> EventBlock(item.event, item.label, !demo && !state.writing) { calendar.toggle(item.event) }
-        is AgendaItem.Course -> CourseCard(item)
-        is AgendaItem.Block -> StudyCard(item, overview?.subjects?.find { it.id == item.block.subjectId }, study,
-          plan.ready)
+      if (!demo && plan.dates?.today == dates.today && plan.showMaimemo) {
+        item {
+        Surface(shape = RoundedCornerShape(20.dp), color = colors.surface) {
+          Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { MaimemoRow(plan, study::retryProgress) }
+        }
       }
-    }
+      }
+      overview?.pending?.let { pending ->
+        item { CarryoverCard(pending, study, plan.ready, compact = true) }
+      }
+      item { CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show) }
+      state.error?.let { error ->
+        item {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (selected.isEmpty()) error else "显示缓存 · $error", Modifier.weight(1f),
+              color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = calendar::refresh) { Text("重试") }
+          }
+        }
+      }
+      item {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          val title = if (page.date == today) "今日日程" else page.date.format(DateTimeFormatter.ofPattern("M月d日 日程"))
+          Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+          TextButton(onClick = { add(AddMode.Event) }) { Text("＋日程") }
+        }
+      }
+      state.writeError?.let { item { Text(it, color = colors.error) } }
+      if (state.reviewDate != null) item { CalendarReview(state, calendar) }
+      if (!demo && plan.draft == null && (plan.loading || plan.writing || plan.message != null || plan.readError != null)) {
+        item { StudyNotice(study, plan) }
+      }
+      if (items.isEmpty() && state.error == null && !state.loading && !plan.loading && plan.readError == null) {
+        item { Text("这一天没有安排", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+      }
+      items(items, key = { it.key }) { item ->
+        when (item) {
+          is AgendaItem.Event -> EventBlock(item.event, item.label, !demo && !state.writing) { calendar.toggle(item.event) }
+          is AgendaItem.Course -> CourseCard(item)
+          is AgendaItem.Block -> StudyCard(item, overview?.subjects?.find { it.id == item.block.subjectId }, study,
+            plan.ready)
+        }
+      }
 
-    item {
-      HorizontalDivider(Modifier.padding(top = 10.dp), color = colors.outline.copy(alpha = .45f))
-      Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-          Text("待办", style = MaterialTheme.typography.titleMedium)
-          Text(if (list.available) "全局清单 · ${groups.active.size} 项未完成" else "全局清单",
-            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+      item {
+        HorizontalDivider(Modifier.padding(top = 10.dp), color = colors.outline.copy(alpha = .45f))
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text("待办", style = MaterialTheme.typography.titleMedium)
+            Text(if (list.available) "全局清单 · ${groups.active.size} 项未完成" else "全局清单",
+              style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+          }
+          TextButton(onClick = { add(AddMode.Todo) }) { Text("＋新建") }
         }
-        TextButton(onClick = { add(AddMode.Todo) }) { Text("＋新建") }
+        todoHint(demo, list)?.let {
+          Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (list.needsReview) TodoReview(list, todos)
+        list.error?.let { Text(it, color = colors.error) }
       }
-      todoHint(demo, list)?.let {
-        Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+      if (list.available) {
+        if (groups.active.isEmpty() && list.error == null && !list.loading) {
+          item { Text("没有未完成的待办", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+        }
+        val enabled = !list.loading && !list.writing && !list.needsReview
+        items(groups.active, key = { "todo-${it.id}" }) {
+          TodoRow(it, today, enabled, Modifier.animateItem()) { todos.toggle(it) }
+        }
+        item(key = "completed") {
+          Row(Modifier.animateItem().fillMaxWidth().heightIn(min = 48.dp)
+            .clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+              if (expanded) "收起" else "展开", tint = colors.onSurfaceVariant)
+            Text("已完成 (${groups.completed.size})", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+          }
+        }
+        if (expanded) items(groups.completed, key = { "todo-${it.id}" }) {
+          TodoRow(it, today, enabled, Modifier.animateItem()) { todos.toggle(it) }
+        }
       }
-      if (list.needsReview) TodoReview(list, todos)
-      list.error?.let { Text(it, color = colors.error) }
     }
-    if (list.available) {
-      if (groups.active.isEmpty() && list.error == null && !list.loading) {
-        item { Text("没有未完成的待办", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
-      }
-      val enabled = !list.loading && !list.writing && !list.needsReview
-      items(groups.active, key = { "todo-${it.id}" }) {
-        TodoRow(it, today, enabled, Modifier.animateItem()) { todos.toggle(it) }
-      }
-      item(key = "completed") {
-        Row(Modifier.animateItem().fillMaxWidth().heightIn(min = 48.dp)
-          .clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
-          Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-            if (expanded) "收起" else "展开", tint = colors.onSurfaceVariant)
-          Text("已完成 (${groups.completed.size})", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-        }
-      }
-      if (expanded) items(groups.completed, key = { "todo-${it.id}" }) {
-        TodoRow(it, today, enabled, Modifier.animateItem()) { todos.toggle(it) }
-      }
+    if (wide) Surface(Modifier.weight(.52f).fillMaxHeight().padding(8.dp), shape = RoundedCornerShape(22.dp)) {
+      companion()
     }
   }
 }
@@ -262,8 +274,8 @@ private fun CalendarGrid(page: CalendarPage, today: LocalDate, marked: Set<Local
       )
     }) {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { pick = true }, modifier = Modifier.weight(1f)) {
-          Text("${page.date.year}年${page.date.monthValue}月", style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = { pick = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
+          Text("${page.date.year}.${page.date.monthValue}", style = MaterialTheme.typography.labelLarge)
           Icon(Icons.Outlined.ArrowDropDown, "选择年月日")
         }
         if (today != page.date) IconButton(onClick = { show(page.select(LocalDate.now())) }) {

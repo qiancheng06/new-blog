@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -28,7 +29,7 @@ import site.knotcloud.persona.data.*
 @Composable
 internal fun MemorySettings(memories: Memories) {
   val state by memories.state.collectAsState()
-  var open by remember { mutableStateOf(false) }
+  var open by rememberSaveable { mutableStateOf(false) }
   LifecycleEventEffect(Lifecycle.Event.ON_START) { memories.refresh() }
   if (!state.visible) return
   val total = state.pending.total
@@ -48,6 +49,7 @@ internal fun MemorySettings(memories: Memories) {
   }
   if (!open) return
   ModalBottomSheet(
+    sheetMaxWidth = 680.dp,
     onDismissRequest = { open = false },
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     containerColor = MaterialTheme.colorScheme.surface,

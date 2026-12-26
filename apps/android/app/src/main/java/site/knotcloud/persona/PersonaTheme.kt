@@ -18,7 +18,10 @@ private val LightColors = lightColorScheme(
   background = Color(0xFFF7F1E8), onBackground = Color(0xFF232821),
   surface = Color(0xFFFFFAF3), onSurface = Color(0xFF232821),
   surfaceVariant = Color(0xFFECE5DA), onSurfaceVariant = Color(0xFF62685F),
-  outline = Color(0xFFB9B2A7),
+  secondaryContainer = Color(0xFFDCE4D4), onSecondaryContainer = Color(0xFF20301F),
+  surfaceContainerLow = Color(0xFFF7F1E8), surfaceContainer = Color(0xFFF4EEE5),
+  surfaceContainerHigh = Color(0xFFF1EADF), surfaceContainerHighest = Color(0xFFECE5DA),
+  outlineVariant = Color(0xFFD7CFC3), outline = Color(0xFFB9B2A7),
 )
 
 private val DarkColors = darkColorScheme(
@@ -28,7 +31,10 @@ private val DarkColors = darkColorScheme(
   background = Color(0xFF111411), onBackground = Color(0xFFF4EBDD),
   surface = Color(0xFF1A1E1A), onSurface = Color(0xFFF4EBDD),
   surfaceVariant = Color(0xFF262B26), onSurfaceVariant = Color(0xFFC7C8BF),
-  outline = Color(0xFF777D73),
+  secondaryContainer = Color(0xFF344431), onSecondaryContainer = Color(0xFFDCE9D3),
+  surfaceContainerLow = Color(0xFF181B17), surfaceContainer = Color(0xFF1A1E1A),
+  surfaceContainerHigh = Color(0xFF202520), surfaceContainerHighest = Color(0xFF262B26),
+  outlineVariant = Color(0xFF40483D), outline = Color(0xFF777D73),
 )
 
 private val PersonaTypography = androidx.compose.material3.Typography(

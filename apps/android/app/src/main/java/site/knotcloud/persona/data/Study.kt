@@ -20,7 +20,14 @@ internal data class StudyState(
   val draft: BlockDraft? = null,
   val conflicts: List<StudyConflict> = emptyList(),
   val preview: GeneratedSchedule? = null,
+  val focusId: String? = null,
+  val outline: Outline? = null, val outlineError: String? = null, val readingTree: Boolean = false,
+  val diagnosis: Diagnosis? = null, val readingDiagnosis: Boolean = false,
 ) {
+  val current get() = dates?.resolved(overview)
+  val focus get() = overview?.subjects?.filterNot { it.archived }?.let { subjects ->
+    subjects.find { it.id == focusId } ?: subjects.find { it.activationState == "active" } ?: subjects.firstOrNull()
+  }
   val ready get() = overview != null && !loading && !writing && readError == null
   val showMaimemo get() = maimemo != null || wordHint != null
 }
@@ -30,6 +37,9 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   val state = ui.asStateFlow()
   private var read: Job? = null
   private var progressRead: Job? = null
+  private var treeRead: Job? = null
+  private var diagnosisRead: Job? = null
+  private var detailsOpened = false
   private var wordRevision = 0
   private var action: Job? = null
   private var overlapping: BlockWrite? = null
@@ -43,6 +53,9 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     read?.cancel()
     progressRead?.cancel()
     action?.cancel()
+    treeRead?.cancel()
+    diagnosisRead?.cancel()
+    detailsOpened = false
     overlapping = null
     ui.value = StudyState(unsupported = unsupported)
   }
@@ -56,36 +69,48 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     read?.cancel()
     val sameToday = previous.dates?.today == dates.today && previous.dates.server == dates.server
     val sameSelection = dates == previous.dates
-    val sameWords = sameToday && previous.dates?.wordDay == dates.wordDay
+    val sameCalendar = previous.dates?.naturalDay == dates.naturalDay
     val revision = wordRevision
     ui.value = previous.copy(
+      diagnosis = previous.diagnosis.takeIf { sameToday },
       dates = dates, overview = previous.overview.takeIf { sameToday },
-      maimemo = previous.maimemo.takeIf { sameWords },
-      wordHint = previous.wordHint.takeIf { sameWords },
+      maimemo = previous.maimemo.takeIf { sameToday },
+      wordHint = previous.wordHint.takeIf { sameToday },
       day = previous.day.takeIf { sameSelection }, unsupported = false,
       preview = previous.preview.takeIf { sameToday }, loading = true, readError = null,
       message = previous.message.takeIf { sameSelection || previous.draft != null },
     )
-    if (!sameWords || manual) loadProgress(manual)
+    if (!sameToday || manual) {
+      loadProgress(manual)
+      if (detailsOpened) diagnose(manual)
+    }
     // A write refreshes the latest selection, even if the user changed days in flight.
     if (previous.writing) return
     read = scope.launch {
       try {
-        val cached = ui.value.overview?.takeUnless { refresh || !sameWords || previous.loading || previous.readError != null }
-        val overview = cached ?: client.studyOverview(dates.today.toString())
+        val cached = ui.value.overview?.takeUnless { refresh || !sameCalendar || !sameToday || previous.loading || previous.readError != null }
+        // Older services default to the civil date and omit currentStudyDate.
+        val overview = cached ?: client.studyOverview().let {
+          if (it.currentStudyDate == null && dates.today.plusDays(1) == dates.naturalDay)
+            client.studyOverview(dates.today.toString()) else it
+        }
         ensureActive()
         val today = StudyDay(overview.todayBlocks, overview.todayCourses).validated()
         // A concurrent dedicated response (including zero) wins over the overview snapshot.
         if (cached == null && revision == wordRevision) {
           ui.value = ui.value.copy(wordHint = overview.maimemo?.carryover?.hint)
         }
-        val day = if (dates.selected == dates.today) today else {
+        val current = dates.resolved(overview)
+        if (previous.current?.today != current.today) ui.value = ui.value.copy(preview = null)
+        val day = if (dates.selected == current.today && dates.selected == dates.naturalDay &&
+          dates.range.first == dates.range.last) today else {
           ui.value = ui.value.copy(overview = overview)
           val range = dates.range
           client.studyBlocks(range.first.toString(), range.last.toString()).validated()
         }
         ensureActive()
         ui.value = ui.value.copy(overview = overview, day = day, loading = false)
+        if (detailsOpened && cached == null && (!sameToday || refresh || ui.value.focus?.id != previous.focus?.id)) readTree()
       } catch (error: Exception) {
         ensureActive()
         if (error is HttpException && error.code() == 404) reset(unsupported = true)
@@ -136,7 +161,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
 
   fun carry(block: PendingBlock, action: CarryAction) {
     if (ui.value.overview?.pending?.blocks?.contains(block) != true) return
-    val today = ui.value.dates?.today ?: return
+    val today = ui.value.current?.today ?: return
     perform(carryover = true) {
       carryBlock(block.id, CarryRequest(action.wire, today.toString().takeIf { action == CarryAction.Reschedule }))
       "已${action.label} · ${block.title}"
@@ -145,7 +170,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
 
   fun carryAll() {
     val blocks = ui.value.overview?.pending?.blocks ?: return
-    val today = ui.value.dates?.today ?: return
+    val today = ui.value.current?.today ?: return
     perform(carryover = true) {
       val result = carryBatch(BatchRequest(today.toString(), blocks.map { it.id }))
       val titles = blocks.associate { it.id to it.title }
@@ -156,19 +181,76 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     }
   }
 
-  fun increment(subject: StudySubject) {
-    if (subject.archived || subject.completedUnits >= subject.totalUnits ||
-      ui.value.overview?.subjects?.contains(subject) != true) return
-    perform(record = true) { patchSubject(subject.id, UnitChange(subject.completedUnits + 1)); null }
+  fun openDetails() {
+    if (detailsOpened || api == null) return
+    detailsOpened = true
+    readTree()
+    diagnose(false)
+  }
+
+  fun diagnose(force: Boolean) {
+    val client = api ?: return
+    diagnosisRead?.cancel()
+    ui.value = ui.value.copy(readingDiagnosis = true)
+    diagnosisRead = scope.launch {
+      val result = client.fetchDiagnosis(force) { ui.value = ui.value.copy(diagnosis = null) }
+      ensureActive()
+      ui.value = ui.value.copy(diagnosis = result, readingDiagnosis = false)
+    }
+  }
+
+  fun focus(subject: StudySubject) {
+    if (subject == ui.value.focus || !ui.value.ready || subject.archived) return
+    ui.value = ui.value.copy(focusId = subject.id)
+    readTree()
+  }
+
+  fun readTree() {
+    val client = api ?: return
+    val id = ui.value.focus?.id ?: return
+    treeRead?.cancel()
+    ui.value = ui.value.copy(outline = ui.value.outline?.takeIf { it.subjectId == id },
+      outlineError = null, readingTree = true)
+    treeRead = scope.launch {
+      try {
+        val result = client.outline(id)
+        ensureActive()
+        check(result.subjectId == id)
+        ui.value = ui.value.copy(outline = result, readingTree = false)
+      } catch (error: Exception) {
+        ensureActive()
+        val message = if ((error as? HttpException)?.code() == 404) "服务暂不支持此大纲" else error.apiMessage()
+        ui.value = ui.value.copy(outline = null, outlineError = message, readingTree = false)
+      }
+    }
+  }
+
+  fun activate(subject: StudySubject, value: String) {
+    if (subject != ui.value.focus || subject.activationState == value) return
+    perform(tree = true) { patchSubject(subject.id, ActivationChange(value)); null }
+  }
+
+  fun node(id: String?, change: NodeChange?) {
+    val state = ui.value
+    val tree = state.outline ?: return
+    if (state.readingTree || tree.subjectId != state.focus?.id) return
+    perform(tree = true) {
+      when {
+        id == null && change != null -> addNode(change.copy(subjectId = tree.subjectId))
+        id != null && change != null -> patchNode(id, change)
+        id != null -> deleteNode(id)
+      }
+      null
+    }
   }
 
   fun preview(week: Boolean) {
-    val dates = ui.value.dates ?: return
+    val dates = ui.value.current ?: return
     val request = dates.preview(week)
     perform(preview = true) {
       val result = generate(request)
       check(result.dryRun && result.startDate == request.startDate && result.endDate == request.endDate)
-      if (ui.value.dates?.today == dates.today) ui.value = ui.value.copy(preview = result)
+      if (ui.value.current?.today == dates.today) ui.value = ui.value.copy(preview = result)
       null
     }
   }
@@ -231,7 +313,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   }
 
   private fun perform(
-    record: Boolean = false, preview: Boolean = false, carryover: Boolean = false,
+    tree: Boolean = false, record: Boolean = false, preview: Boolean = false, carryover: Boolean = false,
     draft: BlockDraft? = null, request: BlockWrite? = null,
     work: suspend StudyApi.() -> String?,
   ) {
@@ -249,7 +331,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         ensureActive()
         val code = (error as? HttpException)?.code()
         // Shared Mobile router's missing route, distinct from an individual record disappearing.
-        if (!carryover && error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
+        if (!tree && !carryover && error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
           reset(unsupported = true)
           return@launch
         }
@@ -258,6 +340,8 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         if (conflicts.isNotEmpty()) overlapping = request
         val uncertain = !preview && error.uncertainWrite()
         val message = when {
+          tree && code == 409 -> "大纲已变更，删除模块前请先删除章节。"
+          tree && code == 404 -> "大纲记录或接口不可用，请核对刷新结果。"
           carryover && code == 404 -> "服务暂不支持弹性补学或记录已不存在，已请求刷新。"
           carryover && error is HttpException && code == 409 -> when (error.apiErrorCode()) {
             "overlap" -> "今日时段有冲突，请调整计划后再顺延。"

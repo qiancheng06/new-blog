@@ -41,6 +41,8 @@ class PersonaViewModel internal constructor(
     private set
   internal lateinit var memories: Memories
     private set
+  internal lateinit var projects: Projects
+    private set
   internal lateinit var study: Study
     private set
   private var captureRetry: CaptureRequest? = null
@@ -68,6 +70,7 @@ class PersonaViewModel internal constructor(
     val api = if (paired) apiProvider() else null
     conversations = Conversations(viewModelScope, device, owner, api, chatFile) { todos.refresh(fromChat = true) }
     memories = Memories(viewModelScope, api)
+    projects = Projects(viewModelScope, api)
     study = Study(viewModelScope, api)
     _state.value = PersonaUiState(
       paired = paired,
@@ -115,6 +118,7 @@ class PersonaViewModel internal constructor(
     captureRetry = null
     conversations.clear()
     memories.clear()
+    projects.clear()
     study.clear()
     todos.clear()
   }
