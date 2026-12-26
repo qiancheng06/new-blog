@@ -24,17 +24,25 @@ private val LightColors = lightColorScheme(
   outlineVariant = Color(0xFFD7CFC3), outline = Color(0xFFB9B2A7),
 )
 
+private val DarkSurface = Color(0xFF16171A)
 private val DarkColors = darkColorScheme(
-  primary = Color(0xFFAFC89A), onPrimary = Color(0xFF1C2A19),
-  primaryContainer = Color(0xFF344431), onPrimaryContainer = Color(0xFFDCE9D3),
-  secondary = Color(0xFFE49A78), onSecondary = Color(0xFF3A1609),
-  background = Color(0xFF111411), onBackground = Color(0xFFF4EBDD),
-  surface = Color(0xFF1A1E1A), onSurface = Color(0xFFF4EBDD),
-  surfaceVariant = Color(0xFF262B26), onSurfaceVariant = Color(0xFFC7C8BF),
-  secondaryContainer = Color(0xFF344431), onSecondaryContainer = Color(0xFFDCE9D3),
-  surfaceContainerLow = Color(0xFF181B17), surfaceContainer = Color(0xFF1A1E1A),
-  surfaceContainerHigh = Color(0xFF202520), surfaceContainerHighest = Color(0xFF262B26),
-  outlineVariant = Color(0xFF40483D), outline = Color(0xFF777D73),
+  primary = Color(0xFF34D399), onPrimary = Color(0xFF062016),
+  primaryContainer = Color(0xFF132E24), onPrimaryContainer = Color(0xFFA7F3D0),
+  secondary = Color(0xFF60A5FA), onSecondary = Color(0xFF071B33),
+  secondaryContainer = Color(0xFF172538), onSecondaryContainer = Color(0xFFBFDBFE),
+  background = Color(0xFF111214), onBackground = Color(0xFFF3F4F6),
+  surface = DarkSurface, onSurface = Color(0xFFF3F4F6),
+  surfaceVariant = Color(0xFF292C33), onSurfaceVariant = Color(0xFFA1A7B3),
+  surfaceContainerLowest = Color(0xFF111214), surfaceContainerLow = DarkSurface,
+  surfaceContainer = Color(0xFF1B1D21), surfaceContainerHigh = Color(0xFF22252B),
+  surfaceContainerHighest = Color(0xFF292C33),
+  // Keep elevated surfaces neutral when Material applies its tonal overlay.
+  surfaceTint = DarkSurface,
+  outline = Color(0xFF373B46), outlineVariant = Color(0xFF2A2D35),
+  error = Color(0xFFF87171), onError = Color(0xFF330E12),
+  errorContainer = Color(0xFF40191E), onErrorContainer = Color(0xFFFECACA),
+  inverseSurface = Color(0xFFF3F4F6), inverseOnSurface = Color(0xFF1B1D21),
+  inversePrimary = Color(0xFF065F46),
 )
 
 private val PersonaTypography = androidx.compose.material3.Typography(

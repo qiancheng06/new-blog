@@ -2,6 +2,7 @@ package site.knotcloud.persona
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -305,7 +306,7 @@ private fun CalendarGrid(page: CalendarPage, today: LocalDate, marked: Set<Local
             val color = when {
               active -> colors.onPrimary
               today == day -> colors.primary
-              page.month && day.month != page.date.month -> colors.outline
+              page.month && day.month != page.date.month -> if (isSystemInDarkTheme()) colors.onSurfaceVariant else colors.outline
               else -> colors.onSurface
             }
             Column(
