@@ -4,12 +4,13 @@ import { progressSchema, readStudy, type Failure } from "./maimemo.js"
 const count = z.int().nonnegative()
 const id = z.union([count, z.string().trim().min(1)]).transform(String)
 const date = z.union([z.iso.datetime({ offset: true }), z.iso.date()]).refine(s => Number.isFinite(Date.parse(s)))
-const response = z.enum(["WELL_FAMILIAR", "FAMILIAR", "VAGUE", "FORGET", "STUDY_RESPONSE_UNSPECIFIED"])
+const response = z.enum(["WELL_FAMILIAR", "FAMILIAR", "VAGUE", "FORGET", "CANCEL_WELL_FAMILIAR", "STUDY_RESPONSE_UNSPECIFIED"])
 const word = z.object({ voc_id: id, voc_spelling: z.string().trim().min(1), order: count.optional(),
-  is_new: z.boolean(), is_finished: z.boolean(), first_response: response })
-const record = z.object({ voc_id: id, add_date: date, next_study_date: date,
+  is_new: z.boolean(), is_finished: z.boolean(), first_response: response.default("STUDY_RESPONSE_UNSPECIFIED") })
+const record = z.object({ voc_id: id, voc_spelling: z.string().optional(), add_date: date.optional(),
+  first_study_date: date.optional(), last_study_date: date.optional(), next_study_date: date.optional(),
   last_response: response.optional(), study_count: count.optional(), tags: z.array(z.string()).nullish() })
-const page = z.object({ total: count.optional(), count: count.optional(), offset: count.optional(),
+const page = z.object({ total: count.optional(), count: count.optional(), offset: count.optional(), next_offset: count.nullish(),
   today_items: z.array(z.unknown()).optional(), records: z.array(z.unknown()).optional() })
 
 export class StudyUnavailable extends Error {
@@ -18,28 +19,32 @@ export class StudyUnavailable extends Error {
 
 export async function fetchDiagnosis(token: string, current: () => boolean) {
   const signal = AbortSignal.timeout(8000)
-  let partial = false
   let remaining = 16
-  async function get(path: Parameters<typeof readStudy>[1]) {
+  async function get(path: Parameters<typeof readStudy>[1], body?: object) {
     if (!current()) throw new StudyUnavailable("error")
-    const result = await readStudy(token, path, signal)
+    const result = await readStudy(token, path, signal, body)
     if (!result.ok) throw new StudyUnavailable(result.failure)
     return result.data
   }
-  async function pages<T extends { voc_id: string }>(kind: "today" | "records" | "sticking",
+  async function pages<T extends { voc_id: string }>(kind: "today" | "records",
     schema: z.ZodType<T>, expected?: number) {
+    let partial = false
     const rows = new Map<string, T>()
-    for (let offset = 0; ; offset += 1000) {
+    for (let offset = 0; ;) {
       if (remaining-- <= 0) { partial = true; break }
-      const query = "limit=1000" + (offset ? "&offset=" + offset : "")
-      const data = page.parse(await get(kind === "today" ? `today?${query}` :
-        `records?${kind === "sticking" ? "tag=STICKING&" : ""}${query}`))
+      const filter = { voc_ids: [], spellings: [], limit: 1000, ...(offset && { offset }) }
+      const data = page.parse(await (kind === "today" ? get("get_today_items", filter) :
+        get("query_study_records", { ...filter, as_count: false })))
       const items = kind === "today" ? data.today_items : data.records
+      if (!items && kind === "records" && data.count !== undefined) {
+        if (data.count > 0) partial = true
+        break
+      }
       if (!items || items.length > 1000 || (data.offset !== undefined && data.offset !== offset)) {
         throw new StudyUnavailable("error")
       }
       // Some responses use count for page size, others for collection size.
-      if (data.count !== undefined && data.count < items.length) partial = true
+      if (data.count && data.count < items.length) partial = true
       const total = data.total ?? (data.count !== undefined && data.count > items.length ? data.count : undefined)
       if (total !== undefined && expected !== undefined && total !== expected) partial = true
       if (total !== undefined) expected = Math.max(expected ?? 0, total)
@@ -49,21 +54,33 @@ export async function fetchDiagnosis(token: string, current: () => boolean) {
         if (!parsed.success || rows.has(parsed.data.voc_id)) { partial = true; continue }
         rows.set(parsed.data.voc_id, parsed.data)
       }
-      if (items.length < 1000 || (expected !== undefined && offset + items.length >= expected)) break
-      if (before === rows.size) { partial = true; break }
+      if (expected !== undefined && offset + items.length >= expected) break
+      // The official SDK has only limit. Continue only when the server advertises pagination.
+      if (data.next_offset == null && items.length < 1000) break
+      const next = data.next_offset ?? (data.offset !== undefined ? offset + items.length : undefined)
+      if (before === rows.size || next !== offset + items.length) { partial = true; break }
+      offset = next
     }
     if (expected !== undefined && rows.size !== expected) partial = true
-    return [...rows.values()]
+    return { rows: [...rows.values()], partial }
   }
-  const { progress } = progressSchema.parse(await get("progress"))
+  const { progress } = progressSchema.parse(await get("get_study_progress"))
   if (progress.finished > progress.total) throw new StudyUnavailable("error")
-  const words = await pages("today", word, progress.total)
+  const { rows: words, partial: incompleteWords } = await pages("today", word, progress.total)
   // Only allow ordinary spellings into the derived output. Never forward echoes.
   for (const w of words) {
     if (w.voc_spelling.toLowerCase().includes(token.toLowerCase())) w.voc_spelling = ""
   }
-  const records = await pages("records", record)
-  const stickingCount = records.every(r => r.tags != null) ? records.filter(r => r.tags!.includes("STICKING")).length :
-    (await pages("sticking", z.object({ voc_id: id }))).length
+  const { rows: records, partial: incompleteRecords } = await pages("records", record)
+  let stickingCount = records.filter(r => r.tags?.includes("STICKING")).length
+  const needsCount = incompleteRecords || records.some(r => r.tags == null)
+  if (needsCount && remaining > 0) {
+    const result = page.parse(await get("query_study_records", {
+      voc_ids: [], spellings: [], tags: ["STICKING"], as_count: true, limit: 1000,
+    }))
+    if (result.count === undefined) throw new StudyUnavailable("error")
+    stickingCount = result.count
+  }
+  const partial = incompleteWords || incompleteRecords || (needsCount && remaining <= 0)
   return { progress, words, records, stickingCount, partial }
 }

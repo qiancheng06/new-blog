@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
@@ -70,23 +71,43 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
   const burstGate = new Promise<void>(resolve => { releaseBurst = resolve })
   const server = createServer(async (req, res) => {
     calls++
-    if (req.method !== "GET" || req.headers.authorization !== "Bearer " + expected) invalid++
+    const progress = "/proxy/api/v1/memo/study/get_study_progress"
+    const today = "/proxy/api/v1/memo/study/get_today_items"
+    const records = "/proxy/api/v1/memo/study/query_study_records"
+    let raw = ""
+    for await (const chunk of req) raw += chunk
+    if (req.method !== "POST" || req.headers.authorization !== "Bearer " + expected ||
+        req.headers["content-type"] !== "application/json") {
+      invalid++
+      return res.writeHead(404).end()
+    }
+    const body = JSON.parse(raw)
     const send = (value: unknown) => res.end(JSON.stringify(value))
     if (mode === "slow") { start(); await gate }
-    if (mode === "burst" && req.url === "/study/progress") { startBurst(); await burstGate }
+    if (mode === "burst" && req.url === progress) { startBurst(); await burstGate }
     if (mode === "timeout") return
     if (mode === "fail") return res.writeHead(500).end(key)
-    const many = mode === "pages" || mode === "gap"
-    const total = many ? 1001 : 2
-    const offset = req.url?.endsWith("&offset=1000") ? 1000 : 0
-    const ids = Array.from({ length: Math.min(1000, total - offset) }, (_, i) => i + offset)
-    const suffix = "?limit=1000" + (offset ? "&offset=1000" : "")
-    if (req.url === "/study/progress") return send({ progress: { finished: 0, total, study_time: 90000 } })
-    if (req.url === "/study/today" + suffix) return send({ today_items: ids.map(i => word(i)), total })
-    if (req.url === "/study/records" + suffix) return send({ total, records: ids.map(i => ({
-      ...row(mode === "gap" && offset ? 0 : i, "2126-12-24"), tags: mode === "tags" ? undefined : [],
-    })) })
-    if (mode === "tags" && req.url === "/study/records?tag=STICKING&limit=1000") return send({ count: 1, records: [row(1)] })
+    const total = ["pages", "gap", "limited"].includes(mode) ? 1001 : 2
+    if (req.url === progress && isDeepStrictEqual(body, {})) return send({ finished: 0, total, study_time: 90000 })
+    const second = mode === "pages" && body.offset === 1000
+    const filter = { voc_ids: [], spellings: [], limit: 1000, ...(second && { offset: 1000 }) }
+    const ids = second ? [1000] : Array.from({ length: Math.min(1000, total) }, (_, i) => i)
+    const next_offset = mode === "pages" && !second ? 1000 : undefined
+    if (req.url === today && isDeepStrictEqual(body, filter)) {
+      const today_items = ids.map(i => ({ ...word(i), order: i, first_response: i ? "VAGUE" : undefined }))
+      return send({ data: { today_items, next_offset }, errors: mode === "business" ? [key] : [] })
+    }
+    if (req.url === records && isDeepStrictEqual(body, { ...filter, as_count: false })) {
+      if (mode === "countOnly") return send({ count: 10 })
+      return send({ success: mode !== "rejected", data: { next_offset, count: total, records: ids.map(i => ({
+        ...row(mode === "gap" && i === 1 ? 0 : i), voc_spelling: word(i).voc_spelling,
+        study_count: 1, next_study_date: i ? "2126-12-24" : undefined,
+        tags: mode === "tags" ? undefined : [i ? "STICKING" : "STUDY_RECORD_TAG_UNSPECIFIED"],
+      })) } })
+    }
+    if (req.url === records && isDeepStrictEqual(body, { ...filter, tags: ["STICKING"], as_count: true })) {
+      return send({ data: { count: mode === "tags" ? 2 : 7 } })
+    }
     invalid++
     res.writeHead(400).end()
   })
@@ -94,7 +115,7 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
   await once(server, "listening")
   const addr = server.address()
   assert(addr && typeof addr !== "string")
-  process.env.MAIMEMO_API_BASE_URL = "http://127.0.0.1:" + addr.port
+  process.env.MAIMEMO_API_BASE_URL = "http://127.0.0.1:" + addr.port + "/proxy/"
   try {
     await call(mobile, undefined, 401)
     await call(mobile, undefined, 401, "bad")
@@ -103,11 +124,14 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     assert.equal(calls, 0)
     const first = await call(web)
     assert.equal(first.status, "ok")
+    assert.equal(first.summary.unstartedCount, 1)
+    assert.equal(first.forecast.stickingCount, 1)
+    assert.deepEqual(first.cognateClusters, [["generate", "generation"]])
     assert(!JSON.stringify(first).includes(key))
     assert.deepEqual(await call(mobile, undefined, 200, bearer), { ...first, cached: true })
     assert.equal(calls, 3)
     mode = "tags"
-    assert.equal((await call(mobile + "?refresh=1", undefined, 200, bearer)).forecast.stickingCount, 1)
+    assert.equal((await call(mobile + "?refresh=1", undefined, 200, bearer)).forecast.stickingCount, 2)
     assert.equal(calls, 7)
     mode = "fail"
     mock.timers.tick(90000)
@@ -119,6 +143,19 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     mode = "gap"
     const gap = await call(refresh)
     assert(gap.partial && gap.forecast.riskLevel === "watch")
+    assert.equal(gap.batches[0].total, 999)
+    mock.timers.tick(60000)
+    mode = "limited"
+    const limited = await call(refresh)
+    assert(limited.partial && limited.summary.newCount === 1000)
+    assert.equal(calls, 21)
+    mode = "countOnly"
+    const countOnly = await call(refresh)
+    assert(countOnly.partial && countOnly.forecast.stickingCount === 7)
+    for (mode of ["business", "rejected"]) {
+      const failed = await call(refresh)
+      assert(failed.status === "error" && !JSON.stringify(failed).includes(key))
+    }
     mode = "slow"
     const old = call(refresh, undefined, 409)
     await Promise.race([started, old.then(() => assert.fail("missing pending request"))])

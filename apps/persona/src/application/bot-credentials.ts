@@ -1,3 +1,4 @@
+import { normalizeMaimemoKey } from "../infra/maimemo.js"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 import { config } from "../infra/config/index.js"
@@ -36,12 +37,12 @@ export function authorizeBot(supplied: string | undefined, scope: "study" | "pro
   }
   const match = identities.find(bot => timingSafeEqual(digest, createHash("sha256").update(bot.token).digest()))
   if (!match) return null
-  if ([config.orcaSyncToken, process.env.MAIMEMO_API_TOKEN?.trim(), config.telegramToken, config.analysisApiKey,
-      config.hermesApiKey, config.openaiApiKey].includes(supplied)) return null
+  if ([config.orcaSyncToken, normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN), config.telegramToken, config.analysisApiKey,
+      config.hermesApiKey, config.openaiApiKey,
+      normalizeMaimemoKey(queryOne("SELECT api_key FROM maimemo_config WHERE id=1")?.api_key)].includes(supplied)) return null
   const hash = digest.toString("hex")
   if (queryOne(`SELECT 1 FROM mobile_access_tokens WHERE token_hash=?
-    UNION ALL SELECT 1 FROM mobile_refresh_tokens WHERE token_hash=?
-    UNION ALL SELECT 1 FROM maimemo_config WHERE api_key=?`, [hash, hash, supplied])) return null
+    UNION ALL SELECT 1 FROM mobile_refresh_tokens WHERE token_hash=?`, [hash, hash])) return null
   return { name: match.name }
 }
 

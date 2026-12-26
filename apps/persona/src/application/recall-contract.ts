@@ -63,10 +63,10 @@ export async function verifyRecall(port: number, provider: number) {
   let upstream = 0
   const fakeToken = randomUUID()
   const local = createServer(async (request, response) => {
-    if (request.url?.startsWith("/study/")) {
+    if (request.url?.startsWith("/api/v1/memo/study/")) {
       upstream++
-      const data = request.url === "/study/progress" ? { progress: { total: 2, finished: 0, study_time: 90000 } } :
-        request.url === "/study/today?limit=1000" ? { today_items: ["generate", "generation"].map((voc_spelling, voc_id) =>
+      const data = request.url === "/api/v1/memo/study/get_study_progress" ? { progress: { total: 2, finished: 0, study_time: 90000 } } :
+        request.url === "/api/v1/memo/study/get_today_items" ? { today_items: ["generate", "generation"].map((voc_spelling, voc_id) =>
           ({ voc_id, voc_spelling, is_new: true, is_finished: false, first_response: "VAGUE" })) } :
         { records: [0, 1].map(voc_id => ({ voc_id, add_date: "2026-12-24", next_study_date: "2126-12-24", tags: [] })) }
       response.end(JSON.stringify({ ...data, private: fakeToken }))
