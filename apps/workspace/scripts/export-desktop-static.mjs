@@ -171,6 +171,7 @@ function main() {
     const env = {
       ...process.env,
       NEXT_EXPORT: "1",
+      NEXT_PUBLIC_WORKSPACE_RUNTIME: "desktop",
       NEXT_PUBLIC_DESKTOP_BUNDLE: "1",
       NEXT_PUBLIC_PERSONA_RUNTIME_MODE: "external",
       NEXT_TELEMETRY_DISABLED: "1",

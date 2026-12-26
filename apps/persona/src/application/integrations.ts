@@ -5,7 +5,7 @@ import { API_URL } from "../infra/llm/deepseek.js"
 import { queryOne } from "../infra/db/pool.js"
 import { unsafeDisplayText } from "../domain/event/visibility.js"
 import { containsBotCredential } from "./bot-credentials.js"
-import { settings } from "../domain/study/maimemo.js"
+import { maimemoSecrets, settings } from "../domain/study/maimemo.js"
 import { patch, persist, saved, SettingsError, sources } from "./runtime-settings.js"
 import { getTelegramRuntimeStatus, publicModel } from "./runtime-health.js"
 
@@ -34,7 +34,7 @@ const key = () => hermes ? config.hermesApiKey : config.openaiApiKey
 
 export function privateText(s: string) {
   return unsafeDisplayText(s) || containsBotCredential(s) ||
-    [settings().token, initial.telegramToken, initial.orcaSyncToken, defaultKey, ...config.telegramAllowedChatIds.map(String)]
+    [...maimemoSecrets(), initial.telegramToken, initial.orcaSyncToken, defaultKey, ...config.telegramAllowedChatIds.map(String)]
       .some(value => value && s.includes(value))
 }
 
@@ -43,7 +43,7 @@ export function checkCredential(value: string | null | undefined, current: strin
   const hash = createHash("sha256").update(value).digest("hex")
   if (containsBotCredential(value) || queryOne("SELECT 1 FROM mobile_access_tokens WHERE token_hash=? UNION ALL SELECT 1 FROM mobile_refresh_tokens WHERE token_hash=?", [hash, hash]) ||
     (value !== current && [config.telegramToken, config.orcaSyncToken, config.analysisApiKey, config.hermesApiKey,
-      config.openaiApiKey, settings().token, initial.telegramToken, initial.orcaSyncToken, defaultKey].includes(value))) {
+      config.openaiApiKey, ...maimemoSecrets(), initial.telegramToken, initial.orcaSyncToken, defaultKey].includes(value))) {
     throw new SettingsError()
   }
 }

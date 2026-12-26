@@ -57,6 +57,11 @@ import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/
 import { isDesktopBundleBuild, isLegacyRemoteDesktopShell } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
+  detectClientWorkspaceRuntimeMode,
+  getBuildWorkspaceRuntimeMode,
+  type WorkspaceRuntimeMode,
+} from "@/shared/runtime/workspaceRuntime"
+import {
   computeEffectiveShellWidths,
   defaultWorkspaceAppearance,
   parseWorkspaceAppearance,
@@ -104,6 +109,7 @@ import {
 } from "./desktopWindowControls"
 import { MobileWorkspaceNav } from "./MobileWorkspaceNav"
 import { PaneResizeHandle } from "./PaneResizeHandle"
+import { WebMinimalPortal } from "./WebMinimalPortal"
 import { WorkspaceDataProvider } from "./WorkspaceDataProvider"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 
@@ -230,6 +236,17 @@ function sameTodayColumnCards(a: TodayColumnCards, b: TodayColumnCards): boolean
 }
 
 export function ApplicationFrame(props: ApplicationFrameProps) {
+  const [runtimeMode, setRuntimeMode] = useState<WorkspaceRuntimeMode>(() => getBuildWorkspaceRuntimeMode())
+
+  useEffect(() => {
+    const detected = detectClientWorkspaceRuntimeMode()
+    setRuntimeMode((current) => (current === detected ? current : detected))
+  }, [])
+
+  if (runtimeMode === "web-portal") {
+    return <WebMinimalPortal />
+  }
+
   return (
     <DesktopPairingGate>
       <WorkspaceDataProvider>

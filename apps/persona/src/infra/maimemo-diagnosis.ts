@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { progressSchema, readStudy, type Failure } from "./maimemo.js"
+import { progressSchema, readStudy, type Failure, type StudyFetcher } from "./maimemo.js"
 
 const count = z.int().nonnegative()
 const id = z.union([count, z.string().trim().min(1)]).transform(String)
@@ -17,12 +17,19 @@ export class StudyUnavailable extends Error {
   constructor(readonly failure: Failure) { super(failure) }
 }
 
-export async function fetchDiagnosis(token: string, current: () => boolean) {
+export async function fetchDiagnosis(
+  source: string | StudyFetcher,
+  current: () => boolean,
+  secretsToRedact: () => string[] = () => (typeof source === "string" ? [source] : []),
+) {
   const signal = AbortSignal.timeout(8000)
   let remaining = 16
+  const fetcher: StudyFetcher = typeof source === "string"
+    ? (path, sig, body) => readStudy(source, path, sig, body)
+    : source
   async function get(path: Parameters<typeof readStudy>[1], body?: object) {
     if (!current()) throw new StudyUnavailable("error")
-    const result = await readStudy(token, path, signal, body)
+    const result = await fetcher(path, signal, body)
     if (!result.ok) throw new StudyUnavailable(result.failure)
     return result.data
   }
@@ -68,8 +75,10 @@ export async function fetchDiagnosis(token: string, current: () => boolean) {
   if (progress.finished > progress.total) throw new StudyUnavailable("error")
   const { rows: words, partial: incompleteWords } = await pages("today", word, progress.total)
   // Only allow ordinary spellings into the derived output. Never forward echoes.
+  const secrets = secretsToRedact().filter(Boolean).map(s => s.toLowerCase())
   for (const w of words) {
-    if (w.voc_spelling.toLowerCase().includes(token.toLowerCase())) w.voc_spelling = ""
+    const lower = w.voc_spelling.toLowerCase()
+    if (secrets.some(secret => lower.includes(secret))) w.voc_spelling = ""
   }
   const { rows: records, partial: incompleteRecords } = await pages("records", record)
   let stickingCount = records.filter(r => r.tags?.includes("STICKING")).length

@@ -9,6 +9,7 @@ import {
   Flag,
   Pencil,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
   X,
@@ -249,14 +250,17 @@ export function StudyOutlinePanel({
     const isBusy = busyNodeId === node.id
     const isCollapsed = isRoot && collapsedModuleIds.has(node.id)
     const botBadge = formatOutlineNodeSourceBadge(node)
+    const isAutoMaimemo = node.autoTrackedBy === "maimemo"
+    const autoProgress = isAutoMaimemo ? node.autoProgress : null
     const isHighlighted = highlightedNodeId === node.id
     const rowError = nodeError?.nodeId === node.id ? nodeError.text : null
 
     return (
       <div
-        className={`study-outline-row${isRoot ? " is-root" : " is-child"}${node.needsReview ? " is-weak" : ""}${isHighlighted ? " is-highlighted" : ""}`}
+        className={`study-outline-row${isRoot ? " is-root" : " is-child"}${isAutoMaimemo ? " is-auto-tracked" : ""}${node.needsReview ? " is-weak" : ""}${isHighlighted ? " is-highlighted" : ""}`}
         data-outline-node-id={node.id}
         data-outline-depth={isRoot ? "0" : "1"}
+        data-outline-auto-tracked={isAutoMaimemo ? "maimemo" : undefined}
       >
         {isEditing && editDraft ? (
           <form className="study-outline-inline-edit" onSubmit={(event) => void handleSaveEdit(event)}>
@@ -321,55 +325,92 @@ export function StudyOutlinePanel({
                       {botBadge}
                     </span>
                   ) : null}
+                  {isAutoMaimemo ? (
+                    <span className="study-outline-auto-badge" data-outline-auto-badge="maimemo">
+                      <RefreshCw size={9} aria-hidden="true" />
+                      墨墨自动追踪
+                    </span>
+                  ) : null}
                 </div>
                 {node.notes ? <p className="study-outline-notes">{node.notes}</p> : null}
               </div>
             </div>
 
             <div className="study-outline-controls">
-              <div className="study-outline-steps" role="group" aria-label={`${node.title} 三步打卡`}>
-                <button
-                  type="button"
-                  className={`study-step-pill${node.lectureDone ? " is-done" : ""}`}
-                  aria-pressed={node.lectureDone}
-                  disabled={isBusy}
-                  onClick={() => void handleToggleFlag(node, "lectureDone")}
+              {isAutoMaimemo ? (
+                <div
+                  className="study-outline-auto-progress tabular-nums"
+                  data-outline-auto-progress="true"
+                  aria-label={`${node.title} 墨墨自动追踪进度`}
                 >
-                  {node.lectureDone ? <Check size={9.5} aria-hidden="true" /> : null}
-                  听课
-                </button>
-                <button
-                  type="button"
-                  className={`study-step-pill${node.practiceDone ? " is-done" : ""}`}
-                  aria-pressed={node.practiceDone}
-                  disabled={isBusy}
-                  onClick={() => void handleToggleFlag(node, "practiceDone")}
-                >
-                  {node.practiceDone ? <Check size={9.5} aria-hidden="true" /> : null}
-                  刷题
-                </button>
-                <button
-                  type="button"
-                  className={`study-step-pill${node.reviewDone ? " is-done" : ""}`}
-                  aria-pressed={node.reviewDone}
-                  disabled={isBusy}
-                  onClick={() => void handleToggleFlag(node, "reviewDone")}
-                >
-                  {node.reviewDone ? <Check size={9.5} aria-hidden="true" /> : null}
-                  二刷
-                </button>
-                <button
-                  type="button"
-                  className={`study-step-pill is-weak-toggle${node.needsReview ? " is-active" : ""}`}
-                  aria-pressed={node.needsReview}
-                  title={node.needsReview ? "取消需二刷薄弱标记" : "标记为需二刷薄弱项"}
-                  disabled={isBusy}
-                  onClick={() => void handleToggleFlag(node, "needsReview")}
-                >
-                  <Flag size={9.5} aria-hidden="true" />
-                  需二刷
-                </button>
-              </div>
+                  {autoProgress ? (
+                    <>
+                      <div className="study-outline-auto-bar-wrap">
+                        <div className="study-outline-auto-bar-track" aria-hidden="true">
+                          <i style={{ width: `${Math.max(0, Math.min(100, autoProgress.percent))}%` }} />
+                        </div>
+                        <strong className="study-outline-auto-pct">{autoProgress.percent}%</strong>
+                      </div>
+                      <span className="study-outline-auto-meta">
+                        已打卡 {autoProgress.checkedInDays}/{autoProgress.targetDays} 天
+                        {" · "}
+                        {autoProgress.todayCompleted
+                          ? "今日已达标"
+                          : autoProgress.todayCheckedIn
+                            ? "今日已自动打卡"
+                            : `今日 ${autoProgress.todayStudyMinutes}分`}
+                        {autoProgress.totalStudyMinutes > 0 ? ` · 累计 ${autoProgress.totalStudyMinutes}分` : ""}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="study-outline-auto-meta">由墨墨每日同步自动更新，无需手动打勾</span>
+                  )}
+                </div>
+              ) : (
+                <div className="study-outline-steps" role="group" aria-label={`${node.title} 三步打卡`}>
+                  <button
+                    type="button"
+                    className={`study-step-pill${node.lectureDone ? " is-done" : ""}`}
+                    aria-pressed={node.lectureDone}
+                    disabled={isBusy}
+                    onClick={() => void handleToggleFlag(node, "lectureDone")}
+                  >
+                    {node.lectureDone ? <Check size={9.5} aria-hidden="true" /> : null}
+                    听课
+                  </button>
+                  <button
+                    type="button"
+                    className={`study-step-pill${node.practiceDone ? " is-done" : ""}`}
+                    aria-pressed={node.practiceDone}
+                    disabled={isBusy}
+                    onClick={() => void handleToggleFlag(node, "practiceDone")}
+                  >
+                    {node.practiceDone ? <Check size={9.5} aria-hidden="true" /> : null}
+                    刷题
+                  </button>
+                  <button
+                    type="button"
+                    className={`study-step-pill${node.reviewDone ? " is-done" : ""}`}
+                    aria-pressed={node.reviewDone}
+                    disabled={isBusy}
+                    onClick={() => void handleToggleFlag(node, "reviewDone")}
+                  >
+                    {node.reviewDone ? <Check size={9.5} aria-hidden="true" /> : null}
+                    二刷
+                  </button>
+                  <button
+                    type="button"
+                    className={`study-step-pill is-weak-toggle${node.needsReview ? " is-active" : ""}`}
+                    aria-pressed={node.needsReview}
+                    title={node.needsReview ? "取消需二刷薄弱标记" : "标记为需二刷薄弱项"}
+                    disabled={isBusy}
+                    onClick={() => void handleToggleFlag(node, "needsReview")}
+                  >
+                    <Flag size={9.5} aria-hidden="true" />
+                    需二刷
+                  </button>
+                </div>
+              )}
 
               <div className="study-outline-row-actions">
                 {isRoot ? (

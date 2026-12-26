@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent, type ReactNode, type RefObject } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from "react"
 import Link from "next/link"
 import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, PanelRightClose, PanelRightOpen, Plus, RefreshCw } from "lucide-react"
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
@@ -19,6 +19,7 @@ import {
   fetchMaimemoProgress,
   fetchStudyOverview,
   formatStudyBlockTimeRange,
+  formatVocabPlanModeBadge,
   partitionSubjectsByActivation,
   patchStudyBlock,
   resolveEffectiveStudyDate,
@@ -62,6 +63,13 @@ import { HomeLayoutSwapIcon, TodayAgentCanvas } from "./TodayAgentCanvas"
 import { TodayFocus } from "./TodayFocus"
 import { TodayFollowUpCard } from "./TodayFollowUpCard"
 import { useLocalNow } from "./useLocalNow"
+import {
+  computeVerticalDropTarget,
+  usePointerReorder,
+  type PointerContainerRect,
+  type PointerDropTarget,
+  type PointerReorderTargetRect,
+} from "./usePointerReorder"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
 /** Plan B Today home workspace: dual-mode layout (default Today-center + Agent rail, toggleable to Agent-center + Today rail). */
@@ -117,8 +125,45 @@ export function WorkspaceOverview() {
   const [feedbackError, setFeedbackError] = useState("")
   const [refreshTick, setRefreshTick] = useState(0)
   const [orcaSnapshot, setOrcaSnapshot] = useState<OrcaSnapshotResponse | null>(null)
-  const [draggingCardId, setDraggingCardId] = useState<TodayCardId | null>(null)
-  const [dragOverTarget, setDragOverTarget] = useState<{ col: "left" | "right"; cardId?: TodayCardId } | null>(null)
+
+  const cardDrag = usePointerReorder<
+    { cardId: TodayCardId; label: string },
+    PointerDropTarget<"left" | "right">
+  >({
+    resolveTarget: (clientX, clientY, payload) => {
+      const grid = centerGridRef.current
+      if (!grid) return { target: null }
+      const containers: PointerContainerRect<"left" | "right">[] = []
+      if (leftColRef.current) {
+        containers.push({ containerId: "left", rect: leftColRef.current.getBoundingClientRect() })
+      }
+      if (rightColRef.current) {
+        containers.push({ containerId: "right", rect: rightColRef.current.getBoundingClientRect() })
+      }
+      const items: PointerReorderTargetRect<"left" | "right">[] = []
+      const cardNodes = Array.from(grid.querySelectorAll<HTMLElement>("[data-today-card]"))
+      for (const node of cardNodes) {
+        const id = node.dataset.todayCard
+        const col = node.dataset.todayCol
+        if (!id || (col !== "left" && col !== "right")) continue
+        items.push({ id, containerId: col, rect: node.getBoundingClientRect() })
+      }
+      return {
+        target: computeVerticalDropTarget({
+          clientX,
+          clientY,
+          sourceId: payload.cardId,
+          items,
+          containers,
+          matchContainerAxis: true,
+        }),
+      }
+    },
+    onCommit: (payload, target) => {
+      const next = moveTodayCard(todayColumnCards, payload.cardId, target.containerId, target.insertIndex)
+      commitTodayColumnCards(next)
+    },
+  })
 
   const collapsedSet = useMemo(() => new Set<TodayCardId>(collapsedTodayCards), [collapsedTodayCards])
   const todosCollapsed = collapsedSet.has("todos")
@@ -307,15 +352,15 @@ export function WorkspaceOverview() {
       unit="px"
       className="today-right-handle"
       dataHandleId={isTodayCenter ? "home-right-agent" : "home-right-today"}
-      onDragStart={() => {
+      onResizeStart={() => {
         dragStartRightRef.current = effectiveRightWidth
         liveRightWidthRef.current = effectiveRightWidth
         setIsResizing(true)
       }}
-      onDragMove={(clientX, startX) => {
+      onResizeMove={(clientX, startX) => {
         liveRightWidthRef.current = previewRightWidth(dragStartRightRef.current + (startX - clientX))
       }}
-      onDragEnd={(_clientX, _startX, committed) => {
+      onResizeEnd={(_clientX, _startX, committed) => {
         setIsResizing(false)
         if (committed) {
           commitRightWidth(liveRightWidthRef.current)
@@ -355,51 +400,17 @@ export function WorkspaceOverview() {
     </>
   )
 
-  function handleCardDragStart(event: DragEvent, cardId: TodayCardId) {
-    event.stopPropagation()
-    setDraggingCardId(cardId)
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData("text/x-today-card", cardId)
-  }
-
-  function handleCardDragOver(event: DragEvent, col: "left" | "right", targetCardId?: TodayCardId) {
-    if (!draggingCardId) return
-    if (targetCardId && draggingCardId === targetCardId) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    if (dragOverTarget?.col !== col || dragOverTarget?.cardId !== targetCardId) {
-      setDragOverTarget({ col, cardId: targetCardId })
-    }
-  }
-
-  function handleCardDrop(event: DragEvent, col: "left" | "right", targetCardId?: TodayCardId) {
-    event.preventDefault()
-    event.stopPropagation()
-    const source = draggingCardId || (event.dataTransfer.getData("text/x-today-card") as TodayCardId)
-    setDraggingCardId(null)
-    setDragOverTarget(null)
-    if (!source) return
-    if (targetCardId && source === targetCardId) return
-    const colList = todayColumnCards[col]
-    const targetIdx = targetCardId ? colList.indexOf(targetCardId) : colList.length
-    const next = moveTodayCard(todayColumnCards, source, col, targetIdx >= 0 ? targetIdx : colList.length)
-    commitTodayColumnCards(next)
-  }
-
   function renderCardDragHandle(cardId: TodayCardId, label: string) {
+    const isDragging = cardDrag.activeDrag?.payload.cardId === cardId
     return (
       <span
-        className="today-card-drag-grip"
-        draggable
+        className={`today-card-drag-grip${isDragging ? " is-active" : ""}`}
+        data-today-card-grip={cardId}
         title={`拖拽调整「${label}」位置或跨列换位`}
         aria-label={`拖拽「${label}」卡片`}
-        onDragStart={(event) => handleCardDragStart(event, cardId)}
-        onDragEnd={() => {
-          setDraggingCardId(null)
-          setDragOverTarget(null)
-        }}
+        onPointerDown={(event) => cardDrag.beginDrag(event, { cardId, label })}
       >
-        <GripVertical size={11} aria-hidden="true" />
+        <GripVertical size={11} strokeWidth={1.9} aria-hidden="true" />
       </span>
     )
   }
@@ -424,24 +435,22 @@ export function WorkspaceOverview() {
   function renderTodayStageColumn(col: "left" | "right") {
     const colRef = col === "left" ? leftColRef : rightColRef
     const cards = todayColumnCards[col]
-    const isColDropHighlight = dragOverTarget?.col === col && !dragOverTarget.cardId
+    const activeTarget = cardDrag.activeDrag?.target ?? null
+    const isColDropActive = activeTarget?.containerId === col
+    const isColDropEmpty = isColDropActive && activeTarget?.edge === "empty"
 
     return (
       <div
         ref={colRef}
         data-today-col={col}
-        className={`today-center-col today-center-col-${col}${isColDropHighlight ? " is-col-drag-over" : ""}`}
-        onDragOver={(event) => handleCardDragOver(event, col)}
-        onDragLeave={(event) => {
-          if (event.currentTarget === event.target && dragOverTarget?.col === col) {
-            setDragOverTarget(null)
-          }
-        }}
-        onDrop={(event) => handleCardDrop(event, col)}
+        className={`today-center-col today-center-col-${col}${isColDropActive ? " is-col-drop-active" : ""}${isColDropEmpty ? " is-col-drop-empty" : ""}`}
       >
         {cards.length === 0 ? (
-          <div className="today-col-empty-dropzone" aria-label={col === "left" ? "左列空白拖放区" : "右列空白拖放区"}>
-            拖放卡片到此列
+          <div
+            className={`today-col-empty-dropzone${isColDropEmpty ? " is-drop-empty" : ""}`}
+            aria-label={col === "left" ? "左列空白拖放区" : "右列空白拖放区"}
+          >
+            {isColDropEmpty ? "松手放置到此列" : "拖放卡片到此列"}
           </div>
         ) : (
           cards.map((cardId, idx) => {
@@ -449,13 +458,18 @@ export function WorkspaceOverview() {
             const isCollapsed = collapsedSet.has(cardId)
             const nextCard = cards[idx + 1]
             const nextCollapsed = nextCard ? collapsedSet.has(nextCard) : true
-            const isCardDropOver = dragOverTarget?.col === col && dragOverTarget.cardId === cardId
+            const isDraggingCard = cardDrag.activeDrag?.payload.cardId === cardId
+            const cardDropEdge =
+              activeTarget?.containerId === col
+              && activeTarget.targetId === cardId
+              && activeTarget.edge !== "empty"
+                ? activeTarget.edge
+                : null
+            const dropStateClass = `${isDraggingCard ? " is-pointer-dragging" : ""}${cardDropEdge ? ` is-drop-${cardDropEdge}` : ""}`
 
-            const dragProps = {
+            const cardMetaProps = {
               "data-today-card": cardId,
               "data-today-col": col,
-              onDragOver: (event: DragEvent) => handleCardDragOver(event, col, cardId),
-              onDrop: (event: DragEvent) => handleCardDrop(event, col, cardId),
             }
 
             let cardElement: ReactNode = null
@@ -465,8 +479,8 @@ export function WorkspaceOverview() {
               cardElement = (
                 <section
                   ref={todosCardRef}
-                  {...dragProps}
-                  className={`today-stage-card today-stage-todos is-${todoDensity}${!isCollapsed && todayCardHeights.todos ? " has-custom-height" : ""}${isCollapsed ? " is-collapsed" : ""}${isCardDropOver ? " is-card-drag-over" : ""}`}
+                  {...cardMetaProps}
+                  className={`today-stage-card today-stage-todos is-${todoDensity}${!isCollapsed && todayCardHeights.todos ? " has-custom-height" : ""}${isCollapsed ? " is-collapsed" : ""}${dropStateClass}`}
                   data-todo-density={todoDensity}
                   style={
                     !isCollapsed && todayCardHeights.todos
@@ -516,9 +530,9 @@ export function WorkspaceOverview() {
                     unit="px"
                     className="today-card-resize-handle"
                     dataHandleId="today-card-todos"
-                    onDragStart={() => beginCardResize("todos", todosCardRef, 120)}
-                    onDragMove={(clientY, startY) => moveCardResize("todos", todosCardRef, colRef, 160, clientY, startY)}
-                    onDragEnd={(_y, _sy, committed) => endCardResize("todos", todosCardRef, committed)}
+                    onResizeStart={() => beginCardResize("todos", todosCardRef, 120)}
+                    onResizeMove={(clientY, startY) => moveCardResize("todos", todosCardRef, colRef, 160, clientY, startY)}
+                    onResizeEnd={(_y, _sy, committed) => endCardResize("todos", todosCardRef, committed)}
                     onStep={(delta) => stepCardHeight("todos", todosCardRef, 120, delta)}
                     onReset={() => resetCardHeight("todos", todosCardRef)}
                   />
@@ -526,7 +540,7 @@ export function WorkspaceOverview() {
               }
             } else if (cardId === "study") {
               cardElement = (
-                <div {...dragProps} className={`today-stage-card-slot${isCollapsed ? " is-collapsed" : ""}${isCardDropOver ? " is-card-drag-over" : ""}`}>
+                <div {...cardMetaProps} className={`today-stage-card-slot${isCollapsed ? " is-collapsed" : ""}${dropStateClass}`}>
                   <OverviewStudyStrip
                     todayKey={todayKey}
                     refreshTick={refreshTick}
@@ -552,9 +566,9 @@ export function WorkspaceOverview() {
                     unit="px"
                     className="today-card-resize-handle"
                     dataHandleId="today-card-study"
-                    onDragStart={() => beginCardResize("study", studyCardRef, 240)}
-                    onDragMove={(clientY, startY) => moveCardResize("study", studyCardRef, colRef, 148, clientY, startY)}
-                    onDragEnd={(_y, _sy, committed) => endCardResize("study", studyCardRef, committed)}
+                    onResizeStart={() => beginCardResize("study", studyCardRef, 240)}
+                    onResizeMove={(clientY, startY) => moveCardResize("study", studyCardRef, colRef, 148, clientY, startY)}
+                    onResizeEnd={(_y, _sy, committed) => endCardResize("study", studyCardRef, committed)}
                     onStep={(delta) => stepCardHeight("study", studyCardRef, 240, delta)}
                     onReset={() => resetCardHeight("study", studyCardRef)}
                   />
@@ -563,8 +577,8 @@ export function WorkspaceOverview() {
             } else if (cardId === "followup") {
               cardElement = (
                 <div
-                  {...dragProps}
-                  className={`today-stage-followup-wrap${isCollapsed ? " is-collapsed" : ""}${isCardDropOver ? " is-card-drag-over" : ""}`}
+                  {...cardMetaProps}
+                  className={`today-stage-followup-wrap${isCollapsed ? " is-collapsed" : ""}${dropStateClass}`}
                 >
                   <TodayFollowUpCard
                     waitingTodos={waiting}
@@ -582,7 +596,7 @@ export function WorkspaceOverview() {
               )
             } else if (cardId === "calendar") {
               cardElement = (
-                <div {...dragProps} className={`today-stage-card-slot${isCollapsed ? " is-collapsed" : ""}${isCardDropOver ? " is-card-drag-over" : ""}`}>
+                <div {...cardMetaProps} className={`today-stage-card-slot${isCollapsed ? " is-collapsed" : ""}${dropStateClass}`}>
                   <OverviewCalendar
                     now={now}
                     refreshTick={refreshTick}
@@ -609,9 +623,9 @@ export function WorkspaceOverview() {
                     unit="px"
                     className="today-card-resize-handle"
                     dataHandleId="today-card-calendar"
-                    onDragStart={() => beginCardResize("calendar", calendarCardRef, 320)}
-                    onDragMove={(clientY, startY) => moveCardResize("calendar", calendarCardRef, colRef, 110, clientY, startY)}
-                    onDragEnd={(_y, _sy, committed) => endCardResize("calendar", calendarCardRef, committed)}
+                    onResizeStart={() => beginCardResize("calendar", calendarCardRef, 320)}
+                    onResizeMove={(clientY, startY) => moveCardResize("calendar", calendarCardRef, colRef, 110, clientY, startY)}
+                    onResizeEnd={(_y, _sy, committed) => endCardResize("calendar", calendarCardRef, committed)}
                     onStep={(delta) => stepCardHeight("calendar", calendarCardRef, 320, delta)}
                     onReset={() => resetCardHeight("calendar", calendarCardRef)}
                   />
@@ -621,8 +635,8 @@ export function WorkspaceOverview() {
               cardElement = (
                 <div
                   id="daily-note"
-                  {...dragProps}
-                  className={`today-stage-summary-wrap${isCollapsed ? " is-collapsed" : ""}${isCardDropOver ? " is-card-drag-over" : ""}`}
+                  {...cardMetaProps}
+                  className={`today-stage-summary-wrap${isCollapsed ? " is-collapsed" : ""}${dropStateClass}`}
                 >
                   <DailySummaryPanel
                     compact
@@ -750,11 +764,11 @@ export function WorkspaceOverview() {
                 unit="%"
                 className="today-split-handle"
                 dataHandleId="today-center-split"
-                onDragStart={() => {
+                onResizeStart={() => {
                   liveSplitPercentRef.current = todayCenterSplitPercent
                   setIsResizing(true)
                 }}
-                onDragMove={(clientX) => {
+                onResizeMove={(clientX) => {
                   const grid = centerGridRef.current
                   if (!grid) return
                   const rect = grid.getBoundingClientRect()
@@ -770,7 +784,7 @@ export function WorkspaceOverview() {
                   grid.style.setProperty("--today-split-left", `${clampedPct}fr`)
                   grid.style.setProperty("--today-split-right", `${100 - clampedPct}fr`)
                 }}
-                onDragEnd={(_x, _sx, committed) => {
+                onResizeEnd={(_x, _sx, committed) => {
                   setIsResizing(false)
                   if (committed) {
                     commitTodayCenterSplitPercent(liveSplitPercentRef.current)
@@ -920,6 +934,20 @@ export function WorkspaceOverview() {
           ) : null}
         </>
       )}
+      {cardDrag.activeDrag ? (
+        <div
+          className="pointer-drag-preview"
+          data-pointer-drag-preview="today-card"
+          role="status"
+          aria-live="polite"
+          style={{
+            transform: `translate3d(${Math.round(cardDrag.activeDrag.clientX + 12)}px, ${Math.round(cardDrag.activeDrag.clientY + 12)}px, 0)`,
+          }}
+        >
+          <GripVertical size={11} aria-hidden="true" />
+          <span className="pointer-drag-preview-label">{cardDrag.activeDrag.payload.label}</span>
+        </div>
+      ) : null}
     </main>
   )
 }
@@ -1270,6 +1298,16 @@ function OverviewStudyStrip({
   const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
   const carryover = overview?.carryover ?? null
   const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
+  const vocabPlan = overview?.vocabPlan ?? null
+  const vocabPlanBadge = useMemo(
+    () => (vocabPlan && vocabPlan.enabled
+      ? formatVocabPlanModeBadge(vocabPlan.mode, {
+          enabled: vocabPlan.enabled,
+          dataStatus: vocabPlan.dataStatus,
+        })
+      : null),
+    [vocabPlan],
+  )
   const activeFocusSummary = useMemo(() => {
     const active = partitionSubjectsByActivation(overview?.subjects ?? []).active
     if (active.length === 0) return null
@@ -1377,6 +1415,48 @@ function OverviewStudyStrip({
 
       {!collapsed ? (
         <>
+          {vocabPlan && vocabPlan.enabled && vocabPlanBadge ? (
+            <Link
+              href="/study"
+              className="today-study-vocab-strip tabular-nums"
+              data-overview-vocab-plan="true"
+              data-vocab-plan-mode={vocabPlan.mode}
+              title={vocabPlan.headline || "查看英语一智能背词规划"}
+            >
+              <div className="today-study-vocab-left">
+                <span className={`today-vocab-mode-dot tone-${vocabPlanBadge.tone}`} aria-hidden="true" />
+                <span className="today-vocab-mode-label">{vocabPlanBadge.label}</span>
+                {vocabPlan.autoCompletion.totalPlannedWords > 0 ? (
+                  <span className="today-vocab-pct">
+                    {vocabPlan.autoCompletion.percent}%（{vocabPlan.autoCompletion.finishedWords}/{vocabPlan.autoCompletion.totalPlannedWords}词）
+                  </span>
+                ) : null}
+              </div>
+              <div className="today-study-vocab-badges">
+                {vocabPlan.checkedInToday ? (
+                  <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
+                    今日已自动打卡
+                  </span>
+                ) : null}
+                {(overview?.streakDays ?? 0) > 0 ? (
+                  <span
+                    className="today-vocab-streak-badge"
+                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
+                    title={`累计墨墨自动打卡 ${vocabPlan.checkedInDays} 天`}
+                  >
+                    连卡 {overview!.streakDays} 天
+                  </span>
+                ) : vocabPlan.checkedInDays > 0 ? (
+                  <span
+                    className="today-vocab-streak-badge"
+                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
+                  >
+                    连卡 {vocabPlan.checkedInDays} 天
+                  </span>
+                ) : null}
+              </div>
+            </Link>
+          ) : null}
           <MaimemoProgressStrip
             data={maimemo}
             carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}

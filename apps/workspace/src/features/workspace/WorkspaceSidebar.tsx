@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type DragEvent,
   type ReactNode,
 } from "react"
 import {
@@ -39,10 +38,19 @@ import { getPersonaJson } from "@/shared/api/personaApi"
 import { DESKTOP_UPDATE_FOCUS_EVENT, DESKTOP_UPDATE_HREF } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
-  reorderSidebarItemIds,
   sortWithPinAndOrder,
   type SidebarSectionId,
 } from "./appearance"
+import {
+  computeSectionSwapTarget,
+  computeVerticalDropTarget,
+  isHoveringDisallowedItem,
+  reorderIdsByDropEdge,
+  usePointerReorder,
+  type PointerDropTarget,
+  type PointerReorderTargetRect,
+  type SectionSwapDropTarget,
+} from "./usePointerReorder"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
 import { useDesktopSession } from "./DesktopPairingGate"
 import {
@@ -232,12 +240,7 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [avatarFeedback, setAvatarFeedback] = useState<{ tone: "info" | "error"; text: string } | null>(null)
 
-  // Drag state for section swap & item reorder
-  const [draggingSection, setDraggingSection] = useState<SidebarSectionId | null>(null)
-  const [dragOverSection, setDragOverSection] = useState<SidebarSectionId | null>(null)
-  const [draggingItem, setDraggingItem] = useState<{ kind: SidebarSectionId; id: string } | null>(null)
-  const [dragOverItem, setDragOverItem] = useState<{ kind: SidebarSectionId; id: string } | null>(null)
-
+  const sidebarScrollRef = useRef<HTMLDivElement>(null)
   const avatarSectionRef = useRef<HTMLDivElement>(null)
   const avatarTriggerRef = useRef<HTMLButtonElement>(null)
   const avatarFileInputRef = useRef<HTMLInputElement>(null)
@@ -382,65 +385,129 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     }
   }
 
-  function handleSectionDragStart(event: DragEvent, sectionId: SidebarSectionId) {
-    event.stopPropagation()
-    setDraggingSection(sectionId)
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData("text/x-sidebar-section", sectionId)
+  const sectionDrag = usePointerReorder<
+    { sectionId: SidebarSectionId; label: string },
+    SectionSwapDropTarget<SidebarSectionId>
+  >({
+    resolveTarget: (_clientX, clientY, payload) => {
+      const container = sidebarScrollRef.current
+      if (!container) return { target: null }
+      const nodes = Array.from(container.querySelectorAll<HTMLElement>("[data-sidebar-section]"))
+      const sections: Array<{ id: SidebarSectionId; rect: DOMRect }> = []
+      for (const node of nodes) {
+        const id = node.dataset.sidebarSection
+        if (id === "sessions" || id === "projects") {
+          sections.push({ id, rect: node.getBoundingClientRect() })
+        }
+      }
+      return {
+        target: computeSectionSwapTarget({
+          clientY,
+          sourceId: payload.sectionId,
+          sections,
+        }),
+      }
+    },
+    onCommit: (payload, target) => {
+      if (target.targetId !== payload.sectionId) {
+        swapSidebarSections()
+      }
+    },
+  })
+
+  const itemDrag = usePointerReorder<
+    { kind: SidebarSectionId; id: string; label: string; pinned: boolean },
+    PointerDropTarget<SidebarSectionId>
+  >({
+    resolveTarget: (clientX, clientY, payload) => {
+      const container = sidebarScrollRef.current
+      if (!container) return { target: null }
+      const attr = payload.kind === "sessions" ? "data-sidebar-session-id" : "data-sidebar-project-id"
+      const nodes = Array.from(container.querySelectorAll<HTMLElement>(`[${attr}]`))
+      const items: PointerReorderTargetRect<SidebarSectionId>[] = []
+      for (const node of nodes) {
+        const id = payload.kind === "sessions" ? node.dataset.sidebarSessionId : node.dataset.sidebarProjectId
+        if (!id) continue
+        items.push({ id, containerId: payload.kind, rect: node.getBoundingClientRect() })
+      }
+      const pinnedSet = new Set(payload.kind === "sessions" ? pinnedSessionIds : pinnedProjectIds)
+      const canDropOnItem = (targetId: string) => pinnedSet.has(targetId) === payload.pinned
+
+      if (isHoveringDisallowedItem(clientY, payload.id, items, canDropOnItem)) {
+        return {
+          target: null,
+          blockedHint: payload.pinned ? "仅限置顶区内排序" : "仅限普通区内排序",
+        }
+      }
+
+      return {
+        target: computeVerticalDropTarget({
+          clientX,
+          clientY,
+          sourceId: payload.id,
+          items,
+          canDropOnItem,
+        }),
+        blockedHint: null,
+      }
+    },
+    onCommit: (payload, target) => {
+      if (!target.targetId || target.edge === "empty") return
+      if (payload.kind === "sessions") {
+        const visibleIds = sortedSessions.map((item) => item.conversationId)
+        const nextOrder = reorderIdsByDropEdge(
+          visibleIds,
+          pinnedSessionIds,
+          payload.id,
+          target.targetId,
+          target.edge,
+        )
+        if (nextOrder) commitSessionOrder(nextOrder)
+      } else {
+        const visibleIds = sortedProjects.map((item) => item.id)
+        const nextOrder = reorderIdsByDropEdge(
+          visibleIds,
+          pinnedProjectIds,
+          payload.id,
+          target.targetId,
+          target.edge,
+        )
+        if (nextOrder) commitProjectOrder(nextOrder)
+      }
+    },
+  })
+
+  function renderSectionDragGrip(sectionId: SidebarSectionId) {
+    const isSessions = sectionId === "sessions"
+    const label = isSessions ? "对话分组" : "项目分组"
+    const isActive = sectionDrag.activeDrag?.payload.sectionId === sectionId
+    return (
+      <span
+        className={`sidebar-section-drag-grip${isActive ? " is-active" : ""}`}
+        data-sidebar-section-grip={sectionId}
+        title={isSessions ? "拖拽与项目分组互换顺序" : "拖拽与对话分组互换顺序"}
+        aria-label={isSessions ? "拖拽调整对话分组顺序" : "拖拽调整项目分组顺序"}
+        onPointerDown={(event) => sectionDrag.beginDrag(event, { sectionId, label })}
+      >
+        <GripVertical size={11} strokeWidth={1.9} aria-hidden="true" />
+      </span>
+    )
   }
 
-  function handleSectionDragOver(event: DragEvent, targetSection: SidebarSectionId) {
-    if (!draggingSection || draggingSection === targetSection) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    if (dragOverSection !== targetSection) setDragOverSection(targetSection)
-  }
-
-  function handleSectionDrop(event: DragEvent, targetSection: SidebarSectionId) {
-    event.preventDefault()
-    const source = draggingSection || (event.dataTransfer.getData("text/x-sidebar-section") as SidebarSectionId)
-    setDraggingSection(null)
-    setDragOverSection(null)
-    if (source && source !== targetSection) {
-      swapSidebarSections()
-    }
-  }
-
-  function handleItemDragStart(event: DragEvent, kind: SidebarSectionId, id: string) {
-    event.stopPropagation()
-    setDraggingItem({ kind, id })
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData("text/x-sidebar-item", `${kind}:${id}`)
-  }
-
-  function handleItemDragOver(event: DragEvent, kind: SidebarSectionId, targetId: string) {
-    if (!draggingItem || draggingItem.kind !== kind || draggingItem.id === targetId) return
-    const pinnedList = kind === "sessions" ? pinnedSessionIds : pinnedProjectIds
-    const pinnedSet = new Set(pinnedList)
-    if (pinnedSet.has(draggingItem.id) !== pinnedSet.has(targetId)) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    if (!dragOverItem || dragOverItem.kind !== kind || dragOverItem.id !== targetId) {
-      setDragOverItem({ kind, id: targetId })
-    }
-  }
-
-  function handleItemDrop(event: DragEvent, kind: SidebarSectionId, targetId: string) {
-    event.preventDefault()
-    event.stopPropagation()
-    const source = draggingItem
-    setDraggingItem(null)
-    setDragOverItem(null)
-    if (!source || source.kind !== kind || source.id === targetId) return
-    if (kind === "sessions") {
-      const visibleIds = sortedSessions.map((item) => item.conversationId)
-      const nextOrder = reorderSidebarItemIds(visibleIds, pinnedSessionIds, source.id, targetId)
-      if (nextOrder) commitSessionOrder(nextOrder)
-    } else {
-      const visibleIds = sortedProjects.map((item) => item.id)
-      const nextOrder = reorderSidebarItemIds(visibleIds, pinnedProjectIds, source.id, targetId)
-      if (nextOrder) commitProjectOrder(nextOrder)
-    }
+  function renderItemDragGrip(kind: SidebarSectionId, id: string, title: string, pinned: boolean) {
+    const isActive = itemDrag.activeDrag?.payload.kind === kind && itemDrag.activeDrag.payload.id === id
+    return (
+      <span
+        className={`sidebar-item-drag-grip${isActive ? " is-active" : ""}`}
+        data-sidebar-item-grip={kind}
+        data-sidebar-item-id={id}
+        title={pinned ? "拖拽调整置顶区排序（仅限置顶区内）" : "拖拽调整排序（仅限普通区内）"}
+        aria-label={`拖拽排序：${title}`}
+        onPointerDown={(event) => itemDrag.beginDrag(event, { kind, id, label: title, pinned })}
+      >
+        <GripVertical size={10} strokeWidth={1.9} aria-hidden="true" />
+      </span>
+    )
   }
 
   async function handleNewSessionClick() {
@@ -474,31 +541,20 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     }
 
     const pinnedSet = new Set(pinnedSessionIds)
+    const isDraggingThisSection = sectionDrag.activeDrag?.payload.sectionId === "sessions"
+    const sectionTargetEdge = sectionDrag.activeDrag?.target?.targetId === "sessions"
+      ? sectionDrag.activeDrag.target.edge
+      : null
 
     return (
       <section
         key="sessions"
         data-sidebar-section="sessions"
-        className={`sidebar-section sidebar-sessions-section${sidebarSessionsCollapsed ? " is-collapsed" : ""}${dragOverSection === "sessions" ? " is-section-drag-over" : ""}`}
+        className={`sidebar-section sidebar-sessions-section${sidebarSessionsCollapsed ? " is-collapsed" : ""}${isDraggingThisSection ? " is-pointer-dragging" : ""}${sectionTargetEdge ? ` is-section-drop-${sectionTargetEdge}` : ""}`}
         aria-label="对话列表"
-        onDragOver={(event) => handleSectionDragOver(event, "sessions")}
-        onDragLeave={() => {
-          if (dragOverSection === "sessions") setDragOverSection(null)
-        }}
-        onDrop={(event) => handleSectionDrop(event, "sessions")}
       >
-        <div
-          className="sidebar-section-head"
-          draggable
-          onDragStart={(event) => handleSectionDragStart(event, "sessions")}
-          onDragEnd={() => {
-            setDraggingSection(null)
-            setDragOverSection(null)
-          }}
-        >
-          <span className="sidebar-section-drag-grip" title="拖拽与项目分组互换顺序" aria-hidden="true">
-            <GripVertical size={10} />
-          </span>
+        <div className="sidebar-section-head">
+          {renderSectionDragGrip("sessions")}
           <button
             type="button"
             className="sidebar-section-toggle"
@@ -555,25 +611,23 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
               sortedSessions.map((conv) => {
                 const isPinned = pinnedSet.has(conv.conversationId)
                 const isActive = chatRouteActive && activeConversationId === conv.conversationId
-                const isDragOver = dragOverItem?.kind === "sessions" && dragOverItem.id === conv.conversationId
+                const isDraggingRow =
+                  itemDrag.activeDrag?.payload.kind === "sessions"
+                  && itemDrag.activeDrag.payload.id === conv.conversationId
+                const rowDropEdge =
+                  itemDrag.activeDrag?.payload.kind === "sessions"
+                  && itemDrag.activeDrag.target?.targetId === conv.conversationId
+                  && itemDrag.activeDrag.target.edge !== "empty"
+                    ? itemDrag.activeDrag.target.edge
+                    : null
                 return (
                   <div
                     key={conv.conversationId}
-                    draggable
                     data-sidebar-session-id={conv.conversationId}
                     data-pinned={isPinned ? "true" : "false"}
-                    className={`sidebar-sortable-row${isActive ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDragOver ? " is-drag-over" : ""}`}
-                    onDragStart={(event) => handleItemDragStart(event, "sessions", conv.conversationId)}
-                    onDragOver={(event) => handleItemDragOver(event, "sessions", conv.conversationId)}
-                    onDragLeave={() => {
-                      if (dragOverItem?.id === conv.conversationId) setDragOverItem(null)
-                    }}
-                    onDrop={(event) => handleItemDrop(event, "sessions", conv.conversationId)}
-                    onDragEnd={() => {
-                      setDraggingItem(null)
-                      setDragOverItem(null)
-                    }}
+                    className={`sidebar-sortable-row${isActive ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDraggingRow ? " is-pointer-dragging" : ""}${rowDropEdge ? ` is-drop-${rowDropEdge}` : ""}`}
                   >
+                    {renderItemDragGrip("sessions", conv.conversationId, conv.title, isPinned)}
                     <button
                       type="button"
                       className={`nav-item sidebar-session-item${isActive ? " active" : ""}`}
@@ -644,31 +698,20 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     }
 
     const pinnedSet = new Set(pinnedProjectIds)
+    const isDraggingThisSection = sectionDrag.activeDrag?.payload.sectionId === "projects"
+    const sectionTargetEdge = sectionDrag.activeDrag?.target?.targetId === "projects"
+      ? sectionDrag.activeDrag.target.edge
+      : null
 
     return (
       <section
         key="projects"
         data-sidebar-section="projects"
-        className={`sidebar-section sidebar-projects-section${sidebarProjectsCollapsed ? " is-collapsed" : ""}${dragOverSection === "projects" ? " is-section-drag-over" : ""}`}
+        className={`sidebar-section sidebar-projects-section${sidebarProjectsCollapsed ? " is-collapsed" : ""}${isDraggingThisSection ? " is-pointer-dragging" : ""}${sectionTargetEdge ? ` is-section-drop-${sectionTargetEdge}` : ""}`}
         aria-label="活跃项目"
-        onDragOver={(event) => handleSectionDragOver(event, "projects")}
-        onDragLeave={() => {
-          if (dragOverSection === "projects") setDragOverSection(null)
-        }}
-        onDrop={(event) => handleSectionDrop(event, "projects")}
       >
-        <div
-          className="sidebar-section-head"
-          draggable
-          onDragStart={(event) => handleSectionDragStart(event, "projects")}
-          onDragEnd={() => {
-            setDraggingSection(null)
-            setDragOverSection(null)
-          }}
-        >
-          <span className="sidebar-section-drag-grip" title="拖拽与对话分组互换顺序" aria-hidden="true">
-            <GripVertical size={10} />
-          </span>
+        <div className="sidebar-section-head">
+          {renderSectionDragGrip("projects")}
           <button
             type="button"
             className="sidebar-section-toggle"
@@ -713,25 +756,23 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
               sortedProjects.map((project) => {
                 const selected = pathname === "/plan" && activeProjectId === project.id
                 const isPinned = pinnedSet.has(project.id)
-                const isDragOver = dragOverItem?.kind === "projects" && dragOverItem.id === project.id
+                const isDraggingRow =
+                  itemDrag.activeDrag?.payload.kind === "projects"
+                  && itemDrag.activeDrag.payload.id === project.id
+                const rowDropEdge =
+                  itemDrag.activeDrag?.payload.kind === "projects"
+                  && itemDrag.activeDrag.target?.targetId === project.id
+                  && itemDrag.activeDrag.target.edge !== "empty"
+                    ? itemDrag.activeDrag.target.edge
+                    : null
                 return (
                   <div
                     key={project.id}
-                    draggable
                     data-sidebar-project-id={project.id}
                     data-pinned={isPinned ? "true" : "false"}
-                    className={`sidebar-sortable-row${selected ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDragOver ? " is-drag-over" : ""}`}
-                    onDragStart={(event) => handleItemDragStart(event, "projects", project.id)}
-                    onDragOver={(event) => handleItemDragOver(event, "projects", project.id)}
-                    onDragLeave={() => {
-                      if (dragOverItem?.id === project.id) setDragOverItem(null)
-                    }}
-                    onDrop={(event) => handleItemDrop(event, "projects", project.id)}
-                    onDragEnd={() => {
-                      setDraggingItem(null)
-                      setDragOverItem(null)
-                    }}
+                    className={`sidebar-sortable-row${selected ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDraggingRow ? " is-pointer-dragging" : ""}${rowDropEdge ? ` is-drop-${rowDropEdge}` : ""}`}
                   >
+                    {renderItemDragGrip("projects", project.id, project.name, isPinned)}
                     <Link
                       href={`/plan?project=${encodeURIComponent(project.id)}`}
                       title={project.name}
@@ -801,7 +842,7 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
         ) : null}
       </div>
 
-      <div className="sidebar-scroll">
+      <div ref={sidebarScrollRef} className="sidebar-scroll">
         {/* Section 1: 5 Core Primary Navigation Items */}
         <nav className="nav-group sidebar-core-nav" aria-label="日常核心">
           {PRIMARY_NAV_ITEMS.map(({ id, href, label, icon: Icon, matches }) => {
@@ -968,6 +1009,39 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
           </div>
         ) : null}
       </div>
+
+      {sectionDrag.activeDrag ? (
+        <div
+          className="pointer-drag-preview"
+          data-pointer-drag-preview="sidebar-section"
+          role="status"
+          aria-live="polite"
+          style={{
+            transform: `translate3d(${Math.round(sectionDrag.activeDrag.clientX + 12)}px, ${Math.round(sectionDrag.activeDrag.clientY + 12)}px, 0)`,
+          }}
+        >
+          <GripVertical size={11} aria-hidden="true" />
+          <span className="pointer-drag-preview-label">{sectionDrag.activeDrag.payload.label}</span>
+        </div>
+      ) : null}
+
+      {itemDrag.activeDrag ? (
+        <div
+          className={`pointer-drag-preview${itemDrag.activeDrag.blockedHint ? " is-blocked" : ""}`}
+          data-pointer-drag-preview="sidebar-item"
+          role="status"
+          aria-live="polite"
+          style={{
+            transform: `translate3d(${Math.round(itemDrag.activeDrag.clientX + 12)}px, ${Math.round(itemDrag.activeDrag.clientY + 12)}px, 0)`,
+          }}
+        >
+          <GripVertical size={11} aria-hidden="true" />
+          <span className="pointer-drag-preview-label">{itemDrag.activeDrag.payload.label}</span>
+          {itemDrag.activeDrag.blockedHint ? (
+            <small className="pointer-drag-preview-hint">{itemDrag.activeDrag.blockedHint}</small>
+          ) : null}
+        </div>
+      ) : null}
     </aside>
   )
 }

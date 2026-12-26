@@ -16,6 +16,7 @@ import {
   type LlmConfigPayload,
   type LlmTestResult,
   type MaimemoConfigPayload,
+  type MaimemoRefreshResult,
   type MaimemoTestResult,
   type OrcaConfigPayload,
   type SchedulerId,
@@ -35,6 +36,11 @@ export type SystemApiMutator = <T>(path: string, body: unknown, init?: RequestIn
 export interface MaimemoConfigUpdateInput {
   apiKey?: string
   clearApiKey?: boolean
+  refreshToken?: string | null
+  clearRefreshToken?: boolean
+  accessToken?: string
+  accessTokenExpiresAt?: string
+  refreshTokenExpiresAt?: string
   book?: string | null
   dailyGoal?: number | null
   cacheSeconds?: number | null
@@ -135,13 +141,49 @@ export async function updateMaimemoConfig(
   options: { mutator?: SystemApiMutator } = {},
 ): Promise<MaimemoConfigPayload | null> {
   const body: Record<string, unknown> = {}
+  const trimmedApiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : ""
+  const trimmedRefreshToken = typeof input.refreshToken === "string" ? input.refreshToken.trim() : ""
+
+  if (trimmedApiKey && trimmedRefreshToken) {
+    throw new PersonaApiError("invalid_config", 400, { error: "invalid_config" }, "invalid_config")
+  }
+  if (input.clearApiKey === true && trimmedApiKey) {
+    throw new PersonaApiError("invalid_config", 400, { error: "invalid_config" }, "invalid_config")
+  }
+  if (input.clearRefreshToken === true && trimmedRefreshToken) {
+    throw new PersonaApiError("invalid_config", 400, { error: "invalid_config" }, "invalid_config")
+  }
+
   if (input.clearApiKey === true) {
     body.clearApiKey = true
   } else if (input.apiKey !== undefined) {
-    const trimmed = input.apiKey.trim()
-    assertNotMaskedSecret(trimmed)
-    body.apiKey = trimmed
+    assertNotMaskedSecret(trimmedApiKey)
+    body.apiKey = trimmedApiKey
   }
+
+  if (input.clearRefreshToken === true) {
+    body.clearRefreshToken = true
+  } else if (input.refreshToken === null) {
+    body.refreshToken = null
+  } else if (input.refreshToken !== undefined) {
+    assertNotMaskedSecret(trimmedRefreshToken)
+    body.refreshToken = trimmedRefreshToken
+  }
+
+  if (input.accessToken !== undefined) {
+    const trimmedAccess = input.accessToken.trim()
+    assertNotMaskedSecret(trimmedAccess)
+    if (trimmedAccess) {
+      body.accessToken = trimmedAccess
+    }
+  }
+  if (typeof input.accessTokenExpiresAt === "string" && input.accessTokenExpiresAt.trim()) {
+    body.accessTokenExpiresAt = input.accessTokenExpiresAt.trim()
+  }
+  if (typeof input.refreshTokenExpiresAt === "string" && input.refreshTokenExpiresAt.trim()) {
+    body.refreshTokenExpiresAt = input.refreshTokenExpiresAt.trim()
+  }
+
   if (input.book !== undefined) {
     body.book = input.book === null ? null : input.book.trim() || null
   }
@@ -152,11 +194,35 @@ export async function updateMaimemoConfig(
     body.cacheSeconds = input.cacheSeconds
   }
   if (Object.keys(body).length === 0) {
-    throw new PersonaApiError("invalid_config", 400)
+    throw new PersonaApiError("invalid_config", 400, { error: "invalid_config" }, "invalid_config")
   }
   const mutator = options.mutator ?? putPersonaJson
   const raw = await mutator<unknown>("/api/integrations/maimemo/config", body)
   return normalizeMaimemoTopology(raw)
+}
+
+export async function refreshMaimemoOidcToken(options: {
+  mutator?: SystemApiMutator
+} = {}): Promise<MaimemoRefreshResult> {
+  const mutator = options.mutator ?? postPersonaJson
+  const raw = await mutator<Record<string, unknown>>("/api/integrations/maimemo/refresh", {})
+  const ok = raw?.ok === true
+  return {
+    ok,
+    status: typeof raw?.status === "string" && raw.status.trim() ? raw.status.trim() : ok ? "ok" : "error",
+    accessTokenExpiresAt:
+      typeof raw?.accessTokenExpiresAt === "string" && raw.accessTokenExpiresAt.trim()
+        ? raw.accessTokenExpiresAt.trim()
+        : null,
+    lastRefreshAt:
+      typeof raw?.lastRefreshAt === "string" && raw.lastRefreshAt.trim()
+        ? raw.lastRefreshAt.trim()
+        : null,
+    errorMessage:
+      typeof raw?.errorMessage === "string" && raw.errorMessage.trim()
+        ? raw.errorMessage.trim()
+        : null,
+  }
 }
 
 export async function testMaimemoConnection(
@@ -435,12 +501,45 @@ export async function clearSystemQueueFailures(
 export function describeMaimemoConfigError(error: unknown, fallback: string): string {
   if (error instanceof PersonaApiError) {
     const code = (error.code || error.message).trim()
+    if (error.status === 503 || code === "oidc_encryption_key_required") {
+      return "服务端尚未配置有效加密密钥，需先在 VM 配置 MAIMEMO_TOKEN_ENCRYPTION_KEY（至少 32 字节随机值）。"
+    }
+    if (code === "decryption_failed") {
+      return "已保存的 OIDC 凭据解密失败，请确认加密密钥或先清除授权后重新导入。"
+    }
     if (error.status === 429 || code === "rate_limited") return "测试过于频繁，请 5 秒后再试。"
-    if (code === "unconfigured") return "尚未配置墨墨 API Key。"
-    if (code === "invalid_config" || error.status === 400) return "配置参数格式无效，请检查 Key（不可提交掩码）、每日目标（1–100000）与缓存时间（15–86400）。"
-    if (error.status === 409 || code === "configuration_changed") return "配置已变更，请重新同步。"
+    if (code === "unconfigured") return "尚未配置墨墨凭据（请先导入 OIDC refresh_token 或配置静态 API Key）。"
+    if (code === "invalid_config" || error.status === 400) {
+      return "配置参数格式无效，请检查令牌/密钥（不可提交掩码或混用）、每日目标（1–100000）与缓存时间（15–86400）。"
+    }
+    if (error.status === 409 || code === "configuration_changed") return "墨墨配置已变更，请刷新后重试。"
     if (code === "windows_required") return "此管理能力仅对 Web 或已配对 Windows 桌面端开放。"
     if (error.status === 403) return "当前来源无权修改墨墨配置。"
+  }
+  return fallback
+}
+
+export function describeMaimemoRefreshError(error: unknown, fallback: string): string {
+  if (error instanceof PersonaApiError) {
+    const code = (error.code || error.message).trim()
+    if (error.status === 400 || code === "unconfigured") {
+      return "尚未配置 OIDC refresh_token，无法执行刷新。"
+    }
+    if (error.status === 409 || code === "configuration_changed") {
+      return "刷新期间墨墨配置已变更，请刷新状态后重试。"
+    }
+    if (error.status === 503 || code === "oidc_encryption_key_required") {
+      return "服务端未配置 MAIMEMO_TOKEN_ENCRYPTION_KEY，无法解密或写入 OIDC 凭据。"
+    }
+    if (code === "decryption_failed") {
+      return "已保存的 OIDC 凭据解密失败，请先清除 OIDC 授权后重新导入。"
+    }
+    if (code === "windows_required") {
+      return "Token 刷新仅对 Web 或已配对 Windows 桌面端开放。"
+    }
+    if (error.status === 403) {
+      return "当前来源无权刷新墨墨 Token。"
+    }
   }
   return fallback
 }

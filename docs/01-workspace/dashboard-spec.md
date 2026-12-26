@@ -865,6 +865,59 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | 实时交互闭环（浅色） | 依次触发快捷选项回复（`#7`）、自定义回复（`#11`）、派单提交（清空标题/内容）与「请求 Orca 同步」（4 条 `POST /api/projects/:id/orca/commands` 均命中精确契约），并验证页内二次确认解绑条（零 `window.confirm`） | `0` | `0 / 0` |
 | 深色 `1440×900`（`rgb(25, 24, 22)`） | 深色温润鼠尾草对比清晰、`Orca 群组 · person agent` 与 `已投递` 回执完整无裁切 | `0` | `0 / 0` |
 
+## 多端架构分工与 Web SSR 极简门户规范（Item 121）
+
+基于本地 `develop@41284fe4`（`v1.5.0` 主干）在独立前端分支 `feat/web-minimal-portal` 交付，正式确立三端架构分工并实现构建期 + 运行期双保险隔离：
+
+### 1. 三端架构分工定案
+
+| 端形态 | 构建/运行态 | 定位与职责 | 核心路由与能力 |
+| --- | --- | --- | --- |
+| **Web SSR（生产域名 / 默认 `npm run build`）** | `NEXT_PUBLIC_WORKSPACE_RUNTIME="web-portal"` | 极简设备分发、扫码配对与系统急救门户（`WebMinimalPortal.tsx`） | 访问 `/` 或任意旧日常路由（`/plan`、`/study`、`/calendar`、`/ai*`、`/system` 等）均收口至居中 `1040px` 极简门户（`/system` 与 `#rescue` 自动展开急救控制面），不再暴露日常工作台侧栏、Agent 画布、命令面板或待办/考研编辑页 |
+| **Windows 桌面本地静态包（`export:desktop`）** | `NEXT_EXPORT=1` 自动锁定 `NEXT_PUBLIC_WORKSPACE_RUNTIME="desktop"` + `NEXT_PUBLIC_DESKTOP_BUNDLE="1"` | 完整全功能主工作台（零裁减、零误伤） | 完整保留全部路由与能力：首页双模式、多栏自由拉伸、Obsidian 快捷键与命令面板、左栏对话/项目置顶排序、计划/日历/考研大纲与墨墨诊断/四层记忆与复盘/项目 Orca 协同/交互式系统控制面 |
+| **Android 统一包** | 原生 Kotlin/Compose（Mobile API v1） | 手机 + 平板大屏自适应客户端 | 扫码配对（`today://pair?v=1&...`）、移动日常工作台与离线体验 |
+
+### 2. 双构建态隔离与旧版壳兼容（`next.config.mjs` + `workspaceRuntime.ts` + `ApplicationFrame.tsx`）
+
+- **构建期锁定**：`apps/workspace/next.config.mjs` 在 `process.env.NEXT_EXPORT === "1"` 时强制注入 `env: { NEXT_PUBLIC_WORKSPACE_RUNTIME: "desktop", NEXT_PUBLIC_DESKTOP_BUNDLE: "1" }`（`export-desktop-static.mjs` 同步注入）；非静态导出默认注入 `"web-portal"`，允许外部显式传 `NEXT_PUBLIC_WORKSPACE_RUNTIME=desktop` 覆盖用于本地调试。
+- **运行期纯函数校验**：`resolveWorkspaceRuntimeMode({ envRuntime, isDesktopBundleEnv, isLocalDesktopOrigin })` 在命中本地桌面源（`tauri.localhost` / `*.tauri.localhost` / `tauri:`）、桌面打包标记或显式 `desktop` 环境变量时一律返回 `"desktop"`，其余一律返回 `"web-portal"`；`ApplicationFrame.tsx` 首帧仅读编译期 `getBuildWorkspaceRuntimeMode()`，客户端 `useEffect` 同步 `detectClientWorkspaceRuntimeMode()`，实现 **零 React SSR hydration mismatch**。
+- **旧版远程 Tauri 桌面壳兼容（item 77）**：`WebMinimalPortal.tsx` 顶部继续保留 `isLegacyRemoteDesktopShell()` 检测与可关闭单行鼠尾草升级引导条（「前往下载」直达 `#client-downloads`），保障旧版远程套壳用户平滑升级。
+
+### 3. Web 极简门户结构与 3 大核心区（Plan B 温润鼠尾草）
+
+- **极简顶栏（`46px`）**：左侧 `Today` 几何品牌图标 + 字标 + `设备与急救门户` 胶囊标签；右侧 `Persona API` 在线/降级/离线状态点（点击刷新全部健康与版本数据）+ 浅/深色主题切换按钮；零导航噪音、零搜索框、零侧边栏。
+- **核心区 1 · 客户端下载分发（`#client-downloads`）**：复用 `releasesApi.ts` 读取 `GET /api/releases/latest`，并排展示 **Windows 桌面端（Today · 完整本地工作台）** 与 **Android 端（Today · 手机 + 平板自适应）** 最新版本号、构建号（`Build #N`）、体积/发布时间/文件名、可展开更新说明、SHA-256 短指纹一键复制与直链下载按钮；无包或接口异常时优雅降级提示。
+- **核心区 2 · 扫码配对与设备安全中心（`#mobile-pairing`）**：复用 `MobileDevicesPanel`、`qrCodeEncoder.ts` 与 `mobilePairingQr.ts`，支持一键生成 5 分钟配对码 + 100% 本地 SVG 二维码（深浅主题均保持纯白 `#ffffff` 静区 + `#000000` 黑码、`today://pair?v=1&...` 协议不变）+ 倒计时/过期遮罩；设备清单展示 `Windows` / `Android` 平台徽标与图标、版本、最近活跃时间，支持就地重命名与**页内二次确认立即吊销设备令牌**（零 `window.confirm`）。
+- **核心区 3 · 服务健康底线与系统急救控制面（`#rescue`）**：
+  - 始终一览 8 项核心服务健康摘要卡片（`Persona API`、`SQLite` 含项目/待办/记忆计数、`LLM / Agent`、`Telegram`、`墨墨背单词`、`Orca 协同`、`定时任务`、`后台队列` 含失败数告警）；
+  - 默认折叠，访问 `/system`、`#rescue` 或点击任意服务节点 / 「展开急救控制面」即刻展开并完整复用 `TopologyControlPanel.tsx`（LLM / 墨墨 / Orca / Telegram / 定时任务在线配置、测试连通、立即同步与页内确认清密钥）、`SchedulersControlPanel` 与后台队列失败明细筛选/单条与批量重试/页内确认清理。
+
+### 4. Headless Chrome `1440×900` 双构建态真机实测结果（Item 121）
+
+| 构建态 / 页面 / 主题 | 关键实测验证 | `overflowX / overflowY` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| Web SSR `/` 浅色 `1440×900`（`rgb(242, 237, 228)`） | `data-workspace-runtime="web-portal"`，零左侧栏与 Agent 画布；Windows & Android 双端下载卡（含 `v1.5.0` / `Build #150` / SHA256 复制）、100% 本地 SVG 二维码（纯白 `rgb(255, 255, 255)` 静区）+ 3 台已配对设备（Windows / Android 徽标）与 8 项核心服务健康卡片一屏呈现；访问 `/plan` 与 `/study` 均落入 `web-portal` 且零日常工作台暴露 | `0 / -` | `0 / 0` |
+| Web SSR `/system` 深色急救展开态 `1440×900`（`rgb(25, 24, 22)`） | 自动展开急救控制面（`data-rescue-expanded="true"`），8 服务节点状态在线、墨墨 OpenAPI 在线配置表单、定时任务启停/时间/立即运行与后台队列 `2 项失败` 明细完整可用 | `0 / -` | `0 / 0` |
+| 桌面端静态导出包（`export:desktop`）`/` 浅色 `1440×900` | `data-desktop-shell="tauri"`，绝不进入 `web-portal`；左栏（`180px`）+ 今日卡片组 + 右侧 Agent 栏（`364px`）+ 无边框窗口三键 100% 完整零回归 | `0 / 0` | `0 / 0` |
+
+## 墨墨 OIDC 自动续期控制面与智能背词自动规划规范（Item 133）
+
+基于 `feat/pointer-drag-reorder`（`7bbbc2e`）在独立前端分支 `feat/workspace-maimemo-oidc-and-smart-vocab` 交付，严格对齐后端 `28ab3115` 契约，Web SSR 急救门户与 Windows 桌面本地静态包（`export:desktop`）1:1 平权透传、零 `window.confirm` / `alert` / `prompt`：
+
+### 1. `/system` 与 Web 急救门户共用墨墨 OIDC 控制面（`TopologyControlPanel.tsx`）
+
+- **状态与生命周期透视**：节点卡片与展开抽屉顶部展示认证模式徽标（`OIDC 自动续期` / `静态 API Key` / `未配置`）、加密保护状态徽标（`已加密保护`；`encryptionConfigured === false` 时提示「需先在 VM 配置 `MAIMEMO_TOKEN_ENCRYPTION_KEY`」并保护 OIDC 写入）、脱敏 `maskedRefreshToken`、`accessTokenExpiresAt`、`refreshTokenExpiresAt`、`lastRefreshAt` 与 `lastRefreshError`。
+- **双模式录入与安全边界**：提供「OIDC 自动续期（推荐 · 90 天自动换新）」与「静态 API Key」页签切换，密码框提交后立即清空、严禁回显明文或提交掩码 `********`。
+- **操作组与页内确认**：提供「立即刷新 Token」（`POST /api/integrations/maimemo/refresh`，桌面端 1:1 映射 `/api/mobile/v1/integrations/maimemo/refresh`，清晰处理 `400 unconfigured` 与 `409 configuration_changed`）、「测试连通」、「立即同步」、页内二次确认「清除 OIDC 授权」（`{ clearRefreshToken: true }`）与「清空密钥」（`{ clearApiKey: true }`）。
+
+### 2. `/study` 智能背词自动规划卡与大纲自动追踪（`SmartVocabPlanCard.tsx` + `StudyOutlinePanel.tsx`）
+
+- **停用态优先保护**：优先判断 `config.enabled === false`，停用时仅展示「背词自动规划已暂停」与一键「开启自动规划」按钮，绝不渲染虚假完成度。
+- **启用态零手动勾选**：展示今日规划一句话指令 `todayPlan.headline`、5 态模式胶囊（`normal_dual_track 双轨推进` / `sunday_review_only 周日纯复习` / `avalanche_protect 雪崩保复习` / `goal_completed 今日已达标` / `unconfigured 待配置墨墨`）、风险预警条 `riskBanner`、系统自动结算进度区（`percent`、`finishedWords / totalPlannedWords`、`trueNewCount / trueNewCap`、`studyMinutes`、`estimatedRemainingMinutes`；`degraded`/`stale`/`partial` 时克制标注数据滞后且绝不虚报已完成）以及 4 条系统自动轨道卡片（`auto_done 已自动达标` / `in_progress 推进中` / `pending 待开始` / `paused_by_risk 风险暂停`）。
+- **可展开「规划参数微调」抽屉**：支持开关 `enabled`、切换阶段（`1A_screening_and_start` / `1B_maintain_and_boost` / `custom`，切换预设阶段自动联动预览默认新词目标）、调整真生词上限、高中快筛分钟、考研新增词目标、周日纯复习、入睡截止与阶段目标里程碑，保存经 `PUT /api/study/vocab-plan` 即时重算。
+- **大纲树告别词汇手动勾选**：`StudyOutlinePanel.tsx` 对 `autoTrackedBy === "maimemo"` 节点隐藏「听课 / 刷题 / 二刷 / 需二刷」手动按钮，改为「墨墨自动追踪」进度条与自动打卡摘要（消费 `node.autoProgress`）；非词汇节点与其它科目完整保留三步手动勾选。
+- **首页 `28 考研` 紧凑条联动**：`WorkspaceOverview.tsx` 兼容读取 `overview.vocabPlan` 与 `checkedInToday` / `checkedInDays`，直观呈现今日背词模式、自动达成率与「今日已自动打卡」/「连卡 N 天」徽标，旧服务端缺省字段时静默兼容。
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

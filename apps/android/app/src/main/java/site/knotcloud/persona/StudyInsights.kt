@@ -93,15 +93,22 @@ private fun NodeRow(node: OutlineNode, study: Study, enabled: Boolean) {
   Column {
     Text(node.title.orEmpty(), style = MaterialTheme.typography.titleMedium)
     node.notes?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (node.tracked) {
+      val progress = node.autoProgress
+      VocabProgress("墨墨自动追踪", progress?.percent)
+      progress?.checkedInDays?.let { Text("打卡 $it / ${progress.targetDays ?: "—"} 天") }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
       @Composable fun step(label: String, checked: Boolean?, change: NodeChange) {
         FilterChip(checked == true, { study.node(node.id, change) },
           { Text(if (checked == true) "✓ $label" else label) }, enabled = enabled && checked != null,
           colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer))
       }
-      step("听课", node.lectureDone, NodeChange(lectureDone = node.lectureDone != true))
-      step("刷题", node.practiceDone, NodeChange(practiceDone = node.practiceDone != true))
-      step("二刷", node.reviewDone, NodeChange(reviewDone = node.reviewDone != true))
+      if (!node.tracked) {
+        step("听课", node.lectureDone, NodeChange(lectureDone = node.lectureDone != true))
+        step("刷题", node.practiceDone, NodeChange(practiceDone = node.practiceDone != true))
+        step("二刷", node.reviewDone, NodeChange(reviewDone = node.reviewDone != true))
+      }
       step("需二刷", node.needsReview, NodeChange(needsReview = node.needsReview != true))
     }
     Row {

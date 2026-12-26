@@ -37,6 +37,7 @@ import {
   fetchStudyBlocks,
   fetchStudyOutline,
   fetchStudyOverview,
+  fetchStudyVocabPlan,
   flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
   formatMaimemoRiskBadge,
@@ -78,9 +79,11 @@ import {
   type StudyStage,
   type StudySubject,
   type StudySubjectActivationState,
+  type VocabPlanResponse,
 } from "./studyApi"
 import { MaimemoDiagnosisPanel } from "./MaimemoDiagnosisPanel"
 import { MaimemoProgressStrip } from "./MaimemoProgressStrip"
+import { SmartVocabPlanCard } from "./SmartVocabPlanCard"
 import { StudyOutlinePanel } from "./StudyOutlinePanel"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
@@ -201,6 +204,10 @@ export function StudyWorkspacePage() {
   const [diagnosisLoading, setDiagnosisLoading] = useState(true)
   const [diagnosisRefreshing, setDiagnosisRefreshing] = useState(false)
 
+  const [vocabPlan, setVocabPlan] = useState<VocabPlanResponse | null>(null)
+  const [vocabPlanLoading, setVocabPlanLoading] = useState(true)
+  const [vocabPlanRefreshing, setVocabPlanRefreshing] = useState(false)
+
   const requestSeqRef = useRef(0)
   const outlineSeqRef = useRef(0)
 
@@ -289,6 +296,28 @@ export function StudyWorkspacePage() {
     }
   }, [])
 
+  const loadVocabPlan = useCallback(async (refresh: boolean) => {
+    if (refresh) {
+      setVocabPlanRefreshing(true)
+    } else {
+      setVocabPlanLoading(true)
+    }
+    try {
+      const next = await fetchStudyVocabPlan({
+        refresh,
+        onConfigurationChanged: () => {
+          setVocabPlan(null)
+        },
+      })
+      setVocabPlan(next)
+    } catch {
+      // Keep previous plan when request transiently fails.
+    } finally {
+      setVocabPlanLoading(false)
+      setVocabPlanRefreshing(false)
+    }
+  }, [])
+
   const loadOutlineForSubject = useCallback(async (subjectId: string, showSpinner = true) => {
     if (!subjectId) return
     const seq = ++outlineSeqRef.current
@@ -350,7 +379,8 @@ export function StudyWorkspacePage() {
   useEffect(() => {
     void loadMaimemo(false)
     void loadDiagnosis(false)
-  }, [loadMaimemo, loadDiagnosis, todayKey])
+    void loadVocabPlan(false)
+  }, [loadMaimemo, loadDiagnosis, loadVocabPlan, todayKey])
 
   const allNonArchivedSubjects = useMemo(
     () => (overview?.subjects ?? []).filter((item) => !item.archived),
@@ -1018,6 +1048,7 @@ export function StudyWorkspacePage() {
               void loadData()
               void loadMaimemo(true)
               void loadDiagnosis(true)
+              void loadVocabPlan(true)
               if (selectedSubjectId) {
                 void loadOutlineForSubject(selectedSubjectId, false)
               }
@@ -1328,7 +1359,25 @@ export function StudyWorkspacePage() {
         ) : null}
       </section>
 
-      {/* 3. 一体化墨墨进度与深度诊断卡（英语一主区） */}
+      {/* 3. 智能背词自动规划与自动结算卡 + 墨墨进度与深度诊断（英语一主区） */}
+      <SmartVocabPlanCard
+        plan={vocabPlan}
+        loading={vocabPlanLoading}
+        refreshing={vocabPlanRefreshing}
+        onRefresh={() => {
+          void loadVocabPlan(true)
+          void loadMaimemo(true)
+          void loadDiagnosis(true)
+        }}
+        onUpdated={async (next) => {
+          setVocabPlan(next)
+          await Promise.all([
+            loadData(),
+            selectedSubjectId ? loadOutlineForSubject(selectedSubjectId, false) : Promise.resolve(),
+          ])
+        }}
+      />
+
       <MaimemoProgressStrip
         data={maimemo}
         carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
@@ -1338,6 +1387,7 @@ export function StudyWorkspacePage() {
         onRefresh={() => {
           void loadMaimemo(true)
           void loadDiagnosis(true)
+          void loadVocabPlan(true)
         }}
         variant="study"
         extraActions={
