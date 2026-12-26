@@ -19,6 +19,7 @@ import {
   fetchMaimemoProgress,
   fetchStudyOverview,
   formatStudyBlockTimeRange,
+  formatVocabPlanModeBadge,
   partitionSubjectsByActivation,
   patchStudyBlock,
   resolveEffectiveStudyDate,
@@ -1297,6 +1298,16 @@ function OverviewStudyStrip({
   const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
   const carryover = overview?.carryover ?? null
   const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
+  const vocabPlan = overview?.vocabPlan ?? null
+  const vocabPlanBadge = useMemo(
+    () => (vocabPlan && vocabPlan.enabled
+      ? formatVocabPlanModeBadge(vocabPlan.mode, {
+          enabled: vocabPlan.enabled,
+          dataStatus: vocabPlan.dataStatus,
+        })
+      : null),
+    [vocabPlan],
+  )
   const activeFocusSummary = useMemo(() => {
     const active = partitionSubjectsByActivation(overview?.subjects ?? []).active
     if (active.length === 0) return null
@@ -1404,6 +1415,48 @@ function OverviewStudyStrip({
 
       {!collapsed ? (
         <>
+          {vocabPlan && vocabPlan.enabled && vocabPlanBadge ? (
+            <Link
+              href="/study"
+              className="today-study-vocab-strip tabular-nums"
+              data-overview-vocab-plan="true"
+              data-vocab-plan-mode={vocabPlan.mode}
+              title={vocabPlan.headline || "查看英语一智能背词规划"}
+            >
+              <div className="today-study-vocab-left">
+                <span className={`today-vocab-mode-dot tone-${vocabPlanBadge.tone}`} aria-hidden="true" />
+                <span className="today-vocab-mode-label">{vocabPlanBadge.label}</span>
+                {vocabPlan.autoCompletion.totalPlannedWords > 0 ? (
+                  <span className="today-vocab-pct">
+                    {vocabPlan.autoCompletion.percent}%（{vocabPlan.autoCompletion.finishedWords}/{vocabPlan.autoCompletion.totalPlannedWords}词）
+                  </span>
+                ) : null}
+              </div>
+              <div className="today-study-vocab-badges">
+                {vocabPlan.checkedInToday ? (
+                  <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
+                    今日已自动打卡
+                  </span>
+                ) : null}
+                {(overview?.streakDays ?? 0) > 0 ? (
+                  <span
+                    className="today-vocab-streak-badge"
+                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
+                    title={`累计墨墨自动打卡 ${vocabPlan.checkedInDays} 天`}
+                  >
+                    连卡 {overview!.streakDays} 天
+                  </span>
+                ) : vocabPlan.checkedInDays > 0 ? (
+                  <span
+                    className="today-vocab-streak-badge"
+                    data-vocab-checked-in-days={vocabPlan.checkedInDays}
+                  >
+                    连卡 {vocabPlan.checkedInDays} 天
+                  </span>
+                ) : null}
+              </div>
+            </Link>
+          ) : null}
           <MaimemoProgressStrip
             data={maimemo}
             carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
