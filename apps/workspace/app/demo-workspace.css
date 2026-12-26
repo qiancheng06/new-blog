@@ -11259,3 +11259,206 @@ body.workspace-pane-resizing-row * {
     max-height: none;
   }
 }
+
+/* ===== Item 119: Interactive Service Topology Control Plane & 03:00 Study Cutoff Badge ===== */
+.demo-shell .system-section-hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.demo-shell .system-topology-grid-interactive {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  .demo-shell .system-topology-grid-interactive {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .demo-shell .system-topology-grid-interactive {
+    grid-template-columns: 1fr;
+  }
+}
+.demo-shell button.system-node-card.is-interactive {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-left-width: 2.5px;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.demo-shell button.system-node-card.is-interactive:hover {
+  background: var(--surface);
+  border-color: rgba(74, 99, 73, 0.42);
+}
+.demo-shell button.system-node-card.is-interactive.is-selected {
+  background: var(--surface);
+  border-color: var(--accent, #4A6349);
+  box-shadow: 0 0 0 1px rgba(74, 99, 73, 0.25);
+}
+:root[data-theme="dark"] .demo-shell button.system-node-card.is-interactive.is-selected {
+  border-color: var(--accent, #7DA17B);
+  box-shadow: 0 0 0 1px rgba(125, 161, 123, 0.3);
+}
+.demo-shell .system-node-affordance {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--accent, #4A6349);
+  opacity: 0.78;
+}
+.demo-shell button.system-node-card.is-interactive:hover .system-node-affordance,
+.demo-shell button.system-node-card.is-interactive.is-selected .system-node-affordance {
+  opacity: 1;
+}
+.demo-shell .system-drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .system-topology-fields-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .demo-shell .system-topology-fields-3 {
+    grid-template-columns: 1fr;
+  }
+}
+.demo-shell .system-switch-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+}
+.demo-shell .system-switch-field-row small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-inline-switch {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-3, rgba(0, 0, 0, 0.08));
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.demo-shell .system-inline-switch span {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--surface, #FCFAF6);
+  transition: transform 140ms ease;
+}
+.demo-shell .system-inline-switch.on {
+  background: var(--accent, #4A6349);
+  border-color: var(--accent, #4A6349);
+}
+.demo-shell .system-inline-switch.on span {
+  transform: translateX(13px);
+}
+.demo-shell .system-schedulers-embedded {
+  padding: 8px 10px 10px;
+}
+.demo-shell .system-scheduler-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.demo-shell .system-scheduler-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .system-scheduler-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.demo-shell .system-scheduler-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-scheduler-title-line strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+.demo-shell .system-source-chip {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface);
+}
+.demo-shell .system-scheduler-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-scheduler-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-scheduler-time-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.demo-shell .system-time-input {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.demo-shell .system-soft-restart-hint {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: #8a5a18;
+  background: rgba(199, 125, 22, 0.11);
+  border: 1px solid rgba(199, 125, 22, 0.28);
+}
+:root[data-theme="dark"] .demo-shell .system-soft-restart-hint {
+  color: #e4b56a;
+  background: rgba(199, 125, 22, 0.15);
+}
+.demo-shell .study-cutoff-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--accent, #4A6349);
+  background: rgba(74, 99, 73, 0.1);
+  border: 1px solid rgba(74, 99, 73, 0.22);
+  white-space: nowrap;
+}
+:root[data-theme="dark"] .demo-shell .study-cutoff-badge {
+  color: var(--accent, #7DA17B);
+  background: rgba(125, 161, 123, 0.14);
+  border-color: rgba(125, 161, 123, 0.28);
+}

@@ -37,10 +37,12 @@ export interface MaimemoTestResult {
   errorMessage: string | null
 }
 
-export type OrcaTopologyStatus = "fresh" | "stale" | "unsynced" | "unconfigured" | "error"
+export type OrcaTopologyStatus = "fresh" | "stale" | "unsynced" | "unconfigured" | "disabled" | "error"
+export type ConfigFieldSource = "db" | "env"
 
 export interface OrcaTopologyPayload {
   configured: boolean
+  enabled: boolean
   status: OrcaTopologyStatus
   lastSyncAt: string | null
   staleAfterSeconds: number | null
@@ -48,6 +50,84 @@ export interface OrcaTopologyPayload {
   inProgress: number | null
   activeWorkers: number | null
   errorMessage: string | null
+}
+
+export interface OrcaConfigPayload {
+  enabled: boolean
+  configured: boolean
+  staleAfterSeconds: number
+  maskedToken: string | null
+  source: {
+    enabled?: ConfigFieldSource
+    staleAfterSeconds?: ConfigFieldSource
+    syncToken?: ConfigFieldSource
+  }
+}
+
+export type TelegramRuntimeStatus = "disabled" | "starting" | "running" | "failed" | "stopped"
+
+export interface TelegramConfigPayload {
+  enabled: boolean
+  configured: boolean
+  status: TelegramRuntimeStatus
+  maskedToken: string | null
+  maskedChatIds: string[]
+  note: string | null
+  requiresRestart: boolean
+  source: {
+    enabled?: ConfigFieldSource
+    botToken?: ConfigFieldSource
+    allowedChatIds?: ConfigFieldSource
+  }
+}
+
+export interface TelegramTestResult {
+  ok: boolean
+  username: string | null
+  errorMessage: string | null
+}
+
+export interface LlmConfigPayload {
+  provider: string
+  model: string | null
+  baseUrl: string | null
+  configured: boolean
+  maskedApiKey: string | null
+  source: {
+    model?: ConfigFieldSource
+    baseUrl?: ConfigFieldSource
+    apiKey?: ConfigFieldSource
+  }
+}
+
+export interface LlmTestResult {
+  ok: boolean
+  status: string
+  latencyMs: number | null
+  model: string | null
+  errorMessage: string | null
+}
+
+export type SchedulerId = "daily_summary" | "obsidian_snapshot" | (string & {})
+export type SchedulerLastStatus = "running" | "succeeded" | "failed" | null
+
+export interface SchedulerItemPayload {
+  id: SchedulerId
+  enabled: boolean
+  scheduleTime: string
+  lastRunAt: string | null
+  lastStatus: SchedulerLastStatus
+  lastError: string | null
+  nextRunAt: string | null
+  source: {
+    enabled?: ConfigFieldSource
+    scheduleTime?: ConfigFieldSource
+  }
+}
+
+export interface SchedulerRunResult {
+  ok: boolean
+  scheduler: SchedulerItemPayload
 }
 
 export type SystemQueueName = "background" | "analysis" | "conversation"
@@ -105,6 +185,14 @@ export interface PersonaStatusPayload {
   topology?: {
     maimemo?: unknown
     orca?: unknown
+    queues?: {
+      background?: RawQueueCounts | null
+      analysis?: RawQueueCounts | null
+      conversation?: RawQueueCounts | null
+    } | null
+    schedulers?: unknown
+    telegram?: unknown
+    llm?: unknown
   } | null
   schedulers?: {
     dailySummary?: RawSchedulerExtension | null
@@ -267,18 +355,25 @@ export function normalizeOrcaTopology(raw: unknown): OrcaTopologyPayload | null 
   const row = raw as Record<string, unknown>
   const configured = row.configured === true
   const rawStatus = typeof row.status === "string" ? row.status.trim() : ""
+  const enabled = typeof row.enabled === "boolean"
+    ? row.enabled
+    : rawStatus === "disabled"
+      ? false
+      : configured
   const status: OrcaTopologyStatus = rawStatus === "fresh"
     || rawStatus === "stale"
     || rawStatus === "unsynced"
     || rawStatus === "unconfigured"
+    || rawStatus === "disabled"
     || rawStatus === "error"
     ? rawStatus
     : configured
-      ? "unsynced"
+      ? (enabled ? "unsynced" : "disabled")
       : "unconfigured"
 
   return {
     configured,
+    enabled,
     status,
     lastSyncAt: readNullableString(row.lastSyncAt),
     staleAfterSeconds: readPositiveIntOrNull(row.staleAfterSeconds),
@@ -287,6 +382,148 @@ export function normalizeOrcaTopology(raw: unknown): OrcaTopologyPayload | null 
     activeWorkers: readNonNegativeIntOrNull(row.activeWorkers),
     errorMessage: readNullableString(row.errorMessage),
   }
+}
+
+export function normalizeOrcaConfig(raw: unknown): OrcaConfigPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const configured = row.configured === true
+  const enabled = typeof row.enabled === "boolean" ? row.enabled : configured
+  const sourceObj = row.source && typeof row.source === "object" && !Array.isArray(row.source)
+    ? (row.source as Record<string, unknown>)
+    : {}
+  return {
+    enabled,
+    configured,
+    staleAfterSeconds: readPositiveIntOrNull(row.staleAfterSeconds) ?? 900,
+    maskedToken: readNullableString(row.maskedToken),
+    source: {
+      enabled: readConfigSource(sourceObj.enabled),
+      staleAfterSeconds: readConfigSource(sourceObj.staleAfterSeconds),
+      syncToken: readConfigSource(sourceObj.syncToken),
+    },
+  }
+}
+
+export function normalizeTelegramConfig(raw: unknown): TelegramConfigPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const rawStatus = typeof row.status === "string" ? row.status.trim() : ""
+  const status: TelegramRuntimeStatus = rawStatus === "disabled"
+    || rawStatus === "starting"
+    || rawStatus === "running"
+    || rawStatus === "failed"
+    || rawStatus === "stopped"
+    ? rawStatus
+    : row.enabled === false
+      ? "disabled"
+      : row.configured === true
+        ? "stopped"
+        : "disabled"
+  const maskedChatIds = Array.isArray(row.maskedChatIds)
+    ? row.maskedChatIds.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : []
+  const sourceObj = row.source && typeof row.source === "object" && !Array.isArray(row.source)
+    ? (row.source as Record<string, unknown>)
+    : {}
+  return {
+    enabled: row.enabled === true,
+    configured: row.configured === true,
+    status,
+    maskedToken: readNullableString(row.maskedToken),
+    maskedChatIds,
+    note: readNullableString(row.note),
+    requiresRestart: row.requiresRestart === true,
+    source: {
+      enabled: readConfigSource(sourceObj.enabled),
+      botToken: readConfigSource(sourceObj.botToken),
+      allowedChatIds: readConfigSource(sourceObj.allowedChatIds),
+    },
+  }
+}
+
+export function normalizeLlmConfig(raw: unknown): LlmConfigPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const provider = readNullableString(row.provider)
+  if (!provider) return null
+  const sourceObj = row.source && typeof row.source === "object" && !Array.isArray(row.source)
+    ? (row.source as Record<string, unknown>)
+    : {}
+  return {
+    provider,
+    model: readNullableString(row.model),
+    baseUrl: readNullableString(row.baseUrl),
+    configured: row.configured === true,
+    maskedApiKey: readNullableString(row.maskedApiKey),
+    source: {
+      model: readConfigSource(sourceObj.model),
+      baseUrl: readConfigSource(sourceObj.baseUrl),
+      apiKey: readConfigSource(sourceObj.apiKey),
+    },
+  }
+}
+
+export function normalizeSchedulerItem(raw: unknown): SchedulerItemPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const id = readNullableString(row.id)
+  if (!id) return null
+  const rawLastStatus = typeof row.lastStatus === "string" ? row.lastStatus.trim() : ""
+  const lastStatus: SchedulerLastStatus = rawLastStatus === "running"
+    || rawLastStatus === "succeeded"
+    || rawLastStatus === "failed"
+    ? rawLastStatus
+    : null
+  const sourceObj = row.source && typeof row.source === "object" && !Array.isArray(row.source)
+    ? (row.source as Record<string, unknown>)
+    : {}
+  return {
+    id,
+    enabled: row.enabled === true,
+    scheduleTime: readNullableString(row.scheduleTime) ?? "00:05",
+    lastRunAt: readNullableString(row.lastRunAt),
+    lastStatus,
+    lastError: readNullableString(row.lastError),
+    nextRunAt: readNullableString(row.nextRunAt),
+    source: {
+      enabled: readConfigSource(sourceObj.enabled),
+      scheduleTime: readConfigSource(sourceObj.scheduleTime),
+    },
+  }
+}
+
+export function normalizeSchedulerList(raw: unknown): SchedulerItemPayload[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { schedulers?: unknown }).schedulers)
+      ? (raw as { schedulers: unknown[] }).schedulers
+      : []
+  const items: SchedulerItemPayload[] = []
+  for (const entry of list) {
+    const normalized = normalizeSchedulerItem(entry)
+    if (normalized) items.push(normalized)
+  }
+  return items
+}
+
+export function formatSchedulerLabel(id: string): string {
+  if (id === "daily_summary" || id === "daily-summary") return "每日总结定时任务"
+  if (id === "obsidian_snapshot" || id === "persona-snapshot") return "Obsidian 快照定时任务"
+  return id
+}
+
+export function formatSchedulerLastStatus(status: SchedulerLastStatus): string {
+  if (status === "running") return "执行中"
+  if (status === "succeeded") return "成功"
+  if (status === "failed") return "失败"
+  return "未运行"
+}
+
+export function formatConfigSourceLabel(source: ConfigFieldSource | undefined): string {
+  if (source === "db") return "DB 覆盖"
+  if (source === "env") return "环境变量"
+  return "默认"
 }
 
 export function normalizeQueueFailuresResponse(
@@ -370,6 +607,7 @@ export function formatOrcaTopologyStatusLabel(status: OrcaTopologyStatus | strin
   if (status === "fresh") return "已同步"
   if (status === "stale") return "快照过期"
   if (status === "unsynced") return "待同步"
+  if (status === "disabled") return "已停用"
   if (status === "error") return "快照异常"
   return "未配置"
 }
@@ -487,6 +725,10 @@ export interface NormalizedSystemSnapshot {
   totalFailedQueues: number
   maimemoTopology: MaimemoConfigPayload | null
   orcaTopology: OrcaTopologyPayload | null
+  orcaConfig: OrcaConfigPayload | null
+  telegramConfig: TelegramConfigPayload | null
+  llmConfig: LlmConfigPayload | null
+  schedulerItems: SchedulerItemPayload[]
   orcaSync: OrcaSyncStatusSummary
   recentEvents: Array<{
     id: string
@@ -510,6 +752,10 @@ export interface SystemNormalizeInput {
   failedAnalysisJobs?: FailedAnalysisJob[]
   queueFailures?: SystemQueueFailureItem[]
   maimemoConfigOverride?: MaimemoConfigPayload | null
+  orcaConfigOverride?: OrcaConfigPayload | null
+  telegramConfigOverride?: TelegramConfigPayload | null
+  llmConfigOverride?: LlmConfigPayload | null
+  schedulersOverride?: SchedulerItemPayload[] | null
   orcaSnapshot?: OrcaSnapshotResponse | null
 }
 
@@ -524,6 +770,10 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     failedAnalysisJobs = [],
     queueFailures = [],
     maimemoConfigOverride = null,
+    orcaConfigOverride = null,
+    telegramConfigOverride = null,
+    llmConfigOverride = null,
+    schedulersOverride = null,
     orcaSnapshot,
   } = input
   const components = statusPayload?.components ?? readyPayload?.components
@@ -615,16 +865,19 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     meta: "",
   }
 
-  // 4. LLM / Hermes mode node
-  const llmProvider = statusPayload?.llm?.provider ?? components?.llm?.provider
-  const llmModel = statusPayload?.llm?.model ?? null
-  const llmReady = typeof statusPayload?.llm?.ready === "boolean"
-    ? statusPayload.llm.ready
-    : components?.llm?.status === "ok"
-      ? true
-      : components?.llm?.status === "misconfigured"
-        ? false
-        : null
+  // 4. LLM / Hermes mode node (prefer topology.llm / override, fallback to legacy status.llm)
+  const llmConfig = llmConfigOverride ?? normalizeLlmConfig(statusPayload?.topology?.llm)
+  const llmProvider = llmConfig?.provider ?? statusPayload?.llm?.provider ?? components?.llm?.provider
+  const llmModel = llmConfig?.model ?? statusPayload?.llm?.model ?? null
+  const llmReady = llmConfig
+    ? (llmConfig.provider === "mock" ? true : llmConfig.configured)
+    : typeof statusPayload?.llm?.ready === "boolean"
+      ? statusPayload.llm.ready
+      : components?.llm?.status === "ok"
+        ? true
+        : components?.llm?.status === "misconfigured"
+          ? false
+          : null
   const llmMode = components?.llm?.mode
 
   const llmNode: TopologyNodeSummary = {
@@ -632,16 +885,19 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     title: "LLM / Agent",
     endpoint: llmProvider ? formatLlmProvider(llmProvider, llmMode) : "未上报",
     tone: !llmProvider ? "unknown" : llmReady === false || llmProvider === "unsupported" ? "error" : llmProvider === "mock" ? "warn" : "ok",
-    badge: !llmProvider ? "未上报" : llmReady === false ? "配置异常" : llmProvider === "mock" ? "Mock 模式" : "就绪",
+    badge: !llmProvider ? "未上报" : llmReady === false ? "未配置" : llmProvider === "mock" ? "Mock 模式" : "就绪",
     detail: llmProvider
       ? `${formatLlmProvider(llmProvider, llmMode)}${llmModel ? ` · ${llmModel}` : ""}`
       : "未上报",
-    meta: "",
+    meta: llmConfig?.maskedApiKey ? `Key ${llmConfig.maskedApiKey}` : "",
   }
 
-  // 5. Telegram inbox node
+  // 5. Telegram inbox node (prefer topology.telegram / override, fallback to legacy status.telegram)
+  const telegramConfig = telegramConfigOverride ?? normalizeTelegramConfig(statusPayload?.topology?.telegram)
   const tgExt = statusPayload?.telegram
-  const tgStatus = tgExt?.status ?? components?.telegram?.status
+  const tgStatus = telegramConfig?.status ?? tgExt?.status ?? components?.telegram?.status
+  const tgConfigured = telegramConfig?.configured ?? tgExt?.configured
+  const tgEnabled = telegramConfig?.enabled ?? tgExt?.enabled
   const tgTone: SystemTone = !tgStatus
     ? "unknown"
     : tgStatus === "running" || tgExt?.running
@@ -652,14 +908,24 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
           ? "warn"
           : "error"
 
+  const telegramMetaParts: string[] = []
+  if (telegramConfig?.maskedChatIds.length) {
+    telegramMetaParts.push(`白名单 ${telegramConfig.maskedChatIds.length} 项`)
+  }
+  if (telegramConfig?.requiresRestart) {
+    telegramMetaParts.push("需启动完整运行时")
+  }
+
   const telegramNode: TopologyNodeSummary = {
     id: "telegram",
     title: "Telegram",
     endpoint: "Bot Gateway",
     tone: tgTone,
-    badge: formatTelegramStatus(tgStatus, tgExt?.configured, tgExt?.enabled),
-    detail: "Bot Gateway",
-    meta: "",
+    badge: formatTelegramStatus(tgStatus, tgConfigured, tgEnabled),
+    detail: telegramConfig?.configured
+      ? `Bot Gateway${telegramConfig.maskedToken ? ` · ${telegramConfig.maskedToken}` : ""}`
+      : "Bot Gateway",
+    meta: telegramMetaParts.join(" · "),
   }
 
   // 6. Maimemo OpenAPI topology node
@@ -667,47 +933,103 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
   const maimemoNode = buildMaimemoNode(maimemoTopology)
 
   // 7. Orca agent collaboration topology node
+  const orcaConfig = orcaConfigOverride ?? null
   const rawOrcaTopology = normalizeOrcaTopology(statusPayload?.topology?.orca)
-  const orcaTopology = rawOrcaTopology ?? deriveOrcaTopologyFromSnapshot(orcaSnapshot)
+  const baseOrcaTopology = rawOrcaTopology ?? deriveOrcaTopologyFromSnapshot(orcaSnapshot)
+  const orcaTopology: OrcaTopologyPayload | null = orcaConfig
+    ? {
+        configured: orcaConfig.configured,
+        enabled: orcaConfig.enabled,
+        status: !orcaConfig.configured
+          ? "unconfigured"
+          : !orcaConfig.enabled
+            ? "disabled"
+            : baseOrcaTopology?.status && baseOrcaTopology.status !== "unconfigured" && baseOrcaTopology.status !== "disabled"
+              ? baseOrcaTopology.status
+              : "unsynced",
+        lastSyncAt: baseOrcaTopology?.lastSyncAt ?? null,
+        staleAfterSeconds: orcaConfig.staleAfterSeconds,
+        needsYou: baseOrcaTopology?.needsYou ?? null,
+        inProgress: baseOrcaTopology?.inProgress ?? null,
+        activeWorkers: baseOrcaTopology?.activeWorkers ?? null,
+        errorMessage: baseOrcaTopology?.errorMessage ?? null,
+      }
+    : baseOrcaTopology
   const orcaNode = buildOrcaNode(orcaTopology)
 
-  // 8. Schedulers
-  const schedulers: SchedulerCardSummary[] = [
-    normalizeScheduler(
-      "daily-summary",
-      "每日总结定时任务",
-      statusPayload?.schedulers?.dailySummary,
-      components?.daily_summary,
-    ),
-    normalizeScheduler(
-      "persona-snapshot",
-      "Obsidian 快照定时任务",
-      statusPayload?.schedulers?.personaSnapshot,
-      components?.persona_snapshot,
-    ),
-  ]
+  // 8. Schedulers (prefer override / topology.schedulers array, fallback to legacy schedulers)
+  const topologySchedulers = normalizeSchedulerList(statusPayload?.topology?.schedulers)
+  const schedulerItems = schedulersOverride && schedulersOverride.length > 0
+    ? schedulersOverride
+    : topologySchedulers
 
-  // 9. Queues
+  const schedulers: SchedulerCardSummary[] = schedulerItems.length > 0
+    ? schedulerItems.map(schedulerItemToCardSummary)
+    : [
+        normalizeScheduler(
+          "daily-summary",
+          "每日总结定时任务",
+          statusPayload?.schedulers?.dailySummary,
+          components?.daily_summary,
+        ),
+        normalizeScheduler(
+          "persona-snapshot",
+          "Obsidian 快照定时任务",
+          statusPayload?.schedulers?.personaSnapshot,
+          components?.persona_snapshot,
+        ),
+      ]
+
+  // 9. Queues (prefer topology.queues, fallback to legacy top-level queues/components)
+  const topologyQueues = statusPayload?.topology?.queues
   const queues: QueueCardSummary[] = [
     normalizeQueue(
       "background",
       "后台通用队列",
-      statusPayload?.queues?.background,
+      topologyQueues?.background ?? statusPayload?.queues?.background,
       statusPayload?.background_tasks ?? healthPayload?.background_tasks ?? components?.background_tasks,
     ),
     normalizeQueue(
       "analysis",
       "记忆分析队列",
-      statusPayload?.queues?.analysis,
+      topologyQueues?.analysis ?? statusPayload?.queues?.analysis,
       statusPayload?.analysis_jobs ?? healthPayload?.analysis_jobs ?? components?.analysis?.jobs,
     ),
     normalizeQueue(
       "conversation",
       "会话执行队列",
-      statusPayload?.queues?.conversation,
+      topologyQueues?.conversation ?? statusPayload?.queues?.conversation,
       statusPayload?.conversation_jobs ?? components?.conversation?.jobs,
     ),
   ]
+
+  // Overall schedulers topology node (interactive trigger for scheduler management)
+  const enabledSchedulersCount = schedulerItems.length > 0
+    ? schedulerItems.filter((item) => item.enabled).length
+    : schedulers.filter((item) => item.tone === "ok" || item.tone === "warn").length
+  const failedScheduler = schedulerItems.some((item) => item.lastStatus === "failed")
+    || schedulers.some((item) => item.tone === "error")
+  const runningScheduler = schedulerItems.some((item) => item.lastStatus === "running")
+  const schedulersKnown = schedulerItems.length > 0 || schedulers.some((item) => item.statusLabel !== "未上报")
+  const schedulersNode: TopologyNodeSummary = {
+    id: "schedulers",
+    title: "定时任务",
+    endpoint: "Scheduler",
+    tone: !schedulersKnown ? "unknown" : failedScheduler ? "error" : runningScheduler ? "warn" : enabledSchedulersCount > 0 ? "ok" : "unknown",
+    badge: !schedulersKnown
+      ? "未上报"
+      : failedScheduler
+        ? "最近失败"
+        : runningScheduler
+          ? "执行中"
+          : `${enabledSchedulersCount}/${schedulerItems.length || schedulers.length} 已启用`,
+    detail: schedulerItems.length > 0
+      ? schedulerItems.map((item) => `${item.id === "daily_summary" ? "总结" : item.id === "obsidian_snapshot" ? "快照" : item.id} ${item.scheduleTime}`).join(" · ")
+      : schedulersKnown
+        ? schedulers.map((item) => `${item.label.replace("定时任务", "")} ${item.statusLabel}`).join(" · ")
+        : "未上报",
+    meta: "",
+  }
 
   // Overall queue topology card
   const totalPending = queues.reduce((sum, q) => sum + (q.pending ?? 0), 0)
@@ -754,12 +1076,16 @@ export function normalizeSystemStatus(input: SystemNormalizeInput): NormalizedSy
     pendingProposals: typeof statusPayload?.memory?.pendingProposals === "number"
       ? statusPayload.memory.pendingProposals
       : null,
-    nodes: [workspaceNode, personaNode, sqliteNode, llmNode, telegramNode, maimemoNode, orcaNode, queueNode],
+    nodes: [workspaceNode, personaNode, sqliteNode, llmNode, telegramNode, maimemoNode, orcaNode, schedulersNode, queueNode],
     schedulers,
     queues,
     totalFailedQueues: totalFailed,
     maimemoTopology,
     orcaTopology,
+    orcaConfig,
+    telegramConfig,
+    llmConfig,
+    schedulerItems,
     orcaSync,
     recentEvents,
     failedJobs,
@@ -821,6 +1147,7 @@ function deriveOrcaTopologyFromSnapshot(orcaSnapshot?: OrcaSnapshotResponse | nu
   if (!orcaSnapshot.configured) {
     return {
       configured: false,
+      enabled: false,
       status: "unconfigured",
       lastSyncAt: null,
       staleAfterSeconds: orcaSnapshot.staleAfterSeconds,
@@ -833,6 +1160,7 @@ function deriveOrcaTopologyFromSnapshot(orcaSnapshot?: OrcaSnapshotResponse | nu
   if (!orcaSnapshot.snapshot) {
     return {
       configured: true,
+      enabled: true,
       status: "unsynced",
       lastSyncAt: orcaSnapshot.receivedAt,
       staleAfterSeconds: orcaSnapshot.staleAfterSeconds,
@@ -845,6 +1173,7 @@ function deriveOrcaTopologyFromSnapshot(orcaSnapshot?: OrcaSnapshotResponse | nu
   const summary = orcaSnapshot.snapshot.summary
   return {
     configured: true,
+    enabled: true,
     status: orcaSnapshot.stale ? "stale" : "fresh",
     lastSyncAt: orcaSnapshot.receivedAt || orcaSnapshot.snapshot.generatedAt,
     staleAfterSeconds: orcaSnapshot.staleAfterSeconds,
@@ -895,7 +1224,13 @@ function buildOrcaNode(orca: OrcaTopologyPayload | null): TopologyNodeSummary {
     endpoint: "Agent Sync",
     tone,
     badge: formatOrcaTopologyStatusLabel(orca.status),
-    detail: facts.length > 0 ? facts.join(" · ") : (orca.configured ? "等待首次快照" : "未启用"),
+    detail: facts.length > 0
+      ? facts.join(" · ")
+      : orca.status === "disabled"
+        ? "已停用"
+        : orca.configured
+          ? "等待首次快照"
+          : "未启用",
     meta: metaParts.join(" · "),
   }
 }
@@ -980,6 +1315,45 @@ export function normalizeOrcaSyncStatus(
     badge: "未启用",
     detail: "",
   }
+}
+
+function schedulerItemToCardSummary(item: SchedulerItemPayload): SchedulerCardSummary {
+  const tone: SystemTone = item.lastStatus === "failed"
+    ? "error"
+    : item.lastStatus === "running"
+      ? "warn"
+      : item.enabled
+        ? "ok"
+        : "unknown"
+  const statusLabel = item.lastStatus === "running"
+    ? "执行中"
+    : item.lastStatus === "failed"
+      ? "最近失败"
+      : item.enabled
+        ? `已启用 · ${item.scheduleTime}`
+        : `已停用 · ${item.scheduleTime}`
+  const parts: string[] = []
+  if (item.lastRunAt) {
+    parts.push(`上次 ${formatShortTime(item.lastRunAt)}（${formatSchedulerLastStatus(item.lastStatus)}）`)
+  }
+  if (item.nextRunAt) {
+    parts.push(`下次 ${formatShortTime(item.nextRunAt)}`)
+  }
+  if (item.lastError) {
+    parts.push(`错误 ${item.lastError}`)
+  }
+  return {
+    id: item.id,
+    label: formatSchedulerLabel(item.id),
+    tone,
+    statusLabel,
+    detail: parts.join(" · "),
+  }
+}
+
+function readConfigSource(value: unknown): ConfigFieldSource | undefined {
+  if (value === "db" || value === "env") return value
+  return undefined
 }
 
 function normalizeScheduler(

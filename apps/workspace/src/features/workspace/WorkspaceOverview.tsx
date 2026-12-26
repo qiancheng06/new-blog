@@ -20,6 +20,7 @@ import {
   formatStudyBlockTimeRange,
   partitionSubjectsByActivation,
   patchStudyBlock,
+  resolveEffectiveStudyDate,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
@@ -929,7 +930,7 @@ function OverviewStudyStrip({
 
   useEffect(() => {
     let active = true
-    void fetchStudyOverview(todayKey ? { date: todayKey } : {})
+    void fetchStudyOverview({})
       .then((next) => {
         if (!active) return
         setOverview(next)
@@ -1035,6 +1036,7 @@ function OverviewStudyStrip({
   }, [overview?.subjects])
 
   // Preserve exact backend order (dayOffset === 1 stays after same-day evening slots).
+  const effectiveStudyDate = resolveEffectiveStudyDate(overview, todayKey)
   const todayBlocks = overview?.todayBlocks ?? []
   const todayCoursesCount = overview?.todayCourses.length ?? 0
   const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
@@ -1076,7 +1078,7 @@ function OverviewStudyStrip({
       await carryStudyBlock(
         block.id,
         action === "reschedule"
-          ? { action, ...(todayKey ? { targetDate: todayKey } : {}) }
+          ? { action, ...(effectiveStudyDate ? { targetDate: effectiveStudyDate } : {}) }
           : { action },
       )
     } catch (error) {
@@ -1148,7 +1150,7 @@ function OverviewStudyStrip({
           <MaimemoProgressStrip
             data={maimemo}
             carryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-            date={todayKey}
+            date={effectiveStudyDate}
             loading={maimemoLoading}
             refreshing={maimemoRefreshing}
             onRefresh={() => void handleRefreshMaimemo()}
