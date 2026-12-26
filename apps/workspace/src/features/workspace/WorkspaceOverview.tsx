@@ -1658,7 +1658,7 @@ function OverviewStudyStrip({
                   <div className="today-study-unified-right">
                     {vocabPlan?.checkedInToday ? (
                       <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
-                        已自动打卡
+                        今日已自动打卡
                       </span>
                     ) : null}
                     {streakDays > 0 ? (

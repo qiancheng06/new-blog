@@ -14866,6 +14866,10 @@ body.workspace-pointer-reordering * {
   gap: 6px 8px;
 }
 
+.demo-shell .study-outline-row.is-auto-tracked .study-outline-auto-bar-track {
+  background: color-mix(in srgb, var(--ink) 12%, var(--canvas-bg));
+}
+
 /* ==========================================================================
    Item 138 (/system & Web Rescue): Orca Keygen & Collapsible Bridge Guide
    ========================================================================== */

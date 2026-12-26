@@ -918,6 +918,32 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 - **大纲树告别词汇手动勾选**：`StudyOutlinePanel.tsx` 对 `autoTrackedBy === "maimemo"` 节点隐藏「听课 / 刷题 / 二刷 / 需二刷」手动按钮，改为「墨墨自动追踪」进度条与自动打卡摘要（消费 `node.autoProgress`）；非词汇节点与其它科目完整保留三步手动勾选。
 - **首页 `28 考研` 紧凑条联动**：`WorkspaceOverview.tsx` 兼容读取 `overview.vocabPlan` 与 `checkedInToday` / `checkedInDays`，直观呈现今日背词模式、自动达成率与「今日已自动打卡」/「连卡 N 天」徽标，旧服务端缺省字段时静默兼容。
 
+## v1.6.0 前端大减法与桌面原生手感规范（Items 138 + 139 + 140）
+
+基于本地 `develop@1502f8cc`（`v1.5.1`）在独立前端分支 `feat/v160-ux-subtraction-and-context-menu` 交付，严格限定 `apps/workspace/**` 与 `docs/01-workspace/**`，前向兼容后端新字段（`weekSummary.activeTargetMinutes?`、`autoCompletion.maimemoTotalWords?`、`orca.source.syncToken: "db" | "env" | "none"`），延续 Plan B 温润鼠尾草浅/深双主题、零 SSR hydration mismatch、全站零 `window.confirm` / `alert` / `prompt`：
+
+### 1. 全局单 Portal 桌面原生级右键上下文菜单（Item 140）
+
+- **架构与交互（`WorkspaceContextMenu.tsx` + `clipboardUtils.ts`）**：`ApplicationFrame.tsx` 唯一挂载 `WorkspaceContextMenuProvider`（单 Portal 渲染至 `document.body`）；通过 `clampContextMenuPosition` 实现四边视口防裁切夹紧；支持 `Escape`、点击外部、滚轮/滚动、窗口失焦/resize 与路由切换自动关闭，支持 `ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter`/`Space` 键盘导航（自动跳过禁用与分割线项）。
+- **受控输入剪贴板同步**：写剪贴板优先 `navigator.clipboard.writeText` 并保留 `textarea` + `execCommand("copy")` 降级；读剪贴板优先 `navigator.clipboard.readText`；对 React 受控 `<input>`/`<textarea>` 的剪切/粘贴经 `Object.getOwnPropertyDescriptor(HTMLInputElement.prototype | HTMLTextAreaElement.prototype, "value")?.set` + `setRangeText` + 冒泡 `input` 事件真实同步受控状态与光标位置。
+- **全局兜底与业务对象**：`<input>`/`<textarea>`/`[contenteditable]` 默认提供剪切/复制/粘贴/全选（按 `readOnly`/`disabled`/选区动态禁用）；选中文本提供复制/全选；空白画布屏蔽浏览器默认丑陋菜单且不弹空菜单，保留 `Shift+右键` 作为开发者逃生口；业务右键菜单全面覆盖左栏对话与 `ConversationHistoryModal`、左栏项目与 `RuntimeProjectsPanel`、首页「今日居中」卡片、待办条目、考研大纲节点（删除走页内确认）与 Companion 消息气泡，绝不干扰既有 Pointer Events 拖拽。
+
+### 2. 首页「今日居中」独立双列布局与 `28 考研` 卡片去重（Item 139 Home）
+
+- **独立双列 Flex 栈**：`.today-center-grid[data-independent-cols="true"]` 改为独立左右双纵向 Flex 列，左列卡片与右列卡片各自紧贴堆叠、彻底消灭跨列高度差导致的大片空白，完整保留中间列宽拖拽分割线（`PaneResizeHandle`）、列内卡片高度拖拽与同列/跨列 Pointer Events 拖拽重排。
+- **空态瘦身与单一进度条**：`今日待办`、`待跟进`（`data-followup-empty="true"`）、`日程` 为空时收紧为紧凑单行空态；`28 考研` 卡片将原两条重复叠放的墨墨进度条合并为唯一一条清爽进度摘要条（`data-overview-vocab-summary="true"`），列表舒展且底部零半行裁切。
+
+### 3. 考研 `/study` 1 行顶栏 + 3 合 1 焦点主卡 + 3 Tab 拆分（Item 139 `/study`）
+
+- **1 行极简顶栏（`data-study-single-header="true"`）**：砍掉全宽 `英语一` 大卡与全宽 `待开启科目` 横条，收口为标题、初试倒计时、`03:00 切日`、阶段胶囊与行内科目切换胶囊（旁置 `+N 待开启` 轻量浮层预览骨架/一键开启/恢复已完成科目），右侧统一展示唯一口径 `本周 X / Y`（`resolveStudyWeekTargetMinutes` 优先取 `weekSummary.activeTargetMinutes`）与连续天数。
+- **3 合 1 焦点主卡（`SmartVocabPlanCard.tsx`）**：合并原智能背词规划卡与独立墨墨横条（删除下方重复墨墨条），顶部整合今日进度条（前向兼容 `autoCompletion.maimemoTotalWords`）与 `深度诊断`、`参考节奏`、`规划参数`、`刷新` 轻量按钮组；通过 `buildSmartVocabSingleAlert` 合并风险预警与降级提示，全卡最多展示 1 条单行提示条（彻底杜绝黄框轰炸）。
+- **3 个次级 Tab（`data-study-tabs="true"`）**：支持点击与键盘左右/Home/End 切换——`知识大纲`（默认，精简头部冗余统计并修齐墨墨自动追踪进度条对齐）、`深度诊断`（独立承载 4 块深度诊断，主卡右上角按钮一键直达聚焦）、`排程与课表`（承载时间块日/周视图、弹性补学队列与一键排程，存在待补学项时在 Tab 旁显示数字角标）。
+
+### 4. `/system` 与 Web 急救面板 Orca 协同修缮与一键傻瓜化（Item 138）
+
+- **状态消歧**：`buildOrcaNode` 在 `!configured` 时清晰展示「未配置 syncToken」；`OrcaControlPanel` 前向兼容 `source.syncToken: "db" | "env" | "none"`（`"none"` 渲染「未配置凭据」，绝不误标「环境变量」）并妥善处理 `400 sync_token_required`；未配置时开关旁提示「配置 syncToken 后自动生效」，空 token 点击保存明确提示「请先点击「一键生成」或输入至少 16 字节的 syncToken」。
+- **一键随机生成与本机桥接指引**：新增基于 `crypto.getRandomValues(new Uint8Array(32))` 的 64 位小写十六进制「一键随机生成」按钮与保存前「复制」按钮（保存后清空、绝不回显或复制掩码 `********`）；面板下方新增可折叠「本机桥接启动指引（PowerShell）」，支持一键复制含 `ORCA_BRIDGE_ROOT`、`ORCA_SYNC_TOKEN`、`ORCA_BRIDGE_CONFIG` 与 `node apps/persona/scripts/orca-bridge.mjs --poll 30` 的启动命令模板。
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
