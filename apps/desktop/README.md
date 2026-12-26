@@ -19,6 +19,8 @@ Tauri 的 NSIS 模板用产品名生成默认安装目录、卸载注册表项�
 
 ## 本地页面的权限
 
+- Windows 的本地 `main` 窗口启用网页剪贴板访问，供 Workspace 复制粘贴。Wry 在此 WebView 内自动允许 WebView2 的剪贴板读取请求，页面脚本可能无需再次询问即可读取剪贴板。权限按窗口生效，依赖下述本地导航、子帧和资源限制。未增加原生剪贴板命令或后台监听，具体操作仍受 WebView2 和系统策略约束。
+- 发布版关闭 WebView2 默认右键菜单，调试版保留原生菜单和 Inspect 入口。桌面壳不拦截 DOM `contextmenu`，页面自定义菜单由页面自行处理。
 - `main` 从配置创建，标题为 `Today`，无边框、带阴影、可调整大小，底色为 `#F2EDE4`。使用 [WebviewWindowBuilder](https://docs.rs/tauri/2.13.1/tauri/webview/struct.WebviewWindowBuilder.html) 在加载前注册导航、新窗口和下载策略。只接受 Windows 本地源 `http://tauri.localhost` 的 HTML 路由。禁用弹窗、默认脚本对话框和浏览器下载，页面使用自有对话框。
 - [WebView2 取消导航前可能已发出 GET](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2navigationstartingeventargs)。Windows 还通过稳定的 `with_webview` 取消子帧导航，并在 [WebResourceRequested](https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/webresourcerequested) 中拒绝本地资源和 IPC 以外的请求。此处直接使用 Tauri 已依赖的 `webview2-com` 和 `windows-core`。过滤器安装失败则退出。
 - [CSP](https://v2.tauri.app/security/csp/) 默认拒绝，允许本地 Next chunk 和同源静态读取，保留 Tauri 构建时自动生成的内联脚本哈希与 nonce。只给样式保留内联兼容性，禁用子帧、嵌入、worker、表单提交和远程脚本。IPC 通道限定为 `ipc:` 和 `http://ipc.localhost`。

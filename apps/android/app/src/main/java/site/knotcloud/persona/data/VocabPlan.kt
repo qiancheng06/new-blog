@@ -37,8 +37,27 @@ internal val vocabPhases = mapOf(
   val enabled: Boolean? = null, val phase: String? = null, val dataStatus: String? = null,
   val checkedInToday: Boolean? = null, val degraded: Boolean? = null,
   val autoCompletion: VocabCompletion? = null, val tracks: List<VocabTrack?>? = null,
-  val riskBanner: VocabRisk? = null,
+  val riskBanner: VocabRisk? = null, val partial: Boolean? = null,
 ) {
+  val warning: String? get() {
+    val risk = riskBanner
+    val message = (listOf(risk?.title, risk?.action) + risk?.reasons.orEmpty())
+      .firstOrNull { !it.isNullOrBlank() }
+    return when {
+      message != null -> message.trim().replace(Regex("\\s+"), " ")
+      degraded == true || partial == true || dataStatus == "partial" -> "数据不完整，仅供参考"
+      risk != null -> "风险提示"
+      else -> null
+    }
+  }
+
+  // The server can prepend the same degradation notice to the daily advice.
+  val advice: String? get() {
+    val notice = warning ?: return headline
+    return headline?.trim()?.removePrefix("墨墨数据暂处于降级状态，请刷新确认；")
+      ?.takeUnless { it.isBlank() || it == notice }
+  }
+
   fun modeLabel(config: VocabConfig? = null) = when {
     config?.enabled == false || enabled == false || dataStatus == "disabled" -> "已停用"
     mode == "normal_dual_track" -> "双轨推进"
@@ -53,6 +72,7 @@ internal val vocabPhases = mapOf(
 @Serializable data class VocabCompletion(
   val percent: Int? = null, val finishedWords: Int? = null, val totalPlannedWords: Int? = null,
   val trueNewCount: Int? = null, val trueNewCap: Int? = null, val estimatedRemainingMinutes: Int? = null,
+  val maimemoTotalWords: Int? = null, val maimemoFinishedWords: Int? = null,
 )
 
 @Serializable data class VocabRisk(

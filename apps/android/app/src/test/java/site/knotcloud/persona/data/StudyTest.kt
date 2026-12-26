@@ -48,6 +48,47 @@ class StudyTest {
       listOf("auto_done", "in_progress", "pending", "paused_by_risk").map { VocabTrack(status = it).label })
   }
 
+  @Test fun vocabWarningSelectsOneUsefulLine() {
+    val fallback = "数据不完整，仅供参考"
+    assertNull(VocabToday().warning)
+    assertNull(VocabToday(degraded = false, partial = false, dataStatus = "ok").warning)
+    assertEquals(fallback, VocabToday(degraded = true).warning)
+    assertEquals(fallback, VocabToday(partial = true).warning)
+    assertEquals(fallback, VocabToday(dataStatus = "partial").warning)
+    val both = json.decodeFromString<VocabToday>("""{"partial":true,"degraded":true}""")
+    assertEquals(fallback, both.warning)
+    assertNull(both.copy(headline = fallback).advice)
+    assertEquals("控速", both.copy(headline = "墨墨数据暂处于降级状态，请刷新确认；控速").advice)
+    val risk = VocabRisk(title = " 复习\n积压 ", reasons = listOf("复习积压", "复习积压"), action = "暂停新词")
+    assertEquals("复习 积压", VocabToday(riskBanner = risk).warning)
+    assertEquals("复习 积压", both.copy(riskBanner = risk).warning)
+    assertEquals("暂停新词", both.copy(riskBanner = risk.copy(title = " ")).warning)
+    assertEquals("过量", both.copy(riskBanner = VocabRisk(reasons = listOf(null, "", "过量"))).warning)
+    assertEquals(fallback, both.copy(riskBanner = VocabRisk()).warning)
+  }
+
+  @Test fun weekTargetOnlyFallsBackForMissingOrNull() {
+    val week = json.encodeToString(overview.weekSummary)
+    assertEquals(60, json.decodeFromString<StudyWeek>(week).targetMinutes)
+    fun target(value: String) = json.decodeFromString<StudyWeek>(
+      week.dropLast(1) + ""","activeTargetMinutes":$value}""").targetMinutes
+    assertEquals(60, target("null"))
+    assertEquals(900, target("900"))
+    assertEquals(0, target("0"))
+  }
+
+  @Test fun maimemoCountsAreOptionalAndIndependentOfPlanCounts() {
+    val old = json.decodeFromString<VocabToday>("""{"autoCompletion":{"finishedWords":7}}""").autoCompletion!!
+    assertNull(old.maimemoTotalWords)
+    assertNull(old.maimemoFinishedWords)
+    val progress = json.decodeFromString<VocabToday>("""{"autoCompletion":{"finishedWords":7,
+      "totalPlannedWords":30,"maimemoTotalWords":120,"maimemoFinishedWords":0}}""").autoCompletion!!
+    assertEquals(120, progress.maimemoTotalWords)
+    assertEquals(0, progress.maimemoFinishedWords)
+    assertEquals(7, progress.finishedWords)
+    assertEquals(30, progress.totalPlannedWords)
+  }
+
   @Test fun vocabChangesAreStrictAndPartial() {
     val config = VocabConfig(true, "custom", 90)
     for (input in listOf("", "19", "201", "90", "1.5")) assertNull(config.change("custom", input))

@@ -227,7 +227,7 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
       item("vocab") { VocabCard(study, state) }
     }
     item {
-      Text("本周学习 · ${week.doneMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
+      Text("本周学习 · ${week.doneMinutes} / ${week.targetMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
       Text("${week.weekStart} 至 ${week.weekEnd} · 完成 ${week.doneBlocks}/${week.scheduledBlocks} 块",
         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
       if (first == null) Text("暂无可排程的科目")
