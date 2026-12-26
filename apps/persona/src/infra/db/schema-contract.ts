@@ -389,6 +389,17 @@ function verifyStudySchema(database: Database.Database) {
   assertConstraintRejects(() => database.exec("UPDATE study_subjects SET completed_units=11"), "invalid unit count")
   assertConstraintRejects(() => database.exec("INSERT INTO semesters(id,name,start_date) VALUES ('1','a','2027-03-01'),('2','b','2027-03-01')"),
     "only one semester may be active")
+  assert(!database.prepare("SELECT 1 FROM study_vocab_plan").get(), "schema must not seed study_vocab_plan")
+  assert(!database.prepare("SELECT 1 FROM study_vocab_daily_checkins").get(), "schema must not seed checkins")
+  assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id) VALUES (2)"), "study_vocab_plan must remain a singleton")
+  assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id,phase) VALUES (1,'bad')"), "invalid vocab plan phase")
+  assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id,true_new_daily_cap) VALUES (1,19)"), "true_new_daily_cap min bound")
+  assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id,true_new_daily_cap) VALUES (1,201)"), "true_new_daily_cap max bound")
+  database.exec("INSERT INTO study_vocab_plan(id) VALUES (1)")
+  const oidcCols = new Set((database.prepare("SELECT name FROM pragma_table_info('maimemo_config')").pluck().all() as string[]))
+  for (const col of ["refresh_token", "access_token", "access_token_expires_at", "refresh_token_expires_at", "oidc_account", "oidc_revision", "last_refresh_at", "last_refresh_error"]) {
+    assert(oidcCols.has(col), `maimemo_config missing OIDC column ${col}`)
+  }
 }
 
 async function verifyLegacyChatMigration() {

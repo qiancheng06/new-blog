@@ -7,8 +7,8 @@
 | 能力 | W | M | B |
 | --- | --- | --- | --- |
 | GET /status | 原字段及 topology | Windows 含 topology，Android 保留脱敏视图 | 无 |
-| GET /study/maimemo | 可读和刷新 | 可读和刷新 | 无 |
-| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test | 管理 | 仅 Windows | 无 |
+| GET /study/maimemo · GET /study/maimemo/diagnosis · GET、PUT /study/vocab-plan | 可读和写词汇规划 | 可读和写词汇规划 | 无 |
+| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test、/refresh | 管理 | 仅 Windows | 无 |
 | GET /system/queues/failures，POST /system/queues/:queue/retry、/clear-failed | 管理 | 仅 Windows | 无 |
 | GET、PUT /integrations/{orca,telegram,llm}/config，POST /integrations/{telegram,llm}/test | 管理 | 仅 Windows | 无 |
 | GET /system/schedulers，PUT /system/schedulers/:id，POST /system/schedulers/:id/run | 管理 | 仅 Windows | 无 |
@@ -51,16 +51,96 @@ W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可�
 
 ## 墨墨和 Orca
 
-W 与 Windows M GET /integrations/maimemo/config 的空态如下，两端 GET /status 新增的 topology.maimemo 使用相同结构。状态、配置、学习概览和复盘均不发起同步。Android 状态不含 topology。
+W 与 Windows M `GET /integrations/maimemo/config` 的空态如下，两端 `GET /status` 的 `topology.maimemo` 使用相同结构。状态、配置、学习概览和复盘均不发起同步或刷新。Android 状态不含 `topology`。
 
 ```json
-{"configured":false,"source":"none","maskedKey":null,"status":"unconfigured","lastSyncAt":null,"lastStatus":null,"errorMessage":null,"today":null,"book":null,"dailyGoal":null,"cacheSeconds":null}
+{
+  "configured": false,
+  "source": "none",
+  "authMode": "none",
+  "maskedKey": null,
+  "hasRefreshToken": false,
+  "maskedRefreshToken": null,
+  "refreshTokenExpiresAt": null,
+  "accessTokenExpiresAt": null,
+  "lastRefreshAt": null,
+  "lastRefreshError": null,
+  "status": "unconfigured",
+  "lastSyncAt": null,
+  "lastStatus": null,
+  "errorMessage": null,
+  "today": null,
+  "book": null,
+  "dailyGoal": null,
+  "cacheSeconds": null
+}
 ```
 
-- 非空 DB Key 优先于 MAIMEMO_API_TOKEN，再回落未配置。source 取 db、env、none。不再读取本机凭据文件。配置后 maskedKey 固定八个星号。status 为 unconfigured、configured（尚无结果）、ok、error。lastSyncAt 是最近完成的上游尝试 UTC ISO 时间，lastStatus 为 null、ok、unauthorized、rate_limited 或 error。错误只用固定提示。today 为当前学习日最近成功的 `{"finished":41,"total":100,"remaining":59,"fetchedAt":"2026-12-24T03:00:00.000Z"}` 或 null，失败时可能保留。状态只表示最近尝试。
-- 两端 PUT /integrations/maimemo/config 传对象，至少一项。保存、临时测试、旧库及环境变量统一去首尾空白并移除重复的 Bearer 前缀（忽略大小写）。仅有前缀的输入返回 400 invalid_config，旧库和环境变量规范化为空时视为未配置。apiKey 规范化后最多 4096 个可打印非空格 ASCII 字符。前端从密码框直接组装 JSON，禁止记录请求体。省略保留，`{"apiKey":""}` 或 `{"clearApiKey":true}` 清除 DB 值并立即回退；同时给非空值和清除标志返回 400 invalid_config。部分更新示例 `{"book":"英语一","dailyGoal":50,"cacheSeconds":90}`。book 为 1–100 字符，dailyGoal 为 1–100000 整数，均仅作本地摘要，不替换上游 total 或改动词书。cacheSeconds 为 15–86400 整数。三者传 null 可清除，TTL 回退 MAIMEMO_CACHE_TTL_SECONDS 或 90 秒。PUT 返回更新后的 GET 结构。保存使旧缓存和在途请求失效，旧请求返回 409 configuration_changed。换钥同时清除同步诊断。按凭据摘要分隔快照，同一凭据恢复时可读取自己的历史。旧库无账户标记的快照在升级时绑定当时环境凭据，缺失则保留在未配置分区，无法推断旧账号。
-- 两端 POST /integrations/maimemo/test 用 `{}` 测有效配置，也可仅传非空 apiKey 作一次性测试。无配置 400 unconfigured，字段非法 400 invalid_config。单进程每 5 秒至多一次，超出 429 rate_limited，5 秒超时，固定服务端地址且禁止重定向。上游成功 `{"ok":true,"status":"ok","errorMessage":null}`，上游 401/403 返回 unauthorized 和“墨墨 API Key 无效或已过期，请检查后重试”，网络故障返回 error。失败仍 200，ok 为 false，status 与同步失败码相同，errorMessage 为固定提示。临时值、进度、错误和测试时间不落库，不替换正式缓存。
-- W/M GET /study/maimemo?refresh=1 沿用[学习日、进度、缓存及昨日余词契约](mobile-api-v1.md#英语一与墨墨今日进度)。进度、诊断及配置测试均由服务端按需调用墨墨 POST JSON RPC。MAIMEMO_API_BASE_URL 默认 `https://open.maimemo.com/open`，可带 /api/v1 和尾斜杠，保留自定义路径前缀。鉴权头仅使用一个 Bearer 前缀。进度读取常规超时 8 秒，强刷仍受 15 秒冷却限制。无新增定时任务。凭据设置不产生业务 Event，也不进入任务或模型。DB Key 在 SQLite 中以可用明文保存；DB、WAL、备份及其恢复副本必须限制访问并加密保管，清空当前值不会擦除备份。
+### 认证模式、优先级与持久化保护
+
+- 优先级依次为：**DB OIDC `refresh_token`（`authMode="oidc_refresh"`）→ DB 静态 `api_key`（`authMode="static_key"`, `source="db"`）→ 环境变量 `MAIMEMO_API_TOKEN`（`authMode="static_key"`, `source="env"`）→ 未配置（`authMode="none"`, `source="none"`）**。不再自动扫描或读取本机凭据文件。
+- **账户隔离与可见失败**：处于 `oidc_refresh` 模式时绝不静默回退或串用静态 `apiKey` / `MAIMEMO_API_TOKEN`。OIDC 授权失效时可见暴露 `status="error"` 与固定提示「墨墨授权已失效，请重新导入 refresh_token」。
+- **SQLite 持久化保护与部署/备份要求**：
+  - 生产 VM 推荐设置服务端环境变量 `MAIMEMO_TOKEN_ENCRYPTION_KEY`（高熵随机字符串），此时 `maimemo_config.refresh_token` 与缓存的 `access_token` 均以 **AES-256-GCM**（随机 12 字节 IV + 字段绑定 AAD，格式 `enc:v1:<iv>:<tag>:<ciphertext>`）落盘；若密钥缺失或错误则按解密失败封闭处理（`decryption_failed`），绝不将密文当作 Bearer 发送。
+  - 未设置 `MAIMEMO_TOKEN_ENCRYPTION_KEY` 时与原 `api_key`、`runtime_settings` 相同，按可用明文存放在 SQLite 中；SQLite 数据库、WAL 文件、备份及其恢复副本必须限制宿主机访问权限（如 `0600`）并加密保管；清空当前凭据不会擦除历史备份，轮换或移除加密密钥后须重新导入 `refresh_token`。
+  - 绝不在 API 响应、日志、错误、审计 Event、每日快照或测试产物中打印明文凭据；`maskedKey` 与 `maskedRefreshToken` 存在时固定为 `"********"`。
+- `status` 取 `unconfigured`、`configured`、`ok`、`error`；`lastSyncAt` 为最近业务同步尝试 UTC ISO 时间，`lastStatus` 为 `null`、`ok`、`unauthorized`、`rate_limited` 或 `error`；`lastRefreshAt` 为最近 OIDC 刷新尝试 UTC ISO 时间，`lastRefreshError` 为脱敏中文提示或 `null`。`today` 为当前学习日最近成功的 `{"finished":41,"total":100,"remaining":59,"fetchedAt":"2026-12-24T03:00:00.000Z"}` 或 `null`。
+
+### OIDC 无感续期协议与单飞锁
+
+- 遵循 `@maimemo/memo-api@1.3.1` 公开 OIDC 协议：
+  - `MAIMEMO_OIDC_ISSUER` 默认 `https://accounts.maimemo.com/oidc`，`MAIMEMO_OIDC_CLIENT_ID` 默认 `6a2157c1fa31b7c875a8e4ba`。
+  - 通过 `<issuer>/.well-known/openid-configuration` 发现并内存缓存 `token_endpoint`（6 小时 TTL + 单飞发现），强制校验 `issuer` 一致与同源可信端点；外部端点仅允许 HTTPS，仅回环地址（`127.0.0.1` / `localhost` / `[::1]`）允许 HTTP 测试，禁止重定向（`redirect:"error"`）。
+  - 向 `token_endpoint` 发送标准 `application/x-www-form-urlencoded` `POST`（`grant_type=refresh_token`、`client_id`、`refresh_token`）。优先使用服务端返回的 `expires_in`（缺省兜底 3600 秒）与 `refresh_token_expires_in` / `refresh_expires_in`；若服务端返回新 `refresh_token`，与新 `access_token` 在同一 SQLite 立即事务内原子轮换；未返回新 `refresh_token` 或未返回 refresh 有效期时保留原值，绝不无依据重置过期日。
+- **单飞锁、401 单次重试与历史保留**：
+  - `oidc_account` 按首次导入的 OIDC 凭据家族稳定标识，普通 `access_token` / `refresh_token` 轮换不改变 `oidc_account` 与限流窗口，不会丢失 `maimemo_daily_snapshots` 和自动打卡历史；显式清除或导入新账号才会变更 `oidc_account` 与 `oidc_revision`。
+  - 手动刷新、业务请求（`progress` / `diagnosis` / `test`）和后台保活共用同一把按 `oidc_revision` 隔离的单飞锁，写库前校验 `oidc_revision` 乐观并发围栏，防止清除或重新导入期间旧在途刷新响应覆盖新凭据。
+  - 在 `oidc_refresh` 模式下，`progress`、`diagnosis`、`test`（无临时 `apiKey` 时）在发业务请求前若 `access_token` 缺失或距过期不足 300 秒自动单飞刷新；若上游返回 HTTP 401 且存在可用 `refresh_token`，强制刷新一次（若同并发已由其他请求刷出新令牌则直接复用，防并发 401 风暴）并仅重试该业务请求一次；仍未授权返回 `unauthorized` 与「墨墨授权已失效，请重新导入 refresh_token」。
+  - 后台生命周期（`startPersonaRuntime` / `stopPersonaRuntime`）每 30 分钟检查一次，配置了 `refresh_token` 且未标记 `unauthorized`、且 `access_token` 缺失/剩余 ≤35 分钟或 `refresh_token` 剩余 ≤7 天时主动单飞保活，不依赖浏览器，随主进程启动与优雅停止。
+
+### 配置写入、手动刷新与连接测试
+
+- **两端 `PUT /integrations/maimemo/config`**：传非空对象，支持部分更新，返回更新后的 `GET` 结构。
+  - 静态 Key 字段沿用原规则：`apiKey`（去首尾空白及重复 `Bearer` 前缀，最多 4096 位可见非空格 ASCII）、`clearApiKey:true` 或 `apiKey:""` 清除 DB 静态 Key；设置非空 `apiKey` 会切换回 `static_key` 模式并清除旧 OIDC 凭据。
+  - OIDC 字段支持：`refreshToken`（可见非空格 ASCII，1–4096 位，传 `null` 或 `""` 清除）、`clearRefreshToken:true`（清除全部 OIDC 凭据并立即回退静态 Key 或 `none`）、以及可选 `accessToken`、`accessTokenExpiresAt`（带偏移 ISO 时间）、`refreshTokenExpiresAt`（带偏移 ISO 时间）。同时提交非空 `apiKey` 与非空 `refreshToken`、同时提交非空值与清除标志、或在无 `refreshToken` 时单独提交 OIDC 附属字段均返回 `400 invalid_config`。
+  - `book`（1–100 字符）、`dailyGoal`（1–100000 整数）、`cacheSeconds`（15–86400 整数）兼容部分更新，传 `null` 清除。保存凭据变更使旧内存缓存和在途请求失效，旧在途请求返回 `409 configuration_changed`。
+- **两端 `POST /integrations/maimemo/refresh`**（仅 W 与 Windows M；Android 返回 `403 windows_required`）：传 `{}` 或空正文，强制执行一次单飞 OIDC 刷新。未配置 `refreshToken` 返回 `400 {"error":"unconfigured"}`；刷新期间配置变更返回 `409 {"error":"configuration_changed"}`。成功或上游失败均返回 HTTP 200：
+
+```json
+{"ok":true,"status":"ok","accessTokenExpiresAt":"2026-12-24T04:00:00.000Z","lastRefreshAt":"2026-12-24T03:00:00.000Z","errorMessage":null}
+```
+
+```json
+{"ok":false,"status":"unauthorized","accessTokenExpiresAt":null,"lastRefreshAt":"2026-12-24T03:00:00.000Z","errorMessage":"墨墨授权已失效，请重新导入 refresh_token"}
+```
+
+- **两端 `POST /integrations/maimemo/test`**：
+  - 传 `{}` 测试当前有效配置（`oidc_refresh` 模式会自动走 300 秒预刷新与 401 单次重试；`static_key` 模式沿用静态 Key）。
+  - 传 `{"apiKey":"<临时测试Key>"}` 仅作一次性静态测试，严格隔离于已存 OIDC/DB 账户，不落库、不触发 OIDC 刷新、不替换缓存。
+  - 无配置 `400 unconfigured`，单进程每 5 秒至多一次（超限 `429 rate_limited`），5 秒超时，禁重定向。
+
+### 本机一次性显式导入脚本（`sync-maimemo-oidc.mjs`）
+
+提供 `apps/persona/scripts/sync-maimemo-oidc.mjs` 供用户在本机登录官方 `@maimemo/memo-api` 后一次性显式导入到受保护 Today VM，**不会自动运行，也不会扫描其他配置文件**：
+
+- 必须显式指定 `--config <已确认的本人 memo-api 配置文件路径>`、`--target <Today 根地址>` 与 `--confirm`。
+- 严禁将任何令牌放入命令行参数或 URL；认证凭据仅通过环境变量传入：
+  - 配对 Windows 设备（走 `/api/mobile/v1/integrations/maimemo/config`）：`TODAY_WINDOWS_BEARER`（如经过 Cloudflare Access 可同时附带 `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET` 或 `CF_ACCESS_COOKIE`）。
+  - 受保护 Web 网关（走 `/api/integrations/maimemo/config`）：`CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` 或 `CF_ACCESS_COOKIE`（回环测试可加 `--mode web`）。
+- 远程地址强制 HTTPS，仅回环测试允许 HTTP，禁止重定向，标准输出仅打印脱敏 JSON 摘要（不含明文 token）。
+- **安全启动示例（PowerShell，勿记录历史或打印环境变量）**：
+
+```powershell
+$env:TODAY_WINDOWS_BEARER = '<已配对 Windows 设备访问令牌>'
+node apps/persona/scripts/sync-maimemo-oidc.mjs `
+  --config "$HOME\.config\memo-api\config.json" `
+  --target "https://today.example.com/persona-api" `
+  --mode windows --confirm --refresh
+Remove-Item Env:TODAY_WINDOWS_BEARER
+```
+
+- **轮换后注意事项**：若服务端在后续续期中轮换了 `refresh_token`，本机旧 `memo-api` 配置文件里的旧 `refresh_token` 可能已失效，后续无感续期由 Today VM 自动接管，切勿重复用旧配置文件覆盖 VM；若 VM 报错「墨墨授权已失效，请重新导入 refresh_token」，请先在本机重新登录 `memo-api` 获取新配置后再执行一次显式导入。
+- W/M `GET /study/maimemo?refresh=1` 沿用[学习日、进度、缓存及昨日余词契约](mobile-api-v1.md#英语一与墨墨今日进度)。进度、诊断及配置测试均由服务端按需调用墨墨 POST JSON RPC。`MAIMEMO_API_BASE_URL` 默认 `https://open.maimemo.com/open`，鉴权头仅使用单层 Bearer。
 - 两端 GET /status 的 topology.orca 示例为 `{"configured":true,"enabled":true,"status":"fresh","lastSyncAt":"2026-12-24T03:00:00.000Z","staleAfterSeconds":900,"needsYou":1,"inProgress":2,"activeWorkers":3,"errorMessage":null}`。configured 取决于有效同步凭据，已配置且停用为 disabled。未配置 unconfigured，已配置无快照 unsynced，接收后未满阈值 fresh，达到阈值 stale 并提示 snapshot_expired，快照损坏 error 并提示 invalid_snapshot。阈值未覆盖时由 ORCA_SNAPSHOT_STALE_SECONDS 配置，默认 900。lastSyncAt 为服务端接收时间，计数依次为待确认事项、进行中事项和活跃工作进程，缺快照时均为 null。过期或停用仍可保留上次快照的时间和计数。fresh 只表明近期收过快照，不代表实时探活。
 
 ## W 与 Windows M 失败队列
@@ -146,9 +226,11 @@ Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'applica
 
 ## 离线验证
 
-`npm.cmd run verify:ci` 和 `npm.cmd run verify:local` 在 API 契约后运行以下两个专项。两者使用临时 SQLite、模拟模型和本机 HTTP。
+`npm.cmd run verify:ci` 和 `npm.cmd run verify:local` 在 API 契约后运行以下专项。均使用临时 SQLite、模拟模型、合成配置和回环 HTTP。
 
 ```powershell
 node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts
+node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts
+node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts
 node apps/persona/scripts/run-contract.mjs apps/persona/src/application/management-contract.ts
 ```

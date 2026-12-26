@@ -689,9 +689,43 @@ CREATE TABLE IF NOT EXISTS maimemo_config (
   id INTEGER PRIMARY KEY CHECK(id=1),
   api_key TEXT, book TEXT, daily_goal INTEGER, cache_seconds INTEGER,
   revision INTEGER NOT NULL DEFAULT 0,
-  account TEXT, synced_at TEXT, sync_status TEXT
+  account TEXT, synced_at TEXT, sync_status TEXT,
+  refresh_token TEXT,
+  access_token TEXT,
+  access_token_expires_at TEXT,
+  refresh_token_expires_at TEXT,
+  oidc_account TEXT,
+  oidc_revision INTEGER NOT NULL DEFAULT 0,
+  last_refresh_at TEXT,
+  last_refresh_error TEXT
 );
 INSERT OR IGNORE INTO maimemo_config(id) VALUES(1);
+
+CREATE TABLE IF NOT EXISTS study_vocab_plan (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  phase TEXT NOT NULL DEFAULT '1A_screening_and_start' CHECK(phase IN ('1A_screening_and_start','1B_maintain_and_boost','custom')),
+  true_new_daily_cap INTEGER NOT NULL DEFAULT 90 CHECK(true_new_daily_cap BETWEEN 20 AND 200),
+  foundation_track_minutes INTEGER NOT NULL DEFAULT 50 CHECK(foundation_track_minutes BETWEEN 0 AND 240),
+  exam_track_new_target INTEGER NOT NULL DEFAULT 35 CHECK(exam_track_new_target BETWEEN 0 AND 200),
+  sunday_review_only INTEGER NOT NULL DEFAULT 1 CHECK(sunday_review_only IN (0,1)),
+  sleep_cutoff TEXT NOT NULL DEFAULT '01:00',
+  target_milestone_date TEXT NOT NULL DEFAULT '2027-03-01',
+  target_total_words INTEGER NOT NULL DEFAULT 4800 CHECK(target_total_words BETWEEN 100 AND 50000),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS study_vocab_daily_checkins (
+  account TEXT NOT NULL,
+  date TEXT NOT NULL,
+  completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0,1)),
+  finished_words INTEGER NOT NULL DEFAULT 0 CHECK(finished_words >= 0),
+  total_planned_words INTEGER NOT NULL DEFAULT 0 CHECK(total_planned_words >= 0),
+  true_new_count INTEGER NOT NULL DEFAULT 0 CHECK(true_new_count >= 0),
+  study_time_ms INTEGER NOT NULL DEFAULT 0 CHECK(study_time_ms >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(account, date)
+);
 
 CREATE TABLE IF NOT EXISTS maimemo_daily_snapshots (
   account TEXT NOT NULL,

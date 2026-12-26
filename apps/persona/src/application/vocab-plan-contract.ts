@@ -1,0 +1,387 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { once } from "node:events"
+import { existsSync } from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { basename, dirname, join } from "node:path"
+import { mock } from "node:test"
+
+const dir = process.env.PERSONA_DATA_DIR
+assert(dir && dirname(dir) === tmpdir() && basename(dir).startsWith("persona-contract-") &&
+  !existsSync(join(dir, "persona-os.db")) && process.env.LLM_PROVIDER === "mock", "Use run-contract.mjs")
+
+delete process.env.MAIMEMO_API_TOKEN
+const apiKey = "vp-" + randomUUID()
+
+type Scenario = {
+  finished: number
+  total: number
+  studyTimeMs: number
+  words: Array<{ voc_id: string; voc_spelling: string; is_new: boolean; is_finished: boolean; first_response: string }>
+  records: Array<{ voc_id: string; add_date: string; next_study_date: string; tags: string[] }>
+  status?: number
+  partialMissingRecord?: boolean
+}
+
+let scenario: Scenario = { finished: 0, total: 0, studyTimeMs: 0, words: [], records: [] }
+let upstreamCalls = 0
+
+const upstream = createServer(async (req, res) => {
+  if (req.method !== "POST") return res.writeHead(404).end()
+  upstreamCalls++
+  for await (const _chunk of req) { /* drain */ }
+  if (scenario.status && scenario.status !== 200) return res.writeHead(scenario.status).end()
+  res.writeHead(200, { "Content-Type": "application/json" })
+  if (req.url?.endsWith("/get_study_progress")) {
+    return res.end(JSON.stringify({ data: { progress: { finished: scenario.finished, total: scenario.total, study_time: scenario.studyTimeMs } } }))
+  }
+  if (req.url?.endsWith("/get_today_items")) {
+    return res.end(JSON.stringify({ data: { today_items: scenario.words } }))
+  }
+  if (req.url?.endsWith("/query_study_records")) {
+    const records = scenario.partialMissingRecord ? scenario.records.slice(0, Math.max(0, scenario.records.length - 1)) : scenario.records
+    return res.end(JSON.stringify({ data: { count: records.length, records } }))
+  }
+  res.writeHead(404).end()
+})
+
+upstream.listen(0, "127.0.0.1")
+await once(upstream, "listening")
+const upAddr = upstream.address()
+assert(upAddr && typeof upAddr !== "string")
+process.env.MAIMEMO_API_BASE_URL = `http://127.0.0.1:${upAddr.port}/open`
+
+const { initializeDb, queryOne, run } = await import("../infra/db/pool.js")
+const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
+
+initializeDb()
+const server = startApiServer({ hostname: "127.0.0.1", port: 0 })
+await once(server, "listening")
+const apiAddr = server.address()
+assert(apiAddr && typeof apiAddr !== "string")
+const root = `http://127.0.0.1:${apiAddr.port}/api`
+const m = "/mobile/v1"
+const tauriOrigin = "http://tauri.localhost"
+
+async function call(path: string, body?: unknown, expected = 200, method = body !== undefined ? "POST" : "GET", token?: string, origin?: string) {
+  const res = await fetch(root + path, {
+    method,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: {
+      ...(body !== undefined && { "Content-Type": "application/json" }),
+      ...(token && { Authorization: "Bearer " + token }),
+      ...(origin && { Origin: origin }),
+    },
+  })
+  assert.equal(res.status, expected, `${method} ${path} expected ${expected} got ${res.status}`)
+  return await res.json() as any
+}
+
+async function pair(platform: "windows" | "android") {
+  const { code } = await call("/mobile/pairing-code", {}, 201)
+  return (await call(m + "/pair", { code, platform, name: platform }, 201)).accessToken as string
+}
+
+function makeScenario(opts: {
+  asOfDate: string
+  newCount: number
+  newFinished: number
+  reviewCount: number
+  reviewFinished: number
+  trueNewCount: number
+  studyMinutes: number
+  dueTomorrow?: number
+  partialMissingRecord?: boolean
+}): Scenario {
+  const words: Scenario["words"] = []
+  const records: Scenario["records"] = []
+  let idx = 1
+  let trueNewRemaining = opts.trueNewCount
+  const addDate = opts.asOfDate + "T01:00:00Z"
+  const tomorrow = new Date(Date.parse(opts.asOfDate) + 86_400_000).toISOString().slice(0, 10)
+  for (let i = 0; i < opts.newCount; i++) {
+    const id = String(idx++)
+    const isFinished = i < opts.newFinished
+    let resp = "STUDY_RESPONSE_UNSPECIFIED"
+    if (trueNewRemaining > 0) {
+      resp = "VAGUE"
+      trueNewRemaining--
+    } else if (isFinished) {
+      resp = "FAMILIAR"
+    }
+    words.push({
+      voc_id: id,
+      voc_spelling: i === 0 ? "exhibit" : i === 1 ? "exhibition" : `word${id}`,
+      is_new: true,
+      is_finished: isFinished,
+      first_response: resp,
+    })
+    records.push({ voc_id: id, add_date: addDate, next_study_date: tomorrow, tags: [] })
+  }
+  for (let i = 0; i < opts.reviewCount; i++) {
+    const id = String(idx++)
+    const isFinished = i < opts.reviewFinished
+    let resp = "STUDY_RESPONSE_UNSPECIFIED"
+    if (trueNewRemaining > 0) {
+      resp = "FORGET"
+      trueNewRemaining--
+    } else if (isFinished) {
+      resp = "FAMILIAR"
+    }
+    words.push({ voc_id: id, voc_spelling: `rev${id}`, is_new: false, is_finished: isFinished, first_response: resp })
+    records.push({ voc_id: id, add_date: addDate, next_study_date: tomorrow, tags: i < 2 ? ["STICKING"] : [] })
+  }
+  const extraDue = Math.max(0, (opts.dueTomorrow ?? 0) - records.length)
+  for (let i = 0; i < extraDue; i++) {
+    records.push({ voc_id: "due" + i, add_date: addDate, next_study_date: tomorrow, tags: [] })
+  }
+  return {
+    finished: opts.newFinished + opts.reviewFinished,
+    total: opts.newCount + opts.reviewCount,
+    studyTimeMs: opts.studyMinutes * 60_000,
+    words,
+    records,
+    partialMissingRecord: opts.partialMissingRecord,
+  }
+}
+
+try {
+  const winToken = await pair("windows")
+  const androidToken = await pair("android")
+  run("UPDATE mobile_access_tokens SET expires_at='2099-01-01T00:00:00.000Z'")
+
+  // Saturday 2026-12-26 10:00+08:00
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-26T10:00:00+08:00") })
+
+  // 1. Permissions & CORS/Tauri PUT preflight (learning APIs allow W + ALL valid M devices)
+  await call(m + "/study/vocab-plan", undefined, 401)
+  await call("/study/vocab-plan", undefined, 403, "GET", androidToken)
+  await call("/study/vocab-plan", undefined, 403, "GET", undefined, "https://evil.example")
+  for (const [path, origin] of [["/study/vocab-plan", "http://127.0.0.1:5173"], [m + "/study/vocab-plan", tauriOrigin]] as const) {
+    const pre = await fetch(root + path, {
+      method: "OPTIONS",
+      headers: { Origin: origin, "Access-Control-Request-Method": "PUT" },
+    })
+    assert.equal(pre.status, 204)
+    assert.match(pre.headers.get("access-control-allow-methods")!, /PUT/)
+  }
+
+  // 2. Mode 1: unconfigured (no Maimemo credentials) + defaults
+  const unconfWeb = await call("/study/vocab-plan")
+  const unconfAndroid = await call(m + "/study/vocab-plan", undefined, 200, "GET", androidToken)
+  assert.deepEqual(unconfWeb, unconfAndroid)
+  assert.equal(unconfWeb.config.enabled, true)
+  assert.equal(unconfWeb.config.phase, "1A_screening_and_start")
+  assert.equal(unconfWeb.config.trueNewDailyCap, 90)
+  assert.equal(unconfWeb.config.foundationTrackMinutes, 50)
+  assert.equal(unconfWeb.config.examTrackNewTarget, 35)
+  assert.equal(unconfWeb.config.sundayReviewOnly, true)
+  assert.equal(unconfWeb.config.sleepCutoff, "01:00")
+  assert.equal(unconfWeb.config.targetMilestoneDate, "2027-03-01")
+  assert.equal(unconfWeb.config.targetTotalWords, 4800)
+  assert.equal(unconfWeb.todayPlan.mode, "unconfigured")
+  assert.equal(unconfWeb.todayPlan.autoCompletion.completed, false)
+  assert.equal(upstreamCalls, 0)
+
+  // 3. Strict validation on PUT /study/vocab-plan
+  for (const bad of [
+    {},
+    { unknownField: 1 },
+    { phase: "invalid" },
+    { trueNewDailyCap: 19 },
+    { trueNewDailyCap: 201 },
+    { sleepCutoff: "25:00" },
+    { targetMilestoneDate: "2027-02-29" },
+    { targetTotalWords: 50 },
+  ]) {
+    await call("/study/vocab-plan", bad, 400, "PUT")
+  }
+
+  // 4. Phase switching defaults vs explicit overrides (also allowed via Android M!)
+  const customCap = await call(m + "/study/vocab-plan", { trueNewDailyCap: 110 }, 200, "PUT", androidToken)
+  assert.equal(customCap.config.trueNewDailyCap, 110)
+  assert.equal(customCap.config.examTrackNewTarget, 35)
+
+  // Switch 1A -> 1B without examTrackNewTarget -> switches to 60 while keeping trueNewDailyCap=110!
+  const to1B = await call("/study/vocab-plan", { phase: "1B_maintain_and_boost" }, 200, "PUT")
+  assert.equal(to1B.config.phase, "1B_maintain_and_boost")
+  assert.equal(to1B.config.examTrackNewTarget, 60)
+  assert.equal(to1B.config.trueNewDailyCap, 110)
+
+  // Switch 1B -> 1A WITH explicit examTrackNewTarget=42 -> honors explicit 42!
+  const to1AExplicit = await call(m + "/study/vocab-plan", { phase: "1A_screening_and_start", examTrackNewTarget: 42 }, 200, "PUT", winToken, tauriOrigin)
+  assert.equal(to1AExplicit.config.phase, "1A_screening_and_start")
+  assert.equal(to1AExplicit.config.examTrackNewTarget, 42)
+
+  // Switch to custom -> preserves existing values
+  const toCustom = await call("/study/vocab-plan", { phase: "custom" }, 200, "PUT")
+  assert.equal(toCustom.config.phase, "custom")
+  assert.equal(toCustom.config.examTrackNewTarget, 42)
+
+  // Reset to 1A default (examTrackNewTarget=35, trueNewDailyCap=90)
+  const reset1A = await call("/study/vocab-plan", { phase: "1A_screening_and_start", trueNewDailyCap: 90 }, 200, "PUT")
+  assert.equal(reset1A.config.examTrackNewTarget, 35)
+  assert.equal(reset1A.config.trueNewDailyCap, 90)
+
+  // Configure Maimemo static key for deterministic scenarios
+  await call("/integrations/maimemo/config", { apiKey }, 200, "PUT")
+
+  // 5. Mode 2: normal_dual_track + real pace vs 1.5 min fallback + 4 tracks + watch riskBanner
+  // First test 1.5 min fallback (finished=0, studyMinutes=0, 40 words)
+  scenario = makeScenario({ asOfDate: "2026-12-26", newCount: 30, newFinished: 0, reviewCount: 10, reviewFinished: 0, trueNewCount: 0, studyMinutes: 0 })
+  const fallbackPlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(fallbackPlan.mode, "normal_dual_track")
+  assert.equal(fallbackPlan.autoCompletion.estimatedRemainingMinutes, 60, "40 words * 1.5 min fallback = 60")
+  assert.equal(fallbackPlan.tracks.length, 4)
+  assert.deepEqual(fallbackPlan.tracks.map((t: any) => t.id), ["foundation_3500", "exam_core", "anti_forgetting_review", "cognate_wrapup"])
+  assert.equal(fallbackPlan.riskBanner, null)
+
+  // Now test real pace (finished=20, studyMinutes=20 -> 1.0 min/word, remaining=20 -> 20 min) + watch banner (dueTomorrow=160)
+  scenario = makeScenario({ asOfDate: "2026-12-26", newCount: 30, newFinished: 15, reviewCount: 10, reviewFinished: 5, trueNewCount: 12, studyMinutes: 20, dueTomorrow: 160 })
+  const normalPlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(normalPlan.mode, "normal_dual_track")
+  assert.equal(normalPlan.autoCompletion.percent, 50)
+  assert.equal(normalPlan.autoCompletion.completed, false)
+  assert.equal(normalPlan.autoCompletion.studyMinutes, 20)
+  assert.equal(normalPlan.autoCompletion.estimatedRemainingMinutes, 20, "real pace 1 min/word * 20 remaining = 20")
+  assert.equal(normalPlan.riskBanner.level, "watch")
+  assert(normalPlan.riskBanner.reasons.length > 0 && normalPlan.riskBanner.action.length > 0)
+
+  // Verify GET /study/overview makes ZERO upstream requests and includes compact vocabPlan + 15-min auto-checkin!
+  const callsBeforeOverview = upstreamCalls
+  const overviewSat = await call("/study/overview")
+  assert.equal(upstreamCalls, callsBeforeOverview, "overview must never trigger upstream requests")
+  assert.equal(overviewSat.vocabPlan.mode, "normal_dual_track")
+  assert.equal(overviewSat.vocabPlan.checkedInToday, true, "20 min >= 15 min qualifies as auto-checkin!")
+  assert.equal(overviewSat.streakDays, 1, "15+ min Maimemo study counts into streakDays without manual block!")
+
+  // Verify English-1 outline node autoTrackedBy:'maimemo' while non-vocab nodes keep manual 3-step checkboxes!
+  const englishSubject = overviewSat.subjects.find((s: any) => s.key === "english1")
+  const mathSubject = overviewSat.subjects.find((s: any) => s.key === "math1")
+  assert(englishSubject.weightedProgressPercent > 0, "english1 progress automatically advances from Maimemo check-in")
+  assert.equal(englishSubject.weekDoneMinutes, 20)
+  assert.equal(englishSubject.totalDoneMinutes, 20)
+
+  const engOutline = await call("/study/outline?subjectId=" + englishSubject.id)
+  assert.equal(engOutline.nodes[0].title, "词汇双轨（墨墨联动）")
+  assert.equal(engOutline.nodes[0].autoTrackedBy, "maimemo")
+  assert(engOutline.nodes[0].autoProgress.percent > 0)
+  assert.equal(engOutline.nodes[0].lectureDone, false, "must not fabricate manual checkboxes")
+  assert.equal(engOutline.nodes[1].title, "语法与长难句")
+  assert.equal(engOutline.nodes[1].autoTrackedBy, null)
+  assert.equal(engOutline.nodes[2].title, "真题阅读与写作")
+  assert.equal(engOutline.nodes[2].autoTrackedBy, null)
+  // Non-vocab nodes still use 3-step manual checkboxes
+  const patchedGrammar = await call("/study/outline/nodes/" + engOutline.nodes[1].id, { lectureDone: true }, 200, "PATCH")
+  assert.equal(patchedGrammar.node.lectureDone, true)
+  assert.equal(patchedGrammar.node.autoTrackedBy, null)
+  // Other subjects have autoTrackedBy: null
+  const mathOutline = await call("/study/outline?subjectId=" + mathSubject.id)
+  assert(mathOutline.nodes.every((n: any) => n.autoTrackedBy === null))
+
+  // Deduplication with manual study_block on the SAME study day (2026-12-26)
+  await call("/study/blocks", {
+    subjectId: englishSubject.id,
+    date: "2026-12-26",
+    startsAt: "2026-12-26T14:00:00+08:00",
+    endsAt: "2026-12-26T15:00:00+08:00",
+    status: "done",
+  }, 201)
+  const dedupOverview = await call("/study/overview")
+  assert.equal(dedupOverview.streakDays, 1, "same-day block + Maimemo checkin deduplicate to 1 streak day")
+  const engAfterBlock = dedupOverview.subjects.find((s: any) => s.key === "english1")
+  assert.equal(engAfterBlock.weekDoneMinutes, 60, "same-day 60m block + 20m Maimemo deduplicates to max(60,20)=60")
+
+  // 6. Mode 3: avalanche_protect (dueTomorrow >= 250) pauses new words
+  scenario = makeScenario({ asOfDate: "2026-12-26", newCount: 20, newFinished: 0, reviewCount: 30, reviewFinished: 0, trueNewCount: 5, studyMinutes: 5, dueTomorrow: 260 })
+  const avalanchePlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(avalanchePlan.mode, "avalanche_protect")
+  assert.equal(avalanchePlan.riskBanner.level, "avalanche_risk")
+  assert.equal(avalanchePlan.tracks.find((t: any) => t.id === "foundation_3500").status, "paused_by_risk")
+  assert.equal(avalanchePlan.tracks.find((t: any) => t.id === "exam_core").status, "paused_by_risk")
+  assert.equal(avalanchePlan.tracks.find((t: any) => t.id === "exam_core").recommendedWords, 0)
+
+  // 7. Zero-target, partial, and error data MUST NOT falsely report completed!
+  scenario = { finished: 0, total: 0, studyTimeMs: 0, words: [], records: [] }
+  const zeroPlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.notEqual(zeroPlan.mode, "goal_completed")
+  assert.equal(zeroPlan.autoCompletion.completed, false)
+  assert.equal(zeroPlan.autoCompletion.percent, 0)
+
+  scenario = makeScenario({ asOfDate: "2026-12-26", newCount: 10, newFinished: 10, reviewCount: 0, reviewFinished: 0, trueNewCount: 5, studyMinutes: 10, partialMissingRecord: true })
+  const partialPlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(partialPlan.partial, true)
+  assert.equal(partialPlan.degraded, true)
+  assert.notEqual(partialPlan.mode, "goal_completed")
+  assert.equal(partialPlan.autoCompletion.completed, false)
+  assert(partialPlan.autoCompletion.percent < 100)
+
+  // 8. Shanghai 03:00 boundary & Mode 4: sunday_review_only!
+  // Sunday 2026-12-27 02:59:59+08:00 is STILL Saturday study day (2026-12-26)!
+  mock.timers.setTime(Date.parse("2026-12-27T02:59:59+08:00"))
+  scenario = makeScenario({ asOfDate: "2026-12-26", newCount: 20, newFinished: 5, reviewCount: 10, reviewFinished: 0, trueNewCount: 4, studyMinutes: 5 })
+  const beforeCutoff = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(beforeCutoff.currentStudyDate, "2026-12-26")
+  assert.equal(beforeCutoff.dayOfWeek, 6)
+  assert.equal(beforeCutoff.mode, "normal_dual_track")
+
+  // Cross 03:00 -> Sunday 2026-12-27!
+  mock.timers.setTime(Date.parse("2026-12-27T03:00:00+08:00"))
+  scenario = makeScenario({ asOfDate: "2026-12-27", newCount: 10, newFinished: 0, reviewCount: 20, reviewFinished: 5, trueNewCount: 2, studyMinutes: 4 })
+  const sundayPlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(sundayPlan.currentStudyDate, "2026-12-27")
+  assert.equal(sundayPlan.dayOfWeek, 7)
+  assert.equal(sundayPlan.mode, "sunday_review_only")
+  assert.equal(sundayPlan.tracks.find((t: any) => t.id === "foundation_3500").status, "paused_by_risk")
+  assert.equal(sundayPlan.tracks.find((t: any) => t.id === "exam_core").recommendedWords, 0)
+  // On Sunday with only 4 min and not completed -> streakDays on Sunday is 0 (Saturday not yet extended to Sunday)
+  assert.equal((await call("/study/overview")).streakDays, 0)
+
+  // Mode 5: goal_completed on Sunday (< 15 min, e.g. 10 min, but ALL words finished -> auto-checkin extends streak to 2!)
+  scenario = makeScenario({ asOfDate: "2026-12-27", newCount: 0, newFinished: 0, reviewCount: 20, reviewFinished: 20, trueNewCount: 5, studyMinutes: 10 })
+  const completedPlan = (await call("/study/vocab-plan?refresh=1")).todayPlan
+  assert.equal(completedPlan.mode, "goal_completed")
+  assert.equal(completedPlan.autoCompletion.completed, true)
+  assert.equal(completedPlan.autoCompletion.percent, 100)
+  assert.equal(completedPlan.autoCompletion.estimatedRemainingMinutes, 0)
+
+  const overviewSun = await call("/study/overview")
+  assert.equal(overviewSun.streakDays, 2, "Saturday + Sunday Maimemo goal completion = 2 consecutive days!")
+  assert.equal(overviewSun.vocabPlan.checkedInToday, true)
+  assert.equal(overviewSun.vocabPlan.checkedInDays, 2)
+
+  // Repeated queries and restart (initializeDb) MUST NOT double-count or overwrite manual history!
+  initializeDb()
+  const overviewSunAgain = await call("/study/overview")
+  assert.equal(overviewSunAgain.streakDays, 2)
+  assert.equal(overviewSunAgain.vocabPlan.checkedInDays, 2)
+  const engOutlineAfterRestart = await call("/study/outline?subjectId=" + englishSubject.id)
+  assert.equal(engOutlineAfterRestart.nodes[1].lectureDone, true, "manual history preserved across restart")
+  assert.equal(engOutlineAfterRestart.nodes[0].autoTrackedBy, "maimemo")
+  assert.equal(engOutlineAfterRestart.nodes[0].autoProgress.checkedInDays, 2)
+
+  // 9. Disabled behavior (enabled: false)
+  const callsBeforeDisable = upstreamCalls
+  const disabledRes = await call("/study/vocab-plan", { enabled: false }, 200, "PUT")
+  assert.equal(disabledRes.config.enabled, false)
+  assert.equal(disabledRes.todayPlan.mode, "disabled")
+  assert.deepEqual(disabledRes.todayPlan.tracks, [])
+  assert.equal(upstreamCalls, callsBeforeDisable, "disabled vocab plan must not call upstream")
+  const disabledOverview = await call("/study/overview")
+  assert.equal(disabledOverview.vocabPlan.enabled, false)
+  assert.equal(disabledOverview.vocabPlan.mode, "disabled")
+  assert.equal(disabledOverview.streakDays, 0, "disabled vocab plan stops Maimemo auto-checkin settlement")
+
+  // Re-enable restores history seamlessly
+  await call("/study/vocab-plan", { enabled: true }, 200, "PUT")
+  assert.equal((await call("/study/overview")).streakDays, 2)
+
+  assert(queryOne("SELECT count(*) n FROM events WHERE type='study_vocab_plan_updated'").n >= 5)
+  console.log("Vocab plan contract passed")
+} finally {
+  mock.timers.reset()
+  upstream.closeAllConnections()
+  upstream.close()
+  await stopApiServer(server)
+}
