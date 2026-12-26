@@ -64,6 +64,18 @@ const root = `http://127.0.0.1:${apiAddr.port}/api`
 const m = "/mobile/v1"
 const tauriOrigin = "http://tauri.localhost"
 
+const ALLOWED_MODES = new Set([
+  "normal_dual_track",
+  "sunday_review_only",
+  "avalanche_protect",
+  "goal_completed",
+  "unconfigured",
+])
+
+function assertValidMode(mode: unknown, context: string) {
+  assert(typeof mode === "string" && ALLOWED_MODES.has(mode), `${context}: unexpected mode ${String(mode)}`)
+}
+
 async function call(path: string, body?: unknown, expected = 200, method = body !== undefined ? "POST" : "GET", token?: string, origin?: string) {
   const res = await fetch(root + path, {
     method,
@@ -75,7 +87,10 @@ async function call(path: string, body?: unknown, expected = 200, method = body 
     },
   })
   assert.equal(res.status, expected, `${method} ${path} expected ${expected} got ${res.status}`)
-  return await res.json() as any
+  const data = await res.json() as any
+  if (data?.todayPlan?.mode !== undefined) assertValidMode(data.todayPlan.mode, `${method} ${path} todayPlan.mode`)
+  if (data?.vocabPlan?.mode !== undefined) assertValidMode(data.vocabPlan.mode, `${method} ${path} vocabPlan.mode`)
+  return data
 }
 
 async function pair(platform: "windows" | "android") {
@@ -361,17 +376,33 @@ try {
   assert.equal(engOutlineAfterRestart.nodes[0].autoTrackedBy, "maimemo")
   assert.equal(engOutlineAfterRestart.nodes[0].autoProgress.checkedInDays, 2)
 
-  // 9. Disabled behavior (enabled: false)
+  // 9. Disabled behavior (enabled: false): mode stays strictly 'unconfigured' within the 5-enum contract!
   const callsBeforeDisable = upstreamCalls
+  const checkinsBeforeDisable = queryOne("SELECT count(*) n FROM study_vocab_daily_checkins").n
   const disabledRes = await call("/study/vocab-plan", { enabled: false }, 200, "PUT")
   assert.equal(disabledRes.config.enabled, false)
-  assert.equal(disabledRes.todayPlan.mode, "disabled")
+  assert.equal(disabledRes.todayPlan.mode, "unconfigured")
+  assert.equal(disabledRes.todayPlan.dataStatus, "disabled")
+  assert.match(disabledRes.todayPlan.headline, /已主动停用/)
+  assert.doesNotMatch(disabledRes.todayPlan.headline, /尚未配置|失效|丢失/)
   assert.deepEqual(disabledRes.todayPlan.tracks, [])
   assert.equal(upstreamCalls, callsBeforeDisable, "disabled vocab plan must not call upstream")
+
+  // GET /study/vocab-plan while disabled returns identical unconfigured mode without touching upstream or authMode
+  const disabledGet = await call("/study/vocab-plan?refresh=1")
+  assert.deepEqual(disabledGet, disabledRes)
+  assert.equal(upstreamCalls, callsBeforeDisable, "GET /study/vocab-plan?refresh=1 while disabled must not call upstream")
+  const maimemoCfgWhileDisabled = await call("/integrations/maimemo/config")
+  assert.equal(maimemoCfgWhileDisabled.authMode, "static_key", "disabling vocab plan must not alter real authMode")
+  assert.equal(maimemoCfgWhileDisabled.configured, true)
+
   const disabledOverview = await call("/study/overview")
   assert.equal(disabledOverview.vocabPlan.enabled, false)
-  assert.equal(disabledOverview.vocabPlan.mode, "disabled")
+  assert.equal(disabledOverview.vocabPlan.mode, "unconfigured")
+  assert.equal(disabledOverview.vocabPlan.dataStatus, "disabled")
+  assert.match(disabledOverview.vocabPlan.headline, /已主动停用/)
   assert.equal(disabledOverview.streakDays, 0, "disabled vocab plan stops Maimemo auto-checkin settlement")
+  assert.equal(queryOne("SELECT count(*) n FROM study_vocab_daily_checkins").n, checkinsBeforeDisable, "disabling preserves existing records")
 
   // Re-enable restores history seamlessly
   await call("/study/vocab-plan", { enabled: true }, 200, "PUT")

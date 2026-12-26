@@ -58,6 +58,7 @@ W 与 Windows M `GET /integrations/maimemo/config` 的空态如下，两端 `GET
   "configured": false,
   "source": "none",
   "authMode": "none",
+  "encryptionConfigured": false,
   "maskedKey": null,
   "hasRefreshToken": false,
   "maskedRefreshToken": null,
@@ -80,9 +81,14 @@ W 与 Windows M `GET /integrations/maimemo/config` 的空态如下，两端 `GET
 
 - 优先级依次为：**DB OIDC `refresh_token`（`authMode="oidc_refresh"`）→ DB 静态 `api_key`（`authMode="static_key"`, `source="db"`）→ 环境变量 `MAIMEMO_API_TOKEN`（`authMode="static_key"`, `source="env"`）→ 未配置（`authMode="none"`, `source="none"`）**。不再自动扫描或读取本机凭据文件。
 - **账户隔离与可见失败**：处于 `oidc_refresh` 模式时绝不静默回退或串用静态 `apiKey` / `MAIMEMO_API_TOKEN`。OIDC 授权失效时可见暴露 `status="error"` 与固定提示「墨墨授权已失效，请重新导入 refresh_token」。
-- **SQLite 持久化保护与部署/备份要求**：
-  - 生产 VM 推荐设置服务端环境变量 `MAIMEMO_TOKEN_ENCRYPTION_KEY`（高熵随机字符串），此时 `maimemo_config.refresh_token` 与缓存的 `access_token` 均以 **AES-256-GCM**（随机 12 字节 IV + 字段绑定 AAD，格式 `enc:v1:<iv>:<tag>:<ciphertext>`）落盘；若密钥缺失或错误则按解密失败封闭处理（`decryption_failed`），绝不将密文当作 Bearer 发送。
-  - 未设置 `MAIMEMO_TOKEN_ENCRYPTION_KEY` 时与原 `api_key`、`runtime_settings` 相同，按可用明文存放在 SQLite 中；SQLite 数据库、WAL 文件、备份及其恢复副本必须限制宿主机访问权限（如 `0600`）并加密保管；清空当前凭据不会擦除历史备份，轮换或移除加密密钥后须重新导入 `refresh_token`。
+- **新增 OIDC 凭据与原有静态 `apiKey` 的保护边界**：
+  - **新增 OIDC 凭据（`refresh_token` 与缓存 `access_token`）—— 强制静态加密，无静默明文落盘路径**：
+    - 写入或轮换任何 OIDC 令牌前，服务端必须配置有效的加密密钥环境变量：`MAIMEMO_TOKEN_ENCRYPTION_KEY`（优先）或复用已有主密钥 `PERSONA_SECRET_KEY`。
+    - **生产密钥格式要求**：至少 32 字节（UTF-8）高熵随机值，禁止空白、控制字符或占位符（推荐使用 `openssl rand -base64 32` 生成 44 位 Base64 或 `openssl rand -hex 32` 生成 64 位十六进制字符串）。`GET /integrations/maimemo/config` 与 `topology.maimemo` 的 `encryptionConfigured` 字段反映当前进程是否已具备有效加密密钥。
+    - 入库采用 **AES-256-GCM**（SHA-256 域分离派生 32 字节密钥 + 每次写入随机 12 字节 IV + 字段绑定 AAD `maimemo_config:refresh_token` / `maimemo_config:access_token`，格式 `enc:v1:<iv>:<tag>:<ciphertext>`）。
+    - **缺钥 / 弱钥 / 错钥 / 篡改封闭行为**：未配置或密钥不合规时，服务启动与非 OIDC 路由不受影响，但任何写入 `refreshToken`/`accessToken` 的 `PUT /integrations/maimemo/config` 均返回 `503 {"error":"oidc_encryption_key_required"}` 且不落盘；重启后若缺钥、错钥或库中存在非 `enc:v1:` 明文篡改行，读取与刷新封闭失败（`decryption_failed`），绝不将密文作为 Bearer 发往上游，且仍允许通过 `clearRefreshToken:true` 或 `refreshToken:null` 清理后重导。
+  - **原有静态 `apiKey` 与 `MAIMEMO_API_TOKEN`—— 保持向后兼容**：
+    - 不因新增 OIDC 加密要求对旧启动流程、旧数据库或静态 Key 读写增加额外门槛；DB `api_key` 与 `runtime_settings` 继续沿用原兼容存储与宿主机权限（`0600`）+ 加密备份要求；清空当前凭据不会擦除历史备份。
   - 绝不在 API 响应、日志、错误、审计 Event、每日快照或测试产物中打印明文凭据；`maskedKey` 与 `maskedRefreshToken` 存在时固定为 `"********"`。
 - `status` 取 `unconfigured`、`configured`、`ok`、`error`；`lastSyncAt` 为最近业务同步尝试 UTC ISO 时间，`lastStatus` 为 `null`、`ok`、`unauthorized`、`rate_limited` 或 `error`；`lastRefreshAt` 为最近 OIDC 刷新尝试 UTC ISO 时间，`lastRefreshError` 为脱敏中文提示或 `null`。`today` 为当前学习日最近成功的 `{"finished":41,"total":100,"remaining":59,"fetchedAt":"2026-12-24T03:00:00.000Z"}` 或 `null`。
 
@@ -121,9 +127,12 @@ W 与 Windows M `GET /integrations/maimemo/config` 的空态如下，两端 `GET
 
 ### 本机一次性显式导入脚本（`sync-maimemo-oidc.mjs`）
 
-提供 `apps/persona/scripts/sync-maimemo-oidc.mjs` 供用户在本机登录官方 `@maimemo/memo-api` 后一次性显式导入到受保护 Today VM，**不会自动运行，也不会扫描其他配置文件**：
+提供 `apps/persona/scripts/sync-maimemo-oidc.mjs` 供用户在本机登录官方 `@maimemo/memo-api@1.3.1` 后一次性显式导入到受保护 Today VM，**不会自动运行，也不会扫描其他配置文件**：
 
-- 必须显式指定 `--config <已确认的本人 memo-api 配置文件路径>`、`--target <Today 根地址>` 与 `--confirm`。
+- **一次性导入必备前提**：
+  1. Today VM 服务端已配置有效的 `MAIMEMO_TOKEN_ENCRYPTION_KEY`（至少 32 字节随机密钥，或 `PERSONA_SECRET_KEY`）并确认 `GET /integrations/maimemo/config` 返回 `encryptionConfigured:true`（缺钥时导入将返回 `503 oidc_encryption_key_required`）。
+  2. 本机已通过官方 `@maimemo/memo-api@1.3.1` 登录并确认本人配置文件路径（兼容扁平格式 `apiToken`/`refreshToken`/`tokenExpiresAt`/`refreshExpiresAt` 及嵌套 `oidc`/`auth`/`tokens` 格式）。
+- 必须显式指定 `--config <已确认的本人 memo-api 配置文件路径>`、`--target <Today 根地址>` 与 `--confirm`，可选 `--mode windows|web` 与 `--refresh`（导入后立即验证一次刷新）。
 - 严禁将任何令牌放入命令行参数或 URL；认证凭据仅通过环境变量传入：
   - 配对 Windows 设备（走 `/api/mobile/v1/integrations/maimemo/config`）：`TODAY_WINDOWS_BEARER`（如经过 Cloudflare Access 可同时附带 `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET` 或 `CF_ACCESS_COOKIE`）。
   - 受保护 Web 网关（走 `/api/integrations/maimemo/config`）：`CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` 或 `CF_ACCESS_COOKIE`（回环测试可加 `--mode web`）。

@@ -16,6 +16,7 @@ delete process.env.MAIMEMO_API_TOKEN
 delete process.env.MAIMEMO_OIDC_ISSUER
 delete process.env.MAIMEMO_OIDC_CLIENT_ID
 delete process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY
+delete process.env.PERSONA_SECRET_KEY
 
 const staticFallback = "static-" + randomUUID()
 const rt1 = "rt1-" + randomUUID()
@@ -26,8 +27,9 @@ const at2 = "at2-" + randomUUID()
 const at3 = "at3-" + randomUUID()
 const at4 = "at4-" + randomUUID()
 const tempTestKey = "temp-" + randomUUID()
-const encKey = "enc-" + randomUUID()
-const allSecrets = [staticFallback, rt1, rt2, rt3, at1, at2, at3, at4, tempTestKey, encKey]
+const encKey = "enc-" + randomUUID() + "-high-entropy-key"
+const altSecretKey = "persona-" + randomUUID() + "-master-key"
+const allSecrets = [staticFallback, rt1, rt2, rt3, at1, at2, at3, at4, tempTestKey, encKey, altSecretKey]
 
 function assertSafe(value: unknown, context = "output") {
   const raw = typeof value === "string" ? value : JSON.stringify(value)
@@ -252,9 +254,10 @@ try {
   assert.equal(preflight.headers.get("access-control-allow-origin"), tauriOrigin)
   assert.match(preflight.headers.get("access-control-allow-headers")!, /Authorization/)
 
-  // Static key mode preserved before OIDC import
+  // Static key mode preserved before OIDC import (no encryption key required for legacy static Key!)
   const initialCfg = await call(cfgPath)
   assert.equal(initialCfg.authMode, "static_key")
+  assert.equal(initialCfg.encryptionConfigured, false)
   assert.equal(initialCfg.hasRefreshToken, false)
   assert.equal(initialCfg.maskedRefreshToken, null)
   assert.equal(initialCfg.maskedKey, "********")
@@ -263,14 +266,36 @@ try {
   await call(refPath, {}, 400)
   await call(m + refPath, {}, 400, "POST", winToken, tauriOrigin)
 
-  // 3. Reject bad PUT inputs
+  // 3. Mandatory at-rest encryption: refuse OIDC writes when encryption key is missing or weak (NO silent plaintext!)
+  const missingKeyErr = await call(cfgPath, { refreshToken: rt1, accessToken: at1 }, 503, "PUT")
+  assert.equal(missingKeyErr.error, "oidc_encryption_key_required")
+  assert.equal(queryOne("SELECT refresh_token FROM maimemo_config WHERE id=1").refresh_token, null)
+  // Weak / placeholder keys also rejected
+  for (const weakKey of ["too-short-key", "replace-with-a-placeholder-key-1234567890", "has space " + randomUUID()]) {
+    process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY = weakKey
+    assert.equal((await call(cfgPath)).encryptionConfigured, false)
+    assert.equal((await call(cfgPath, { refreshToken: rt1 }, 503, "PUT")).error, "oidc_encryption_key_required")
+  }
+  delete process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY
+  // Static apiKey & metadata partial updates remain unaffected without encryption key
+  assert.equal((await call(cfgPath, { dailyGoal: 85 }, 200, "PUT")).dailyGoal, 85)
+
+  // Verify PERSONA_SECRET_KEY fallback works for OIDC encryption
+  process.env.PERSONA_SECRET_KEY = altSecretKey
+  assert.equal((await call(cfgPath)).encryptionConfigured, true)
+  await call(cfgPath, { refreshToken: rt1 }, 200, "PUT")
+  assert(queryOne("SELECT refresh_token FROM maimemo_config WHERE id=1").refresh_token.startsWith("enc:v1:"))
+  await call(cfgPath, { clearRefreshToken: true }, 200, "PUT")
+  delete process.env.PERSONA_SECRET_KEY
+
+  // Reject bad PUT inputs
   await call(cfgPath, { apiKey: staticFallback, refreshToken: rt1 }, 400, "PUT")
   await call(cfgPath, { refreshToken: rt1, clearRefreshToken: true }, 400, "PUT")
   await call(cfgPath, { accessToken: at1 }, 400, "PUT") // no refreshToken yet
   await call(cfgPath, { refreshToken: "has space" }, 400, "PUT")
   await call(cfgPath, { refreshToken: "********" }, 400, "PUT")
 
-  // 4. Enable AES-256-GCM at-rest encryption and import refreshToken via Windows M route
+  // 4. Enable AES-256-GCM at-rest encryption via MAIMEMO_TOKEN_ENCRYPTION_KEY and import refreshToken via Windows M route
   process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY = encKey
   const initialRefreshExp = "2027-03-24T04:00:00.000Z"
   const initialAccessExp = "2026-12-24T04:04:00.000Z" // < 300s from now (240s) -> triggers proactive refresh!
@@ -281,6 +306,7 @@ try {
     refreshTokenExpiresAt: initialRefreshExp,
   }, 200, "PUT", winToken, tauriOrigin)
   assert.equal(imported.authMode, "oidc_refresh")
+  assert.equal(imported.encryptionConfigured, true)
   assert.equal(imported.hasRefreshToken, true)
   assert.equal(imported.maskedRefreshToken, "********")
   assert.equal(imported.maskedKey, null)
@@ -294,15 +320,42 @@ try {
   assert(dbRow.access_token.startsWith("enc:v1:"))
   assertSafe(dbRow, "sqlite maimemo_config row")
 
-  // Verify wrong encryption key fails closed
-  process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY = "wrong-key"
+  // Verify missing key, wrong key, tampered unencrypted row, and restart recovery behavior
+  const studyBeforeKeyTests = studyCalls
+  const tokenBeforeKeyTests = tokenCalls
+  delete process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY
+  initializeDb() // simulated restart without key
+  const missingKeyRestartCfg = await call(cfgPath)
+  assert.equal(missingKeyRestartCfg.authMode, "oidc_refresh")
+  assert.equal(missingKeyRestartCfg.encryptionConfigured, false)
+  assert.equal(missingKeyRestartCfg.status, "error")
+  assert.match(missingKeyRestartCfg.lastRefreshError, /MAIMEMO_TOKEN_ENCRYPTION_KEY/)
+  assert.equal((await call(refPath, {}, 200)).ok, false)
+  assert.equal((await call("/study/maimemo")).status, "error")
+  assert.equal(studyCalls, studyBeforeKeyTests, "missing encryption key must never send ciphertext as Bearer")
+  assert.equal(tokenCalls, tokenBeforeKeyTests, "missing encryption key must not call OIDC token endpoint")
+
+  process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY = "wrong-" + randomUUID() + "-key-padding"
+  initializeDb() // simulated restart with wrong key
   const badKeyCfg = await call(cfgPath)
   assert.equal(badKeyCfg.authMode, "oidc_refresh")
+  assert.equal(badKeyCfg.encryptionConfigured, true)
   assert.equal(badKeyCfg.status, "error")
   assert(badKeyCfg.lastRefreshError)
   const badRef = await call(refPath, {}, 200)
   assert.equal(badRef.ok, false)
+  assert.equal(studyCalls, studyBeforeKeyTests, "wrong encryption key must never send ciphertext as Bearer")
+
+  // Restore valid key & simulated restart: decrypts cleanly!
   process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY = encKey
+  initializeDb()
+  // Also verify tampered unencrypted plaintext column in SQLite is refused (fail closed)
+  const savedCipher = queryOne("SELECT refresh_token FROM maimemo_config WHERE id=1").refresh_token
+  run("UPDATE maimemo_config SET refresh_token='tampered-plaintext-token' WHERE id=1")
+  assert.equal((await call(cfgPath)).status, "error")
+  assert.equal((await call(refPath, {}, 200)).ok, false)
+  run("UPDATE maimemo_config SET refresh_token=?, last_refresh_error=NULL, last_refresh_at=NULL, sync_status=NULL, synced_at=NULL, account=NULL WHERE id=1", [savedCipher])
+  assert.equal((await call(cfgPath)).status, "configured")
 
   // Verify topology.maimemo on W and Windows M, omitted on Android M
   const webStatus = await call("/status")
@@ -323,6 +376,7 @@ try {
   clearOidcDiscoveryCache()
 
   // 6. Proactive refresh (< 300s remaining) on GET /study/maimemo + atomic rotation (rt1 -> rt2, at1 -> at2)
+  mock.timers.tick(16_000)
   oidcMode = "ok_rotate"
   expectedRefreshToken = rt1
   nextAccessToken = at2
@@ -517,8 +571,15 @@ try {
   assert.equal(clearedViaNull.authMode, "static_key")
   assert.equal(clearedViaNull.hasRefreshToken, false)
 
-  // 14. One-shot local import script (sync-maimemo-oidc.mjs) with synthetic config & loopback HTTP
+  // 14. One-shot local import script (sync-maimemo-oidc.mjs) with synthetic @maimemo/memo-api@1.3.1 flat & nested formats
   mock.timers.reset()
+  const flatMemoApiConfigPath = join(dir, "synthetic-memo-api-v131.json")
+  writeFileSync(flatMemoApiConfigPath, JSON.stringify({
+    apiToken: at2,
+    refreshToken: rt2,
+    tokenExpiresAt: Date.parse("2027-01-01T01:00:00.000Z"),
+    refreshExpiresAt: Date.parse("2027-04-01T01:00:00.000Z"),
+  }))
   const syntheticConfigPath = join(dir, "synthetic-memo-api.json")
   writeFileSync(syntheticConfigPath, JSON.stringify({
     oidc: {
@@ -546,15 +607,40 @@ try {
 
   // Reject CLI token flags, missing --confirm, remote HTTP
   for (const badArgs of [
-    ["--config", syntheticConfigPath, "--target", baseUrl, "--confirm", "--token", "secret"],
-    ["--config", syntheticConfigPath, "--target", baseUrl],
-    ["--config", syntheticConfigPath, "--target", "http://today.example.com", "--confirm"],
+    ["--config", flatMemoApiConfigPath, "--target", baseUrl, "--confirm", "--token", "secret"],
+    ["--config", flatMemoApiConfigPath, "--target", baseUrl],
+    ["--config", flatMemoApiConfigPath, "--target", "http://today.example.com", "--confirm"],
   ]) {
     const bad = await runScript(badArgs)
     assert.notEqual(bad.status, 0, `expected failure for ${badArgs.join(" ")}`)
   }
 
-  // Succeed with paired Windows Bearer + --refresh
+  // Missing server encryption key -> clear 503 diagnostic from sync script with zero secret leak
+  delete process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY
+  const missingKeyImport = await runScript(
+    ["--config", flatMemoApiConfigPath, "--target", baseUrl, "--confirm", "--mode", "windows"],
+    { TODAY_WINDOWS_BEARER: winToken },
+  )
+  assert.notEqual(missingKeyImport.status, 0)
+  assert.match(missingKeyImport.stderr, /oidc_encryption_key_required/)
+  assertSafe(missingKeyImport.stderr, "sync script 503 stderr")
+  process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY = encKey
+
+  // Succeed with official @maimemo/memo-api@1.3.1 flat format (apiToken + refreshToken + tokenExpiresAt + refreshExpiresAt)
+  const flatImport = await runScript(
+    ["--config", flatMemoApiConfigPath, "--target", baseUrl, "--confirm", "--mode", "windows"],
+    { TODAY_WINDOWS_BEARER: winToken },
+  )
+  assert.equal(flatImport.status, 0, flatImport.stderr)
+  assertSafe(flatImport.stdout, "flat import stdout")
+  const flatSummary = JSON.parse(flatImport.stdout)
+  assert.equal(flatSummary.ok, true)
+  assert.equal(flatSummary.authMode, "oidc_refresh")
+  assert.equal(flatSummary.accessTokenExpiresAt, "2027-01-01T01:00:00.000Z")
+  assert.equal(flatSummary.refreshTokenExpiresAt, "2027-04-01T01:00:00.000Z")
+  assert(queryOne("SELECT refresh_token FROM maimemo_config WHERE id=1").refresh_token.startsWith("enc:v1:"))
+
+  // Succeed with nested oidc format + paired Windows Bearer + --refresh
   oidcMode = "ok_keep_refresh"
   expectedRefreshToken = rt2
   nextAccessToken = at3

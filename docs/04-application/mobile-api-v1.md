@@ -61,7 +61,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
 | GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。返回 dayCutoffHour=3、实际 currentStudyDate 与精简 vocabPlan（零上游请求），streakDays 自动合并墨墨达标或 ≥15 分钟打卡日并按学习日去重。计划修改返回 {plan} |
-| GET、PUT /study/vocab-plan | GET、PUT /study/vocab-plan | 200 `{config,todayPlan}`，支持 `?refresh=1`，两端与 Tauri 均支持 PUT 预检。详见[英语一自动词汇规划与结算](study-plan.md#英语一自动词汇规划与结算) |
+| GET、PUT /study/vocab-plan | GET、PUT /study/vocab-plan | 200 `{config,todayPlan}`，支持 `?refresh=1`，两端与 Tauri 均支持 PUT 预检。`mode` 恒为 5 种枚举之一（停用时 `enabled:false` + `mode:"unconfigured"` + `dataStatus:"disabled"`）。详见[英语一自动词汇规划与结算](study-plan.md#英语一自动词汇规划与结算) |
 | POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
 | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | 200 {subjectId,activationState,nodes,progress,needsReview}，整科写支持 replace 和 merge |
 | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | 201/200 {node}，删除 200 {id,deleted}。详见[三步大纲](study-plan.md#科目聚焦与三步大纲) |
@@ -106,7 +106,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | 两端方法及后缀 | 请求与响应摘要 |
 | --- | --- |
 | GET /status | topology 含 maimemo、orca、queues、schedulers、telegram、llm。保留旧字段和 M 最近事件过滤 |
-| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test、/refresh | PUT 支持 `apiKey`/`refreshToken`/`clearRefreshToken`/`accessToken`/有效期与 `dailyGoal` 等部分更新；GET 与 topology.maimemo 返回 `authMode`/`hasRefreshToken`/`maskedRefreshToken`/有效期及刷新元数据；refresh `{}` 强制单飞续期一次返回 `{ok,status,accessTokenExpiresAt,lastRefreshAt,errorMessage}`；测试 `{}` 返回 `{ok,status,errorMessage}` |
+| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test、/refresh | PUT 支持 `apiKey`/`refreshToken`/`clearRefreshToken`/`accessToken`/有效期与 `dailyGoal` 等部分更新；写入 OIDC 凭据强制 AES-256-GCM 静态加密（缺有效 `MAIMEMO_TOKEN_ENCRYPTION_KEY`/`PERSONA_SECRET_KEY` 返回 `503 oidc_encryption_key_required`，无静默明文落盘）；GET 与 topology.maimemo 返回 `authMode`/`encryptionConfigured`/`hasRefreshToken`/`maskedRefreshToken`/有效期及刷新元数据；refresh `{}` 强制单飞续期一次返回 `{ok,status,accessTokenExpiresAt,lastRefreshAt,errorMessage}`；测试 `{}` 返回 `{ok,status,errorMessage}` |
 | GET、PUT /integrations/orca/config | `{"enabled":false,"staleAfterSeconds":900}`，syncToken 可清除，返回 maskedToken |
 | GET、PUT /integrations/telegram/config，POST /integrations/telegram/test | `{"enabled":false,"botToken":null,"allowedChatIds":[]}`，返回实际 status、requiresRestart 和掩码；测试 `{}` 返回 ok、username、errorMessage |
 | GET、PUT /integrations/llm/config，POST /integrations/llm/test | `{"model":"deepseek-chat"}`，换 baseUrl 需授权端点及新 apiKey。测试 `{}` 返回 ok、status、latencyMs、model、errorMessage |

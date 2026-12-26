@@ -149,7 +149,6 @@ export type VocabPlanMode =
   | "avalanche_protect"
   | "goal_completed"
   | "unconfigured"
-  | "disabled"
 
 export type VocabTrackStatus = "auto_done" | "in_progress" | "pending" | "paused_by_risk"
 
@@ -287,8 +286,8 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     return {
       currentStudyDate: input.currentStudyDate,
       dayOfWeek,
-      mode: "disabled",
-      headline: "英语一词汇自动规划已停用，启用后将按墨墨实时数据自动安排今日双轨任务。",
+      mode: "unconfigured",
+      headline: "英语一词汇自动规划已主动停用（不影响墨墨授权状态），启用后将按墨墨实时数据自动安排今日双轨任务。",
       dataStatus: "disabled",
       degraded: false,
       cached: false,
@@ -413,8 +412,9 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     estimatedRemainingMinutes,
   }
 
-  // Mode determination priority:
-  // 1. disabled -> 2. unconfigured -> 3. goal_completed -> 4. avalanche_protect -> 5. sunday_review_only -> 6. normal_dual_track
+  // Mode determination priority (strictly 5 agreed enum values):
+  // 1. unconfigured (config.enabled===false or Maimemo unconfigured)
+  // 2. goal_completed -> 3. avalanche_protect -> 4. sunday_review_only -> 5. normal_dual_track
   let mode: VocabPlanMode
   if (completed) {
     mode = "goal_completed"

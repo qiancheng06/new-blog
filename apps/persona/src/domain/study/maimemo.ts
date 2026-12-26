@@ -1,7 +1,7 @@
 import { diagnose } from "./diagnosis.js"
 import { fetchDiagnosis, StudyUnavailable } from "../../infra/maimemo-diagnosis.js"
 import { maimemoAccount, messages, normalizeMaimemoKey, oidcMessages, readStudy, type Failure, type StudyFetcher } from "../../infra/maimemo.js"
-import { exchangeOidcRefreshToken, protectMaimemoSecret, unprotectMaimemoSecret } from "../../infra/maimemo-oidc.js"
+import { exchangeOidcRefreshToken, MaimemoEncryptionKeyError, protectMaimemoSecret, rawMaimemoEncryptionSecret, unprotectMaimemoSecret } from "../../infra/maimemo-oidc.js"
 import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
 import { addDays, studyDay, StudyError } from "./time.js"
 
@@ -77,6 +77,8 @@ export function maimemoSecrets(): string[] {
   const values: string[] = []
   const envKey = normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN)
   if (envKey) values.push(envKey)
+  const encSecret = rawMaimemoEncryptionSecret()
+  if (encSecret) values.push(encSecret)
   if (row) {
     const dbKey = normalizeMaimemoKey(row.api_key)
     if (dbKey) values.push(dbKey)
@@ -221,14 +223,33 @@ export async function refreshMaimemoOidc(options: {
         }
       }
       if (exchanged.ok) {
-        const storedRefresh = exchanged.refreshToken
-          ? protectMaimemoSecret(exchanged.refreshToken, "refresh_token")
-          : latest.refresh_token
+        let storedRefresh: string | null
+        let storedAccess: string | null
+        try {
+          storedRefresh = exchanged.refreshToken
+            ? protectMaimemoSecret(exchanged.refreshToken, "refresh_token")
+            : latest.refresh_token
+          storedAccess = protectMaimemoSecret(exchanged.accessToken, "access_token")
+        } catch (err) {
+          if (err instanceof MaimemoEncryptionKeyError) {
+            run(
+              "UPDATE maimemo_config SET last_refresh_at=?, last_refresh_error='decryption_failed' WHERE id=1 AND oidc_revision=?",
+              [nowIso, capturedOidcRevision],
+            )
+            return {
+              ok: false,
+              status: "error",
+              accessTokenExpiresAt: null,
+              lastRefreshAt: nowIso,
+              errorMessage: oidcMessages.decryption_failed,
+            }
+          }
+          throw err
+        }
         // Never reset refresh_token_expires_at without server-provided expiry.
         const storedRefreshExpiresAt = exchanged.refreshTokenExpiresAt !== undefined
           ? exchanged.refreshTokenExpiresAt
           : latest.refresh_token_expires_at
-        const storedAccess = protectMaimemoSecret(exchanged.accessToken, "access_token")
         run(
           `UPDATE maimemo_config
              SET refresh_token=?, access_token=?, access_token_expires_at=?,

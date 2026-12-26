@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
 import { z } from "zod"
+import { isPlaceholderOrEmpty } from "./config/index.js"
 import { normalizeMaimemoKey, type Failure } from "./maimemo.js"
 
 export const DEFAULT_MAIMEMO_OIDC_ISSUER = "https://accounts.maimemo.com/oidc"
@@ -174,8 +175,31 @@ export async function exchangeOidcRefreshToken(
   }
 }
 
+export class MaimemoEncryptionKeyError extends Error {
+  readonly status = 503
+  constructor(message = "oidc_encryption_key_required") {
+    super(message)
+  }
+}
+
+const KEY_PLACEHOLDER = /placeholder|change[-_]?me|replace[-_]|(?:^|[-_])(?:your|example)[-_]|(?:key|secret)[-_]here$|^<.*>$/i
+
+export function rawMaimemoEncryptionSecret(): string {
+  const candidates = [process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY, process.env.PERSONA_SECRET_KEY]
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue
+    const raw = candidate.trim()
+    if (!raw) continue
+    if (Buffer.byteLength(raw, "utf8") < 32) continue
+    if (/[\s\p{Cc}]/u.test(raw)) continue
+    if (isPlaceholderOrEmpty(raw) || KEY_PLACEHOLDER.test(raw)) continue
+    return raw
+  }
+  return ""
+}
+
 function encryptionKey(): Buffer | null {
-  const raw = process.env.MAIMEMO_TOKEN_ENCRYPTION_KEY?.trim()
+  const raw = rawMaimemoEncryptionSecret()
   if (!raw) return null
   return createHash("sha256").update("maimemo-oidc:v1:").update(raw, "utf8").digest()
 }
@@ -184,11 +208,12 @@ export function isMaimemoEncryptionEnabled(): boolean {
   return encryptionKey() !== null
 }
 
+// Mandatory AES-256-GCM at-rest encryption for OIDC credentials. Never falls back to plaintext.
 export function protectMaimemoSecret(value: string | null | undefined, field: "refresh_token" | "access_token"): string | null {
   const trimmed = value?.trim()
   if (!trimmed) return null
   const key = encryptionKey()
-  if (!key) return trimmed
+  if (!key) throw new MaimemoEncryptionKeyError("oidc_encryption_key_required")
   const iv = randomBytes(12)
   const cipher = createCipheriv("aes-256-gcm", key, iv)
   cipher.setAAD(Buffer.from("maimemo_config:" + field, "utf8"))
@@ -202,9 +227,8 @@ export function unprotectMaimemoSecret(
   field: "refresh_token" | "access_token",
 ): { ok: true; value: string } | { ok: false; error: "decryption_failed" } {
   if (!stored) return { ok: true, value: "" }
-  if (!stored.startsWith(ENC_PREFIX)) {
-    return { ok: true, value: field === "access_token" ? normalizeMaimemoKey(stored) : stored.trim() }
-  }
+  // Refuse unencrypted/tampered OIDC columns so plaintext tokens are never silently accepted.
+  if (!stored.startsWith(ENC_PREFIX)) return { ok: false, error: "decryption_failed" }
   const key = encryptionKey()
   if (!key) return { ok: false, error: "decryption_failed" }
   const parts = stored.slice(ENC_PREFIX.length).split(":")

@@ -13,7 +13,7 @@ import {
 import { studyDay, StudyError } from "../domain/study/time.js"
 import { unsafeDisplayText } from "../domain/event/visibility.js"
 import { Maimemo, maimemoAccount, messages, normalizeMaimemoKey, oidcMessages, progressSchema } from "../infra/maimemo.js"
-import { protectMaimemoSecret } from "../infra/maimemo-oidc.js"
+import { isMaimemoEncryptionEnabled, MaimemoEncryptionKeyError, protectMaimemoSecret } from "../infra/maimemo-oidc.js"
 import { queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 
 export { getDiagnosis } from "../domain/study/maimemo.js"
@@ -67,8 +67,11 @@ export function maimemoConfig() {
   const syncError = lastStatus && Object.hasOwn(failureMap, lastStatus)
     ? failureMap[lastStatus as keyof typeof failureMap]
     : null
+  const encryptionConfigured = isMaimemoEncryptionEnabled()
   const lastRefreshError = authMode === "oidc_refresh"
-    ? (decryptionError ? oidcMessages.decryption_failed : oidcErrorMessage(row.last_refresh_error))
+    ? (decryptionError
+      ? (encryptionConfigured ? oidcMessages.decryption_failed : "缺少有效的 MAIMEMO_TOKEN_ENCRYPTION_KEY，无法解密已保存的墨墨 OIDC 凭据")
+      : oidcErrorMessage(row.last_refresh_error))
     : null
   const errorMessage = lastRefreshError ?? syncError
   const today = configured ? queryOne(`SELECT finished,total,remaining,updated_at AS fetchedAt
@@ -84,6 +87,7 @@ export function maimemoConfig() {
     configured,
     source: configured ? source : "none",
     authMode,
+    encryptionConfigured,
     maskedKey: authMode === "static_key" ? "********" : null,
     hasRefreshToken: authMode === "oidc_refresh",
     maskedRefreshToken: authMode === "oidc_refresh" ? "********" : null,
@@ -132,7 +136,8 @@ export function updateMaimemo(input: unknown) {
   const clearingRefresh = data.clearRefreshToken === true || data.refreshToken === null || data.refreshToken === ""
   if (settingNewApiKey && settingNewRefresh) throw new StudyError("invalid_config")
 
-  return withImmediateTransaction(() => {
+  try {
+    return withImmediateTransaction(() => {
     const currentSettings = settings()
     const { row, token, refreshToken: currentRefresh, accessToken: currentAccess } = currentSettings
     checkCredential(data.apiKey, token)
@@ -258,6 +263,12 @@ export function updateMaimemo(input: unknown) {
     resetMaimemoInMemoryState()
     return maimemoConfig()
   })
+  } catch (err) {
+    if (err instanceof MaimemoEncryptionKeyError) {
+      throw new StudyError("oidc_encryption_key_required", 503)
+    }
+    throw err
+  }
 }
 
 export async function refreshMaimemo(input: unknown = {}) {

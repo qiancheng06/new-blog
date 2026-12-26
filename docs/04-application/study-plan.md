@@ -390,7 +390,7 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
 
 | 字段 | 类型与校验 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | 为 `false` 时停用自动规划与自动结算，`GET` 返回 `mode:"disabled"` 且不请求墨墨上游 |
+| `enabled` | boolean | `true` | 为 `false` 时停用自动规划与自动结算，`todayPlan.mode` 仍返回约定枚举 `unconfigured`（以 `config.enabled:false`、`dataStatus:"disabled"` 及停用文案区分主动关闭与未授权），不请求上游、不影响真实 `authMode`、保留已有历史记录 |
 | `phase` | `1A_screening_and_start` \| `1B_maintain_and_boost` \| `custom` | `1A_screening_and_start` | 阶段模式 |
 | `trueNewDailyCap` | 整数 `20–200` | `90` | 两轨合计真生词（模糊+忘记）日上限 |
 | `foundationTrackMinutes` | 整数 `0–240` | `50` | 高中 3500 基础轨每日建议分钟 |
@@ -401,18 +401,17 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
 | `targetTotalWords` | 整数 `100–50000` | `4800` | 阶段累计目标词量 |
 
 - **阶段切换规则**：`PUT /study/vocab-plan` 须传非空严格对象（拒绝未知字段，400）。当 `phase` 从其它阶段切入 `1A_screening_and_start` 或 `1B_maintain_and_boost` 且本次未显式传 `examTrackNewTarget` 时，自动切换为对应阶段默认值（`35` 或 `60`）；若本次显式传入 `examTrackNewTarget` 则以显式值为准。切换到 `custom` 或未切换阶段时，所有省略字段均保持已有持久化值。
-- **停用行为**：`{"enabled":false}` 保留所有参数可随时恢复，`GET /study/vocab-plan` 不发上游请求、返回 `mode:"disabled"` 与空 `tracks`，`GET /study/overview` 不再把墨墨打卡计入 `streakDays` 与英语一自动进度。
+- **停用行为**：`{"enabled":false}` 保留所有参数与已有打卡历史可随时恢复；`GET/PUT /study/vocab-plan` 与 `GET /study/overview` 不发上游请求、不改变真实 `authMode`、不产生新结算。两处均返回 `mode:"unconfigured"`（严格保持五种枚举不变），通过 `config.enabled:false` / `vocabPlan.enabled:false`、`dataStatus:"disabled"` 与明确的主动停用文案区分「主动关闭」与「从未授权」。
 
 ### `todayPlan` 判定优先级与响应示例
 
-`GET /study/vocab-plan` 复用深度诊断单飞与 90 秒缓存，避免重复拉取 `get_study_progress` 或超额请求。`mode` 按以下严格优先级确定性判定：
+`GET /study/vocab-plan` 复用深度诊断单飞与 90 秒缓存，避免重复拉取 `get_study_progress` 或超额请求。`todayPlan.mode` 与 `overview.vocabPlan.mode` 任何分支均严格限定在以下五种枚举内，按优先级确定性判定：
 
-1. `disabled`：`config.enabled === false`。
-2. `unconfigured`：未配置墨墨凭据（`authMode === "none"`）。
-3. `goal_completed`：非降级（`status==="ok"`、`!partial`、`!stale`）、`totalPlannedWords > 0`，且（全部规划词已完成 `finishedWords >= totalPlannedWords && remainingWords === 0` 或非雪崩状态且待复习清零且 `trueNewCount >= trueNewDailyCap`）。**降级、过期、不完整或零目标绝不虚报达标**（`completed=false`，非零目标降级时 `percent` 上限 99）。
-4. `avalanche_protect`：诊断风险为 `avalanche_risk`（今日未完成复习词 ≥250 或未来 3 天单日到期 ≥250），强制暂停两轨新词。
-5. `sunday_review_only`：`config.sundayReviewOnly === true` 且 `currentStudyDate` 为周日（`dayOfWeek === 7`），强制不加新词。
-6. `normal_dual_track`：其余常态双轨推进日。
+1. `unconfigured`：`config.enabled === false`（主动停用，此时 `dataStatus="disabled"`、不误报丢失授权）或未配置墨墨凭据（`authMode === "none"`，`dataStatus="unconfigured"`）。
+2. `goal_completed`：非降级（`status==="ok"`、`!partial`、`!stale`）、`totalPlannedWords > 0`，且（全部规划词已完成 `finishedWords >= totalPlannedWords && remainingWords === 0` 或非雪崩状态且待复习清零且 `trueNewCount >= trueNewDailyCap`）。**降级、过期、不完整或零目标绝不虚报达标**（`completed=false`，非零目标降级时 `percent` 上限 99）。
+3. `avalanche_protect`：诊断风险为 `avalanche_risk`（今日未完成复习词 ≥250 或未来 3 天单日到期 ≥250），强制暂停两轨新词。
+4. `sunday_review_only`：`config.sundayReviewOnly === true` 且 `currentStudyDate` 为周日（`dayOfWeek === 7`），强制不加新词。
+5. `normal_dual_track`：其余常态双轨推进日。
 
 - `autoCompletion`：`percent` 取完成词比例与真生词配额比例较大值（0–100）；`estimatedRemainingMinutes` 在 `finishedWords >= 5 && studyMinutes >= 3` 时按真实速率推算，否则按每真生词 1.5 分钟兜底。
 - `tracks[]` 固定包含 `foundation_3500`（高中 3500 快筛/维护）、`exam_core`（考研核心词）、`anti_forgetting_review`（抗遗忘复习）、`cognate_wrapup`（同根词与薄弱词收尾），给出 `recommendedWords`、`recommendedMinutes` 与自动状态 `auto_done | in_progress | pending | paused_by_risk`；雪崩或周日停新时前两轨为 `paused_by_risk` 且建议词量为 0。
@@ -462,6 +461,51 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
     ],
     "riskBanner": null,
     "milestone": {"targetDate":"2027-03-01","daysRemaining":65,"targetTotalWords":4800}
+  }
+}
+```
+
+停用状态（`PUT /study/vocab-plan {"enabled":false}` 或随后 `GET /study/vocab-plan`）精确响应示例如下（`GET /study/overview` 的 `vocabPlan` 同构，含 `enabled:false`、`mode:"unconfigured"`、`dataStatus:"disabled"`、`checkedInToday:false`、`checkedInDays:0`）：
+
+```json
+{
+  "config": {
+    "enabled": false,
+    "phase": "1A_screening_and_start",
+    "trueNewDailyCap": 90,
+    "foundationTrackMinutes": 50,
+    "examTrackNewTarget": 35,
+    "sundayReviewOnly": true,
+    "sleepCutoff": "01:00",
+    "targetMilestoneDate": "2027-03-01",
+    "targetTotalWords": 4800,
+    "updatedAt": "2026-12-27T02:00:00.000Z"
+  },
+  "todayPlan": {
+    "currentStudyDate": "2026-12-27",
+    "dayOfWeek": 7,
+    "mode": "unconfigured",
+    "headline": "英语一词汇自动规划已主动停用（不影响墨墨授权状态），启用后将按墨墨实时数据自动安排今日双轨任务。",
+    "dataStatus": "disabled",
+    "degraded": false,
+    "cached": false,
+    "stale": false,
+    "partial": false,
+    "asOf": null,
+    "autoCompletion": {
+      "percent": 0,
+      "completed": false,
+      "finishedWords": 0,
+      "totalPlannedWords": 0,
+      "remainingWords": 0,
+      "trueNewCount": 0,
+      "trueNewCap": 90,
+      "studyMinutes": 0,
+      "estimatedRemainingMinutes": 0
+    },
+    "tracks": [],
+    "riskBanner": null,
+    "milestone": {"targetDate":"2027-03-01","daysRemaining":64,"targetTotalWords":4800}
   }
 }
 ```

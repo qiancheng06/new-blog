@@ -92,9 +92,10 @@ export function extractMemoApiOidcConfig(rawJson) {
   if (!refreshToken) {
     throw new Error("Config file does not contain a valid refreshToken/refresh_token")
   }
-  const accessToken = normalizeToken(pick("accessToken", "access_token")) || undefined
+  // @maimemo/memo-api@1.3.1 stores the OIDC access token under apiToken alongside refreshToken.
+  const accessToken = normalizeToken(pick("accessToken", "access_token", "apiToken", "api_token")) || undefined
   const accessTokenExpiresAt = parseTimestamp(
-    pick("accessTokenExpiresAt", "access_token_expires_at", "expiresAt", "expires_at"),
+    pick("accessTokenExpiresAt", "access_token_expires_at", "tokenExpiresAt", "token_expires_at", "expiresAt", "expires_at"),
   )
   const refreshTokenExpiresAt = parseTimestamp(
     pick("refreshTokenExpiresAt", "refresh_token_expires_at", "refreshExpiresAt", "refresh_expires_at"),
@@ -229,8 +230,17 @@ export async function runSync(argv = process.argv.slice(2), env = process.env) {
     signal: AbortSignal.timeout(15000),
   })
   if (!putRes.ok) {
-    await putRes.body?.cancel()
-    throw new Error(`Import rejected by server (HTTP ${putRes.status})`)
+    let errCode = ""
+    try {
+      const errJson = await putRes.json()
+      if (typeof errJson?.error === "string") errCode = errJson.error
+    } catch {
+      // Never print raw upstream bodies.
+    }
+    if (putRes.status === 503 && errCode === "oidc_encryption_key_required") {
+      throw new Error("Import rejected (HTTP 503 oidc_encryption_key_required): configure MAIMEMO_TOKEN_ENCRYPTION_KEY (>=32 bytes) on Today VM first")
+    }
+    throw new Error(`Import rejected by server (HTTP ${putRes.status}${errCode ? " " + errCode : ""})`)
   }
   const imported = await putRes.json()
   let refreshSummary = null
