@@ -7,6 +7,12 @@ interface StudyApi {
   @GET("api/mobile/v1/study/overview")
   suspend fun studyOverview(@Query("date") date: String? = null): StudyOverview
 
+  @GET("api/mobile/v1/study/vocab-plan")
+  suspend fun vocabPlan(@Query("refresh") refresh: Int? = null): VocabPlan
+
+  @PUT("api/mobile/v1/study/vocab-plan")
+  suspend fun updateVocabPlan(@Body change: VocabChange): VocabPlan
+
   @GET("api/mobile/v1/study/maimemo/diagnosis")
   suspend fun diagnosis(@Query("refresh") refresh: Int? = null): Diagnosis
 
@@ -91,6 +97,7 @@ interface StudyApi {
   val plan: StudyPlan, val daysUntilExam: Int, val subjects: List<StudySubject>,
   val todayBlocks: List<StudyBlock>, val todayCourses: List<StudyCourse>, val weekSummary: StudyWeek,
   val streakDays: Int, val currentStudyDate: String? = null, val dayCutoffHour: Int? = null,
+  val vocabPlan: VocabToday? = null,
   val maimemo: OverviewMaimemo? = null, val carryover: BlockCarryover? = null,
 ) {
   val pending get() = carryover?.takeIf { it.unfinishedCount > 0 && it.unfinishedMinutes != null && it.blocks.isNotEmpty() }
@@ -150,7 +157,9 @@ interface StudyApi {
   val id: String? = null, val title: String? = null, val parentId: String? = null,
   val lectureDone: Boolean? = null, val practiceDone: Boolean? = null, val reviewDone: Boolean? = null,
   val needsReview: Boolean? = null, val notes: String? = null, val children: List<OutlineNode?>? = null,
+  val autoTrackedBy: String? = null, val autoProgress: AutoProgress? = null,
 ) {
+  val tracked get() = autoTrackedBy == "maimemo"
   val valid get() = !id.isNullOrBlank() && !title.isNullOrBlank()
   val chapters get() = children.orEmpty().filterNotNull().filter { it.valid && it.parentId == id }
 }
