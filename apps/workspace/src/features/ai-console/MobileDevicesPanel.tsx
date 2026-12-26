@@ -1,6 +1,6 @@
 "use client"
 
-import { Check, Clock3, Copy, KeyRound, LoaderCircle, Pencil, RefreshCw, RotateCw, Smartphone, Trash2 } from "lucide-react"
+import { Check, Clock3, Copy, KeyRound, LoaderCircle, Monitor, Pencil, RefreshCw, RotateCw, Smartphone, Trash2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { deletePersonaJson, getPersonaJson, patchPersonaJson, personaUrl, postPersonaJson } from "@/shared/api/personaApi"
 import { buildMobilePairingQrPayload, getPairingCountdownState, MOBILE_PAIRING_ANCHOR } from "./mobilePairingQr"
@@ -45,7 +45,25 @@ async function copyTextSafely(value: string): Promise<boolean> {
   }
 }
 
-export function MobileDevicesPanel() {
+interface MobileDevicesPanelProps {
+  title?: string
+}
+
+function resolveDevicePlatformMeta(platform?: string): { label: string; isDesktop: boolean } {
+  const normalized = (platform ?? "").trim().toLowerCase()
+  if (normalized.includes("win") || normalized === "desktop") {
+    return { label: "Windows", isDesktop: true }
+  }
+  if (normalized.includes("android")) {
+    return { label: "Android", isDesktop: false }
+  }
+  if (normalized) {
+    return { label: platform!.trim(), isDesktop: false }
+  }
+  return { label: "Android", isDesktop: false }
+}
+
+export function MobileDevicesPanel({ title = "移动设备配对" }: MobileDevicesPanelProps = {}) {
   const [devices, setDevices] = useState<MobileDevice[]>([])
   const [pairing, setPairing] = useState<PairingCode | null>(null)
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
@@ -202,7 +220,7 @@ export function MobileDevicesPanel() {
       <header>
         <Smartphone size={17} />
         <div>
-          <strong>移动设备配对</strong>
+          <strong>{title}</strong>
         </div>
         <button
           className="ai-icon-button"
@@ -314,9 +332,12 @@ export function MobileDevicesPanel() {
         <div className="mobile-devices-list-title">已配对设备</div>
         {loading ? <p className="ai-analysis-note">加载中…</p> : devices.length === 0 ? (
           <p className="ai-analysis-note">暂无已配对设备</p>
-        ) : devices.map(device => (
-          <div className="mobile-device-row" key={device.id}>
-            <div className="mobile-device-icon"><Smartphone size={16} /></div>
+        ) : devices.map(device => {
+          const platformMeta = resolveDevicePlatformMeta(device.platform)
+          const DeviceIcon = platformMeta.isDesktop ? Monitor : Smartphone
+          return (
+          <div className="mobile-device-row" key={device.id} data-device-id={device.id} data-device-platform={platformMeta.label.toLowerCase()}>
+            <div className="mobile-device-icon"><DeviceIcon size={16} /></div>
             {action?.id === device.id ? (
               <form className="mobile-device-action" onSubmit={event => {
                 event.preventDefault()
@@ -340,8 +361,13 @@ export function MobileDevicesPanel() {
             ) : (
               <>
                 <div className="mobile-device-copy">
-                  <strong>{device.name || "未命名设备"}</strong>
-                  <span>{device.platform || "Android"}{device.appVersion ? ` · ${device.appVersion}` : ""} · 最近活动 {device.lastSeenAt ? new Date(device.lastSeenAt.includes("T") ? device.lastSeenAt : device.lastSeenAt.replace(" ", "T") + "Z").toLocaleString("zh-CN") : "尚未使用"}</span>
+                  <div className="mobile-device-title-row">
+                    <strong>{device.name || "未命名设备"}</strong>
+                    <span className={`mobile-device-platform-badge${platformMeta.isDesktop ? " is-desktop" : ""}`}>
+                      {platformMeta.label}
+                    </span>
+                  </div>
+                  <span>{device.appVersion ? `v${device.appVersion.replace(/^[vV]+/, "")} · ` : ""}最近活动 {device.lastSeenAt ? new Date(device.lastSeenAt.includes("T") ? device.lastSeenAt : device.lastSeenAt.replace(" ", "T") + "Z").toLocaleString("zh-CN") : "尚未使用"}</span>
                 </div>
                 <button className="ai-icon-button" type="button" title="重命名" onClick={() => beginAction(device, "rename")}
                   disabled={busy !== null}><Pencil size={15} /></button>
@@ -350,7 +376,8 @@ export function MobileDevicesPanel() {
               </>
             )}
           </div>
-        ))}
+          )
+        })}
       </div>
     </section>
   )
