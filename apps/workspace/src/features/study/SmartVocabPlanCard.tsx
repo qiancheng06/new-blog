@@ -1,0 +1,589 @@
+"use client"
+
+import { useEffect, useState, type FormEvent } from "react"
+import Link from "next/link"
+import {
+  AlertTriangle,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Clock3,
+  PauseCircle,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react"
+import {
+  formatIsoTimeHm,
+  formatVocabPlanModeBadge,
+  formatVocabPlanPhaseLabel,
+  formatVocabTrackStatusBadge,
+  updateStudyVocabPlan,
+  VOCAB_PLAN_PHASE_OPTIONS,
+  type UpdateVocabPlanInput,
+  type VocabPlanPhase,
+  type VocabPlanResponse,
+} from "./studyApi"
+
+export interface SmartVocabPlanCardProps {
+  plan: VocabPlanResponse | null
+  loading: boolean
+  refreshing: boolean
+  onRefresh: () => void
+  onUpdated: (next: VocabPlanResponse) => void | Promise<void>
+}
+
+interface VocabPlanFormDraft {
+  enabled: boolean
+  phase: VocabPlanPhase
+  trueNewDailyCap: string
+  foundationTrackMinutes: string
+  examTrackNewTarget: string
+  sundayReviewOnly: boolean
+  sleepCutoff: string
+  targetMilestoneDate: string
+  targetTotalWords: string
+}
+
+function buildDraftFromConfig(plan: VocabPlanResponse): VocabPlanFormDraft {
+  const c = plan.config
+  return {
+    enabled: c.enabled,
+    phase: c.phase,
+    trueNewDailyCap: String(c.trueNewDailyCap),
+    foundationTrackMinutes: String(c.foundationTrackMinutes),
+    examTrackNewTarget: String(c.examTrackNewTarget),
+    sundayReviewOnly: c.sundayReviewOnly,
+    sleepCutoff: c.sleepCutoff,
+    targetMilestoneDate: c.targetMilestoneDate,
+    targetTotalWords: String(c.targetTotalWords),
+  }
+}
+
+export function SmartVocabPlanCard({
+  plan,
+  loading,
+  refreshing,
+  onRefresh,
+  onUpdated,
+}: SmartVocabPlanCardProps) {
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [draft, setDraft] = useState<VocabPlanFormDraft | null>(() => (plan ? buildDraftFromConfig(plan) : null))
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
+
+  useEffect(() => {
+    if (!plan) return
+    setDraft(buildDraftFromConfig(plan))
+  }, [
+    plan?.config.enabled,
+    plan?.config.phase,
+    plan?.config.trueNewDailyCap,
+    plan?.config.foundationTrackMinutes,
+    plan?.config.examTrackNewTarget,
+    plan?.config.sundayReviewOnly,
+    plan?.config.sleepCutoff,
+    plan?.config.targetMilestoneDate,
+    plan?.config.targetTotalWords,
+    plan?.config.updatedAt,
+  ])
+
+  if (loading && !plan) {
+    return (
+      <section
+        className="study-vocab-plan-card is-loading"
+        data-smart-vocab-plan="loading"
+        aria-label="英语一智能背词规划"
+      >
+        <p className="study-vocab-plan-placeholder">正在加载今日智能背词规划…</p>
+      </section>
+    )
+  }
+
+  // Graceful degradation on legacy backends returning 404
+  if (!plan) {
+    return null
+  }
+
+  const { config, todayPlan } = plan
+  const modeBadge = formatVocabPlanModeBadge(todayPlan.mode, {
+    enabled: config.enabled,
+    dataStatus: todayPlan.dataStatus,
+  })
+  const isDataDegraded = todayPlan.degraded || todayPlan.stale || todayPlan.partial
+  const asOfLabel = todayPlan.asOf ? formatIsoTimeHm(todayPlan.asOf) : null
+
+  async function handleQuickEnable() {
+    if (saving) return
+    setSaving(true)
+    setNotice(null)
+    try {
+      const updated = await updateStudyVocabPlan({ enabled: true })
+      await onUpdated(updated)
+      setNotice({ tone: "ok", text: "已开启英语一自动规划与自动结算。" })
+    } catch {
+      setNotice({ tone: "error", text: "开启自动规划失败，请确认服务在线后重试。" })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handlePhaseSelect(nextPhase: VocabPlanPhase) {
+    setDraft((prev) => {
+      if (!prev) return prev
+      const preset = VOCAB_PLAN_PHASE_OPTIONS.find((opt) => opt.value === nextPhase)
+      const nextExamTarget =
+        nextPhase !== prev.phase && preset?.defaultExamTarget !== undefined
+          ? String(preset.defaultExamTarget)
+          : prev.examTrackNewTarget
+      return {
+        ...prev,
+        phase: nextPhase,
+        examTrackNewTarget: nextExamTarget,
+      }
+    })
+  }
+
+  async function handleSaveSettings(event: FormEvent) {
+    event.preventDefault()
+    if (!draft || saving) return
+    setNotice(null)
+
+    const trueNewDailyCap = Number(draft.trueNewDailyCap)
+    if (!Number.isInteger(trueNewDailyCap) || trueNewDailyCap < 20 || trueNewDailyCap > 200) {
+      setNotice({ tone: "error", text: "每日真生词上限须为 20–200 的整数。" })
+      return
+    }
+    const foundationTrackMinutes = Number(draft.foundationTrackMinutes)
+    if (!Number.isInteger(foundationTrackMinutes) || foundationTrackMinutes < 0 || foundationTrackMinutes > 240) {
+      setNotice({ tone: "error", text: "高中快筛分钟须为 0–240 的整数。" })
+      return
+    }
+    const examTrackNewTarget = Number(draft.examTrackNewTarget)
+    if (!Number.isInteger(examTrackNewTarget) || examTrackNewTarget < 0 || examTrackNewTarget > 200) {
+      setNotice({ tone: "error", text: "考研新增词目标须为 0–200 的整数。" })
+      return
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.sleepCutoff.trim())) {
+      setNotice({ tone: "error", text: "入睡截止时间格式须为 HH:mm（如 01:00）。" })
+      return
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.targetMilestoneDate.trim())) {
+      setNotice({ tone: "error", text: "目标里程碑日期格式须为 YYYY-MM-DD。" })
+      return
+    }
+    const targetTotalWords = Number(draft.targetTotalWords)
+    if (!Number.isInteger(targetTotalWords) || targetTotalWords < 100 || targetTotalWords > 50_000) {
+      setNotice({ tone: "error", text: "目标词量须为 100–50000 的整数。" })
+      return
+    }
+
+    const patch: UpdateVocabPlanInput = {
+      enabled: draft.enabled,
+      phase: draft.phase,
+      trueNewDailyCap,
+      foundationTrackMinutes,
+      examTrackNewTarget,
+      sundayReviewOnly: draft.sundayReviewOnly,
+      sleepCutoff: draft.sleepCutoff.trim(),
+      targetMilestoneDate: draft.targetMilestoneDate.trim(),
+      targetTotalWords,
+    }
+
+    setSaving(true)
+    try {
+      const updated = await updateStudyVocabPlan(patch)
+      await onUpdated(updated)
+      setNotice({ tone: "ok", text: "背词规划参数已保存并重新计算今日任务。" })
+    } catch {
+      setNotice({ tone: "error", text: "保存规划参数失败，请检查数值范围或服务状态。" })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // Priority check: paused state (`config.enabled === false`) — never show fake progress
+  if (!config.enabled) {
+    return (
+      <section
+        className="study-vocab-plan-card is-paused"
+        data-smart-vocab-plan="paused"
+        data-vocab-plan-enabled="false"
+        aria-label="英语一智能背词规划（已暂停）"
+      >
+        <div className="study-vocab-paused-row">
+          <div className="study-vocab-paused-left">
+            <PauseCircle size={14} aria-hidden="true" />
+            <div>
+              <strong>背词自动规划已暂停</strong>
+              <p>
+                {todayPlan.headline || "已停用自动规划与自动结算（不影响墨墨授权状态，已有打卡历史均已保留）。"}
+              </p>
+            </div>
+          </div>
+          <div className="study-vocab-paused-actions">
+            <button
+              type="button"
+              className="study-btn-primary"
+              data-vocab-plan-enable-btn="true"
+              disabled={saving}
+              onClick={() => void handleQuickEnable()}
+            >
+              <Play size={11} aria-hidden="true" />
+              <span>{saving ? "开启中…" : "开启自动规划"}</span>
+            </button>
+          </div>
+        </div>
+        {notice ? (
+          <p
+            className={`study-vocab-notice${notice.tone === "error" ? " is-error" : ""}`}
+            role={notice.tone === "error" ? "alert" : "status"}
+          >
+            {notice.text}
+          </p>
+        ) : null}
+      </section>
+    )
+  }
+
+  const auto = todayPlan.autoCompletion
+  const isUnconfiguredAuth = todayPlan.mode === "unconfigured"
+
+  return (
+    <section
+      className={`study-vocab-plan-card mode-${todayPlan.mode}${isDataDegraded ? " is-degraded" : ""}`}
+      data-smart-vocab-plan="active"
+      data-vocab-plan-enabled="true"
+      data-vocab-plan-mode={todayPlan.mode}
+      data-vocab-plan-degraded={isDataDegraded ? "true" : "false"}
+      aria-label="英语一智能背词规划"
+    >
+      {/* Top header */}
+      <header className="study-vocab-head">
+        <div className="study-vocab-head-left">
+          <Sparkles size={13} aria-hidden="true" />
+          <strong>今日智能背词规划</strong>
+          <span className="study-vocab-phase-chip">{formatVocabPlanPhaseLabel(config.phase)}</span>
+          <span className={`study-vocab-mode-pill tone-${modeBadge.tone}`} data-vocab-mode-badge={todayPlan.mode}>
+            {todayPlan.mode === "goal_completed" ? <CheckCircle2 size={10.5} aria-hidden="true" /> : null}
+            <span>{modeBadge.label}</span>
+          </span>
+          {todayPlan.milestone.targetDate ? (
+            <span className="study-vocab-milestone tabular-nums" title={`阶段目标 ${todayPlan.milestone.targetTotalWords} 词`}>
+              <CalendarClock size={10.5} aria-hidden="true" />
+              目标 {todayPlan.milestone.targetDate}（剩 {Math.max(0, todayPlan.milestone.daysRemaining)} 天 · {todayPlan.milestone.targetTotalWords} 词）
+            </span>
+          ) : null}
+        </div>
+
+        <div className="study-vocab-head-actions">
+          <button
+            type="button"
+            className={`study-maimemo-rhythm-btn${drawerOpen ? " is-open" : ""}`}
+            aria-expanded={drawerOpen}
+            data-vocab-plan-settings-toggle="true"
+            onClick={() => {
+              setDrawerOpen((curr) => !curr)
+              setNotice(null)
+            }}
+          >
+            <SlidersHorizontal size={10.5} aria-hidden="true" />
+            <span>规划参数微调</span>
+          </button>
+          <button
+            type="button"
+            className="study-maimemo-action-btn"
+            data-vocab-plan-refresh="true"
+            disabled={refreshing}
+            onClick={onRefresh}
+          >
+            <RefreshCw size={11} className={refreshing ? "spinning" : undefined} aria-hidden="true" />
+            <span>{refreshing ? "重算中" : "刷新规划"}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Headline instruction */}
+      {todayPlan.headline ? (
+        <p className="study-vocab-headline" data-vocab-headline="true">
+          {todayPlan.headline}
+        </p>
+      ) : null}
+
+      {/* Risk banner */}
+      {todayPlan.riskBanner ? (
+        <div
+          className={`study-vocab-risk-banner level-${todayPlan.riskBanner.level}`}
+          data-vocab-risk-banner={todayPlan.riskBanner.level}
+          role="alert"
+        >
+          <div className="study-vocab-risk-top">
+            {todayPlan.riskBanner.level === "avalanche_risk" ? (
+              <ShieldAlert size={13} aria-hidden="true" />
+            ) : (
+              <AlertTriangle size={13} aria-hidden="true" />
+            )}
+            <strong>{todayPlan.riskBanner.title}</strong>
+          </div>
+          {todayPlan.riskBanner.reasons.length > 0 ? (
+            <ul className="study-vocab-risk-reasons">
+              {todayPlan.riskBanner.reasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+          ) : null}
+          {todayPlan.riskBanner.action ? (
+            <p className="study-vocab-risk-action">建议：{todayPlan.riskBanner.action}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Degraded / stale / partial notice (never falsely reports completion) */}
+      {isDataDegraded ? (
+        <div className="study-vocab-degraded-bar" data-vocab-degraded-notice="true" role="status">
+          <AlertTriangle size={11.5} aria-hidden="true" />
+          <span>
+            墨墨实时数据处于{todayPlan.stale ? "缓存滞后" : todayPlan.partial ? "部分不完整" : "降级"}态
+            {asOfLabel ? `（采样 ${asOfLabel}）` : ""}，当前进度仅供参考、暂不自动判定达标。
+          </span>
+        </div>
+      ) : null}
+
+      {/* Auto-settlement progress bar & metrics (ZERO manual checkboxes) */}
+      {isUnconfiguredAuth ? (
+        <div className="study-vocab-unconfigured-bar" data-vocab-unconfigured-cta="true">
+          <span>完成墨墨 OIDC 自动续期或 API Key 授权后，将自动拉取今日词量并按双轨计划自动结算。</span>
+          <Link href="/system" className="study-diagnosis-link-btn">
+            前往系统配置 →
+          </Link>
+        </div>
+      ) : (
+        <div className="study-vocab-completion" data-vocab-auto-completion="true">
+          <div className="study-vocab-completion-top tabular-nums">
+            <div className="study-vocab-completion-label">
+              <span className="study-vocab-auto-tag">
+                {auto.completed && !isDataDegraded ? <Check size={10} aria-hidden="true" /> : <Clock3 size={10} aria-hidden="true" />}
+                <span>{auto.completed && !isDataDegraded ? "系统已自动结算达标" : "系统自动结算"}</span>
+              </span>
+              <strong>{auto.percent}%</strong>
+              {asOfLabel ? <span className="study-vocab-asof">采样 {asOfLabel}</span> : null}
+            </div>
+            <div className="study-vocab-kpis">
+              <span>
+                完成 <strong>{auto.finishedWords}/{auto.totalPlannedWords}</strong> 词
+              </span>
+              <span>
+                真生词 <strong>{auto.trueNewCount}/{auto.trueNewCap}</strong>
+              </span>
+              <span>
+                已学 <strong>{auto.studyMinutes}</strong> 分钟
+              </span>
+              <span>
+                预计剩余 <strong>{auto.estimatedRemainingMinutes}</strong> 分钟
+              </span>
+            </div>
+          </div>
+          <div className="study-vocab-progress-track" aria-hidden="true">
+            <i
+              className={auto.completed && !isDataDegraded ? "is-done" : isDataDegraded ? "is-degraded" : undefined}
+              style={{ width: `${Math.max(0, Math.min(100, auto.percent))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 4 Auto-tracked vocabulary tracks (ZERO manual checkboxes) */}
+      {todayPlan.tracks.length > 0 ? (
+        <div className="study-vocab-tracks-grid" data-vocab-tracks="true" aria-label="今日四轨自动任务">
+          {todayPlan.tracks.map((track) => {
+            const badge = formatVocabTrackStatusBadge(track.status)
+            return (
+              <article
+                key={track.id}
+                className={`study-vocab-track-card status-${track.status}`}
+                data-vocab-track-id={track.id}
+                data-vocab-track-status={track.status}
+              >
+                <div className="study-vocab-track-top">
+                  <strong>{track.title}</strong>
+                  <span className={`study-vocab-track-badge tone-${badge.tone}`}>
+                    {badge.label}
+                  </span>
+                </div>
+                <div className="study-vocab-track-metrics tabular-nums">
+                  <span>建议 {track.recommendedWords} 词</span>
+                  <span>·</span>
+                  <span>约 {track.recommendedMinutes} 分钟</span>
+                </div>
+                {track.detail ? <p className="study-vocab-track-detail">{track.detail}</p> : null}
+              </article>
+            )
+          })}
+        </div>
+      ) : null}
+
+      {/* Expandable settings drawer */}
+      {drawerOpen && draft ? (
+        <form
+          className="study-vocab-settings-drawer"
+          data-vocab-plan-settings-drawer="true"
+          onSubmit={(event) => void handleSaveSettings(event)}
+        >
+          <div className="study-vocab-drawer-head">
+            <strong>规划参数微调</strong>
+            <div className="study-vocab-drawer-switch">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.enabled}
+                aria-label="启用或暂停英语一自动规划"
+                className={`system-inline-switch${draft.enabled ? " on" : ""}`}
+                disabled={saving}
+                onClick={() => setDraft((prev) => (prev ? { ...prev, enabled: !prev.enabled } : prev))}
+              >
+                <span />
+              </button>
+              <span>{draft.enabled ? "自动规划已启用" : "保存后将暂停自动规划"}</span>
+            </div>
+          </div>
+
+          <div className="study-vocab-phase-selector" role="group" aria-label="备考背词阶段">
+            <span className="study-vocab-field-label">当前阶段</span>
+            <div className="study-vocab-phase-pills">
+              {VOCAB_PLAN_PHASE_OPTIONS.map((opt) => {
+                const active = draft.phase === opt.value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`study-stage-pill${active ? " active" : ""}`}
+                    aria-pressed={active}
+                    data-vocab-phase-option={opt.value}
+                    disabled={saving}
+                    onClick={() => handlePhaseSelect(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="study-vocab-drawer-grid">
+            <label className="study-vocab-field">
+              <span>每日真生词上限（20–200）</span>
+              <input
+                type="number"
+                min={20}
+                max={200}
+                value={draft.trueNewDailyCap}
+                aria-label="每日真生词上限"
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, trueNewDailyCap: event.target.value } : prev))}
+              />
+            </label>
+            <label className="study-vocab-field">
+              <span>高中快筛分钟（0–240）</span>
+              <input
+                type="number"
+                min={0}
+                max={240}
+                value={draft.foundationTrackMinutes}
+                aria-label="高中快筛分钟"
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, foundationTrackMinutes: event.target.value } : prev))}
+              />
+            </label>
+            <label className="study-vocab-field">
+              <span>考研新增词目标（0–200）</span>
+              <input
+                type="number"
+                min={0}
+                max={200}
+                value={draft.examTrackNewTarget}
+                aria-label="考研新增词目标"
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, examTrackNewTarget: event.target.value } : prev))}
+              />
+            </label>
+            <label className="study-vocab-field">
+              <span>入睡截止（HH:mm）</span>
+              <input
+                type="time"
+                value={draft.sleepCutoff}
+                aria-label="入睡截止时间"
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, sleepCutoff: event.target.value } : prev))}
+              />
+            </label>
+            <label className="study-vocab-field">
+              <span>阶段目标日期</span>
+              <input
+                type="date"
+                value={draft.targetMilestoneDate}
+                aria-label="阶段目标日期"
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, targetMilestoneDate: event.target.value } : prev))}
+              />
+            </label>
+            <label className="study-vocab-field">
+              <span>阶段目标词量（100–50000）</span>
+              <input
+                type="number"
+                min={100}
+                max={50000}
+                step={100}
+                value={draft.targetTotalWords}
+                aria-label="阶段目标词量"
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, targetTotalWords: event.target.value } : prev))}
+              />
+            </label>
+          </div>
+
+          <div className="study-vocab-drawer-foot">
+            <label className="study-vocab-sunday-toggle">
+              <input
+                type="checkbox"
+                checked={draft.sundayReviewOnly}
+                disabled={saving}
+                onChange={(event) => setDraft((prev) => (prev ? { ...prev, sundayReviewOnly: event.target.checked } : prev))}
+              />
+              <span>周日纯复习不加新词（按 03:00 切日）</span>
+            </label>
+
+            <div className="study-vocab-drawer-actions">
+              <button
+                type="button"
+                className="study-btn-quiet"
+                disabled={saving}
+                onClick={() => {
+                  setDraft(buildDraftFromConfig(plan))
+                  setDrawerOpen(false)
+                  setNotice(null)
+                }}
+              >
+                收起
+              </button>
+              <button type="submit" className="study-btn-primary" disabled={saving}>
+                <Check size={11.5} aria-hidden="true" />
+                <span>{saving ? "保存中…" : "保存并重算"}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : null}
+
+      {notice ? (
+        <p
+          className={`study-vocab-notice${notice.tone === "error" ? " is-error" : ""}`}
+          role={notice.tone === "error" ? "alert" : "status"}
+        >
+          {notice.text}
+        </p>
+      ) : null}
+    </section>
+  )
+}

@@ -5,6 +5,7 @@ import {
   patchPersonaJson,
   PersonaApiError,
   postPersonaJson,
+  putPersonaJson,
 } from "../../shared/api/personaApi"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "../workspace/dateUtils"
 
@@ -59,6 +60,17 @@ export interface StudySubject {
   totalDoneMinutes: number
 }
 
+export interface StudyOutlineAutoProgress {
+  percent: number
+  checkedInDays: number
+  todayCheckedIn: boolean
+  todayCompleted: boolean
+  todayStudyMinutes: number
+  totalStudyMinutes: number
+  targetDays: number
+  targetTotalWords: number
+}
+
 export interface StudyOutlineNode {
   id: string
   subjectId: string
@@ -72,6 +84,8 @@ export interface StudyOutlineNode {
   notes: string | null
   source: StudyOutlineNodeSource
   sourceAuthor: string | null
+  autoTrackedBy: "maimemo" | null
+  autoProgress: StudyOutlineAutoProgress | null
   createdAt: string
   updatedAt: string
 }
@@ -400,6 +414,125 @@ export interface CarryoverBatchRescheduleResponse {
   unplaced: CarryoverBatchUnplacedItem[]
 }
 
+export type VocabPlanPhase =
+  | "1A_screening_and_start"
+  | "1B_maintain_and_boost"
+  | "custom"
+
+export type VocabPlanMode =
+  | "normal_dual_track"
+  | "sunday_review_only"
+  | "avalanche_protect"
+  | "goal_completed"
+  | "unconfigured"
+
+export type VocabTrackId =
+  | "foundation_3500"
+  | "exam_core"
+  | "anti_forgetting_review"
+  | "cognate_wrapup"
+
+export type VocabTrackStatus =
+  | "auto_done"
+  | "in_progress"
+  | "pending"
+  | "paused_by_risk"
+
+export interface VocabTrack {
+  id: VocabTrackId | (string & {})
+  title: string
+  recommendedWords: number
+  recommendedMinutes: number
+  status: VocabTrackStatus
+  detail: string
+}
+
+export interface VocabRiskBanner {
+  level: "watch" | "avalanche_risk"
+  title: string
+  reasons: string[]
+  action: string
+}
+
+export interface VocabAutoCompletion {
+  percent: number
+  completed: boolean
+  finishedWords: number
+  totalPlannedWords: number
+  remainingWords: number
+  trueNewCount: number
+  trueNewCap: number
+  studyMinutes: number
+  estimatedRemainingMinutes: number
+}
+
+export interface VocabPlanMilestone {
+  targetDate: string
+  daysRemaining: number
+  targetTotalWords: number
+}
+
+export interface VocabPlanConfig {
+  enabled: boolean
+  phase: VocabPlanPhase
+  trueNewDailyCap: number
+  foundationTrackMinutes: number
+  examTrackNewTarget: number
+  sundayReviewOnly: boolean
+  sleepCutoff: string
+  targetMilestoneDate: string
+  targetTotalWords: number
+  updatedAt: string | null
+}
+
+export interface VocabTodayPlan {
+  currentStudyDate: string
+  dayOfWeek: number
+  mode: VocabPlanMode
+  headline: string
+  dataStatus: string
+  degraded: boolean
+  cached: boolean
+  stale: boolean
+  partial: boolean
+  asOf: string | null
+  autoCompletion: VocabAutoCompletion
+  tracks: VocabTrack[]
+  riskBanner: VocabRiskBanner | null
+  milestone: VocabPlanMilestone
+}
+
+export interface VocabPlanResponse {
+  config: VocabPlanConfig
+  todayPlan: VocabTodayPlan
+}
+
+export interface UpdateVocabPlanInput {
+  enabled?: boolean
+  phase?: VocabPlanPhase
+  trueNewDailyCap?: number
+  foundationTrackMinutes?: number
+  examTrackNewTarget?: number
+  sundayReviewOnly?: boolean
+  sleepCutoff?: string
+  targetMilestoneDate?: string
+  targetTotalWords?: number
+}
+
+export interface VocabPlanOverviewSummary {
+  enabled: boolean
+  phase: VocabPlanPhase
+  currentStudyDate: string
+  mode: VocabPlanMode
+  headline: string
+  dataStatus: string
+  degraded: boolean
+  autoCompletion: VocabAutoCompletion
+  riskBanner: VocabRiskBanner | null
+  checkedInToday: boolean
+  checkedInDays: number
+}
+
 export interface StudyOverviewResponse {
   plan: StudyPlan
   dayCutoffHour: number
@@ -412,6 +545,7 @@ export interface StudyOverviewResponse {
   weekSummary: StudyWeekSummary
   streakDays: number
   carryover: StudyCarryoverQueue
+  vocabPlan: VocabPlanOverviewSummary | null
   maimemo: MaimemoProgressResponse | null
   maimemoCarryover: MaimemoCarryoverSummary | null
 }
@@ -627,6 +761,8 @@ export function flattenStudyOutlineNodes(
       notes: root.notes,
       source: root.source,
       sourceAuthor: root.sourceAuthor,
+      autoTrackedBy: root.autoTrackedBy,
+      autoProgress: root.autoProgress,
       createdAt: root.createdAt,
       updatedAt: root.updatedAt,
       parentTitle: null,
@@ -990,6 +1126,26 @@ export function normalizeStudySubject(raw: unknown): StudySubject | null {
   }
 }
 
+export function normalizeStudyOutlineAutoProgress(raw: unknown): StudyOutlineAutoProgress | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  if (typeof row.percent !== "number" && typeof row.checkedInDays !== "number") {
+    return null
+  }
+  return {
+    percent: typeof row.percent === "number" && Number.isFinite(row.percent)
+      ? Math.max(0, Math.min(100, Math.round(row.percent)))
+      : 0,
+    checkedInDays: readNonNegativeInt(row.checkedInDays, 0),
+    todayCheckedIn: row.todayCheckedIn === true,
+    todayCompleted: row.todayCompleted === true,
+    todayStudyMinutes: readNonNegativeInt(row.todayStudyMinutes, 0),
+    totalStudyMinutes: readNonNegativeInt(row.totalStudyMinutes, 0),
+    targetDays: Math.max(1, readNonNegativeInt(row.targetDays, 1)),
+    targetTotalWords: readNonNegativeInt(row.targetTotalWords, 4800),
+  }
+}
+
 export function normalizeStudyOutlineNode(raw: unknown): StudyOutlineNode | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
@@ -997,6 +1153,8 @@ export function normalizeStudyOutlineNode(raw: unknown): StudyOutlineNode | null
   const subjectId = readString(row.subjectId)
   const title = readString(row.title)
   if (!id || !subjectId || !title) return null
+  const autoTrackedBy = row.autoTrackedBy === "maimemo" ? "maimemo" : null
+  const autoProgress = autoTrackedBy ? normalizeStudyOutlineAutoProgress(row.autoProgress) : null
   return {
     id,
     subjectId,
@@ -1010,6 +1168,8 @@ export function normalizeStudyOutlineNode(raw: unknown): StudyOutlineNode | null
     notes: typeof row.notes === "string" && row.notes.length > 0 ? row.notes : null,
     source: readOutlineNodeSource(row.source),
     sourceAuthor: readNullableString(row.sourceAuthor),
+    autoTrackedBy,
+    autoProgress,
     createdAt: readString(row.createdAt),
     updatedAt: readString(row.updatedAt),
   }
@@ -1711,6 +1871,8 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
   const rawStudyDate = readString(obj.currentStudyDate)
   const currentStudyDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStudyDate) ? rawStudyDate : null
 
+  const vocabPlan = normalizeVocabPlanOverview(obj.vocabPlan)
+
   return {
     plan,
     dayCutoffHour,
@@ -1723,6 +1885,7 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
     weekSummary,
     streakDays: readNonNegativeInt(obj.streakDays, 0),
     carryover: normalizeStudyCarryoverQueue(obj.carryover),
+    vocabPlan,
     maimemo,
     maimemoCarryover,
   }
@@ -2417,4 +2580,310 @@ export async function fetchMaimemoDiagnosis(
     }
   }
   throw lastError
+}
+
+// ===== Item 133: English 1 Smart Vocab Plan & Auto Settlement =====
+
+export const VOCAB_PLAN_PHASE_OPTIONS: ReadonlyArray<{
+  value: VocabPlanPhase
+  label: string
+  defaultExamTarget?: number
+}> = [
+  { value: "1A_screening_and_start", label: "1A 扫清+起步", defaultExamTarget: 35 },
+  { value: "1B_maintain_and_boost", label: "1B 维护+提速", defaultExamTarget: 60 },
+  { value: "custom", label: "自定义" },
+]
+
+export function formatVocabPlanPhaseLabel(phase: VocabPlanPhase | string | null | undefined): string {
+  if (phase === "1B_maintain_and_boost") return "1B 维护+提速"
+  if (phase === "custom") return "自定义"
+  return "1A 扫清+起步"
+}
+
+export function formatVocabPlanModeBadge(
+  mode: VocabPlanMode,
+  options: { enabled?: boolean; dataStatus?: string } = {},
+): { label: string; tone: "active" | "review" | "alert" | "done" | "muted" } {
+  if (options.enabled === false || options.dataStatus === "disabled") {
+    return { label: "已暂停", tone: "muted" }
+  }
+  switch (mode) {
+    case "sunday_review_only":
+      return { label: "周日纯复习", tone: "review" }
+    case "avalanche_protect":
+      return { label: "雪崩保复习", tone: "alert" }
+    case "goal_completed":
+      return { label: "今日已达标", tone: "done" }
+    case "unconfigured":
+      return { label: "待配置墨墨", tone: "muted" }
+    default:
+      return { label: "双轨推进", tone: "active" }
+  }
+}
+
+export function formatVocabTrackStatusBadge(status: VocabTrackStatus): {
+  label: string
+  tone: "done" | "active" | "pending" | "alert"
+} {
+  switch (status) {
+    case "auto_done":
+      return { label: "已自动达标", tone: "done" }
+    case "in_progress":
+      return { label: "推进中", tone: "active" }
+    case "paused_by_risk":
+      return { label: "风险暂停", tone: "alert" }
+    default:
+      return { label: "待开始", tone: "pending" }
+  }
+}
+
+function readVocabPlanPhase(value: unknown): VocabPlanPhase {
+  if (value === "1A_screening_and_start" || value === "1B_maintain_and_boost" || value === "custom") {
+    return value
+  }
+  return "1A_screening_and_start"
+}
+
+function readVocabPlanMode(value: unknown): VocabPlanMode {
+  if (
+    value === "normal_dual_track"
+    || value === "sunday_review_only"
+    || value === "avalanche_protect"
+    || value === "goal_completed"
+    || value === "unconfigured"
+  ) {
+    return value
+  }
+  return "unconfigured"
+}
+
+function readVocabTrackStatus(value: unknown): VocabTrackStatus {
+  if (value === "auto_done" || value === "in_progress" || value === "pending" || value === "paused_by_risk") {
+    return value
+  }
+  return "pending"
+}
+
+export function normalizeVocabAutoCompletion(
+  raw: unknown,
+  options: { degraded?: boolean; defaultCap?: number } = {},
+): VocabAutoCompletion {
+  const row = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {}
+  const finishedWords = readNonNegativeInt(row.finishedWords, 0)
+  const totalPlannedWords = readNonNegativeInt(row.totalPlannedWords, 0)
+  const remainingWords = typeof row.remainingWords === "number" && Number.isFinite(row.remainingWords) && row.remainingWords >= 0
+    ? Math.trunc(row.remainingWords)
+    : Math.max(0, totalPlannedWords - finishedWords)
+  const trueNewCount = readNonNegativeInt(row.trueNewCount, 0)
+  const trueNewCap = Math.max(20, readNonNegativeInt(row.trueNewCap, options.defaultCap ?? 90))
+  const studyMinutes = readNonNegativeInt(row.studyMinutes, 0)
+  const estimatedRemainingMinutes = readNonNegativeInt(row.estimatedRemainingMinutes, 0)
+  const rawPercent = typeof row.percent === "number" && Number.isFinite(row.percent)
+    ? Math.max(0, Math.min(100, Math.round(row.percent)))
+    : 0
+  const degraded = options.degraded === true
+  const completed = !degraded && totalPlannedWords > 0 && row.completed === true
+  const percent = degraded && totalPlannedWords > 0 ? Math.min(99, rawPercent) : rawPercent
+  return {
+    percent,
+    completed,
+    finishedWords,
+    totalPlannedWords,
+    remainingWords,
+    trueNewCount,
+    trueNewCap,
+    studyMinutes,
+    estimatedRemainingMinutes,
+  }
+}
+
+export function normalizeVocabRiskBanner(raw: unknown): VocabRiskBanner | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const title = readString(row.title)
+  if (!title) return null
+  const level = row.level === "avalanche_risk" ? "avalanche_risk" : "watch"
+  const reasons = Array.isArray(row.reasons)
+    ? row.reasons.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((s) => s.trim())
+    : []
+  const action = readString(row.action)
+  return { level, title, reasons, action }
+}
+
+export function normalizeVocabTrack(raw: unknown): VocabTrack | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const id = readString(row.id)
+  const title = readString(row.title)
+  if (!id || !title) return null
+  return {
+    id: id as VocabTrackId,
+    title,
+    recommendedWords: readNonNegativeInt(row.recommendedWords, 0),
+    recommendedMinutes: readNonNegativeInt(row.recommendedMinutes, 0),
+    status: readVocabTrackStatus(row.status),
+    detail: readString(row.detail),
+  }
+}
+
+export function normalizeVocabPlanConfig(raw: unknown): VocabPlanConfig | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const phase = readVocabPlanPhase(row.phase)
+  const defaultExamTarget = phase === "1B_maintain_and_boost" ? 60 : 35
+  return {
+    enabled: row.enabled !== false,
+    phase,
+    trueNewDailyCap: Math.max(20, Math.min(200, readNonNegativeInt(row.trueNewDailyCap, 90))),
+    foundationTrackMinutes: Math.max(0, Math.min(240, readNonNegativeInt(row.foundationTrackMinutes, 50))),
+    examTrackNewTarget: Math.max(0, Math.min(200, readNonNegativeInt(row.examTrackNewTarget, defaultExamTarget))),
+    sundayReviewOnly: row.sundayReviewOnly !== false,
+    sleepCutoff: /^\d{2}:\d{2}$/.test(readString(row.sleepCutoff)) ? readString(row.sleepCutoff) : "01:00",
+    targetMilestoneDate: /^\d{4}-\d{2}-\d{2}$/.test(readString(row.targetMilestoneDate))
+      ? readString(row.targetMilestoneDate)
+      : "2027-03-01",
+    targetTotalWords: Math.max(100, Math.min(50000, readNonNegativeInt(row.targetTotalWords, 4800))),
+    updatedAt: readNullableString(row.updatedAt),
+  }
+}
+
+export function normalizeVocabPlanResponse(raw: unknown): VocabPlanResponse | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  const config = normalizeVocabPlanConfig(obj.config)
+  if (!config || !obj.todayPlan || typeof obj.todayPlan !== "object" || Array.isArray(obj.todayPlan)) {
+    return null
+  }
+  const tp = obj.todayPlan as Record<string, unknown>
+  const dataStatus = readString(tp.dataStatus) || (config.enabled ? "unconfigured" : "disabled")
+  const stale = tp.stale === true
+  const partial = tp.partial === true
+  const degraded = tp.degraded === true || stale || partial || (config.enabled && dataStatus !== "ok" && dataStatus !== "unconfigured" && dataStatus !== "disabled")
+  const rawMode = readVocabPlanMode(tp.mode)
+  const mode: VocabPlanMode = !config.enabled
+    ? "unconfigured"
+    : degraded && rawMode === "goal_completed"
+      ? "normal_dual_track"
+      : rawMode
+  const tracks = (Array.isArray(tp.tracks) ? tp.tracks : [])
+    .map(normalizeVocabTrack)
+    .filter((item): item is VocabTrack => item !== null)
+  const rawMilestone = tp.milestone && typeof tp.milestone === "object" && !Array.isArray(tp.milestone)
+    ? (tp.milestone as Record<string, unknown>)
+    : {}
+  return {
+    config,
+    todayPlan: {
+      currentStudyDate: readString(tp.currentStudyDate),
+      dayOfWeek: Math.max(1, Math.min(7, readInt(tp.dayOfWeek, 1))),
+      mode,
+      headline: readString(tp.headline),
+      dataStatus,
+      degraded,
+      cached: tp.cached === true,
+      stale,
+      partial,
+      asOf: readNullableString(tp.asOf),
+      autoCompletion: normalizeVocabAutoCompletion(tp.autoCompletion, {
+        degraded,
+        defaultCap: config.trueNewDailyCap,
+      }),
+      tracks,
+      riskBanner: normalizeVocabRiskBanner(tp.riskBanner),
+      milestone: {
+        targetDate: readString(rawMilestone.targetDate) || config.targetMilestoneDate,
+        daysRemaining: readInt(rawMilestone.daysRemaining, 0),
+        targetTotalWords: readNonNegativeInt(rawMilestone.targetTotalWords, config.targetTotalWords),
+      },
+    },
+  }
+}
+
+export function normalizeVocabPlanOverview(raw: unknown): VocabPlanOverviewSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  if (typeof row.enabled !== "boolean" && typeof row.mode !== "string") return null
+  const enabled = row.enabled !== false
+  const dataStatus = readString(row.dataStatus) || (enabled ? "unconfigured" : "disabled")
+  const degraded = row.degraded === true || (enabled && dataStatus !== "ok" && dataStatus !== "unconfigured" && dataStatus !== "disabled")
+  const rawMode = readVocabPlanMode(row.mode)
+  const mode: VocabPlanMode = !enabled
+    ? "unconfigured"
+    : degraded && rawMode === "goal_completed"
+      ? "normal_dual_track"
+      : rawMode
+  return {
+    enabled,
+    phase: readVocabPlanPhase(row.phase),
+    currentStudyDate: readString(row.currentStudyDate),
+    mode,
+    headline: readString(row.headline),
+    dataStatus,
+    degraded,
+    autoCompletion: normalizeVocabAutoCompletion(row.autoCompletion, { degraded }),
+    riskBanner: normalizeVocabRiskBanner(row.riskBanner),
+    checkedInToday: enabled && row.checkedInToday === true,
+    checkedInDays: enabled ? readNonNegativeInt(row.checkedInDays, 0) : 0,
+  }
+}
+
+export async function fetchStudyVocabPlan(
+  options: {
+    refresh?: boolean
+    fetcher?: <T>(path: string) => Promise<T>
+    onConfigurationChanged?: () => void
+  } = {},
+): Promise<VocabPlanResponse | null> {
+  const fetcher = options.fetcher ?? (<T,>(path: string) => getPersonaJson<T>(path))
+  const path = options.refresh ? "/api/study/vocab-plan?refresh=1" : "/api/study/vocab-plan"
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const raw = await fetcher<unknown>(path)
+      return normalizeVocabPlanResponse(raw)
+    } catch (error) {
+      if (error instanceof PersonaApiError && error.status === 404) {
+        return null
+      }
+      if (attempt === 0 && isMaimemoConfigurationChangedError(error)) {
+        options.onConfigurationChanged?.()
+        continue
+      }
+      throw error
+    }
+  }
+  return null
+}
+
+export async function updateStudyVocabPlan(
+  input: UpdateVocabPlanInput,
+  options: { mutator?: <T>(path: string, body: unknown) => Promise<T> } = {},
+): Promise<VocabPlanResponse> {
+  const body: Record<string, unknown> = {}
+  if (typeof input.enabled === "boolean") body.enabled = input.enabled
+  if (input.phase !== undefined) body.phase = input.phase
+  if (input.trueNewDailyCap !== undefined) body.trueNewDailyCap = Math.trunc(input.trueNewDailyCap)
+  if (input.foundationTrackMinutes !== undefined) body.foundationTrackMinutes = Math.trunc(input.foundationTrackMinutes)
+  if (input.examTrackNewTarget !== undefined) body.examTrackNewTarget = Math.trunc(input.examTrackNewTarget)
+  if (typeof input.sundayReviewOnly === "boolean") body.sundayReviewOnly = input.sundayReviewOnly
+  if (typeof input.sleepCutoff === "string" && input.sleepCutoff.trim()) body.sleepCutoff = input.sleepCutoff.trim()
+  if (typeof input.targetMilestoneDate === "string" && input.targetMilestoneDate.trim()) {
+    body.targetMilestoneDate = input.targetMilestoneDate.trim()
+  }
+  if (input.targetTotalWords !== undefined) body.targetTotalWords = Math.trunc(input.targetTotalWords)
+
+  if (Object.keys(body).length === 0) {
+    throw new PersonaApiError("invalid_vocab_plan", 400)
+  }
+
+  const mutator = options.mutator ?? (<T,>(path: string, payload: unknown) => putPersonaJson<T>(path, payload))
+  const raw = await mutator<unknown>("/api/study/vocab-plan", body)
+  const normalized = normalizeVocabPlanResponse(raw)
+  if (!normalized) {
+    throw new PersonaApiError("更新词汇自动规划返回异常")
+  }
+  notifyStudyDataChanged()
+  return normalized
 }
