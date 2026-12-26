@@ -9,11 +9,13 @@ import {
   RefreshCw,
   RotateCcw,
   User,
+  Users,
   X,
 } from "lucide-react"
 import {
   addProjectProgress,
   formatProgressAuthorBadge,
+  formatProjectOrcaBindingBadge,
   listProjectProgress,
   patchRuntimeProjectProgressSettings,
   projectStatusLabel,
@@ -23,6 +25,7 @@ import {
   type ProjectProgressEntry,
   type RuntimeProject,
 } from "@/features/workspace/runtimeWorkApi"
+import { ProjectOrcaBridgeSection } from "./ProjectOrcaBridgeSection"
 
 interface EditEntryDraft {
   summary: string
@@ -35,10 +38,12 @@ export function ProjectProgressSection({
   project,
   onProjectUpdated,
   onClose,
+  defaultOrcaConfigOpen = false,
 }: {
   project: RuntimeProject
   onProjectUpdated?: (project: RuntimeProject) => void
   onClose?: () => void
+  defaultOrcaConfigOpen?: boolean
 }) {
   const [localProject, setLocalProject] = useState<RuntimeProject>(project)
   const [showReverted, setShowReverted] = useState(false)
@@ -95,6 +100,7 @@ export function ProjectProgressSection({
 
   const allowBot = localProject.allowBotAutoProgress !== false
   const percentValue = typeof localProject.progressPercent === "number" ? localProject.progressPercent : null
+  const orcaBindingBadge = formatProjectOrcaBindingBadge(localProject.orcaBinding)
 
   function syncUpdatedProject(next: RuntimeProject) {
     setLocalProject(next)
@@ -268,6 +274,14 @@ export function ProjectProgressSection({
             {percentValue !== null ? (
               <span className="project-percent-pill tabular-nums" data-project-percent="true">{percentValue}%</span>
             ) : null}
+            {orcaBindingBadge ? (
+              <span className="project-orca-binding-pill" data-project-detail-orca-badge="true">
+                {localProject.orcaBinding?.targetType === "group"
+                  ? <Users size={11} aria-hidden="true" />
+                  : <Bot size={11} aria-hidden="true" />}
+                <span>{orcaBindingBadge}</span>
+              </span>
+            ) : null}
           </div>
 
           <div className="project-progress-head-actions">
@@ -302,6 +316,12 @@ export function ProjectProgressSection({
           </div>
         ) : null}
       </header>
+
+      <ProjectOrcaBridgeSection
+        project={localProject}
+        onProjectUpdated={syncUpdatedProject}
+        defaultConfigOpen={defaultOrcaConfigOpen}
+      />
 
       <div className="project-progress-toolbar">
         <div className="project-progress-toolbar-left">
