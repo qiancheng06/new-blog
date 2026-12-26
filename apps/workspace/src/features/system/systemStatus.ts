@@ -9,6 +9,7 @@ export type SystemTone = "ok" | "warn" | "error" | "unknown"
 
 export type MaimemoTopologyStatus = "unconfigured" | "configured" | "ok" | "error"
 export type MaimemoKeySource = "db" | "env" | "none"
+export type MaimemoAuthMode = "oidc_refresh" | "static_key" | "none"
 
 export interface MaimemoTodaySummary {
   finished: number
@@ -20,7 +21,15 @@ export interface MaimemoTodaySummary {
 export interface MaimemoConfigPayload {
   configured: boolean
   source: MaimemoKeySource
+  authMode: MaimemoAuthMode
+  encryptionConfigured: boolean
   maskedKey: string | null
+  hasRefreshToken: boolean
+  maskedRefreshToken: string | null
+  refreshTokenExpiresAt: string | null
+  accessTokenExpiresAt: string | null
+  lastRefreshAt: string | null
+  lastRefreshError: string | null
   status: MaimemoTopologyStatus
   lastSyncAt: string | null
   lastStatus: string | null
@@ -29,6 +38,14 @@ export interface MaimemoConfigPayload {
   book: string | null
   dailyGoal: number | null
   cacheSeconds: number | null
+}
+
+export interface MaimemoRefreshResult {
+  ok: boolean
+  status: string
+  accessTokenExpiresAt: string | null
+  lastRefreshAt: string | null
+  errorMessage: string | null
 }
 
 export interface MaimemoTestResult {
@@ -309,6 +326,17 @@ export function normalizeMaimemoTopology(raw: unknown): MaimemoConfigPayload | n
     : configured
       ? "env"
       : "none"
+  const hasRefreshToken = row.hasRefreshToken === true
+  const rawAuthMode = typeof row.authMode === "string" ? row.authMode.trim() : ""
+  const authMode: MaimemoAuthMode =
+    rawAuthMode === "oidc_refresh" || rawAuthMode === "static_key" || rawAuthMode === "none"
+      ? rawAuthMode
+      : hasRefreshToken
+        ? "oidc_refresh"
+        : configured
+          ? "static_key"
+          : "none"
+  const encryptionConfigured = row.encryptionConfigured === true
   const rawStatus = typeof row.status === "string" ? row.status.trim() : ""
   const status: MaimemoTopologyStatus = rawStatus === "ok"
     || rawStatus === "configured"
@@ -338,7 +366,15 @@ export function normalizeMaimemoTopology(raw: unknown): MaimemoConfigPayload | n
   return {
     configured,
     source,
+    authMode,
+    encryptionConfigured,
     maskedKey: readNullableString(row.maskedKey),
+    hasRefreshToken,
+    maskedRefreshToken: readNullableString(row.maskedRefreshToken),
+    refreshTokenExpiresAt: readNullableString(row.refreshTokenExpiresAt),
+    accessTokenExpiresAt: readNullableString(row.accessTokenExpiresAt),
+    lastRefreshAt: readNullableString(row.lastRefreshAt),
+    lastRefreshError: readNullableString(row.lastRefreshError),
     status,
     lastSyncAt: readNullableString(row.lastSyncAt),
     lastStatus: readNullableString(row.lastStatus),
@@ -587,6 +623,12 @@ export function formatMaimemoStatusLabel(status: MaimemoTopologyStatus | string 
   return "未配置"
 }
 
+export function formatMaimemoAuthModeLabel(authMode: MaimemoAuthMode | string | null | undefined): string {
+  if (authMode === "oidc_refresh") return "OIDC 自动续期"
+  if (authMode === "static_key") return "静态 API Key"
+  return "未配置"
+}
+
 export function formatMaimemoSourceLabel(source: MaimemoKeySource | string | null | undefined): string {
   if (source === "db") return "DB 托管"
   if (source === "env") return "环境变量"
@@ -595,9 +637,12 @@ export function formatMaimemoSourceLabel(source: MaimemoKeySource | string | nul
 
 export function formatMaimemoErrorMessage(code: string | null | undefined): string {
   if (!code) return ""
-  if (code === "unauthorized") return "API Key 无效或已过期"
+  if (code === "unauthorized") return "墨墨授权已失效，请重新导入 refresh_token 或更新 API Key"
   if (code === "rate_limited") return "上游请求限流，请稍后再试"
-  if (code === "unconfigured") return "尚未配置 API Key"
+  if (code === "unconfigured") return "尚未配置墨墨凭据"
+  if (code === "oidc_encryption_key_required") return "需先在 VM 配置 MAIMEMO_TOKEN_ENCRYPTION_KEY"
+  if (code === "decryption_failed") return "OIDC 凭据解密失败，请检查加密密钥或清除后重导"
+  if (code === "configuration_changed") return "配置已变更，请刷新后重试"
   if (code === "timeout") return "上游请求超时"
   if (code === "error") return "同步失败"
   return code
@@ -1115,8 +1160,18 @@ function buildMaimemoNode(maimemo: MaimemoConfigPayload | null): TopologyNodeSum
         ? "error"
         : "unknown"
 
-  const facts: string[] = [formatMaimemoSourceLabel(maimemo.source)]
-  if (maimemo.maskedKey) facts.push(maimemo.maskedKey)
+  const facts: string[] = [
+    maimemo.authMode === "oidc_refresh"
+      ? "OIDC 自动续期"
+      : maimemo.authMode === "static_key"
+        ? `静态 Key · ${formatMaimemoSourceLabel(maimemo.source)}`
+        : formatMaimemoSourceLabel(maimemo.source),
+  ]
+  if (maimemo.authMode === "oidc_refresh" && maimemo.maskedRefreshToken) {
+    facts.push(maimemo.maskedRefreshToken)
+  } else if (maimemo.maskedKey) {
+    facts.push(maimemo.maskedKey)
+  }
   if (maimemo.today) {
     facts.push(`今日 ${maimemo.today.finished}/${maimemo.today.total}（余 ${maimemo.today.remaining}）`)
   } else if (maimemo.book) {
@@ -1124,10 +1179,15 @@ function buildMaimemoNode(maimemo: MaimemoConfigPayload | null): TopologyNodeSum
   }
 
   const metaParts: string[] = []
+  if (maimemo.authMode === "oidc_refresh" && maimemo.accessTokenExpiresAt) {
+    metaParts.push(`Token 至 ${formatShortTime(maimemo.accessTokenExpiresAt)}`)
+  }
   if (maimemo.lastSyncAt) {
     metaParts.push(`同步 ${formatShortTime(maimemo.lastSyncAt)}`)
   }
-  if (maimemo.errorMessage) {
+  if (maimemo.lastRefreshError) {
+    metaParts.push(formatMaimemoErrorMessage(maimemo.lastRefreshError))
+  } else if (maimemo.errorMessage) {
     metaParts.push(formatMaimemoErrorMessage(maimemo.errorMessage))
   }
 

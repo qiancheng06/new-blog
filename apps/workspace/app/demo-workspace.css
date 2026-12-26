@@ -9146,6 +9146,136 @@ body {
   font-size: 11px;
   color: var(--muted);
 }
+.demo-shell .system-maimemo-title-cluster {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.demo-shell .system-maimemo-enc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--line);
+}
+.demo-shell .system-maimemo-enc-badge.is-ok {
+  color: var(--accent-ink, #2d422c);
+  background: var(--accent-soft, rgba(74, 99, 73, 0.12));
+  border-color: rgba(74, 99, 73, 0.25);
+}
+:root[data-theme="dark"] .demo-shell .system-maimemo-enc-badge.is-ok {
+  color: #c8dfc7;
+  background: rgba(125, 161, 123, 0.16);
+  border-color: rgba(125, 161, 123, 0.3);
+}
+.demo-shell .system-maimemo-enc-badge.is-warn {
+  color: #8f5b1a;
+  background: rgba(181, 122, 34, 0.1);
+  border-color: rgba(181, 122, 34, 0.26);
+}
+:root[data-theme="dark"] .demo-shell .system-maimemo-enc-badge.is-warn {
+  color: #e4ba78;
+  background: rgba(228, 186, 120, 0.14);
+  border-color: rgba(228, 186, 120, 0.28);
+}
+.demo-shell .system-maimemo-enc-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(181, 122, 34, 0.28);
+  background: rgba(181, 122, 34, 0.08);
+  font-size: 11px;
+  color: #7c4f17;
+  line-height: 1.45;
+}
+:root[data-theme="dark"] .demo-shell .system-maimemo-enc-hint {
+  color: #e4ba78;
+  background: rgba(228, 186, 120, 0.1);
+  border-color: rgba(228, 186, 120, 0.26);
+}
+.demo-shell .system-maimemo-enc-hint code {
+  font-size: 10.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.06);
+}
+:root[data-theme="dark"] .demo-shell .system-maimemo-enc-hint code {
+  background: rgba(255, 255, 255, 0.08);
+}
+.demo-shell .system-maimemo-oidc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--muted);
+}
+.demo-shell .system-maimemo-oidc-meta strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.demo-shell .system-maimemo-refresh-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 67, 55, 0.28);
+  background: rgba(180, 67, 55, 0.07);
+  font-size: 11px;
+  color: #b44337;
+}
+:root[data-theme="dark"] .demo-shell .system-maimemo-refresh-error {
+  color: #e4847a;
+  background: rgba(228, 132, 122, 0.12);
+}
+.demo-shell .system-maimemo-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+.demo-shell .system-maimemo-mode-tab {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.demo-shell .system-maimemo-mode-tab:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+.demo-shell .system-maimemo-mode-tab.is-active {
+  color: var(--accent-ink, #2d422c);
+  background: var(--accent-soft, rgba(74, 99, 73, 0.12));
+  border-color: rgba(74, 99, 73, 0.24);
+  font-weight: 600;
+}
+:root[data-theme="dark"] .demo-shell .system-maimemo-mode-tab.is-active {
+  color: #c8dfc7;
+  background: rgba(125, 161, 123, 0.16);
+  border-color: rgba(125, 161, 123, 0.28);
+}
 .demo-shell .system-maimemo-fields {
   display: grid;
   grid-template-columns: 2fr 1fr 0.8fr 0.9fr;
