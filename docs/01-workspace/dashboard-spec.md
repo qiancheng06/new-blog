@@ -900,6 +900,24 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | Web SSR `/system` 深色急救展开态 `1440×900`（`rgb(25, 24, 22)`） | 自动展开急救控制面（`data-rescue-expanded="true"`），8 服务节点状态在线、墨墨 OpenAPI 在线配置表单、定时任务启停/时间/立即运行与后台队列 `2 项失败` 明细完整可用 | `0 / -` | `0 / 0` |
 | 桌面端静态导出包（`export:desktop`）`/` 浅色 `1440×900` | `data-desktop-shell="tauri"`，绝不进入 `web-portal`；左栏（`180px`）+ 今日卡片组 + 右侧 Agent 栏（`364px`）+ 无边框窗口三键 100% 完整零回归 | `0 / 0` | `0 / 0` |
 
+## 墨墨 OIDC 自动续期控制面与智能背词自动规划规范（Item 133）
+
+基于 `feat/pointer-drag-reorder`（`7bbbc2e`）在独立前端分支 `feat/workspace-maimemo-oidc-and-smart-vocab` 交付，严格对齐后端 `28ab3115` 契约，Web SSR 急救门户与 Windows 桌面本地静态包（`export:desktop`）1:1 平权透传、零 `window.confirm` / `alert` / `prompt`：
+
+### 1. `/system` 与 Web 急救门户共用墨墨 OIDC 控制面（`TopologyControlPanel.tsx`）
+
+- **状态与生命周期透视**：节点卡片与展开抽屉顶部展示认证模式徽标（`OIDC 自动续期` / `静态 API Key` / `未配置`）、加密保护状态徽标（`已加密保护`；`encryptionConfigured === false` 时提示「需先在 VM 配置 `MAIMEMO_TOKEN_ENCRYPTION_KEY`」并保护 OIDC 写入）、脱敏 `maskedRefreshToken`、`accessTokenExpiresAt`、`refreshTokenExpiresAt`、`lastRefreshAt` 与 `lastRefreshError`。
+- **双模式录入与安全边界**：提供「OIDC 自动续期（推荐 · 90 天自动换新）」与「静态 API Key」页签切换，密码框提交后立即清空、严禁回显明文或提交掩码 `********`。
+- **操作组与页内确认**：提供「立即刷新 Token」（`POST /api/integrations/maimemo/refresh`，桌面端 1:1 映射 `/api/mobile/v1/integrations/maimemo/refresh`，清晰处理 `400 unconfigured` 与 `409 configuration_changed`）、「测试连通」、「立即同步」、页内二次确认「清除 OIDC 授权」（`{ clearRefreshToken: true }`）与「清空密钥」（`{ clearApiKey: true }`）。
+
+### 2. `/study` 智能背词自动规划卡与大纲自动追踪（`SmartVocabPlanCard.tsx` + `StudyOutlinePanel.tsx`）
+
+- **停用态优先保护**：优先判断 `config.enabled === false`，停用时仅展示「背词自动规划已暂停」与一键「开启自动规划」按钮，绝不渲染虚假完成度。
+- **启用态零手动勾选**：展示今日规划一句话指令 `todayPlan.headline`、5 态模式胶囊（`normal_dual_track 双轨推进` / `sunday_review_only 周日纯复习` / `avalanche_protect 雪崩保复习` / `goal_completed 今日已达标` / `unconfigured 待配置墨墨`）、风险预警条 `riskBanner`、系统自动结算进度区（`percent`、`finishedWords / totalPlannedWords`、`trueNewCount / trueNewCap`、`studyMinutes`、`estimatedRemainingMinutes`；`degraded`/`stale`/`partial` 时克制标注数据滞后且绝不虚报已完成）以及 4 条系统自动轨道卡片（`auto_done 已自动达标` / `in_progress 推进中` / `pending 待开始` / `paused_by_risk 风险暂停`）。
+- **可展开「规划参数微调」抽屉**：支持开关 `enabled`、切换阶段（`1A_screening_and_start` / `1B_maintain_and_boost` / `custom`，切换预设阶段自动联动预览默认新词目标）、调整真生词上限、高中快筛分钟、考研新增词目标、周日纯复习、入睡截止与阶段目标里程碑，保存经 `PUT /api/study/vocab-plan` 即时重算。
+- **大纲树告别词汇手动勾选**：`StudyOutlinePanel.tsx` 对 `autoTrackedBy === "maimemo"` 节点隐藏「听课 / 刷题 / 二刷 / 需二刷」手动按钮，改为「墨墨自动追踪」进度条与自动打卡摘要（消费 `node.autoProgress`）；非词汇节点与其它科目完整保留三步手动勾选。
+- **首页 `28 考研` 紧凑条联动**：`WorkspaceOverview.tsx` 兼容读取 `overview.vocabPlan` 与 `checkedInToday` / `checkedInDays`，直观呈现今日背词模式、自动达成率与「今日已自动打卡」/「连卡 N 天」徽标，旧服务端缺省字段时静默兼容。
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

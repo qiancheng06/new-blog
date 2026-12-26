@@ -86,6 +86,7 @@ import {
 import {
   formatAnalysisJobErrorCode,
   formatConfigSourceLabel,
+  formatMaimemoAuthModeLabel,
   formatMaimemoSourceLabel,
   formatMaimemoStatusLabel,
   formatOrcaTopologyStatusLabel,
@@ -108,6 +109,7 @@ import {
   clearSystemQueueFailures,
   describeLlmConfigError,
   describeMaimemoConfigError,
+  describeMaimemoRefreshError,
   describeOrcaConfigError,
   describeQueueActionResult,
   describeSchedulerError,
@@ -115,6 +117,7 @@ import {
   fetchSystemQueueFailures,
   isMaskedSecretPlaceholder,
   parseTelegramAllowedChatIds,
+  refreshMaimemoOidcToken,
   retrySystemQueueFailure,
   runSystemScheduler,
   syncMaimemoNow,
@@ -218,6 +221,7 @@ import {
   fetchMaimemoDiagnosis,
   fetchMaimemoProgress,
   fetchStudyOutline,
+  fetchStudyVocabPlan,
   flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
   formatIsoTimeHm,
@@ -231,6 +235,9 @@ import {
   formatStudyClockHm,
   formatStudyCutoffBadge,
   formatStudyMinutes,
+  formatVocabPlanModeBadge,
+  formatVocabPlanPhaseLabel,
+  formatVocabTrackStatusBadge,
   generateStudySchedule,
   getMaimemoReferenceRhythm,
   getStudyEntrySortKey,
@@ -249,6 +256,8 @@ import {
   normalizeStudyOutlineResponse,
   normalizeStudyOverview,
   normalizeStudyScheduleGenerateResponse,
+  normalizeVocabPlanOverview,
+  normalizeVocabPlanResponse,
   partitionSubjectsByActivation,
   patchStudyBlock,
   patchStudyOutlineNode,
@@ -258,6 +267,7 @@ import {
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
+  updateStudyVocabPlan,
 } from "../src/features/study/studyApi.js"
 import {
   isWebOnlyDesktopApiPath,
@@ -8683,6 +8693,521 @@ assert(
       && emptyColTarget.targetId === null
       && emptyColTarget.insertIndex === 0,
     "Today multi-column hit-testing must accurately compute same-column, cross-column, and empty-column card drops",
+  )
+}
+
+// ===== Item 133: MaiMemo OIDC Auto-Refresh Control Plane & Smart Vocab Plan UI =====
+{
+  const topologyControlSource = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf-8",
+  )
+  const webPortalSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "WebMinimalPortal.tsx"),
+    "utf-8",
+  )
+  const smartVocabCardSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "SmartVocabPlanCard.tsx"),
+    "utf-8",
+  )
+  const studyOutlineSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "StudyOutlinePanel.tsx"),
+    "utf-8",
+  )
+  const studyPageSource = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "StudyWorkspacePage.tsx"),
+    "utf-8",
+  )
+
+  // 1. MaiMemo OIDC config normalization (full OIDC payload + legacy payload fallback)
+  const oidcCfg = normalizeMaimemoTopology({
+    configured: true,
+    source: "db",
+    authMode: "oidc_refresh",
+    encryptionConfigured: true,
+    maskedKey: null,
+    hasRefreshToken: true,
+    maskedRefreshToken: "********",
+    refreshTokenExpiresAt: "2027-03-26T02:00:00.000Z",
+    accessTokenExpiresAt: "2026-12-26T03:00:00.000Z",
+    lastRefreshAt: "2026-12-26T02:00:00.000Z",
+    lastRefreshError: null,
+    status: "ok",
+    lastSyncAt: "2026-12-26T02:05:00.000Z",
+    lastStatus: "ok",
+    errorMessage: null,
+    today: { finished: 20, total: 40, remaining: 20, fetchedAt: "2026-12-26T02:05:00.000Z" },
+    book: "英语一核心",
+    dailyGoal: 90,
+    cacheSeconds: 90,
+  })
+  const legacyCfg = normalizeMaimemoTopology({
+    configured: true,
+    source: "env",
+    maskedKey: "********",
+    status: "ok",
+    lastSyncAt: null,
+    lastStatus: "ok",
+    errorMessage: null,
+    today: null,
+    book: null,
+    dailyGoal: null,
+    cacheSeconds: null,
+  })
+  const emptyLegacyCfg = normalizeMaimemoTopology({ configured: false, source: "none", status: "unconfigured" })
+  assert(
+    oidcCfg !== null
+      && oidcCfg.authMode === "oidc_refresh"
+      && oidcCfg.encryptionConfigured === true
+      && oidcCfg.hasRefreshToken === true
+      && oidcCfg.maskedRefreshToken === "********"
+      && oidcCfg.refreshTokenExpiresAt === "2027-03-26T02:00:00.000Z"
+      && oidcCfg.accessTokenExpiresAt === "2026-12-26T03:00:00.000Z"
+      && oidcCfg.lastRefreshAt === "2026-12-26T02:00:00.000Z"
+      && oidcCfg.lastRefreshError === null
+      && legacyCfg !== null
+      && legacyCfg.authMode === "static_key"
+      && legacyCfg.encryptionConfigured === false
+      && legacyCfg.hasRefreshToken === false
+      && legacyCfg.maskedRefreshToken === null
+      && emptyLegacyCfg !== null
+      && emptyLegacyCfg.authMode === "none"
+      && formatMaimemoAuthModeLabel("oidc_refresh") === "OIDC 自动续期"
+      && formatMaimemoAuthModeLabel("static_key") === "静态 API Key"
+      && formatMaimemoAuthModeLabel("none") === "未配置",
+    "normalizeMaimemoTopology must normalize OIDC fields accurately and stay backward-compatible with legacy servers",
+  )
+
+  // 2. Reject masked refreshToken/apiKey/accessToken & mixed credentials; allow OIDC write & clearRefreshToken
+  const failMutator = async <T,>(): Promise<T> => {
+    throw new Error("mutator must not be called for masked or invalid payloads")
+  }
+  for (const invalidInput of [
+    { refreshToken: "********" },
+    { accessToken: "********", refreshToken: "real-rt" },
+    { apiKey: "real-key", refreshToken: "real-rt" },
+    { clearRefreshToken: true, refreshToken: "real-rt" },
+  ]) {
+    let rejected = false
+    try {
+      await updateMaimemoConfig(invalidInput, { mutator: failMutator })
+    } catch (err) {
+      rejected = err instanceof PersonaApiError && err.status === 400
+    }
+    assert(rejected, `updateMaimemoConfig must reject invalid/masked input: ${JSON.stringify(invalidInput)}`)
+  }
+
+  const maimemoWriteCalls: Array<{ path: string; body: unknown }> = []
+  const savedOidc = await updateMaimemoConfig(
+    { refreshToken: "rt-demo-token-123" },
+    {
+      mutator: async <T,>(path: string, body: unknown) => {
+        maimemoWriteCalls.push({ path, body })
+        return {
+          configured: true,
+          source: "db",
+          authMode: "oidc_refresh",
+          encryptionConfigured: true,
+          hasRefreshToken: true,
+          maskedRefreshToken: "********",
+          status: "configured",
+        } as T
+      },
+    },
+  )
+  const clearedOidc = await updateMaimemoConfig(
+    { clearRefreshToken: true },
+    {
+      mutator: async <T,>(path: string, body: unknown) => {
+        maimemoWriteCalls.push({ path, body })
+        return {
+          configured: false,
+          source: "none",
+          authMode: "none",
+          encryptionConfigured: true,
+          hasRefreshToken: false,
+          maskedRefreshToken: null,
+          status: "unconfigured",
+        } as T
+      },
+    },
+  )
+  assert(
+    maimemoWriteCalls.length === 2
+      && maimemoWriteCalls[0]?.path === "/api/integrations/maimemo/config"
+      && (maimemoWriteCalls[0]?.body as { refreshToken?: string }).refreshToken === "rt-demo-token-123"
+      && (maimemoWriteCalls[1]?.body as { clearRefreshToken?: boolean }).clearRefreshToken === true
+      && savedOidc?.authMode === "oidc_refresh"
+      && clearedOidc?.authMode === "none",
+    "updateMaimemoConfig must submit refreshToken and clearRefreshToken:true cleanly",
+  )
+
+  // 3. POST /api/integrations/maimemo/refresh desktop 1:1 mapping + response + 400/409 error descriptions
+  const mappedMaimemoRefresh = mapWorkspacePathToDesktopMobilePath("POST", "/api/integrations/maimemo/refresh", {})
+  assert(
+    !isWebOnlyDesktopApiPath("/api/integrations/maimemo/refresh")
+      && mappedMaimemoRefresh.method === "POST"
+      && mappedMaimemoRefresh.path === "/api/mobile/v1/integrations/maimemo/refresh"
+      && typeof mappedMaimemoRefresh.body === "object",
+    "POST /api/integrations/maimemo/refresh must map 1:1 to /api/mobile/v1/integrations/maimemo/refresh on desktop",
+  )
+  let refreshCalledPath = ""
+  let refreshCalledBody: unknown = null
+  const refreshOk = await refreshMaimemoOidcToken({
+    mutator: async <T,>(path: string, body: unknown) => {
+      refreshCalledPath = path
+      refreshCalledBody = body
+      return {
+        ok: true,
+        status: "ok",
+        accessTokenExpiresAt: "2026-12-26T04:00:00.000Z",
+        lastRefreshAt: "2026-12-26T03:00:00.000Z",
+        errorMessage: null,
+      } as T
+    },
+  })
+  const err400Unconf = describeMaimemoRefreshError(
+    new PersonaApiError("unconfigured", 400, { error: "unconfigured" }, "unconfigured"),
+    "fallback",
+  )
+  const err409Changed = describeMaimemoRefreshError(
+    new PersonaApiError("configuration_changed", 409, { error: "configuration_changed" }, "configuration_changed"),
+    "fallback",
+  )
+  const err503Enc = describeMaimemoConfigError(
+    new PersonaApiError("oidc_encryption_key_required", 503, { error: "oidc_encryption_key_required" }, "oidc_encryption_key_required"),
+    "fallback",
+  )
+  assert(
+    refreshCalledPath === "/api/integrations/maimemo/refresh"
+      && refreshCalledBody !== null
+      && typeof refreshCalledBody === "object"
+      && refreshOk.ok === true
+      && refreshOk.accessTokenExpiresAt === "2026-12-26T04:00:00.000Z"
+      && err400Unconf.includes("refresh_token")
+      && err409Changed.includes("配置已变更")
+      && err503Enc.includes("MAIMEMO_TOKEN_ENCRYPTION_KEY"),
+    "refreshMaimemoOidcToken and error descriptors must handle ok, 400 unconfigured, 409 configuration_changed, and 503 encryption missing",
+  )
+
+  // 4. Shared TopologyControlPanel & WebMinimalPortal OIDC UI + zero native confirm/alert/prompt
+  assert(
+    topologyControlSource.includes("OIDC 自动续期（推荐 · 90 天自动换新）")
+      && topologyControlSource.includes("MAIMEMO_TOKEN_ENCRYPTION_KEY")
+      && topologyControlSource.includes("已加密保护")
+      && topologyControlSource.includes("立即刷新 Token")
+      && topologyControlSource.includes("清除 OIDC 授权")
+      && topologyControlSource.includes("clearRefreshToken: true")
+      && topologyControlSource.includes("refreshMaimemoOidcToken")
+      && webPortalSource.includes("TopologyControlPanel")
+      && systemPage.includes("TopologyControlPanel"),
+    "TopologyControlPanel (shared by /system and WebMinimalPortal) must expose complete OIDC auto-refresh controls and inline confirmation",
+  )
+  for (const [label, src] of [
+    ["TopologyControlPanel.tsx", topologyControlSource],
+    ["SmartVocabPlanCard.tsx", smartVocabCardSource],
+    ["StudyOutlinePanel.tsx", studyOutlineSource],
+    ["StudyWorkspacePage.tsx", studyPageSource],
+    ["WorkspaceOverview.tsx", overview],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+
+  // 5. GET/PUT /api/study/vocab-plan desktop 1:1 mapping + 404 graceful degradation + 409 retry
+  const mappedVocabGet = mapWorkspacePathToDesktopMobilePath("GET", "/api/study/vocab-plan?refresh=1")
+  const mappedVocabPut = mapWorkspacePathToDesktopMobilePath("PUT", "/api/study/vocab-plan", {
+    phase: "1B_maintain_and_boost",
+  })
+  assert(
+    !isWebOnlyDesktopApiPath("/api/study/vocab-plan")
+      && mappedVocabGet.method === "GET"
+      && mappedVocabGet.path === "/api/mobile/v1/study/vocab-plan"
+      && mappedVocabGet.query?.refresh === "1"
+      && mappedVocabPut.method === "PUT"
+      && mappedVocabPut.path === "/api/mobile/v1/study/vocab-plan",
+    "GET/PUT /api/study/vocab-plan must map 1:1 to /api/mobile/v1/study/vocab-plan on desktop",
+  )
+
+  const legacy404Vocab = await fetchStudyVocabPlan({
+    fetcher: async () => {
+      throw new PersonaApiError("Not Found", 404, { error: "not_found" })
+    },
+  })
+  assert(legacy404Vocab === null, "fetchStudyVocabPlan must gracefully return null on legacy 404 servers")
+
+  let vocabRetryAttempts = 0
+  const retriedVocab = await fetchStudyVocabPlan({
+    refresh: true,
+    fetcher: async <T,>(path: string) => {
+      vocabRetryAttempts += 1
+      assert(path === "/api/study/vocab-plan?refresh=1", "refresh=1 must be forwarded")
+      if (vocabRetryAttempts === 1) {
+        throw new PersonaApiError("configuration_changed", 409, { error: "configuration_changed" }, "configuration_changed")
+      }
+      return {
+        config: {
+          enabled: true,
+          phase: "1A_screening_and_start",
+          trueNewDailyCap: 90,
+          foundationTrackMinutes: 50,
+          examTrackNewTarget: 35,
+          sundayReviewOnly: true,
+          sleepCutoff: "01:00",
+          targetMilestoneDate: "2027-03-01",
+          targetTotalWords: 4800,
+          updatedAt: "2026-12-26T02:00:00.000Z",
+        },
+        todayPlan: {
+          currentStudyDate: "2026-12-26",
+          dayOfWeek: 6,
+          mode: "normal_dual_track",
+          headline: "1A 双轨启动",
+          dataStatus: "ok",
+          degraded: false,
+          cached: false,
+          stale: false,
+          partial: false,
+          asOf: "2026-12-26T02:00:00.000Z",
+          autoCompletion: {
+            percent: 50,
+            completed: false,
+            finishedWords: 20,
+            totalPlannedWords: 40,
+            remainingWords: 20,
+            trueNewCount: 12,
+            trueNewCap: 90,
+            studyMinutes: 20,
+            estimatedRemainingMinutes: 20,
+          },
+          tracks: [
+            { id: "foundation_3500", title: "高中 3500 快筛", recommendedWords: 55, recommendedMinutes: 50, status: "auto_done", detail: "完成" },
+            { id: "exam_core", title: "考研核心词", recommendedWords: 35, recommendedMinutes: 53, status: "in_progress", detail: "推进中" },
+            { id: "anti_forgetting_review", title: "抗遗忘复习", recommendedWords: 10, recommendedMinutes: 10, status: "pending", detail: "待开始" },
+            { id: "cognate_wrapup", title: "同根词与薄弱词收尾", recommendedWords: 2, recommendedMinutes: 10, status: "paused_by_risk", detail: "暂停" },
+          ],
+          riskBanner: null,
+          milestone: { targetDate: "2027-03-01", daysRemaining: 65, targetTotalWords: 4800 },
+        },
+      } as T
+    },
+  })
+  assert(
+    vocabRetryAttempts === 2
+      && retriedVocab !== null
+      && retriedVocab.todayPlan.mode === "normal_dual_track"
+      && retriedVocab.todayPlan.tracks.length === 4,
+    "fetchStudyVocabPlan must retry once on 409 configuration_changed and normalize 4 tracks",
+  )
+
+  // 6. Paused state (`enabled: false`), all 5 mode badges, all 4 track status badges, and degraded/stale never falsely completed
+  const pausedVocab = normalizeVocabPlanResponse({
+    config: { enabled: false, phase: "1A_screening_and_start", trueNewDailyCap: 90, foundationTrackMinutes: 50, examTrackNewTarget: 35, sundayReviewOnly: true, sleepCutoff: "01:00", targetMilestoneDate: "2027-03-01", targetTotalWords: 4800, updatedAt: null },
+    todayPlan: {
+      currentStudyDate: "2026-12-27",
+      dayOfWeek: 7,
+      mode: "unconfigured",
+      headline: "英语一词汇自动规划已主动停用",
+      dataStatus: "disabled",
+      degraded: false,
+      cached: false,
+      stale: false,
+      partial: false,
+      asOf: null,
+      autoCompletion: { percent: 0, completed: false, finishedWords: 0, totalPlannedWords: 0, remainingWords: 0, trueNewCount: 0, trueNewCap: 90, studyMinutes: 0, estimatedRemainingMinutes: 0 },
+      tracks: [],
+      riskBanner: null,
+      milestone: { targetDate: "2027-03-01", daysRemaining: 64, targetTotalWords: 4800 },
+    },
+  })
+  const degradedVocab = normalizeVocabPlanResponse({
+    config: { enabled: true, phase: "1A_screening_and_start", trueNewDailyCap: 90, foundationTrackMinutes: 50, examTrackNewTarget: 35, sundayReviewOnly: true, sleepCutoff: "01:00", targetMilestoneDate: "2027-03-01", targetTotalWords: 4800, updatedAt: null },
+    todayPlan: {
+      currentStudyDate: "2026-12-26",
+      dayOfWeek: 6,
+      mode: "goal_completed",
+      headline: "缓存滞后",
+      dataStatus: "stale",
+      degraded: true,
+      cached: true,
+      stale: true,
+      partial: false,
+      asOf: "2026-12-26T01:00:00.000Z",
+      autoCompletion: { percent: 100, completed: true, finishedWords: 40, totalPlannedWords: 40, remainingWords: 0, trueNewCount: 30, trueNewCap: 90, studyMinutes: 40, estimatedRemainingMinutes: 0 },
+      tracks: [],
+      riskBanner: { level: "watch", title: "数据滞后", reasons: ["上游超时"], action: "稍后刷新" },
+      milestone: { targetDate: "2027-03-01", daysRemaining: 65, targetTotalWords: 4800 },
+    },
+  })
+  assert(
+    pausedVocab !== null
+      && pausedVocab.config.enabled === false
+      && pausedVocab.todayPlan.dataStatus === "disabled"
+      && pausedVocab.todayPlan.mode === "unconfigured"
+      && formatVocabPlanModeBadge("unconfigured", { enabled: false, dataStatus: "disabled" }).label === "已暂停"
+      && formatVocabPlanModeBadge("unconfigured", { enabled: true, dataStatus: "unconfigured" }).label === "待配置墨墨"
+      && formatVocabPlanModeBadge("normal_dual_track").label === "双轨推进"
+      && formatVocabPlanModeBadge("sunday_review_only").label === "周日纯复习"
+      && formatVocabPlanModeBadge("avalanche_protect").label === "雪崩保复习"
+      && formatVocabPlanModeBadge("goal_completed").label === "今日已达标"
+      && formatVocabPlanPhaseLabel("1A_screening_and_start") === "1A 扫清+起步"
+      && formatVocabPlanPhaseLabel("1B_maintain_and_boost") === "1B 维护+提速"
+      && formatVocabPlanPhaseLabel("custom") === "自定义"
+      && formatVocabTrackStatusBadge("auto_done").label === "已自动达标"
+      && formatVocabTrackStatusBadge("in_progress").label === "推进中"
+      && formatVocabTrackStatusBadge("pending").label === "待开始"
+      && formatVocabTrackStatusBadge("paused_by_risk").label === "风险暂停"
+      && degradedVocab !== null
+      && degradedVocab.todayPlan.degraded === true
+      && degradedVocab.todayPlan.autoCompletion.completed === false
+      && degradedVocab.todayPlan.autoCompletion.percent === 99
+      && degradedVocab.todayPlan.mode !== "goal_completed",
+    "VocabPlan normalizer and badges must handle paused state, 5 modes, 4 track statuses, and never misreport completion when degraded/stale",
+  )
+
+  let putVocabPath = ""
+  let putVocabBody: unknown = null
+  const updatedVocab = await updateStudyVocabPlan(
+    { phase: "1B_maintain_and_boost", trueNewDailyCap: 100 },
+    {
+      mutator: async <T,>(path: string, body: unknown) => {
+        putVocabPath = path
+        putVocabBody = body
+        return {
+          config: { enabled: true, phase: "1B_maintain_and_boost", trueNewDailyCap: 100, foundationTrackMinutes: 50, examTrackNewTarget: 60, sundayReviewOnly: true, sleepCutoff: "01:00", targetMilestoneDate: "2027-03-01", targetTotalWords: 4800, updatedAt: "2026-12-26T02:10:00.000Z" },
+          todayPlan: retriedVocab!.todayPlan,
+        } as T
+      },
+    },
+  )
+  assert(
+    putVocabPath === "/api/study/vocab-plan"
+      && (putVocabBody as { phase?: string }).phase === "1B_maintain_and_boost"
+      && updatedVocab.config.examTrackNewTarget === 60,
+    "updateStudyVocabPlan must send strict partial payload to PUT /api/study/vocab-plan",
+  )
+
+  // 7. StudyOutlinePanel autoTrackedBy === "maimemo" normalization & manual-step hiding
+  const outlineWithAuto = normalizeStudyOutlineResponse({
+    subjectId: "s2",
+    activationState: "active",
+    nodes: [
+      {
+        id: "n-vocab",
+        subjectId: "s2",
+        parentId: null,
+        title: "词汇双轨（墨墨联动）",
+        sortOrder: 0,
+        lectureDone: false,
+        practiceDone: false,
+        reviewDone: false,
+        needsReview: false,
+        notes: null,
+        source: "default",
+        sourceAuthor: null,
+        autoTrackedBy: "maimemo",
+        autoProgress: {
+          percent: 38,
+          checkedInDays: 14,
+          todayCheckedIn: true,
+          todayCompleted: false,
+          todayStudyMinutes: 32,
+          totalStudyMinutes: 540,
+          targetDays: 138,
+          targetTotalWords: 4800,
+        },
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-26T02:00:00.000Z",
+        children: [],
+      },
+      {
+        id: "n-grammar",
+        subjectId: "s2",
+        parentId: null,
+        title: "语法与长难句",
+        sortOrder: 1,
+        lectureDone: true,
+        practiceDone: false,
+        reviewDone: false,
+        needsReview: false,
+        notes: null,
+        source: "default",
+        sourceAuthor: null,
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-26T02:00:00.000Z",
+        children: [],
+      },
+    ],
+    progress: { totalNodes: 2, lectureDoneCount: 1, practiceDoneCount: 0, reviewDoneCount: 0, needsReviewCount: 0, weightedProgressPercent: 25 },
+    needsReview: [],
+  })
+  assert(
+    outlineWithAuto !== null
+      && outlineWithAuto.nodes[0]?.autoTrackedBy === "maimemo"
+      && outlineWithAuto.nodes[0]?.autoProgress?.percent === 38
+      && outlineWithAuto.nodes[0]?.autoProgress?.checkedInDays === 14
+      && outlineWithAuto.nodes[1]?.autoTrackedBy === null
+      && outlineWithAuto.nodes[1]?.autoProgress === null
+      && studyOutlineSource.includes('node.autoTrackedBy === "maimemo"')
+      && studyOutlineSource.includes("墨墨自动追踪")
+      && studyOutlineSource.includes('data-outline-auto-progress="true"')
+      && smartVocabCardSource.includes("if (!config.enabled)")
+      && smartVocabCardSource.includes("开启自动规划")
+      && smartVocabCardSource.includes('data-vocab-plan-settings-drawer="true"')
+      && studyPageSource.includes("<SmartVocabPlanCard"),
+    "StudyOutlinePanel must hide manual 3-step buttons for autoTrackedBy=maimemo nodes and render auto-tracked progress bar; SmartVocabPlanCard must be wired into StudyWorkspacePage",
+  )
+
+  // 8. Overview vocabPlan + checkedInToday / checkedInDays linkage & legacy compatibility
+  const overviewWithVocab = normalizeStudyOverview({
+    plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
+    daysUntilExam: 357,
+    subjects: [],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 6,
+    carryover: { windowDays: 7, unfinishedCount: 0, unfinishedMinutes: 0, blocks: [], bySubject: [] },
+    vocabPlan: {
+      enabled: true,
+      phase: "1A_screening_and_start",
+      currentStudyDate: "2026-12-26",
+      mode: "normal_dual_track",
+      headline: "1A 双轨启动",
+      dataStatus: "ok",
+      degraded: false,
+      autoCompletion: { percent: 68, completed: false, finishedWords: 61, totalPlannedWords: 90, remainingWords: 29, trueNewCount: 42, trueNewCap: 90, studyMinutes: 38, estimatedRemainingMinutes: 25 },
+      riskBanner: null,
+      checkedInToday: true,
+      checkedInDays: 14,
+    },
+  })
+  const overviewLegacy = normalizeStudyOverview({
+    plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
+    daysUntilExam: 357,
+    subjects: [],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 0,
+  })
+  assert(
+    overviewWithVocab !== null
+      && overviewWithVocab.vocabPlan !== null
+      && overviewWithVocab.vocabPlan.checkedInToday === true
+      && overviewWithVocab.vocabPlan.checkedInDays === 14
+      && overviewWithVocab.vocabPlan.autoCompletion.percent === 68
+      && overviewLegacy !== null
+      && overviewLegacy.vocabPlan === null
+      && normalizeVocabPlanOverview(null) === null
+      && overview.includes("overview?.vocabPlan")
+      && overview.includes("今日已自动打卡")
+      && overview.includes("data-overview-vocab-plan"),
+    "WorkspaceOverview and normalizeStudyOverview must display vocabPlan progress & auto check-in badges while degrading silently on legacy servers",
   )
 }
 
