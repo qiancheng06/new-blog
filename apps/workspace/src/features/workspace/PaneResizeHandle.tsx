@@ -12,8 +12,11 @@ export interface PaneResizeHandleProps {
   unit?: "px" | "%"
   className?: string
   dataHandleId?: string
+  onResizeStart?: (startClientPos: number) => void
+  onResizeMove?: (clientPos: number, startClientPos: number) => void
+  onResizeEnd?: (clientPos: number, startClientPos: number, committed: boolean) => void
   onDragStart?: (startClientPos: number) => void
-  onDragMove: (clientPos: number, startClientPos: number) => void
+  onDragMove?: (clientPos: number, startClientPos: number) => void
   onDragEnd?: (clientPos: number, startClientPos: number, committed: boolean) => void
   onStep: (delta: number) => void
   onReset: () => void
@@ -37,6 +40,9 @@ export function PaneResizeHandle({
   unit = "px",
   className = "",
   dataHandleId,
+  onResizeStart,
+  onResizeMove,
+  onResizeEnd,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -45,8 +51,20 @@ export function PaneResizeHandle({
 }: PaneResizeHandleProps) {
   const [dragging, setDragging] = useState(false)
   const cleanupRef = useRef<(() => void) | null>(null)
-  const callbacksRef = useRef({ onDragStart, onDragMove, onDragEnd, onStep, onReset })
-  callbacksRef.current = { onDragStart, onDragMove, onDragEnd, onStep, onReset }
+  const callbacksRef = useRef({
+    onStart: onResizeStart ?? onDragStart,
+    onMove: onResizeMove ?? onDragMove,
+    onEnd: onResizeEnd ?? onDragEnd,
+    onStep,
+    onReset,
+  })
+  callbacksRef.current = {
+    onStart: onResizeStart ?? onDragStart,
+    onMove: onResizeMove ?? onDragMove,
+    onEnd: onResizeEnd ?? onDragEnd,
+    onStep,
+    onReset,
+  }
 
   useEffect(() => {
     return () => {
@@ -77,11 +95,11 @@ export function PaneResizeHandle({
 
     document.body.classList.add(BODY_RESIZING_CLASS, isVertical ? BODY_COL_CLASS : BODY_ROW_CLASS)
     setDragging(true)
-    callbacksRef.current.onDragStart?.(startPos)
+    callbacksRef.current.onStart?.(startPos)
 
     const flushMove = () => {
       rafId = null
-      callbacksRef.current.onDragMove(latestPos, startPos)
+      callbacksRef.current.onMove?.(latestPos, startPos)
     }
 
     const handleMove = (moveEvent: PointerEvent) => {
@@ -113,9 +131,9 @@ export function PaneResizeHandle({
       }
       const committed = Boolean(endEvent && hasMoved)
       if (committed) {
-        callbacksRef.current.onDragMove(latestPos, startPos)
+        callbacksRef.current.onMove?.(latestPos, startPos)
       }
-      callbacksRef.current.onDragEnd?.(latestPos, startPos, committed)
+      callbacksRef.current.onEnd?.(latestPos, startPos, committed)
 
       window.removeEventListener("pointermove", handleMove)
       window.removeEventListener("pointerup", finish)
