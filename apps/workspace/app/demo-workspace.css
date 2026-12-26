@@ -11462,3 +11462,416 @@ body.workspace-pane-resizing-row * {
   background: rgba(125, 161, 123, 0.14);
   border-color: rgba(125, 161, 123, 0.28);
 }
+
+/* ===== Item 124: Obsidian-style Command Palette, Hotkeys Help Modal & Settings Panel ===== */
+.hotkey-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(25, 24, 22, 0.42);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 11vh 16px 24px;
+}
+:root[data-theme="dark"] .hotkey-modal-backdrop {
+  background: rgba(10, 10, 9, 0.62);
+}
+.command-palette-dialog {
+  width: min(560px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #FCFAF6);
+  color: var(--ink, #1F1E1B);
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  border-radius: 10px;
+  box-shadow: 0 18px 42px rgba(25, 24, 22, 0.18);
+  overflow: hidden;
+}
+:root[data-theme="dark"] .command-palette-dialog,
+:root[data-theme="dark"] .hotkeys-help-dialog {
+  background: var(--surface, #21201D);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.48);
+}
+.command-palette-input-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+.command-palette-input-row input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+}
+.command-palette-input-row input::placeholder {
+  color: var(--faint);
+}
+.command-palette-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.command-palette-close:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.command-palette-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.command-palette-empty {
+  margin: 0;
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.command-palette-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+.command-palette-item.is-selected {
+  background: rgba(74, 99, 73, 0.12);
+}
+:root[data-theme="dark"] .command-palette-item.is-selected {
+  background: rgba(125, 161, 123, 0.16);
+}
+.command-palette-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.command-palette-item-main strong {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.command-palette-category {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.command-palette-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.command-palette-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.command-palette-unbound {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.command-palette-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--muted);
+}
+.command-palette-foot > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hotkeys-help-dialog {
+  width: min(720px, 100%);
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #FCFAF6);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 18px 42px rgba(25, 24, 22, 0.18);
+  overflow: hidden;
+}
+.hotkeys-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.hotkeys-help-head > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.hotkeys-platform-chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 500;
+}
+.hotkeys-help-grid {
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  overflow-y: auto;
+}
+@media (max-width: 640px) {
+  .hotkeys-help-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.hotkeys-help-group h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.hotkeys-help-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hotkeys-help-group li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.hotkeys-help-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.hotkeys-help-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.hotkeys-help-settings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(74, 99, 73, 0.34);
+  background: rgba(74, 99, 73, 0.1);
+  color: var(--accent, #4A6349);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.hotkeys-help-settings-link:hover {
+  background: rgba(74, 99, 73, 0.18);
+}
+
+/* /system?tab=hotkeys settings panel */
+.demo-shell .hotkeys-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .hotkeys-inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.demo-shell .hotkeys-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.demo-shell .hotkeys-search-box {
+  flex: 1 1 240px;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.demo-shell .hotkeys-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+}
+.demo-shell .hotkeys-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .system-queue-filter-pill.has-conflict {
+  border-color: rgba(180, 67, 55, 0.38);
+  color: #b44337;
+}
+:root[data-theme="dark"] .demo-shell .system-queue-filter-pill.has-conflict {
+  color: #e4847a;
+}
+.demo-shell .hotkeys-notice {
+  margin: 0;
+}
+.demo-shell .hotkeys-command-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px 10px;
+  gap: 5px;
+}
+.demo-shell .hotkeys-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.demo-shell .hotkeys-row.is-recording {
+  border-color: var(--accent, #4A6349);
+  background: rgba(74, 99, 73, 0.08);
+}
+.demo-shell .hotkeys-row.is-conflict {
+  border-color: rgba(180, 67, 55, 0.45);
+  background: rgba(180, 67, 55, 0.06);
+}
+.demo-shell .hotkeys-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.demo-shell .hotkeys-row-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.demo-shell .hotkeys-row-title strong {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.demo-shell .hotkeys-custom-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(74, 99, 73, 0.12);
+  color: var(--accent, #4A6349);
+}
+.demo-shell .hotkeys-conflict-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #b44337;
+}
+:root[data-theme="dark"] .demo-shell .hotkeys-conflict-line {
+  color: #e4847a;
+}
+.demo-shell .hotkeys-resolve-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(180, 67, 55, 0.4);
+  background: rgba(180, 67, 55, 0.1);
+  color: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.demo-shell .hotkeys-resolve-btn:hover {
+  background: rgba(180, 67, 55, 0.18);
+}
+.demo-shell .hotkeys-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.demo-shell .hotkeys-recording-pill {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--accent, #4A6349);
+  color: var(--accent-on, #FCFAF6);
+  font-weight: 500;
+}

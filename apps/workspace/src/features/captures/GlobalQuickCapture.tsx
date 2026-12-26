@@ -3,11 +3,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Check, PenLine, Send, X } from "lucide-react"
 import {
+  detectHotkeyPlatform,
+  formatHotkeyDisplay,
+  getEffectiveHotkeys,
+  HOTKEY_QUICK_CAPTURE_EVENT,
+  readHotkeyOverrides,
+  WORKSPACE_HOTKEYS_CHANGE_EVENT,
+  type HotkeyOverrides,
+  type HotkeyPlatform,
+} from "../hotkeys/hotkeys"
+import {
   captureApiErrorMessage,
   createCaptureRequest,
   createQuickCapture,
   MAX_CAPTURE_TEXT_LENGTH,
-  shouldTriggerQuickCaptureShortcut,
   type CaptureType,
   type QuickCaptureRequest,
 } from "./capturesApi"
@@ -25,6 +34,8 @@ export function GlobalQuickCapture() {
   const [saving, setSaving] = useState(false)
   const [submitError, setSubmitError] = useState("")
   const [savedNotice, setSavedNotice] = useState(false)
+  const [hotkeyPlatform, setHotkeyPlatform] = useState<HotkeyPlatform>("windows")
+  const [hotkeyOverrides, setHotkeyOverrides] = useState<HotkeyOverrides>({})
 
   const containerRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -40,16 +51,22 @@ export function GlobalQuickCapture() {
   }, [])
 
   useEffect(() => {
-    const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (shouldTriggerQuickCaptureShortcut(event)) {
-        event.preventDefault()
-        setOpen(true)
-        setSubmitError("")
-      }
+    setHotkeyPlatform(detectHotkeyPlatform())
+    const syncHotkeys = () => {
+      setHotkeyOverrides(readHotkeyOverrides())
     }
-    window.addEventListener("keydown", onGlobalKeyDown)
+    syncHotkeys()
+    const onHotkeyTrigger = () => {
+      setOpen(true)
+      setSubmitError("")
+    }
+    window.addEventListener(WORKSPACE_HOTKEYS_CHANGE_EVENT, syncHotkeys)
+    window.addEventListener("storage", syncHotkeys)
+    window.addEventListener(HOTKEY_QUICK_CAPTURE_EVENT, onHotkeyTrigger)
     return () => {
-      window.removeEventListener("keydown", onGlobalKeyDown)
+      window.removeEventListener(WORKSPACE_HOTKEYS_CHANGE_EVENT, syncHotkeys)
+      window.removeEventListener("storage", syncHotkeys)
+      window.removeEventListener(HOTKEY_QUICK_CAPTURE_EVENT, onHotkeyTrigger)
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
     }
   }, [])
@@ -106,17 +123,21 @@ export function GlobalQuickCapture() {
     void submitCapture()
   }
 
+  const quickCaptureCombo = getEffectiveHotkeys(hotkeyOverrides)["quick-capture"]
+  const quickCaptureBadge = formatHotkeyDisplay(quickCaptureCombo, hotkeyPlatform, " ")
+  const quickCaptureTitle = formatHotkeyDisplay(quickCaptureCombo, hotkeyPlatform, "+")
+
   return (
     <div ref={containerRef} className="global-capture" data-no-drag="true">
       <button
         ref={triggerRef}
         type="button"
         className={`global-capture-trigger${open ? " active" : ""}${savedNotice ? " saved" : ""}`}
-        aria-label="全局随手记（Alt+N）"
+        aria-label={quickCaptureTitle ? `全局随手记（${quickCaptureTitle}）` : "全局随手记"}
         aria-expanded={open}
         aria-controls="global-quick-capture-popover"
         aria-haspopup="dialog"
-        title="随手记（Alt+N）"
+        title={quickCaptureTitle ? `随手记（${quickCaptureTitle}）` : "随手记"}
         onClick={() => {
           setOpen((current) => !current)
           setSubmitError("")
@@ -124,7 +145,7 @@ export function GlobalQuickCapture() {
       >
         {savedNotice ? <Check size={13} aria-hidden="true" /> : <PenLine size={13} aria-hidden="true" />}
         <span>{savedNotice ? "已保存" : "随手记"}</span>
-        <kbd>Alt N</kbd>
+        {quickCaptureBadge ? <kbd data-hotkey-badge="quick-capture">{quickCaptureBadge}</kbd> : null}
       </button>
 
       {open ? (

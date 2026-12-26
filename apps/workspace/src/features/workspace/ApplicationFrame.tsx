@@ -12,11 +12,11 @@ import {
   type ReactNode,
 } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import {
   Bell,
-  Command,
   Download,
+  Keyboard,
   MessageCircle,
   Moon,
   PanelLeftOpen,
@@ -27,6 +27,22 @@ import {
   X,
 } from "lucide-react"
 import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
+import { CommandPaletteModal } from "@/features/hotkeys/CommandPaletteModal"
+import { HotkeysHelpModal } from "@/features/hotkeys/HotkeysHelpModal"
+import {
+  detectHotkeyPlatform,
+  formatHotkeyDisplay,
+  getEffectiveHotkeys,
+  HOTKEY_FOCUS_AGENT_EVENT,
+  HOTKEY_FOCUS_TODO_EVENT,
+  HOTKEY_QUICK_CAPTURE_EVENT,
+  matchHotkeyCommand,
+  readHotkeyOverrides,
+  WORKSPACE_HOTKEYS_CHANGE_EVENT,
+  type HotkeyCommandId,
+  type HotkeyOverrides,
+  type HotkeyPlatform,
+} from "@/features/hotkeys/hotkeys"
 import { ChatDock } from "@/features/chat/ChatDock"
 import { ConversationHistoryModal } from "@/features/chat/ConversationHistoryModal"
 import { WorkspaceChatProvider } from "@/features/chat/WorkspaceChatProvider"
@@ -170,12 +186,17 @@ export function ApplicationFrame(props: ApplicationFrameProps) {
 /** Plan B unified warm-sage desktop shell with resizable panes, narrow-window clamping, & default-collapsed module dock. */
 function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const { isDesktop } = useDesktopSession()
+  const router = useRouter()
   const pathname = normalizeWorkspacePathname(usePathname())
   const isHome = pathname === "/"
   const isFullAiChat = pathname === "/ai"
   const allowRightCompanionDock = !isHome && !isFullAiChat
 
   const [dark, setDark] = useState(false)
+  const [hotkeyPlatform, setHotkeyPlatform] = useState<HotkeyPlatform>("windows")
+  const [hotkeyOverrides, setHotkeyOverrides] = useState<HotkeyOverrides>({})
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [hotkeysHelpOpen, setHotkeysHelpOpen] = useState(false)
   const [tauriDesktop, setTauriDesktop] = useState(() => isDesktopBundleBuild())
   const [legacyRemoteDesktopBannerOpen, setLegacyRemoteDesktopBannerOpen] = useState(false)
   const [windowMaximized, setWindowMaximized] = useState(false)
@@ -360,19 +381,25 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     media.addEventListener("change", sync)
     events.forEach((name) => window.addEventListener(name, sync))
     window.addEventListener("resize", measureViewport, { passive: true })
-    const shortcuts = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault()
-        searchRef.current?.focus()
-      }
-    }
-    window.addEventListener("keydown", shortcuts)
     return () => {
       observer?.disconnect()
       media.removeEventListener("change", sync)
       events.forEach((name) => window.removeEventListener(name, sync))
       window.removeEventListener("resize", measureViewport)
-      window.removeEventListener("keydown", shortcuts)
+    }
+  }, [])
+
+  useEffect(() => {
+    setHotkeyPlatform(detectHotkeyPlatform())
+    const syncHotkeys = () => {
+      setHotkeyOverrides(readHotkeyOverrides())
+    }
+    syncHotkeys()
+    window.addEventListener(WORKSPACE_HOTKEYS_CHANGE_EVENT, syncHotkeys)
+    window.addEventListener("storage", syncHotkeys)
+    return () => {
+      window.removeEventListener(WORKSPACE_HOTKEYS_CHANGE_EVENT, syncHotkeys)
+      window.removeEventListener("storage", syncHotkeys)
     }
   }, [])
 
@@ -501,14 +528,126 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     setTodayCardHeightsState(saved.todayCardHeights)
   }, [])
 
-  function toggleTheme() {
+  const toggleTheme = useCallback(() => {
     const appearance = parseWorkspaceAppearance(localStorage.getItem(WORKSPACE_APPEARANCE_KEY))
     localStorage.setItem(
       WORKSPACE_APPEARANCE_KEY,
       JSON.stringify({ ...appearance, theme: dark ? "light" : "dark" }),
     )
     window.dispatchEvent(new Event(WORKSPACE_APPEARANCE_CHANGE_EVENT))
-  }
+  }, [dark])
+
+  const executeHotkeyCommand = useCallback(
+    (commandId: HotkeyCommandId) => {
+      switch (commandId) {
+        case "command-palette":
+          setHotkeysHelpOpen(false)
+          setCommandPaletteOpen((open) => !open)
+          break
+        case "global-search":
+          setCommandPaletteOpen(false)
+          setHotkeysHelpOpen(false)
+          searchRef.current?.focus()
+          searchRef.current?.select()
+          break
+        case "open-settings":
+          router.push("/system")
+          break
+        case "toggle-left-sidebar":
+          toggleSidebarCollapsed()
+          break
+        case "toggle-right-rail":
+          if (isHome) {
+            toggleTodayRail()
+          } else if (allowRightCompanionDock) {
+            setDesktopAssistantOpen((cur) => !cur)
+          }
+          break
+        case "swap-home-layout":
+          toggleHomeLayout()
+          break
+        case "toggle-theme":
+          toggleTheme()
+          break
+        case "nav-today":
+          router.push("/")
+          break
+        case "nav-plan":
+          router.push("/plan")
+          break
+        case "nav-calendar":
+          router.push("/calendar")
+          break
+        case "nav-study":
+          router.push("/study")
+          break
+        case "nav-review":
+          router.push("/ai/review")
+          break
+        case "quick-capture":
+          window.dispatchEvent(new Event(HOTKEY_QUICK_CAPTURE_EVENT))
+          break
+        case "focus-quick-todo":
+          if (!isHome) {
+            router.push("/")
+            window.setTimeout(() => window.dispatchEvent(new Event(HOTKEY_FOCUS_TODO_EVENT)), 180)
+          } else {
+            if (homeLayout === "agent-center" && !todayRailOpen) {
+              setTodayRailOpen(true)
+            }
+            window.requestAnimationFrame(() => window.dispatchEvent(new Event(HOTKEY_FOCUS_TODO_EVENT)))
+          }
+          break
+        case "focus-agent-input":
+          if (isHome) {
+            if (homeLayout === "today-center" && !todayRailOpen) {
+              setTodayRailOpen(true)
+            }
+            window.requestAnimationFrame(() => window.dispatchEvent(new Event(HOTKEY_FOCUS_AGENT_EVENT)))
+          } else if (allowRightCompanionDock) {
+            setDesktopAssistantOpen(true)
+            window.requestAnimationFrame(() => window.dispatchEvent(new Event(HOTKEY_FOCUS_AGENT_EVENT)))
+          } else {
+            window.dispatchEvent(new Event(HOTKEY_FOCUS_AGENT_EVENT))
+          }
+          break
+        case "open-hotkeys-help":
+          setCommandPaletteOpen(false)
+          setHotkeysHelpOpen((open) => !open)
+          break
+      }
+    },
+    [
+      allowRightCompanionDock,
+      homeLayout,
+      isHome,
+      router,
+      todayRailOpen,
+      toggleHomeLayout,
+      toggleSidebarCollapsed,
+      toggleTheme,
+      toggleTodayRail,
+    ],
+  )
+
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      const matched = matchHotkeyCommand(event, hotkeyOverrides, hotkeyPlatform)
+      if (!matched) return
+      event.preventDefault()
+      executeHotkeyCommand(matched)
+    }
+    window.addEventListener("keydown", onGlobalKeyDown)
+    return () => window.removeEventListener("keydown", onGlobalKeyDown)
+  }, [executeHotkeyCommand, hotkeyOverrides, hotkeyPlatform])
+
+  const effectiveHotkeys = useMemo(() => getEffectiveHotkeys(hotkeyOverrides), [hotkeyOverrides])
+  const searchShortcutBadge = formatHotkeyDisplay(effectiveHotkeys["global-search"], hotkeyPlatform, " ")
+  const paletteShortcutTitle = formatHotkeyDisplay(effectiveHotkeys["command-palette"], hotkeyPlatform, "+")
+  const sidebarShortcutTitle = formatHotkeyDisplay(effectiveHotkeys["toggle-left-sidebar"], hotkeyPlatform, "+")
+  const rightRailShortcutTitle = formatHotkeyDisplay(effectiveHotkeys["toggle-right-rail"], hotkeyPlatform, "+")
+  const themeShortcutTitle = formatHotkeyDisplay(effectiveHotkeys["toggle-theme"], hotkeyPlatform, "+")
+  const helpShortcutTitle = formatHotkeyDisplay(effectiveHotkeys["open-hotkeys-help"], hotkeyPlatform, "+")
 
   const effectiveLeftWidth = sidebarCollapsed ? COLLAPSED_LEFT_WIDTH : effectiveShell.leftWidth
   const effectiveRightWidth = hasRightPane ? effectiveShell.rightWidth : requestedRightWidth
@@ -666,7 +805,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
                 type="button"
                 className="icon-button sidebar-expand-topbar-btn"
                 data-sidebar-toggle="expand"
-                title="展开侧栏"
+                title={sidebarShortcutTitle ? `展开侧栏（${sidebarShortcutTitle}）` : "展开侧栏"}
                 aria-label="展开侧栏"
                 aria-expanded={false}
                 onClick={toggleSidebarCollapsed}
@@ -677,13 +816,22 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
             <form className="command-bar" action="/plan" method="get" data-no-drag="true">
               <Search size={13} aria-hidden="true" />
               <input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" />
-              <kbd>
-                <Command size={10} aria-hidden="true" /> K
-              </kbd>
+              {searchShortcutBadge ? (
+                <kbd data-hotkey-badge="global-search">{searchShortcutBadge}</kbd>
+              ) : null}
             </form>
             <GlobalQuickCapture />
             <div className="topbar-drag-spacer" aria-hidden="true" />
             <div className="topbar-actions">
+              <button
+                type="button"
+                className="icon-button hotkeys-help-topbar-button"
+                title={helpShortcutTitle ? `快捷键速查（${helpShortcutTitle}）· 命令面板（${paletteShortcutTitle || "未绑定"}）` : "快捷键速查"}
+                aria-label="快捷键速查"
+                onClick={() => setHotkeysHelpOpen(true)}
+              >
+                <Keyboard size={14} aria-hidden="true" />
+              </button>
               {!isDesktop ? (
                 <Link
                   className="icon-button client-downloads-topbar-button"
@@ -705,7 +853,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
               <button
                 className="icon-button"
                 type="button"
-                title={dark ? "切换浅色主题" : "切换深色主题"}
+                title={`${dark ? "切换浅色主题" : "切换深色主题"}${themeShortcutTitle ? `（${themeShortcutTitle}）` : ""}`}
                 onClick={toggleTheme}
                 aria-label={dark ? "切换白天模式" : "切换夜晚模式"}
               >
@@ -722,11 +870,11 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
                       ? (todayRailOpen ? "收起 Agent 栏" : "展开 Agent 栏")
                       : (todayRailOpen ? "收起今日上下文栏" : "展开今日上下文栏")
                   }
-                  title={
+                  title={`${
                     homeLayout === "today-center"
                       ? (todayRailOpen ? "收起 Agent 栏" : "展开 Agent 栏")
                       : (todayRailOpen ? "收起今日栏" : "展开今日栏")
-                  }
+                  }${rightRailShortcutTitle ? `（${rightRailShortcutTitle}）` : ""}`}
                   onClick={toggleTodayRail}
                 >
                   <PanelRight size={13} aria-hidden="true" />
@@ -931,6 +1079,19 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
         </section>
         </div>
         <ConversationHistoryModal />
+        <CommandPaletteModal
+          open={commandPaletteOpen}
+          overrides={hotkeyOverrides}
+          platform={hotkeyPlatform}
+          onClose={() => setCommandPaletteOpen(false)}
+          onExecute={executeHotkeyCommand}
+        />
+        <HotkeysHelpModal
+          open={hotkeysHelpOpen}
+          overrides={hotkeyOverrides}
+          platform={hotkeyPlatform}
+          onClose={() => setHotkeysHelpOpen(false)}
+        />
       </WorkspaceChatProvider>
     </WorkspaceShellControlsContext.Provider>
   )

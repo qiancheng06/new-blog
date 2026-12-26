@@ -5,6 +5,7 @@ import Link from "next/link"
 import { Check, ChevronDown, ChevronLeft, ChevronRight, PanelRightClose, PanelRightOpen, Plus, RefreshCw } from "lucide-react"
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
+import { HOTKEY_FOCUS_TODO_EVENT } from "@/features/hotkeys/hotkeys"
 import {
   fetchOrcaSnapshot,
   shouldRenderHomeOrcaSection,
@@ -96,6 +97,7 @@ export function WorkspaceOverview() {
   const todosCardRef = useRef<HTMLElement>(null)
   const studyCardRef = useRef<HTMLElement>(null)
   const calendarCardRef = useRef<HTMLElement>(null)
+  const quickAddInputRef = useRef<HTMLInputElement>(null)
   const dragStartRightRef = useRef<number>(effectiveRightWidth)
   const liveRightWidthRef = useRef<number>(effectiveRightWidth)
   const liveSplitPercentRef = useRef<number>(todayCenterSplitPercent)
@@ -122,6 +124,14 @@ export function WorkspaceOverview() {
       active = false
     }
   }, [refreshTick])
+
+  useEffect(() => {
+    const onFocusTodo = () => {
+      quickAddInputRef.current?.focus()
+    }
+    window.addEventListener(HOTKEY_FOCUS_TODO_EVENT, onFocusTodo)
+    return () => window.removeEventListener(HOTKEY_FOCUS_TODO_EVENT, onFocusTodo)
+  }, [])
 
   const showOrcaFollowUp = shouldRenderHomeOrcaSection(orcaSnapshot)
   const orcaOpenCount = showOrcaFollowUp && orcaSnapshot?.snapshot
@@ -385,6 +395,7 @@ export function WorkspaceOverview() {
 
             <form className="today-center-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
               <input
+                ref={quickAddInputRef}
                 type="text"
                 maxLength={500}
                 value={newTitle}
@@ -653,6 +664,7 @@ export function WorkspaceOverview() {
 
               <form className="today-rail-quick-add" onSubmit={(event) => void handleQuickAdd(event)}>
                 <input
+                  ref={quickAddInputRef}
                   type="text"
                   maxLength={500}
                   value={newTitle}

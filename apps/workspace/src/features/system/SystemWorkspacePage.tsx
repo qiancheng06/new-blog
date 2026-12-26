@@ -12,6 +12,7 @@ import {
   Clock3,
   Cpu,
   Database,
+  Keyboard,
   Layers3,
   PlugZap,
   Radio,
@@ -27,6 +28,7 @@ import { AiConsoleProvider, useOptionalAiConsole } from "@/features/ai-console/A
 import { AiModelsPage } from "@/features/ai-console/AiModelsPage"
 import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
 import { MOBILE_PAIRING_ANCHOR, MOBILE_PAIRING_FOCUS_EVENT } from "@/features/ai-console/mobilePairingQr"
+import { HotkeysSettingsPanel } from "@/features/hotkeys/HotkeysSettingsPanel"
 import { fetchOrcaSnapshot, type OrcaSnapshotResponse } from "@/features/orca/orcaSnapshotApi"
 import { ClientDownloadsSection } from "@/features/releases/ClientDownloadsSection"
 import { DesktopUpdateSection } from "@/features/releases/DesktopUpdateSection"
@@ -80,11 +82,12 @@ import {
   type InteractiveTopologyNodeId,
 } from "./TopologyControlPanel"
 
-export type SystemTab = "overview" | "models" | "settings"
+export type SystemTab = "overview" | "models" | "hotkeys" | "settings"
 
 const SYSTEM_TABS: Array<{ id: SystemTab; label: string; icon: typeof Activity }> = [
   { id: "overview", label: "运行总览", icon: Activity },
   { id: "models", label: "模型连接", icon: PlugZap },
+  { id: "hotkeys", label: "快捷键", icon: Keyboard },
   { id: "settings", label: "外观与服务", icon: SlidersHorizontal },
 ]
 
@@ -114,7 +117,7 @@ interface PendingQueueClearConfirm {
 }
 
 function parseSystemTab(value: string | null | undefined, fallback: SystemTab): SystemTab {
-  if (value === "overview" || value === "models" || value === "settings") return value
+  if (value === "overview" || value === "models" || value === "hotkeys" || value === "settings") return value
   return fallback
 }
 
@@ -1077,6 +1080,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
         ) : null}
 
         {tab === "models" ? <AiModelsPage embedded /> : null}
+        {tab === "hotkeys" ? <HotkeysSettingsPanel /> : null}
         {tab === "settings" ? <AiSettingsPage embedded /> : null}
       </section>
     </main>
