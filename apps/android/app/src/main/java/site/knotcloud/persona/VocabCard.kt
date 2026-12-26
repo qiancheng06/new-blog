@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
 
@@ -34,12 +35,10 @@ internal fun VocabCard(study: Study, state: StudyState) {
         val phase = vocabPhases[config?.phase ?: today.phase]
         Text(listOfNotNull(phase, today.modeLabel(config), today.currentStudyDate).joinToString(" · "),
           color = colors.primary, style = type.titleSmall)
-        today.headline?.let { Text(it, style = type.bodyMedium) }
-        if (today.degraded == true) Text("数据不完整，仅供参考", color = colors.error)
-        today.riskBanner?.let { risk ->
-          Text(risk.title ?: "风险提示", color = colors.error, style = type.titleSmall)
-          risk.reasons.orEmpty().filterNotNull().forEach { Text("• $it", style = type.bodySmall) }
-          risk.action?.let { Text(it, style = type.bodyMedium) }
+        today.advice?.let { Text(it, style = type.bodyMedium) }
+        today.warning?.let {
+          Text(it, Modifier.fillMaxWidth(), color = colors.error, style = type.bodySmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val progress = today.autoCompletion
         VocabProgress("自动结算", progress?.percent)

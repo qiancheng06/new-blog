@@ -140,6 +140,8 @@ fn restrict_webview(view: tauri::webview::PlatformWebview) -> windows_core::Resu
         let environment = view.environment();
         let mut token = 0;
         webview.Settings()?.SetAreHostObjectsAllowed(false)?;
+        #[cfg(not(debug_assertions))]
+        webview.Settings()?.SetAreDefaultContextMenusEnabled(false)?;
         webview
             .Settings()?
             .SetAreDefaultScriptDialogsEnabled(false)?;
@@ -185,7 +187,10 @@ fn main() {
                 app.path().app_local_data_dir()?,
                 app.path().app_cache_dir()?,
             )?);
-            let _main = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+            let main = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
+            #[cfg(windows)]
+            let main = main.enable_clipboard_access();
+            let _main = main
                 .on_navigation(bundled_page)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
