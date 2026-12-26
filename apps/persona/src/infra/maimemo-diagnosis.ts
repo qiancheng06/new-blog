@@ -36,6 +36,7 @@ export async function fetchDiagnosis(
   async function pages<T extends { voc_id: string }>(kind: "today" | "records",
     schema: z.ZodType<T>, expected?: number) {
     let partial = false
+    let receivedCount = 0
     const rows = new Map<string, T>()
     for (let offset = 0; ;) {
       if (remaining-- <= 0) { partial = true; break }
@@ -55,10 +56,13 @@ export async function fetchDiagnosis(
       const total = data.total ?? (data.count !== undefined && data.count > items.length ? data.count : undefined)
       if (total !== undefined && expected !== undefined && total !== expected) partial = true
       if (total !== undefined) expected = Math.max(expected ?? 0, total)
+      receivedCount += items.length
       const before = rows.size
       for (const item of items) {
         const parsed = schema.safeParse(item)
-        if (!parsed.success || rows.has(parsed.data.voc_id)) { partial = true; continue }
+        if (!parsed.success) { partial = true; continue }
+        // Deduplicate duplicate voc_id rows safely without fabricating fields or flagging partial by itself.
+        if (rows.has(parsed.data.voc_id)) continue
         rows.set(parsed.data.voc_id, parsed.data)
       }
       // If today_items hits the request limit without confirmed pagination continuation, treat as suspected truncation.
@@ -73,7 +77,7 @@ export async function fetchDiagnosis(
       if (before === rows.size || next !== offset + items.length) { partial = true; break }
       offset = next
     }
-    if (expected !== undefined && rows.size !== expected) partial = true
+    if (expected !== undefined && receivedCount < expected) partial = true
     return { rows: [...rows.values()], partial }
   }
   const { progress } = progressSchema.parse(await get("get_study_progress"))

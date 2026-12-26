@@ -534,6 +534,70 @@ try {
   assert.equal(partialOverview.vocabPlan.degraded, true)
   assert.deepEqual(partialOverview.vocabPlan.autoCompletion, partialLive.todayPlan.autoCompletion)
 
+  // Healthy account with unstarted new words lacking records + safe duplicate rows still covering all 50 finished words:
+  // diagnosis must return status=ok,partial=false and BOTH vocab-plan & overview must remain non-degraded across all 3 clients!
+  const unstartedBase = makeScenario({
+    asOfDate: "2026-12-26",
+    newCount: 13,
+    newFinished: 0,
+    reviewCount: 64,
+    reviewFinished: 50,
+    trueNewCount: 25,
+    studyMinutes: 65,
+  })
+  const reviewOnlyRecs = unstartedBase.records.slice(13)
+  scenario = {
+    finished: 50,
+    total: 400,
+    studyTimeMs: 3900000,
+    words: [...unstartedBase.words, unstartedBase.words[0], unstartedBase.words[13]],
+    records: [...reviewOnlyRecs, reviewOnlyRecs[0], reviewOnlyRecs[1]],
+  }
+  const cleanDiag = await call("/study/maimemo/diagnosis?refresh=1")
+  assert.equal(cleanDiag.status, "ok")
+  assert.equal(cleanDiag.partial, false)
+  assert.equal(cleanDiag.summary.newCount, 13)
+  assert.equal(cleanDiag.summary.reviewCount, 64)
+  assert.equal(cleanDiag.batches.length, 1)
+  assert.equal(cleanDiag.batches[0].total, 64)
+  const cleanVocabWeb = await call("/study/vocab-plan")
+  const cleanVocabWin = await call(m + "/study/vocab-plan", undefined, 200, "GET", winToken, tauriOrigin)
+  const cleanVocabAndroid = await call(m + "/study/vocab-plan", undefined, 200, "GET", androidToken)
+  const cleanOverviewWeb = await call("/study/overview")
+  const cleanOverviewWin = await call(m + "/study/overview", undefined, 200, "GET", winToken, tauriOrigin)
+  const cleanOverviewAndroid = await call(m + "/study/overview", undefined, 200, "GET", androidToken)
+  for (const vp of [cleanVocabWeb, cleanVocabWin, cleanVocabAndroid]) {
+    assert.equal(vp.todayPlan.dataStatus, "ok")
+    assert.equal(vp.todayPlan.partial, false)
+    assert.equal(vp.todayPlan.degraded, false)
+    assert.deepEqual(vp.todayPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  }
+  for (const ov of [cleanOverviewWeb, cleanOverviewWin, cleanOverviewAndroid]) {
+    assert.equal(ov.vocabPlan.dataStatus, "ok")
+    assert.equal(ov.vocabPlan.degraded, false)
+    assert.deepEqual(ov.vocabPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  }
+
+  // Duplicate rows that leave fewer than finished unique finished words MUST still degrade both endpoints!
+  const dupShortWords = Array.from({ length: 40 }, (_, i) => ({
+    voc_id: `ds-${i}`, voc_spelling: `short${i}`, is_new: false, is_finished: true, first_response: "FAMILIAR",
+  }))
+  scenario = {
+    finished: 50,
+    total: 400,
+    studyTimeMs: 3900000,
+    words: [...dupShortWords, ...dupShortWords.slice(0, 10)],
+    records: dupShortWords.map(w => ({ voc_id: w.voc_id, add_date: "2026-12-26T01:00:00Z", next_study_date: "2026-12-28", tags: [] })),
+  }
+  const dupDegradedPlan = await call("/study/vocab-plan?refresh=1")
+  const dupDegradedOverview = await call("/study/overview")
+  assert.equal(dupDegradedPlan.todayPlan.dataStatus, "partial")
+  assert.equal(dupDegradedPlan.todayPlan.partial, true)
+  assert.equal(dupDegradedPlan.todayPlan.degraded, true)
+  assert.equal(dupDegradedOverview.vocabPlan.dataStatus, "partial")
+  assert.equal(dupDegradedOverview.vocabPlan.degraded, true)
+  assert.deepEqual(dupDegradedOverview.vocabPlan.autoCompletion, dupDegradedPlan.todayPlan.autoCompletion)
+
   // Legacy snapshot fallback (only maimemo_daily_snapshots, no study_vocab_plan_snapshots): never blows up to 400 words / 455m
   resetMaimemoInMemoryState()
   run("DELETE FROM study_vocab_plan_snapshots")
