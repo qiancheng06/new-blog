@@ -14525,3 +14525,343 @@ body.workspace-pointer-reordering * {
   padding: 2px 0;
   line-height: 1.4;
 }
+
+/* ==========================================================================
+   Item 139 (/study): 1-Line Minimal Header, Inline Subject Switcher Popover,
+   3-in-1 Hero Focus Card, Single Alert Bar, 3 Secondary Tabs & Outline Fix
+   ========================================================================== */
+.demo-shell .study-hero-bar.study-hero-single-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+}
+
+.demo-shell .study-hero-single-line .study-hero-left {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.demo-shell .study-hero-single-line h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.demo-shell .study-header-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--line-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.demo-shell .study-inline-subjects {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.demo-shell .study-inline-subject-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--canvas-bg);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.demo-shell .study-inline-subject-pill:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.demo-shell .study-inline-subject-pill.is-active {
+  border-color: color-mix(in srgb, var(--subject-color, var(--accent)) 52%, var(--line));
+  background: color-mix(in srgb, var(--subject-color, var(--accent)) 12%, var(--canvas-bg));
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.demo-shell .study-inline-subject-pill.is-preview {
+  border-style: dashed;
+}
+
+.demo-shell .study-inline-subject-pill small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.demo-shell .study-planned-popover-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.demo-shell .study-planned-trigger-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.demo-shell .study-planned-trigger-pill:hover,
+.demo-shell .study-planned-trigger-pill.is-open {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.demo-shell .study-planned-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 312px;
+  max-width: min(92vw, 340px);
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--canvas-bg);
+  box-shadow: 0 12px 32px rgba(24, 28, 24, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-theme="dark"] .demo-shell .study-planned-popover {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+.demo-shell .study-popover-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.demo-shell .study-popover-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.demo-shell .study-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.demo-shell .study-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.demo-shell .study-popover-item-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.demo-shell .study-popover-item-info strong {
+  display: block;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.demo-shell .study-popover-item-info small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.demo-shell .study-popover-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.demo-shell .study-popover-foot {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 3-in-1 Hero Card single lightweight alert bar (zero stacked yellow boxes) */
+.demo-shell .study-vocab-single-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(181, 122, 34, 0.28);
+  background: rgba(181, 122, 34, 0.07);
+  color: #7c4f17;
+  font-size: 11px;
+  line-height: 1.38;
+}
+
+.demo-shell .study-vocab-single-alert.tone-alert {
+  border-color: rgba(180, 67, 55, 0.34);
+  background: rgba(180, 67, 55, 0.08);
+  color: #a63a2e;
+}
+
+:root[data-theme="dark"] .demo-shell .study-vocab-single-alert {
+  color: #e4ba78;
+  background: rgba(228, 186, 120, 0.11);
+  border-color: rgba(228, 186, 120, 0.28);
+}
+
+:root[data-theme="dark"] .demo-shell .study-vocab-single-alert.tone-alert {
+  color: #e68c82;
+  background: rgba(230, 140, 130, 0.13);
+  border-color: rgba(230, 140, 130, 0.32);
+}
+
+.demo-shell .study-vocab-single-alert-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.demo-shell .study-vocab-carryover-inline {
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+.demo-shell .study-vocab-maimemo-raw {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Secondary 3-Tab Bar below Hero Focus Card */
+.demo-shell .study-secondary-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.demo-shell .study-secondary-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.demo-shell .study-secondary-tab:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--canvas-bg) 60%, transparent);
+}
+
+.demo-shell .study-secondary-tab.is-active {
+  background: var(--canvas-bg);
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.demo-shell .study-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.demo-shell .study-secondary-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.demo-shell .study-schedule-tab-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Fix vocabulary auto-tracked node progress alignment in StudyOutlinePanel */
+.demo-shell .study-outline-row.is-auto-tracked .study-outline-row-main {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.demo-shell .study-outline-row.is-auto-tracked .study-outline-controls {
+  margin-left: auto;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.demo-shell .study-outline-row.is-auto-tracked .study-outline-auto-progress {
+  justify-content: flex-end;
+  gap: 6px 8px;
+}

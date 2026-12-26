@@ -726,6 +726,24 @@ export function formatOutlineNodeSourceBadge(
   return author ? `规划师 · ${author}` : "规划师"
 }
 
+export function resolveStudyWeekTargetMinutes(
+  weekSummary: StudyWeekSummary | null | undefined,
+  subjects: readonly StudySubject[] = [],
+): number {
+  if (
+    typeof weekSummary?.activeTargetMinutes === "number"
+    && Number.isFinite(weekSummary.activeTargetMinutes)
+    && weekSummary.activeTargetMinutes >= 0
+  ) {
+    return Math.trunc(weekSummary.activeTargetMinutes)
+  }
+  const activeSum = subjects
+    .filter((sub) => !sub.archived && sub.activationState === "active")
+    .reduce((sum, sub) => sum + Math.max(0, sub.weeklyTargetMinutes), 0)
+  if (activeSum > 0) return activeSum
+  return Math.max(0, weekSummary?.scheduledMinutes ?? 0)
+}
+
 export function partitionSubjectsByActivation(subjects: readonly StudySubject[]): {
   active: StudySubject[]
   planned: StudySubject[]

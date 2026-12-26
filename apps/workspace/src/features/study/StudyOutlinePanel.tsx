@@ -571,12 +571,7 @@ export function StudyOutlinePanel({
           <span className="study-color-dot" style={{ backgroundColor: subject.color }} aria-hidden="true" />
           <h2>{subject.name} · 知识大纲</h2>
           <span className="study-outline-pct-pill tabular-nums">
-            三步进度 {progress.weightedProgressPercent}%
-          </span>
-          <span className="study-outline-counts tabular-nums">
-            听课 {progress.lectureDoneCount}/{progress.totalNodes}
-            {" · "}刷题 {progress.practiceDoneCount}/{progress.totalNodes}
-            {" · "}二刷 {progress.reviewDoneCount}/{progress.totalNodes}
+            {progress.weightedProgressPercent}%
           </span>
         </div>
 
