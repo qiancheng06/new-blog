@@ -18,8 +18,52 @@ import {
   formatMaimemoBatchKindLabel,
   formatMaimemoRatePercent,
   formatMaimemoRiskBadge,
+  type LexiconBreakdown,
   type MaimemoDiagnosisResponse,
 } from "./studyApi"
+
+export interface DiagnosisLexiconSegment {
+  key: "highschool3500" | "kaoyanCore" | "extended"
+  label: string
+  todayText: string
+  cumulativeText: string | null
+}
+
+/**
+ * Builds the 3 compact segments for the single-line "词表精准分轨" summary strip
+ * above the 2x2 diagnosis grid. Returns null when `lexiconBreakdown` is absent
+ * (legacy backend compatibility).
+ */
+export function buildDiagnosisLexiconSegments(
+  breakdown: LexiconBreakdown | undefined,
+): DiagnosisLexiconSegment[] | null {
+  if (!breakdown) return null
+  const { highschool3500, kaoyanCore, extended } = breakdown
+  return [
+    {
+      key: "highschool3500",
+      label: "高中 3500",
+      todayText: `今日 ${highschool3500.todayFinished}/${highschool3500.todayTotal} · 熟 ${highschool3500.todayKnown} / 生 ${highschool3500.todayTrueNew}`,
+      cumulativeText: highschool3500.lexiconTotal > 0
+        ? `累计 ${highschool3500.cumulativeMastered}/${highschool3500.lexiconTotal}`
+        : null,
+    },
+    {
+      key: "kaoyanCore",
+      label: "纯考研核心",
+      todayText: `今日 ${kaoyanCore.todayFinished}/${kaoyanCore.todayTotal} · 熟 ${kaoyanCore.todayKnown} / 生 ${kaoyanCore.todayTrueNew}`,
+      cumulativeText: kaoyanCore.lexiconTotal > 0
+        ? `累计 ${kaoyanCore.cumulativeMastered}/${kaoyanCore.lexiconTotal}`
+        : null,
+    },
+    {
+      key: "extended",
+      label: "拓展词",
+      todayText: `今日 ${extended.todayFinished}/${extended.todayTotal}`,
+      cumulativeText: null,
+    },
+  ]
+}
 
 export interface MaimemoDiagnosisPanelProps {
   diagnosis: MaimemoDiagnosisResponse | null
@@ -107,6 +151,7 @@ export function MaimemoDiagnosisPanel({
 
   const summary = diagnosis.summary
   const forecast = diagnosis.forecast
+  const lexiconSegments = buildDiagnosisLexiconSegments(diagnosis.lexiconBreakdown)
   const maxForecastDue = forecast
     ? Math.max(FORECAST_SCALE_CEILING, ...forecast.next3Days.map((day) => day.due))
     : FORECAST_SCALE_CEILING
@@ -164,6 +209,34 @@ export function MaimemoDiagnosisPanel({
         <div className="study-diagnosis-notice tone-warn" role="status">
           <AlertTriangle size={11.5} aria-hidden="true" />
           <span>{diagnosis.errorMessage || "墨墨数据不完整，仅供参考"}</span>
+        </div>
+      ) : null}
+
+      {/* Single-line compact lexicon breakdown strip (omitted when backend does not return lexiconBreakdown) */}
+      {lexiconSegments ? (
+        <div
+          className="study-diag-lexicon-strip tabular-nums"
+          data-diagnosis-lexicon-strip="true"
+          role="region"
+          aria-label="词表精准分轨"
+        >
+          <span className="study-diag-lexicon-title">词表精准分轨</span>
+          <div className="study-diag-lexicon-segments">
+            {lexiconSegments.map((seg, idx) => (
+              <div
+                key={seg.key}
+                className={`study-diag-lexicon-seg${seg.key === "extended" ? " is-extended" : ""}`}
+                data-lexicon-segment={seg.key}
+              >
+                {idx > 0 ? <span className="study-diag-lexicon-sep" aria-hidden="true" /> : null}
+                <strong className="study-diag-lexicon-label">{seg.label}</strong>
+                <span className="study-diag-lexicon-today">{seg.todayText}</span>
+                {seg.cumulativeText ? (
+                  <span className="study-diag-lexicon-cum">{seg.cumulativeText}</span>
+                ) : null}
+              </div>
+            ))}
+          </div>
         </div>
       ) : null}
 
