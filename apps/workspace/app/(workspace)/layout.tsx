@@ -3,6 +3,8 @@ import { PwaRegister } from "@/features/pwa/PwaRegister"
 import { pwaMetadata, pwaViewport } from "@/features/pwa/pwaMetadata"
 import "../globals.css"
 import "../workspace-theme.css"
+import "../ai-console.css"
+import "../modules.css"
 import "../demo-workspace.css"
 
 export const metadata: Metadata = {
