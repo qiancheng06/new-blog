@@ -1,7 +1,6 @@
 import { z } from "zod"
-import { config } from "../infra/config/index.js"
 import { queryOne, run } from "../infra/db/pool.js"
-import { privateText } from "./integrations.js"
+import { orcaConfig, privateText } from "./integrations.js"
 import { containsSecret } from "./visible-content.js"
 
 // Display labels still need upstream redaction. Reject recognizable paths and
@@ -76,8 +75,7 @@ export function saveOrcaSnapshot(input: unknown) {
 }
 
 export function getOrcaSnapshot(now = Date.now()) {
-  const configured = Boolean(config.orcaSyncToken)
-  const staleAfterSeconds = config.orcaSnapshotStaleSeconds
+  const { configured, staleAfterSeconds } = orcaConfig()
   const row = queryOne<{ payload_json: string; received_at: string }>(
     "SELECT payload_json, received_at FROM orca_snapshot WHERE id = 1",
   )
@@ -90,18 +88,31 @@ export function getOrcaSnapshot(now = Date.now()) {
 }
 
 export function orcaTopology() {
+  const { configured, enabled, staleAfterSeconds } = orcaConfig()
   try {
-    const { configured, receivedAt, stale, staleAfterSeconds, snapshot } = getOrcaSnapshot()
+    const { receivedAt, stale, snapshot } = getOrcaSnapshot()
     return {
-      configured, lastSyncAt: receivedAt, staleAfterSeconds,
-      status: !configured ? "unconfigured" : !snapshot ? "unsynced" : stale ? "stale" : "fresh",
-      needsYou: snapshot?.summary.needsYou ?? null, inProgress: snapshot?.summary.inProgress ?? null,
+      configured,
+      enabled,
+      lastSyncAt: receivedAt,
+      staleAfterSeconds,
+      status: !configured ? "unconfigured" : !enabled ? "disabled" : !snapshot ? "unsynced" : stale ? "stale" : "fresh",
+      needsYou: snapshot?.summary.needsYou ?? null,
+      inProgress: snapshot?.summary.inProgress ?? null,
       activeWorkers: snapshot?.summary.activeWorkers ?? null,
-      errorMessage: stale ? "snapshot_expired" : null,
+      errorMessage: configured && enabled && stale ? "snapshot_expired" : null,
     }
   } catch {
-    return { configured: !!config.orcaSyncToken, status: "error", lastSyncAt: null,
-      staleAfterSeconds: config.orcaSnapshotStaleSeconds, needsYou: null, inProgress: null,
-      activeWorkers: null, errorMessage: "invalid_snapshot" }
+    return {
+      configured,
+      enabled,
+      status: !configured ? "unconfigured" : !enabled ? "disabled" : "error",
+      lastSyncAt: null,
+      staleAfterSeconds,
+      needsYou: null,
+      inProgress: null,
+      activeWorkers: null,
+      errorMessage: configured && enabled ? "invalid_snapshot" : null,
+    }
   }
 }

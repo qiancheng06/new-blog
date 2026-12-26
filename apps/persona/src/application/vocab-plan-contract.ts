@@ -53,6 +53,7 @@ assert(upAddr && typeof upAddr !== "string")
 process.env.MAIMEMO_API_BASE_URL = `http://127.0.0.1:${upAddr.port}/open`
 
 const { initializeDb, queryOne, run } = await import("../infra/db/pool.js")
+const { resetMaimemoInMemoryState } = await import("../domain/study/maimemo.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 
 initializeDb()
@@ -407,6 +408,240 @@ try {
   // Re-enable restores history seamlessly
   await call("/study/vocab-plan", { enabled: true }, 200, "PUT")
   assert.equal((await call("/study/overview")).streakDays, 2)
+
+  // 10. Real production numbers integration (2026-12-27 00:54+08:00 -> study day 2026-12-26)
+  // Switch to a fresh account & clear static blocks to verify zero cross-account leakage,
+  // loose cap (total=400 vs 77 items), weekSummary consistency, overview/vocab-plan parity across Web & Mobile,
+  // process restart persistence, partial parity, legacy fallback, and completion without track reversal.
+  const apiKey2 = "vp2-" + randomUUID()
+  await call("/integrations/maimemo/config", { apiKey: apiKey2 }, 200, "PUT")
+  run("DELETE FROM study_blocks")
+  mock.timers.setTime(Date.parse("2026-12-27T00:54:00+08:00"))
+
+  // Account switch isolation: new account has no local snapshot yet -> zero leakage from apiKey1
+  const callsBeforeSwitchedOverview = upstreamCalls
+  const switchedOverview = await call("/study/overview")
+  assert.equal(upstreamCalls, callsBeforeSwitchedOverview, "overview must remain read-only after account switch")
+  assert.equal(switchedOverview.vocabPlan.currentStudyDate, "2026-12-26")
+  assert.equal(switchedOverview.vocabPlan.dataStatus, "stale")
+  assert.equal(switchedOverview.vocabPlan.autoCompletion.finishedWords, 0)
+  assert.equal(switchedOverview.vocabPlan.autoCompletion.maimemoTotalWords, 0)
+  assert.equal(switchedOverview.weekSummary.doneMinutes, 0)
+  assert.equal(switchedOverview.weekSummary.activeTargetMinutes, 420)
+
+  // Real scenario: finished=50, total=400, study_time=3900000 (65m), 77 items (13 new 0 fin + 64 review 50 fin -> 14 review unfinished)
+  scenario = {
+    ...makeScenario({
+      asOfDate: "2026-12-26",
+      newCount: 13,
+      newFinished: 0,
+      reviewCount: 64,
+      reviewFinished: 50,
+      trueNewCount: 25,
+      studyMinutes: 65,
+    }),
+    total: 400,
+    finished: 50,
+    studyTimeMs: 3900000,
+  }
+  const realVocabWeb = await call("/study/vocab-plan?refresh=1")
+  const realVocabWin = await call(m + "/study/vocab-plan", undefined, 200, "GET", winToken, tauriOrigin)
+  const realVocabAndroid = await call(m + "/study/vocab-plan", undefined, 200, "GET", androidToken)
+  assert.equal(realVocabWeb.todayPlan.currentStudyDate, "2026-12-26")
+  assert.equal(realVocabWeb.todayPlan.dataStatus, "ok")
+  assert.equal(realVocabWeb.todayPlan.partial, false)
+  assert.equal(realVocabWeb.todayPlan.degraded, false)
+  assert.equal(realVocabWeb.todayPlan.mode, "normal_dual_track")
+  assert.equal(realVocabWeb.todayPlan.tracks.reduce((sum: number, t: any) => sum + t.recommendedMinutes, 0), 123)
+  assert.deepEqual(realVocabWeb.todayPlan.autoCompletion, {
+    percent: 53,
+    completed: false,
+    finishedWords: 50,
+    totalPlannedWords: 154,
+    remainingWords: 104,
+    maimemoTotalWords: 400,
+    maimemoFinishedWords: 50,
+    trueNewCount: 25,
+    trueNewCap: 90,
+    studyMinutes: 65,
+    estimatedRemainingMinutes: 58,
+  })
+  assert.deepEqual(realVocabWin.todayPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  assert.deepEqual(realVocabAndroid.todayPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+
+  // Overview on BOTH Web & Mobile (ZERO extra upstream calls) must match vocab-plan autoCompletion identically!
+  const callsBeforeRealOverview = upstreamCalls
+  const realOverviewWeb = await call("/study/overview")
+  const realOverviewMobile = await call(m + "/study/overview", undefined, 200, "GET", androidToken)
+  assert.equal(upstreamCalls, callsBeforeRealOverview, "overview must not trigger upstream requests")
+  assert.deepEqual(realOverviewWeb.vocabPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  assert.deepEqual(realOverviewMobile.vocabPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  assert.equal(realOverviewWeb.vocabPlan.mode, realVocabWeb.todayPlan.mode)
+  assert.equal(realOverviewWeb.vocabPlan.dataStatus, "ok")
+  assert.equal(realOverviewWeb.vocabPlan.degraded, false)
+  assert.equal(realOverviewWeb.weekSummary.doneMinutes, 65, "0 static blocks + 65m english1 MaiMemo => weekSummary.doneMinutes=65")
+  assert.equal(
+    realOverviewWeb.weekSummary.doneMinutes,
+    realOverviewWeb.subjects.reduce((sum: number, s: any) => sum + s.weekDoneMinutes, 0),
+  )
+  assert.equal(realOverviewWeb.weekSummary.activeTargetMinutes, 420)
+  assert.deepEqual(realOverviewMobile.weekSummary, realOverviewWeb.weekSummary)
+
+  // Process restart (in-memory cache cleared, SQLite preserved): overview still matches vocab-plan bit-for-bit with 0 upstream calls!
+  resetMaimemoInMemoryState()
+  initializeDb()
+  const callsAfterRestart = upstreamCalls
+  const overviewAfterRestart = await call("/study/overview")
+  assert.equal(upstreamCalls, callsAfterRestart)
+  assert.deepEqual(overviewAfterRestart.vocabPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  assert.equal(overviewAfterRestart.vocabPlan.dataStatus, "ok")
+  assert.equal(overviewAfterRestart.vocabPlan.degraded, false)
+
+  // Same-day manual block + MaiMemo deduplication & multi-subject / non-active target coverage
+  await call("/study/blocks", {
+    subjectId: englishSubject.id,
+    date: "2026-12-26",
+    startsAt: "2026-12-26T10:00:00+08:00",
+    endsAt: "2026-12-26T10:30:00+08:00",
+    status: "done",
+  }, 201)
+  const dedup65 = await call("/study/overview")
+  assert.equal(dedup65.subjects.find((s: any) => s.key === "english1").weekDoneMinutes, 65)
+  assert.equal(dedup65.weekSummary.doneMinutes, 65, "same-day 30m manual + 65m MaiMemo must not double-count")
+  await call("/study/blocks", {
+    subjectId: mathSubject.id,
+    date: "2026-12-26",
+    startsAt: "2026-12-26T15:00:00+08:00",
+    endsAt: "2026-12-26T15:45:00+08:00",
+    status: "done",
+  }, 201)
+  const multiSubj = await call("/study/overview")
+  assert.equal(multiSubj.weekSummary.doneMinutes, 110, "english1(65) + math1(45) = 110")
+  assert.equal(multiSubj.weekSummary.activeTargetMinutes, 420, "planned math1 target excluded from activeTargetMinutes")
+  await call("/study/subjects/" + mathSubject.id, { activationState: "active" }, 200, "PATCH")
+  assert.equal((await call("/study/overview")).weekSummary.activeTargetMinutes, 1320, "english1(420) + math1(900) = 1320")
+  await call("/study/subjects/" + mathSubject.id, { activationState: "planned" }, 200, "PATCH")
+
+  // Partial diagnosis parity: overview & vocab-plan must both reflect partial/degraded identically
+  scenario = { finished: 50, total: 400, studyTimeMs: 3900000, words: [], records: [] }
+  const partialLive = await call("/study/vocab-plan?refresh=1")
+  const partialOverview = await call("/study/overview")
+  assert.equal(partialLive.todayPlan.dataStatus, "partial")
+  assert.equal(partialLive.todayPlan.partial, true)
+  assert.equal(partialLive.todayPlan.degraded, true)
+  assert.equal(partialLive.todayPlan.autoCompletion.completed, false)
+  assert.equal(partialOverview.vocabPlan.dataStatus, "partial")
+  assert.equal(partialOverview.vocabPlan.degraded, true)
+  assert.deepEqual(partialOverview.vocabPlan.autoCompletion, partialLive.todayPlan.autoCompletion)
+
+  // Healthy account with unstarted new words lacking records + safe duplicate rows still covering all 50 finished words:
+  // diagnosis must return status=ok,partial=false and BOTH vocab-plan & overview must remain non-degraded across all 3 clients!
+  const unstartedBase = makeScenario({
+    asOfDate: "2026-12-26",
+    newCount: 13,
+    newFinished: 0,
+    reviewCount: 64,
+    reviewFinished: 50,
+    trueNewCount: 25,
+    studyMinutes: 65,
+  })
+  const reviewOnlyRecs = unstartedBase.records.slice(13)
+  scenario = {
+    finished: 50,
+    total: 400,
+    studyTimeMs: 3900000,
+    words: [...unstartedBase.words, unstartedBase.words[0], unstartedBase.words[13]],
+    records: [...reviewOnlyRecs, reviewOnlyRecs[0], reviewOnlyRecs[1]],
+  }
+  const cleanDiag = await call("/study/maimemo/diagnosis?refresh=1")
+  assert.equal(cleanDiag.status, "ok")
+  assert.equal(cleanDiag.partial, false)
+  assert.equal(cleanDiag.summary.newCount, 13)
+  assert.equal(cleanDiag.summary.reviewCount, 64)
+  assert.equal(cleanDiag.batches.length, 1)
+  assert.equal(cleanDiag.batches[0].total, 64)
+  const cleanVocabWeb = await call("/study/vocab-plan")
+  const cleanVocabWin = await call(m + "/study/vocab-plan", undefined, 200, "GET", winToken, tauriOrigin)
+  const cleanVocabAndroid = await call(m + "/study/vocab-plan", undefined, 200, "GET", androidToken)
+  const cleanOverviewWeb = await call("/study/overview")
+  const cleanOverviewWin = await call(m + "/study/overview", undefined, 200, "GET", winToken, tauriOrigin)
+  const cleanOverviewAndroid = await call(m + "/study/overview", undefined, 200, "GET", androidToken)
+  for (const vp of [cleanVocabWeb, cleanVocabWin, cleanVocabAndroid]) {
+    assert.equal(vp.todayPlan.dataStatus, "ok")
+    assert.equal(vp.todayPlan.partial, false)
+    assert.equal(vp.todayPlan.degraded, false)
+    assert.deepEqual(vp.todayPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  }
+  for (const ov of [cleanOverviewWeb, cleanOverviewWin, cleanOverviewAndroid]) {
+    assert.equal(ov.vocabPlan.dataStatus, "ok")
+    assert.equal(ov.vocabPlan.degraded, false)
+    assert.deepEqual(ov.vocabPlan.autoCompletion, realVocabWeb.todayPlan.autoCompletion)
+  }
+
+  // Duplicate rows that leave fewer than finished unique finished words MUST still degrade both endpoints!
+  const dupShortWords = Array.from({ length: 40 }, (_, i) => ({
+    voc_id: `ds-${i}`, voc_spelling: `short${i}`, is_new: false, is_finished: true, first_response: "FAMILIAR",
+  }))
+  scenario = {
+    finished: 50,
+    total: 400,
+    studyTimeMs: 3900000,
+    words: [...dupShortWords, ...dupShortWords.slice(0, 10)],
+    records: dupShortWords.map(w => ({ voc_id: w.voc_id, add_date: "2026-12-26T01:00:00Z", next_study_date: "2026-12-28", tags: [] })),
+  }
+  const dupDegradedPlan = await call("/study/vocab-plan?refresh=1")
+  const dupDegradedOverview = await call("/study/overview")
+  assert.equal(dupDegradedPlan.todayPlan.dataStatus, "partial")
+  assert.equal(dupDegradedPlan.todayPlan.partial, true)
+  assert.equal(dupDegradedPlan.todayPlan.degraded, true)
+  assert.equal(dupDegradedOverview.vocabPlan.dataStatus, "partial")
+  assert.equal(dupDegradedOverview.vocabPlan.degraded, true)
+  assert.deepEqual(dupDegradedOverview.vocabPlan.autoCompletion, dupDegradedPlan.todayPlan.autoCompletion)
+
+  // Legacy snapshot fallback (only maimemo_daily_snapshots, no study_vocab_plan_snapshots): never blows up to 400 words / 455m
+  resetMaimemoInMemoryState()
+  run("DELETE FROM study_vocab_plan_snapshots")
+  const legacyOverview = await call("/study/overview")
+  assert.equal(legacyOverview.vocabPlan.autoCompletion.maimemoTotalWords, 400)
+  assert.equal(legacyOverview.vocabPlan.autoCompletion.maimemoFinishedWords, 50)
+  assert(legacyOverview.vocabPlan.autoCompletion.totalPlannedWords <= 90, "legacy fallback must not use loose 400 cap")
+  assert(legacyOverview.vocabPlan.autoCompletion.estimatedRemainingMinutes <= 70, "legacy fallback must not extrapolate to 455m")
+
+  // Goal completed under loose cap (400) & Sunday completion must not reverse track targets to non-zero!
+  scenario = {
+    ...makeScenario({ asOfDate: "2026-12-26", newCount: 90, newFinished: 90, reviewCount: 64, reviewFinished: 64, trueNewCount: 40, studyMinutes: 90 }),
+    total: 400,
+    finished: 154,
+    studyTimeMs: 90 * 60_000,
+  }
+  const doneLoose = await call("/study/vocab-plan?refresh=1")
+  assert.equal(doneLoose.todayPlan.mode, "goal_completed")
+  assert.equal(doneLoose.todayPlan.autoCompletion.completed, true)
+  assert.equal(doneLoose.todayPlan.autoCompletion.percent, 100)
+  assert.equal(doneLoose.todayPlan.autoCompletion.totalPlannedWords, 154)
+  assert.equal(doneLoose.todayPlan.autoCompletion.remainingWords, 0)
+  assert.equal(doneLoose.todayPlan.autoCompletion.estimatedRemainingMinutes, 0)
+  assert.deepEqual((await call("/study/overview")).vocabPlan.autoCompletion, doneLoose.todayPlan.autoCompletion)
+
+  // Cross 03:00 rollover to Sunday 2026-12-27 -> yesterday's snapshot must not leak; Sunday completion keeps new tracks at 0!
+  mock.timers.setTime(Date.parse("2026-12-27T03:05:00+08:00"))
+  const rolledOverview = await call("/study/overview")
+  assert.equal(rolledOverview.vocabPlan.currentStudyDate, "2026-12-27")
+  assert.equal(rolledOverview.vocabPlan.dataStatus, "stale")
+  assert.equal(rolledOverview.vocabPlan.autoCompletion.finishedWords, 0)
+  scenario = {
+    ...makeScenario({ asOfDate: "2026-12-27", newCount: 10, newFinished: 0, reviewCount: 20, reviewFinished: 20, trueNewCount: 8, studyMinutes: 12 }),
+    total: 400,
+    finished: 20,
+    studyTimeMs: 12 * 60_000,
+  }
+  const sundayDone = await call("/study/vocab-plan?refresh=1")
+  assert.equal(sundayDone.todayPlan.mode, "goal_completed")
+  assert.equal(sundayDone.todayPlan.autoCompletion.totalPlannedWords, 20)
+  assert.equal(sundayDone.todayPlan.autoCompletion.completed, true)
+  assert.equal(sundayDone.todayPlan.tracks.find((t: any) => t.id === "foundation_3500").recommendedWords, 0, "Sunday completed must keep new track at 0")
+  assert.equal(sundayDone.todayPlan.tracks.find((t: any) => t.id === "exam_core").recommendedWords, 0, "Sunday completed must keep exam track at 0")
+  assert.deepEqual((await call("/study/overview")).vocabPlan.autoCompletion, sundayDone.todayPlan.autoCompletion)
 
   assert(queryOne("SELECT count(*) n FROM events WHERE type='study_vocab_plan_updated'").n >= 5)
   console.log("Vocab plan contract passed")

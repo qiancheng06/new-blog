@@ -1,4 +1,4 @@
-import { orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
+import { effectiveOrcaSyncToken, orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
 import { schedulers, runScheduler, updateScheduler } from "../../application/schedulers.js"
 import { SettingsError } from "../../application/runtime-settings.js"
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
@@ -593,10 +593,7 @@ function handleStatus(apiListening: boolean, res: ServerResponse, device: boolea
       eventsToday = countConversationEventsToday()
       memory = getMemoryStatusStats()
       if (full) {
-        const { enabled } = orcaConfig()
-        const orca = orcaTopology()
-        topology = { maimemo: study.maimemoConfig(), orca: { ...orca, enabled,
-          status: !enabled && orca.configured ? "disabled" : orca.status },
+        topology = { maimemo: study.maimemoConfig(), orca: orcaTopology(),
           queues: snapshot.queues, schedulers: schedulers(), telegram: telegramConfig(), llm: llmConfig() }
       }
       todos = getTodosStatus()
@@ -1307,12 +1304,14 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse, mac
 
   // Scripts may arrive through a gateway. Only the sync bearer authenticates a write.
   if (origin !== undefined) return json(res, 403, { error: "origin not allowed" })
-  if (!orcaConfig().enabled || !config.orcaSyncToken) return json(res, 503, { error: "orca_sync_disabled" })
+  const currentOrca = orcaConfig()
+  const activeToken = effectiveOrcaSyncToken()
+  if (!currentOrca.enabled || !currentOrca.configured || !activeToken) return json(res, 503, { error: "orca_sync_disabled" })
 
   // Node exposes raw HTTP header bytes as Latin-1. Compare the original bytes.
   const bearer = /^Bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]
   const supplied = Buffer.from(bearer ?? "", "latin1")
-  const expected = Buffer.from(config.orcaSyncToken, "utf8")
+  const expected = Buffer.from(activeToken, "utf8")
   if (req.headersDistinct.authorization?.length !== 1 ||
       supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
     return json(res, 401, { error: "unauthorized" })
@@ -1327,7 +1326,8 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse, mac
   }
   const input = await readJsonObject(req, res)
   if (!input) return
-  if (!orcaConfig().enabled || config.orcaSyncToken !== expected.toString("utf8")) return json(res, 401, { error: "unauthorized" })
+  const latestOrca = orcaConfig()
+  if (!latestOrca.enabled || !latestOrca.configured || effectiveOrcaSyncToken() !== expected.toString("utf8")) return json(res, 401, { error: "unauthorized" })
   if (machine) return json(res, 200, bridge.leased(machine.pathname.split("/")[4], credential, input))
   const result = bridge.sync(input)
   if (!result) return json(res, 400, { error: "invalid_orca_snapshot" })
@@ -1540,7 +1540,9 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     json(res, 404, { error: "not found" })
   } catch (err) {
     if (err instanceof progress.ProgressError) return json(res, err.status, { error: err.message })
-    if (err instanceof SettingsError) return json(res, err.status, { error: err.message })
+    if (err instanceof SettingsError) {
+      return json(res, err.status, err.detail ? { error: err.message, message: err.detail } : { error: err.message })
+    }
     if (err instanceof QueueInputError) return json(res, 400, { error: "invalid_queue_request" })
     if (err instanceof study.StudyError) {
       return json(res, err.status, { error: err.message, conflicts: err.conflicts })

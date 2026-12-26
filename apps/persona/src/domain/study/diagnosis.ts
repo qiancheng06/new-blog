@@ -93,10 +93,15 @@ export function diagnose(asOf: string, progress: { finished: number; total: numb
     if (offset >= 1 && offset <= 7) due[offset - 1]++
   }
   const groups = new Map<string, Word[]>()
-  let partial = incomplete || progress.total !== words.length || progress.finished !== finished
+  // progress.total is the app's loose upper bound; only mark partial when items cannot cover finished or upstream/records are incomplete.
+  let partial = incomplete || words.length < progress.finished || finished < progress.finished
   for (const word of words) {
     const date = added.get(word.voc_id)
-    if (!date) { partial = true; continue }
+    if (!date) {
+      // Unstarted/unfinished words today may not have a study record yet; do not fabricate a batch or degrade healthy accounts.
+      if (word.is_finished) partial = true
+      continue
+    }
     const group = groups.get(date) ?? []
     group.push(word)
     groups.set(date, group)

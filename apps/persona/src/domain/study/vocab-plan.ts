@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
-import { cachedDiagnosisSnapshot, getDiagnosis, settings, type Diagnosis } from "./maimemo.js"
+import { cachedDiagnosisSnapshot, getDiagnosis, settings, type Diagnosis, type WordBreakdown } from "./maimemo.js"
 import { dateField, daysBetween, studyDay, StudyError, timeField } from "./time.js"
 
 export const EFFECTIVE_STUDY_MS_THRESHOLD = 15 * 60 * 1000 // 15 minutes
@@ -174,6 +174,8 @@ export interface VocabAutoCompletion {
   finishedWords: number
   totalPlannedWords: number
   remainingWords: number
+  maimemoTotalWords: number
+  maimemoFinishedWords: number
   trueNewCount: number
   trueNewCap: number
   studyMinutes: number
@@ -238,15 +240,7 @@ type PlanDataInput = {
   totalPlannedWords: number
   studyMinutes: number
   diagnosis?: Diagnosis
-  wordBreakdown?: {
-    newTotal: number
-    newFinished: number
-    newStarted: number
-    reviewTotal: number
-    reviewFinished: number
-    reviewUnfinished: number
-    screeningDone: boolean
-  }
+  wordBreakdown?: WordBreakdown
 }
 
 function isoDayOfWeek(date: string): number {
@@ -262,14 +256,15 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     targetTotalWords: config.targetTotalWords,
   }
 
-  const finishedWords = Math.max(0, input.finishedWords)
-  const totalPlannedWords = Math.max(0, input.totalPlannedWords)
-  const remainingWords = Math.max(0, totalPlannedWords - finishedWords)
+  const maimemoFinishedWords = Math.max(0, Math.round(input.finishedWords))
+  const maimemoTotalWords = Math.max(0, Math.round(input.totalPlannedWords))
+  const finishedWords = maimemoFinishedWords
   const trueNewCount = input.diagnosis?.summary.trueNewCount ?? 0
   const trueNewCap = config.trueNewDailyCap
-  const studyMinutes = Math.max(0, input.studyMinutes)
+  const studyMinutes = Math.max(0, Math.round(input.studyMinutes))
   const degraded = input.dataStatus !== "ok" || input.partial || input.stale
 
+  const hasDiagnosis = Boolean(input.diagnosis || input.wordBreakdown)
   const reviewTotal = input.wordBreakdown?.reviewTotal ?? input.diagnosis?.summary.reviewCount ?? 0
   const newTotal = input.wordBreakdown?.newTotal ?? input.diagnosis?.summary.newCount ?? 0
   const newFinished = input.wordBreakdown?.newFinished ?? 0
@@ -300,6 +295,8 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
         finishedWords: 0,
         totalPlannedWords: 0,
         remainingWords: 0,
+        maimemoTotalWords: 0,
+        maimemoFinishedWords: 0,
         trueNewCount: 0,
         trueNewCap,
         studyMinutes: 0,
@@ -329,6 +326,8 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
         finishedWords: 0,
         totalPlannedWords: 0,
         remainingWords: 0,
+        maimemoTotalWords: 0,
+        maimemoFinishedWords: 0,
         trueNewCount: 0,
         trueNewCap,
         studyMinutes: 0,
@@ -338,7 +337,7 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
         {
           id: "foundation_3500",
           title: config.phase === "1B_maintain_and_boost" ? "高中 3500 巩固维护" : "高中 3500 快筛",
-          recommendedWords: Math.max(0, trueNewCap - config.examTrackNewTarget),
+          recommendedWords: config.foundationTrackMinutes === 0 ? 0 : Math.max(0, trueNewCap - config.examTrackNewTarget),
           recommendedMinutes: config.foundationTrackMinutes,
           status: "pending",
           detail: "配置墨墨后自动同步快筛进度",
@@ -373,31 +372,86 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     }
   }
 
+  // Derive pauseNew from underlying risk/schedule BEFORE mode so goal_completed never reverses track targets.
+  const isAvalanche = riskLevel === "avalanche_risk"
+  const isSundayReviewOnly = config.sundayReviewOnly && dayOfWeek === 7
+  const pauseNew = isAvalanche || isSundayReviewOnly
+  const hasUpstreamTarget = maimemoTotalWords > 0 || (newTotal + reviewTotal) > 0
+
+  const foundationTitle = config.phase === "1B_maintain_and_boost" ? "高中 3500 巩固维护" : "高中 3500 快筛"
+  const foundationWords = pauseNew || !hasUpstreamTarget || config.foundationTrackMinutes === 0
+    ? 0
+    : Math.max(0, trueNewCap - config.examTrackNewTarget)
+  const foundationMinutes = pauseNew || !hasUpstreamTarget ? 0 : config.foundationTrackMinutes
+
+  const examWords = pauseNew || !hasUpstreamTarget ? 0 : config.examTrackNewTarget
+  const examMinutes = pauseNew || !hasUpstreamTarget ? 0 : Math.round(config.examTrackNewTarget * 1.5)
+
+  // Anti-forgetting review words come from diagnosis when available; on legacy snapshots without diagnosis,
+  // avoid blowing up to the app's loose upper bound (e.g. 400).
+  const reviewRecommendedWords = hasDiagnosis
+    ? reviewTotal
+    : pauseNew
+      ? Math.min(maimemoTotalWords, Math.max(trueNewCap, finishedWords))
+      : 0
+  const reviewRecommendedMinutes = !hasUpstreamTarget
+    ? 0
+    : reviewUnfinished > 0
+      ? Math.max(10, Math.round(reviewUnfinished * 0.6))
+      : reviewRecommendedWords > 0
+        ? Math.max(10, Math.round(reviewRecommendedWords * 0.6))
+        : 20
+
+  // Cognate wrapup reviews a subset of today's vague/forget/unfinished words (overlapping word count),
+  // while its bedtime 10-minute review slot counts toward the executable daily time budget.
+  const cognateWords = cognateClusters.reduce((sum, group) => sum + group.length, 0) || Math.min(20, stickingCount)
+  const cognateMinutes = hasUpstreamTarget ? 10 : 0
+
+  // Executable daily word target: non-overlapping tracks capped by upstream total when upstream target is lower.
+  const nonOverlappingTrackWords = foundationWords + examWords + reviewRecommendedWords
+  const totalPlannedWords = !hasUpstreamTarget
+    ? 0
+    : maimemoTotalWords > 0
+      ? Math.min(maimemoTotalWords, nonOverlappingTrackWords)
+      : nonOverlappingTrackWords
+  const totalTrackMinutes = foundationMinutes + examMinutes + reviewRecommendedMinutes + cognateMinutes
+
+  const rawRemainingWords = Math.max(0, totalPlannedWords - finishedWords)
+
   // Compute autoCompletion strictly: degraded / stale / partial / zero-target NEVER falsely report completed!
   const wordRatio = totalPlannedWords > 0 ? Math.min(1, finishedWords / totalPlannedWords) : 0
   const quotaRatio = trueNewCap > 0 && totalPlannedWords > 0 ? Math.min(1, trueNewCount / trueNewCap) : 0
-  const rawPercent = Math.round(100 * Math.max(wordRatio, quotaRatio))
-  const allWordsFinished = !degraded && totalPlannedWords > 0 && finishedWords >= totalPlannedWords && remainingWords === 0
-  const quotaCompleted = !degraded && totalPlannedWords > 0 && riskLevel !== "avalanche_risk" &&
+  const timeRatio = totalTrackMinutes > 0 && totalPlannedWords > 0 ? Math.min(1, studyMinutes / totalTrackMinutes) : 0
+  const rawPercent = Math.round(100 * Math.max(wordRatio, quotaRatio, timeRatio))
+  const allWordsFinished = !degraded && totalPlannedWords > 0 && finishedWords >= totalPlannedWords && rawRemainingWords === 0
+  const quotaCompleted = !degraded && totalPlannedWords > 0 && !isAvalanche &&
     reviewUnfinished === 0 && trueNewCap > 0 && trueNewCount >= trueNewCap
   const completed = allWordsFinished || quotaCompleted
+  const remainingWords = completed ? 0 : rawRemainingWords
   const percent = totalPlannedWords <= 0
     ? 0
     : completed
       ? 100
-      : degraded
-        ? Math.min(99, rawPercent)
-        : Math.min(99, rawPercent)
+      : Math.min(99, rawPercent)
 
+  // Remaining minutes combine observed/fallback word pace with the executable 4-track daily time budget:
+  // - Completed or 0 remaining words -> 0
+  // - Otherwise bounded to [1, min(paceMinutes, max(1, totalTrackMinutes - studyMinutes))] using Math.round.
   let estimatedRemainingMinutes = 0
   if (!completed && remainingWords > 0) {
+    let paceMinutes: number
     if (finishedWords >= 5 && studyMinutes >= 3) {
-      estimatedRemainingMinutes = Math.max(1, Math.round(remainingWords * (studyMinutes / finishedWords)))
+      const minutesPerWord = Math.min(2.5, Math.max(0.25, studyMinutes / finishedWords))
+      paceMinutes = Math.max(1, Math.round(remainingWords * minutesPerWord))
     } else {
       const density = input.diagnosis?.summary.trueNewDensity ?? 0
       const effectiveTrueNew = density > 0 ? Math.max(1, Math.round(remainingWords * density)) : remainingWords
-      estimatedRemainingMinutes = Math.max(1, Math.round(effectiveTrueNew * 1.5))
+      paceMinutes = Math.max(1, Math.round(effectiveTrueNew * 1.5))
     }
+    const trackBudgetRemaining = totalTrackMinutes > 0
+      ? Math.max(1, totalTrackMinutes - studyMinutes)
+      : paceMinutes
+    estimatedRemainingMinutes = Math.max(1, Math.min(paceMinutes, trackBudgetRemaining))
   }
 
   const autoCompletion: VocabAutoCompletion = {
@@ -406,6 +460,8 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     finishedWords,
     totalPlannedWords,
     remainingWords,
+    maimemoTotalWords,
+    maimemoFinishedWords,
     trueNewCount,
     trueNewCap,
     studyMinutes,
@@ -418,9 +474,9 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
   let mode: VocabPlanMode
   if (completed) {
     mode = "goal_completed"
-  } else if (riskLevel === "avalanche_risk") {
+  } else if (isAvalanche) {
     mode = "avalanche_protect"
-  } else if (config.sundayReviewOnly && dayOfWeek === 7) {
+  } else if (isSundayReviewOnly) {
     mode = "sunday_review_only"
   } else {
     mode = "normal_dual_track"
@@ -428,7 +484,7 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
 
   // Risk banner for watch, avalanche_risk, or degraded live data.
   let riskBanner: VocabRiskBanner | null = null
-  if (riskLevel === "avalanche_risk") {
+  if (isAvalanche) {
     const reasons: string[] = []
     if (reviewUnfinished >= 250) reasons.push(`今日未完成复习词达 ${reviewUnfinished} 词（≥250）`)
     const max3d = input.diagnosis ? Math.max(0, ...input.diagnosis.forecast.next3Days.map(d => d.due)) : 0
@@ -467,10 +523,6 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
     }
   }
 
-  const pauseNew = mode === "avalanche_protect" || mode === "sunday_review_only"
-  const foundationTitle = config.phase === "1B_maintain_and_boost" ? "高中 3500 巩固维护" : "高中 3500 快筛"
-  const foundationWords = pauseNew ? 0 : Math.max(0, trueNewCap - config.examTrackNewTarget)
-  const foundationMinutes = pauseNew ? 0 : config.foundationTrackMinutes
   const foundationStatus: VocabTrackStatus = pauseNew
     ? "paused_by_risk"
     : !degraded && (completed || screeningDone)
@@ -479,8 +531,6 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
         ? "in_progress"
         : "pending"
 
-  const examWords = pauseNew ? 0 : config.examTrackNewTarget
-  const examMinutes = pauseNew ? 0 : Math.round(config.examTrackNewTarget * 1.5)
   const examStatus: VocabTrackStatus = pauseNew
     ? "paused_by_risk"
     : !degraded && (completed || (newTotal > 0 && newFinished >= newTotal) || trueNewCount >= trueNewCap)
@@ -489,19 +539,12 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
         ? "in_progress"
         : "pending"
 
-  const reviewRecommendedWords = reviewTotal > 0 ? reviewTotal : (pauseNew ? totalPlannedWords : Math.max(0, totalPlannedWords - newTotal))
-  const reviewRecommendedMinutes = reviewUnfinished > 0
-    ? Math.max(10, Math.round(reviewUnfinished * 0.6))
-    : reviewRecommendedWords > 0
-      ? Math.max(10, Math.round(reviewRecommendedWords * 0.6))
-      : 20
   const reviewStatus: VocabTrackStatus = !degraded && totalPlannedWords > 0 && (completed || (reviewTotal > 0 && reviewUnfinished === 0))
     ? "auto_done"
     : reviewFinished > 0 || (reviewTotal > 0 && studyMinutes > 0) || (pauseNew && finishedWords > 0)
       ? "in_progress"
       : "pending"
 
-  const cognateWords = cognateClusters.reduce((sum, group) => sum + group.length, 0) || Math.min(20, stickingCount)
   const cognateStatus: VocabTrackStatus = !degraded && completed && cognateClusters.length === 0
     ? "auto_done"
     : !degraded && (completed || (finishedWords > 0 && remainingWords <= 10))
@@ -515,9 +558,9 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
       recommendedWords: foundationWords,
       recommendedMinutes: foundationMinutes,
       status: foundationStatus,
-      detail: mode === "avalanche_protect"
+      detail: isAvalanche
         ? "雪崩保护期暂停基础轨新词，先清复习积压"
-        : mode === "sunday_review_only"
+        : isSundayReviewOnly
           ? "周日仅做抗遗忘复习，不新增快筛词"
           : `限时 ${config.foundationTrackMinutes} 分钟，熟词快速标认识/太简单`,
     },
@@ -527,9 +570,9 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
       recommendedWords: examWords,
       recommendedMinutes: examMinutes,
       status: examStatus,
-      detail: mode === "avalanche_protect"
+      detail: isAvalanche
         ? "复习雪崩保护中，暂停考研核心词新增"
-        : mode === "sunday_review_only"
+        : isSundayReviewOnly
           ? "周日停新巩固，专注已学核心词复习"
           : `目标 ${config.examTrackNewTarget} 新词，首轮轻量记发音与核心考义（真生词总上限 ${trueNewCap}）`,
     },
@@ -549,7 +592,7 @@ export function computeVocabTodayPlan(config: VocabPlanConfig, input: PlanDataIn
       id: "cognate_wrapup",
       title: "同根词与薄弱词收尾",
       recommendedWords: cognateWords,
-      recommendedMinutes: 10,
+      recommendedMinutes: cognateMinutes,
       status: cognateStatus,
       detail: cognateClusters.length > 0
         ? `睡前 ${config.sleepCutoff} 前集中串联 ${cognateClusters.length} 组同根词（${cognateClusters.slice(0, 2).map(g => g.join("/")).join("；")}）`
@@ -718,6 +761,117 @@ export function getEnglish1VocabAutoStats(referenceDate = studyDay()): VocabAuto
   }
 }
 
+type PersistedPlanSnapshotRow = {
+  data_status: string
+  partial: number
+  as_of: string | null
+  maimemo_finished: number
+  maimemo_total: number
+  study_time_ms: number
+  diagnosis_json: string | null
+  word_breakdown_json: string | null
+  updated_at: string
+}
+
+type PersistedPlanSnapshot = {
+  dataStatus: string
+  partial: boolean
+  asOf: string | null
+  finished: number
+  total: number
+  studyTimeMs: number
+  diagnosis?: Diagnosis
+  wordBreakdown?: WordBreakdown
+  updatedAt: string
+}
+
+function readPersistedPlanSnapshot(account: string, date: string): PersistedPlanSnapshot | null {
+  const row = queryOne<PersistedPlanSnapshotRow>(
+    `SELECT data_status, partial, as_of, maimemo_finished, maimemo_total, study_time_ms,
+            diagnosis_json, word_breakdown_json, updated_at
+     FROM study_vocab_plan_snapshots WHERE account=? AND date=?`,
+    [account, date],
+  )
+  if (!row) return null
+  let diagnosis: Diagnosis | undefined
+  let wordBreakdown: WordBreakdown | undefined
+  try {
+    if (row.diagnosis_json) diagnosis = JSON.parse(row.diagnosis_json) as Diagnosis
+  } catch { /* ignore corrupted optional snapshot json */ }
+  try {
+    if (row.word_breakdown_json) wordBreakdown = JSON.parse(row.word_breakdown_json) as WordBreakdown
+  } catch { /* ignore corrupted optional snapshot json */ }
+  return {
+    dataStatus: row.data_status,
+    partial: Boolean(row.partial),
+    asOf: row.as_of,
+    finished: row.maimemo_finished,
+    total: row.maimemo_total,
+    studyTimeMs: row.study_time_ms,
+    diagnosis,
+    wordBreakdown,
+    updatedAt: row.updated_at,
+  }
+}
+
+function buildLocalVocabPlanInput(account: string, currentStudyDate: string): PlanDataInput {
+  const cached = cachedDiagnosisSnapshot()
+  const persisted = readPersistedPlanSnapshot(account, currentStudyDate)
+  const snapshot = queryOne<{ finished: number; total: number; study_time_ms: number; updated_at: string }>(
+    "SELECT finished, total, study_time_ms, updated_at FROM maimemo_daily_snapshots WHERE account=? AND date=?",
+    [account, currentStudyDate],
+  )
+  const checkin = queryOne<{ completed: number; finished_words: number; total_planned_words: number; true_new_count: number; study_time_ms: number; updated_at: string }>(
+    "SELECT completed, finished_words, total_planned_words, true_new_count, study_time_ms, updated_at FROM study_vocab_daily_checkins WHERE account=? AND date=?",
+    [account, currentStudyDate],
+  )
+
+  // Prefer the newest diagnosis source between in-memory cache and persisted account+day snapshot.
+  const cachedAsOf = cached?.snapshot.asOf ?? ""
+  const persistedAsOf = persisted?.asOf ?? ""
+  const useCached = Boolean(cached && (!persisted || cachedAsOf >= persistedAsOf))
+  const baseDiagnosis = useCached ? cached?.snapshot : persisted?.diagnosis
+  const baseBreakdown = useCached ? (cached?.details ?? persisted?.wordBreakdown) : (persisted?.wordBreakdown ?? cached?.details)
+  const baseAsOf = useCached ? cached!.snapshot.asOf : (persisted?.asOf ?? null)
+  const baseStatus = useCached
+    ? (cached!.snapshot.partial ? "partial" : "ok")
+    : (persisted?.dataStatus ?? null)
+  const basePartial = useCached ? Boolean(cached!.snapshot.partial) : Boolean(persisted?.partial)
+
+  const hasLocalData = Boolean(baseDiagnosis || persisted || snapshot || checkin)
+  const snapshotNewer = Boolean(snapshot && (!baseAsOf || snapshot.updated_at > baseAsOf))
+
+  const finishedWords = snapshotNewer
+    ? snapshot!.finished
+    : baseDiagnosis?.summary.finished ?? persisted?.finished ?? snapshot?.finished ?? checkin?.finished_words ?? 0
+  const totalPlannedWords = snapshotNewer
+    ? snapshot!.total
+    : baseDiagnosis?.summary.total ?? persisted?.total ?? snapshot?.total ?? checkin?.total_planned_words ?? 0
+  const studyMinutes = snapshotNewer
+    ? Math.round(snapshot!.study_time_ms / 60000)
+    : baseDiagnosis?.summary.studyMinutes
+      ?? (persisted ? Math.round(persisted.studyTimeMs / 60000) : snapshot ? Math.round(snapshot.study_time_ms / 60000) : checkin ? Math.round(checkin.study_time_ms / 60000) : 0)
+
+  const dataStatus = baseStatus ?? (hasLocalData ? "ok" : "stale")
+  const stale = !hasLocalData
+  const asOf = snapshotNewer ? snapshot!.updated_at : (baseAsOf ?? snapshot?.updated_at ?? checkin?.updated_at ?? null)
+
+  return {
+    currentStudyDate,
+    configured: true,
+    dataStatus,
+    cached: true,
+    stale,
+    partial: basePartial,
+    asOf,
+    finishedWords,
+    totalPlannedWords,
+    studyMinutes,
+    diagnosis: baseDiagnosis,
+    wordBreakdown: baseBreakdown,
+  }
+}
+
 // Live endpoint: GET /study/vocab-plan (?refresh=1)
 export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlanConfig; todayPlan: VocabTodayPlan }> {
   const config = readVocabPlanConfig()
@@ -780,7 +934,8 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
   }
 
   const cachedState = cachedDiagnosisSnapshot()
-  const diagnosis: Diagnosis | undefined = diagResult.summary && diagResult.forecast && diagResult.batches && diagResult.asOf
+  const persisted = readPersistedPlanSnapshot(latestSettings.account, currentStudyDate)
+  const liveDiagnosis: Diagnosis | undefined = diagResult.summary && diagResult.forecast && diagResult.batches && diagResult.asOf
     ? {
       asOf: diagResult.asOf,
       partial: Boolean(diagResult.partial),
@@ -791,18 +946,23 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
       recommendations: diagResult.recommendations ?? [],
     }
     : undefined
+  const diagnosis = liveDiagnosis ?? persisted?.diagnosis
+  const wordBreakdown = (cachedState && liveDiagnosis && cachedState.snapshot.asOf === liveDiagnosis.asOf
+    ? cachedState.details
+    : undefined) ?? persisted?.wordBreakdown ?? cachedState?.details
 
   // Fall back to today's saved snapshot counts if live diagnosis failed without in-memory snapshot.
   const todaySnapshot = queryOne<{ finished: number; total: number; study_time_ms: number; updated_at: string }>(
     "SELECT finished, total, study_time_ms, updated_at FROM maimemo_daily_snapshots WHERE account=? AND date=?",
     [latestSettings.account, currentStudyDate],
   )
-  const finishedWords = diagnosis?.summary.finished ?? todaySnapshot?.finished ?? 0
-  const totalPlannedWords = diagnosis?.summary.total ?? todaySnapshot?.total ?? 0
-  const studyMinutes = diagnosis?.summary.studyMinutes ?? (todaySnapshot ? Math.round(todaySnapshot.study_time_ms / 60000) : 0)
-  const studyTimeMs = diagnosis
+  const finishedWords = liveDiagnosis?.summary.finished ?? todaySnapshot?.finished ?? persisted?.finished ?? 0
+  const maimemoTotalWords = liveDiagnosis?.summary.total ?? todaySnapshot?.total ?? persisted?.total ?? 0
+  const studyMinutes = liveDiagnosis?.summary.studyMinutes
+    ?? (todaySnapshot ? Math.round(todaySnapshot.study_time_ms / 60000) : persisted ? Math.round(persisted.studyTimeMs / 60000) : 0)
+  const studyTimeMs = liveDiagnosis
     ? (todaySnapshot && todaySnapshot.updated_at === diagResult.asOf ? todaySnapshot.study_time_ms : studyMinutes * 60_000)
-    : (todaySnapshot?.study_time_ms ?? studyMinutes * 60_000)
+    : (todaySnapshot?.study_time_ms ?? persisted?.studyTimeMs ?? studyMinutes * 60_000)
 
   const todayPlan = computeVocabTodayPlan(config, {
     currentStudyDate,
@@ -811,21 +971,21 @@ export async function getVocabPlan(refresh = false): Promise<{ config: VocabPlan
     cached: Boolean(diagResult.cached),
     stale: Boolean(diagResult.stale),
     partial: Boolean(diagResult.partial),
-    asOf: diagResult.asOf ?? todaySnapshot?.updated_at ?? null,
+    asOf: diagResult.asOf ?? todaySnapshot?.updated_at ?? persisted?.asOf ?? null,
     finishedWords,
-    totalPlannedWords,
+    totalPlannedWords: maimemoTotalWords,
     studyMinutes,
     diagnosis,
-    wordBreakdown: cachedState?.details,
+    wordBreakdown,
   })
 
-  if (!todayPlan.degraded && totalPlannedWords > 0 && (todayPlan.autoCompletion.completed || studyTimeMs >= EFFECTIVE_STUDY_MS_THRESHOLD)) {
+  if (!todayPlan.degraded && todayPlan.autoCompletion.totalPlannedWords > 0 && (todayPlan.autoCompletion.completed || studyTimeMs >= EFFECTIVE_STUDY_MS_THRESHOLD)) {
     withImmediateTransaction(() => {
       if (settings().identity !== initialSettings.identity) return
       recordVocabDailyCheckin(latestSettings.account, currentStudyDate, {
         completed: todayPlan.autoCompletion.completed,
-        finishedWords,
-        totalPlannedWords,
+        finishedWords: todayPlan.autoCompletion.finishedWords,
+        totalPlannedWords: todayPlan.autoCompletion.totalPlannedWords,
         trueNewCount: todayPlan.autoCompletion.trueNewCount,
         studyTimeMs,
         updatedAt: diagResult.asOf ?? new Date().toISOString(),
@@ -899,38 +1059,7 @@ export function getVocabPlanOverview(referenceDate = studyDay()): VocabPlanOverv
     }
   }
 
-  const cached = cachedDiagnosisSnapshot()
-  const snapshot = queryOne<{ finished: number; total: number; study_time_ms: number; updated_at: string }>(
-    "SELECT finished, total, study_time_ms, updated_at FROM maimemo_daily_snapshots WHERE account=? AND date=?",
-    [current.account, currentStudyDate],
-  )
-  const checkin = queryOne<{ completed: number; finished_words: number; total_planned_words: number; true_new_count: number; study_time_ms: number; updated_at: string }>(
-    "SELECT completed, finished_words, total_planned_words, true_new_count, study_time_ms, updated_at FROM study_vocab_daily_checkins WHERE account=? AND date=?",
-    [current.account, currentStudyDate],
-  )
-
-  const hasLocalData = Boolean(cached || snapshot || checkin)
-  const finishedWords = cached?.snapshot.summary.finished ?? snapshot?.finished ?? checkin?.finished_words ?? 0
-  const totalPlannedWords = cached?.snapshot.summary.total ?? snapshot?.total ?? checkin?.total_planned_words ?? 0
-  const studyMinutes = cached?.snapshot.summary.studyMinutes
-    ?? (snapshot ? Math.round(snapshot.study_time_ms / 60000) : checkin ? Math.round(checkin.study_time_ms / 60000) : 0)
-  const stale = cached ? cached.stale : !hasLocalData
-  const dataStatus = cached ? (cached.stale ? "stale" : "ok") : hasLocalData ? "ok" : "stale"
-
-  const plan = computeVocabTodayPlan(config, {
-    currentStudyDate,
-    configured: true,
-    dataStatus,
-    cached: true,
-    stale,
-    partial: false,
-    asOf: cached?.snapshot.asOf ?? snapshot?.updated_at ?? checkin?.updated_at ?? null,
-    finishedWords,
-    totalPlannedWords,
-    studyMinutes,
-    diagnosis: cached?.snapshot,
-    wordBreakdown: cached?.details,
-  })
+  const plan = computeVocabTodayPlan(config, buildLocalVocabPlanInput(current.account, currentStudyDate))
 
   return {
     enabled: true,

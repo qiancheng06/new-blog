@@ -25,7 +25,7 @@ W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可�
 
 ### 覆盖规则
 
-新增配置 PUT 使用非空部分对象，成功 200，返回更新后的脱敏配置或单个任务。SQLite runtime_settings 逐字段覆盖启动环境和内置默认值，source 逐项为 db 或 env。省略保留，false 明确停用并保留凭据。syncToken、botToken、allowedChatIds、apiKey（LLM）传 null 写入空值，重启仍屏蔽环境凭据，恢复需重新设置。墨墨继续使用下文独立清除及回退规则。拒绝掩码回填、未知字段及非法值，返回 400 `{"error":"invalid_config"}`。不要存储、打印或回填密码框内容。新增设置审计只记录 scope，凭据可被服务进程读取，SQLite、WAL 和备份须限制访问。使用单一 Persona 进程，重启重新加载，运行时修改归当前进程所有。
+新增配置 PUT 使用非空部分对象，成功 200，返回更新后的脱敏配置或单个任务。SQLite runtime_settings 逐字段覆盖启动环境和内置默认值，source 逐项反映实际生效来源（常规字段为 db 或 env；Orca `source.syncToken` 按实际有效凭据来源取 db、env 或 none）。省略保留，false 明确停用并保留凭据。syncToken、botToken、allowedChatIds、apiKey（LLM）传 null 写入空值，重启仍屏蔽环境凭据，恢复需重新设置；其中 Orca 传入 `syncToken:null` 时自动关闭（`enabled:false`）。墨墨继续使用下文独立清除及回退规则。拒绝掩码回填、未知字段及非法值，返回 400 `{"error":"invalid_config"}`；Orca 在无有效既有或新凭据时请求 `enabled:true` 返回 400 `{"error":"sync_token_required","message":"启用 Orca 协同前请先配置至少 16 字节的 syncToken。"}`。不要存储、打印或回填密码框内容。新增设置审计只记录 scope，凭据可被服务进程读取，SQLite、WAL 和备份须限制访问。使用单一 Persona 进程，重启重新加载，运行时修改归当前进程所有。
 
 ### 定时任务
 
@@ -43,7 +43,17 @@ W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可�
 
 ### 集成配置与连接测试
 
-- `GET /integrations/orca/config`、`PUT /integrations/orca/config`。例 `{"enabled":true,"staleAfterSeconds":900,"syncToken":"<独立随机凭据>"}`。返回 `{"enabled":true,"configured":true,"staleAfterSeconds":900,"maskedToken":"********","source":{"enabled":"db","staleAfterSeconds":"db","syncToken":"db"}}`。阈值为正整数秒，凭据沿用 ORCA_SYNC_TOKEN 校验，至少 16 字节。未设置开关时按凭据存在性启用。仅无 Origin 的专用脚本可用该 Bearer 写 `POST /api/orca/snapshot`，轮换立即失效旧凭据，错误 401，关闭或未配置 503。
+- `GET /integrations/orca/config`、`PUT /integrations/orca/config`（仅 W 与 Windows M；Android 返回 `403 windows_required`）。Web `/api`、Windows `/api/mobile/v1` 的 `GET /integrations/orca/config`、`PUT` 回执与 `GET /status` 的 `topology.orca` 共用同一套有效配置解析：
+  - **字段来源 `source`**：`source.syncToken` 为三态：有效 token 来自 DB 时为 `"db"`，未由 DB 覆盖且来自非空有效 `ORCA_SYNC_TOKEN` 时为 `"env"`，无有效凭据（含未配置、显式清除 `null` 或旧库空白）时为 `"none"`；`source.enabled` 与 `source.staleAfterSeconds` 沿用全部 `runtime_settings` 管理接口统一的二态约定（`"db"` 表示 SQLite 显式覆写且当前生效，`"env"` 表示未被 DB 覆写、采用进程启动环境或内置默认值回退——即无显式环境变量时 `ORCA_SNAPSHOT_STALE_SECONDS` 回退内置 900 秒、`enabled` 按有效凭据存在性推导为 `false`，两者 `source` 仍固定为 `"env"` 而非 `"default"`/`"none"`；旧库孤立 `!configured && enabled:true` 在未清理前读取时因未采纳该无效覆写，`source.enabled` 亦报 `"env"`，清理写入 `enabled:false` 后为 `"db"`）。显式清除 `syncToken:null` 会持久化空值并在重启后继续屏蔽 `ORCA_SYNC_TOKEN`，不复活环境凭据。
+  - **无 token 不允许假启用与旧库清理**：无有效凭据时两端一律返回 `configured:false`、`enabled:false`、`maskedToken:null`、`source.syncToken:"none"`，且 `topology.orca.status:"unconfigured"`。旧库若残留 `!configured && enabled:true` 或空白 `syncToken`，读取时立即按未配置/关闭投影，启动加载与写入时自动清理纠正。
+  - **启用与清除规则**：无有效既有凭据且本次未提供有效新 `syncToken` 却请求 `{"enabled":true}`（含 `{"syncToken":null,"enabled":true}`）返回 HTTP `400` `{"error":"sync_token_required","message":"启用 Orca 协同前请先配置至少 16 字节的 syncToken。"}`，且不持久化错误状态。允许一次 `PUT` 同时提交新 `syncToken` 与 `enabled:true`；提交 `{"syncToken":null}` 时自动写入 `enabled:false`。
+  - **凭据校验（`validateOrcaSyncToken`）**：至少 16 UTF-8 字节、至多 4096 字符，禁止空白、控制字符、`*`、`•`、`…`、占位符（如 `placeholder` / `change-me` / `your_*` / `*_token_here` / `<...>`）、掩码回填（`"********"`）以及跨凭据复用（不得复用 Bot、设备、Telegram、LLM、墨墨凭据）。前端通过 `crypto.getRandomValues` 生成的 32 随机字节转 64 位小写十六进制字符串可直接通过校验。切勿在响应、日志或文档写入明文凭据。
+  - 阈值 `staleAfterSeconds` 为正整数秒（默认 900）。未显式设置开关时按有效凭据存在性默认启用。仅无 Origin 的专用脚本可用该 Bearer 写 `POST /api/orca/snapshot`，轮换立即失效旧凭据，错误 401，关闭或未配置 503。
+  - **响应示例与前端/Windows 对齐要点**：
+    - 未配置空态：`{"configured":false,"enabled":false,"staleAfterSeconds":900,"maskedToken":null,"source":{"enabled":"env","staleAfterSeconds":"env","syncToken":"none"}}`
+    - 已配置启用态：`{"configured":true,"enabled":true,"staleAfterSeconds":900,"maskedToken":"********","source":{"enabled":"db","staleAfterSeconds":"db","syncToken":"db"}}`
+    - 无凭据尝试启用 400：`{"error":"sync_token_required","message":"启用 Orca 协同前请先配置至少 16 字节的 syncToken。"}`
+    - 前端/Windows 启用开关应根据 `configured` 或同时提交新生成/输入的 `syncToken` 决定是否允许开启，并直接以 `PUT` 返回体刷新本地状态；切勿把 `maskedToken` 回填进提交体。
 - `GET /integrations/telegram/config`、`PUT /integrations/telegram/config`。例 `{"enabled":true,"botToken":"123456:EXAMPLE_ONLY","allowedChatIds":[-123456]}`。返回 `{"enabled":true,"configured":true,"status":"running","maskedToken":"********","maskedChatIds":["********"],"note":"running","requiresRestart":false,"source":{"enabled":"db","botToken":"db","allowedChatIds":"db"}}`。列表为非零安全整数，最多 500 个。enabled 为希望运行的状态，默认取决于是否有 Token。configured 要求同时具备凭据和非空允许列表。主进程串行停旧再启动，名单即时生效。status 取 disabled、starting、running、failed、stopped。仅单独挂载 API 而未启动轮询管理器时，配置完整并启用后 requiresRestart=true，需启动完整 Persona 运行时。mock 不轮询。
 - `POST /integrations/telegram/test` 传 `{}`，不受开关限制，使用当前凭据 getMe，5 秒超时。成功 `{"ok":true,"username":"example_bot","errorMessage":null}`，失败 200 且 username=null、errorMessage=telegram_test_failed 或 mock，缺 Token 为 400 unconfigured。
 - `GET /integrations/llm/config`、`PUT /integrations/llm/config`。例 `{"model":"deepseek-chat","baseUrl":"https://api.deepseek.com/v1/chat/completions","apiKey":"<新凭据>"}`。返回 `{"provider":"deepseek","model":"deepseek-chat","baseUrl":"https://api.deepseek.com/v1/chat/completions","configured":true,"maskedApiKey":"********","source":{"model":"db","baseUrl":"db","apiKey":"db"}}`。provider 只读，按 provider 分开保存。敏感 URL 或不安全模型名返回 null。模型标识以字母开始，可含数字、点、下划线和连字符，至多 64 位。baseUrl 为完整 POST 端点，限原服务端端点或运维通过 PERSONA_LLM_ALLOWED_ENDPOINTS 预先授权的逗号分隔完整 URL，仍校验 HTTPS、回环及 Hermes 内网规则。换地址须同时提交不同的新密钥，密钥绑定完整地址，禁重定向。更新后新 Companion 调用热生效，独立 Analysis 端点、模型和自选连接保持隔离。清空后服务端默认推理不可用，重启仍可进入管理面补齐配置。
