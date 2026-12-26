@@ -246,7 +246,14 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
             <input type="range" min="250" max="270" value={appearance.accentHue} onChange={(event) => updateAppearance({ ...appearance, accentHue: Number(event.target.value) })} />
           </label>
           <SettingSwitch label="界面动效" checked={appearance.motion} onChange={(motion) => updateAppearance({ ...appearance, motion })} />
-          <button className="ai-secondary-button ai-settings-reset" type="button" onClick={() => updateAppearance(defaultWorkspaceAppearance)}><RotateCcw size={13} />恢复外观默认</button>
+          <button
+            className="ai-secondary-button ai-settings-reset"
+            type="button"
+            title="重置主题、分栏宽度、左栏分组顺序、对话/项目置顶排序及今日卡片排布与折叠态"
+            onClick={() => updateAppearance(defaultWorkspaceAppearance)}
+          >
+            <RotateCcw size={13} />恢复外观默认（含分栏与卡片排序）
+          </button>
         </section>
 
         <section className="ai-settings-panel">

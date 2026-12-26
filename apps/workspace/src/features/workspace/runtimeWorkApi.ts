@@ -9,6 +9,14 @@ export type RuntimeProjectStatus = "active" | "paused" | "done" | "archived"
 export type RuntimeTodoStatus = "open" | "waiting" | "done" | "cancelled"
 export type ProjectProgressAuthorType = "user" | "bot"
 export type ProjectProgressStatus = "active" | "reverted"
+export type ProjectOrcaTargetType = "group" | "bot"
+
+export interface ProjectOrcaBinding {
+  targetType: ProjectOrcaTargetType
+  targetName: string
+  botNames?: string[]
+  autoWriteProgress?: boolean
+}
 
 export const RUNTIME_PAGE_SIZE = 100
 export const MAX_RUNTIME_PAGES = 50
@@ -37,6 +45,7 @@ export interface RuntimeProject {
   stage?: string | null
   progressPercent?: number | null
   latestProgress?: RuntimeProjectLatestProgress | null
+  orcaBinding?: ProjectOrcaBinding | null
 }
 
 export interface ProjectProgressEntry {
@@ -147,6 +156,47 @@ export function normalizeRuntimeProjectLatestProgress(raw: unknown): RuntimeProj
   }
 }
 
+export function normalizeProjectOrcaBinding(raw: unknown): ProjectOrcaBinding | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const targetType: ProjectOrcaTargetType | null =
+    row.targetType === "group" || row.targetType === "bot" ? row.targetType : null
+  const targetName = readTrimmedString(row.targetName)
+  if (!targetType || !targetName) return null
+
+  const seen = new Set<string>()
+  const botNames: string[] = []
+  if (Array.isArray(row.botNames)) {
+    for (const entry of row.botNames) {
+      const clean = readTrimmedString(entry)
+      if (clean && !seen.has(clean)) {
+        seen.add(clean)
+        botNames.push(clean)
+      }
+    }
+  }
+
+  const binding: ProjectOrcaBinding = {
+    targetType,
+    targetName,
+  }
+  if (botNames.length > 0) {
+    binding.botNames = botNames
+  }
+  if (typeof row.autoWriteProgress === "boolean") {
+    binding.autoWriteProgress = row.autoWriteProgress
+  }
+  return binding
+}
+
+export function formatProjectOrcaBindingBadge(
+  binding: ProjectOrcaBinding | null | undefined,
+): string | null {
+  if (!binding || !binding.targetName.trim()) return null
+  const prefix = binding.targetType === "group" ? "Orca 群组" : "Orca Bot"
+  return `${prefix} · ${binding.targetName.trim()}`
+}
+
 export function normalizeRuntimeProject(raw: unknown): RuntimeProject {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
   const statusRaw = readTrimmedString(row.status)
@@ -170,6 +220,7 @@ export function normalizeRuntimeProject(raw: unknown): RuntimeProject {
     stage: readNullableTrimmedString(row.stage),
     progressPercent: readProgressPercent(row.progressPercent),
     latestProgress: normalizeRuntimeProjectLatestProgress(row.latestProgress),
+    orcaBinding: normalizeProjectOrcaBinding(row.orcaBinding),
   }
 }
 
@@ -243,6 +294,15 @@ export function runtimeApiErrorMessage(error: unknown, fallback: string): string
   if (error instanceof PersonaApiError) {
     if (error.message === "already_reverted") return "该进展条目已撤回，无法编辑。"
     if (error.message === "bot_auto_progress_disabled") return "当前项目已关闭 Bot 自动补全进展。"
+    if (error.message === "windows_required" || error.code === "windows_required") {
+      return "仅 Web 或已配对 Windows 桌面端可调整项目 Orca 绑定。"
+    }
+    if (error.message === "invalid_binding" || error.code === "invalid_binding") {
+      return "Orca 绑定配置格式无效，请检查目标名称与成员设置。"
+    }
+    if (error.message === "invalid_target" || error.code === "invalid_target") {
+      return "目标群组或 Bot 不在当前 Orca 快照中，请先同步后再绑定。"
+    }
     if (error.status === 400) return "提交内容不符合要求，请检查填写项。"
     if (error.status === 404) return "关联项目或记录已不存在，请刷新后重试。"
     if (error.status === 409) return "状态已变化或当前条件不允许此操作，请刷新后重试。"
@@ -413,6 +473,7 @@ export async function patchRuntimeProjectProgressSettings(
     allowBotAutoProgress?: boolean
     stage?: string | null
     progressPercent?: number | null
+    orcaBinding?: ProjectOrcaBinding | null
     reason?: string
   },
   options: { mutator?: RuntimeApiMutator } = {},
@@ -426,6 +487,26 @@ export async function patchRuntimeProjectProgressSettings(
   }
   if (input.progressPercent !== undefined) {
     body.progressPercent = input.progressPercent
+  }
+  if (input.orcaBinding !== undefined) {
+    if (input.orcaBinding === null) {
+      body.orcaBinding = null
+    } else {
+      const normalized = normalizeProjectOrcaBinding(input.orcaBinding)
+      if (!normalized) {
+        throw new PersonaApiError("invalid_binding", 400, { error: "invalid_binding" }, "invalid_binding")
+      }
+      body.orcaBinding = {
+        targetType: normalized.targetType,
+        targetName: normalized.targetName,
+        ...(normalized.targetType === "group" && normalized.botNames && normalized.botNames.length > 0
+          ? { botNames: normalized.botNames }
+          : {}),
+        ...(normalized.autoWriteProgress !== undefined
+          ? { autoWriteProgress: normalized.autoWriteProgress }
+          : {}),
+      }
+    }
   }
   const trimmedReason = input.reason?.trim()
   if (trimmedReason) {

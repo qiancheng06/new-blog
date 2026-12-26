@@ -1,5 +1,4 @@
 import { z } from "zod"
-import { config } from "../../infra/config/index.js"
 
 export type Interval = { startsAt: string; endsAt: string }
 export type Conflict = Interval & { type: "course" | "calendar" | "block"; id: string }
@@ -29,14 +28,16 @@ export function monday(date: string) {
 }
 
 const localClock = new Intl.DateTimeFormat("sv-SE", {
-  timeZone: config.timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 })
+
+export const dayCutoffHour = 3
 
 export function studyDay(ms = Date.now()) {
   const local = localClock.format(ms)
   const date = local.slice(0, 10)
-  return local.slice(11, 13) === "00" ? addDays(date, -1) : date
+  return Number(local.slice(11, 13)) < dayCutoffHour ? addDays(date, -1) : date
 }
 
 export function today() {
@@ -77,7 +78,7 @@ export const rangeFields = {
 }
 
 export function range(input: Partial<Record<keyof typeof rangeFields, string>>) {
-  const { startDate = today(), endDate = startDate, dayStart = "08:00", dayEnd = "22:30" } = input
+  const { startDate = studyDay(), endDate = startDate, dayStart = "08:00", dayEnd = "22:30" } = input
   if (endDate < startDate || daysBetween(startDate, endDate) >= 400 || dayStart >= dayEnd) {
     throw new StudyError("expected 1 to 400 days and dayStart before dayEnd")
   }

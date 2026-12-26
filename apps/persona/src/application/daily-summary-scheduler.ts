@@ -44,6 +44,7 @@ export interface DailySummaryMaintenanceResult {
 
 export interface DailySummarySchedulerOptions {
   enabled?: boolean
+  catchUp?: boolean
   timeZone?: string
   localTime?: string
   archive?: boolean
@@ -254,7 +255,8 @@ export function startDailySummaryScheduler(
 
   activeScheduler = controller
   schedulerSnapshot = emptySnapshot("idle")
-  void execute()
+  if (options.catchUp === false) scheduleDaily()
+  else void controller.runNow()
   return controller
 }
 

@@ -151,13 +151,14 @@ internal class MobileClient(session: Session, val device: RequestDevice) {
   val reads = writes.newBuilder().retryOnConnectionFailure(true).build()
   // A server can close an idle socket while the user reviews a preview or form.
   // Start these non-replayable writes on fresh connections and retain the device authenticator.
-  private val studyWrites = writes.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+  private val freshWrites = writes.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
   val api: MobileApi = Retrofit.Builder()
     .baseUrl(device.base)
     .callFactory(Call.Factory { request ->
       when {
         request.method == "GET" -> reads
-        request.tag(Invocation::class.java)?.method()?.declaringClass == StudyApi::class.java -> studyWrites
+        request.url.encodedPath.endsWith("/orca/commands") ||
+          request.tag(Invocation::class.java)?.method()?.declaringClass == StudyApi::class.java -> freshWrites
         else -> writes
       }.newCall(request)
     })

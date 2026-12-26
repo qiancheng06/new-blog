@@ -4,7 +4,7 @@ import { query, queryOne, run } from "../../infra/db/pool.js"
 import { nodeId } from "./outline.js"
 import { type Block, listBlocks, requireBlock, requirePlan, subjects } from "./plan.js"
 import { projectTimetableRange } from "./timetable.js"
-import { addDays, dateField, instant, minute, nameField, StudyError, timestamp, type Conflict } from "./time.js"
+import { addDays, dateField, instant, minute, nameField, StudyError, studyDay, timestamp, type Conflict } from "./time.js"
 
 export function occupied(startDate: string, endDate: string, blocks: Block[]) {
   const courses = projectTimetableRange(startDate, endDate)
@@ -44,8 +44,8 @@ export function saveBlock(input: unknown, id?: string, annotation?: { previous: 
   const patch = blockInput.parse(input)
   const planId = requirePlan().id
   const old = id ? requireBlock(planId, id) : null
-  const { subjectId, date, startsAt, endsAt, title, notes = "", status = "scheduled" } = { ...old, ...patch }
-  if (!subjectId || !date || !startsAt || !endsAt) throw new StudyError("subjectId, date, startsAt and endsAt required")
+  const { subjectId, startsAt, endsAt, title, notes = "", status = "scheduled" } = { ...old, ...patch }
+  if (!subjectId || !startsAt || !endsAt) throw new StudyError("subjectId, startsAt and endsAt required")
   const subject = subjects(planId).find(s => s.id === subjectId)
   if (!subject || (subject.archived && old?.subjectId !== subjectId)) throw new StudyError("invalid subject")
   const { outlineNodeId = null, outlineStep = null } = { ...old, ...patch }
@@ -55,12 +55,15 @@ export function saveBlock(input: unknown, id?: string, annotation?: { previous: 
   }
   const start = Date.parse(startsAt)
   const end = Date.parse(endsAt)
-  const changed = !old || old.date !== date || Date.parse(old.startsAt) !== start || Date.parse(old.endsAt) !== end
+  const physicalDate = timestamp(start).slice(0, 10)
+  const moved = !old || Date.parse(old.startsAt) !== start
+  const changed = moved || Date.parse(old.endsAt) !== end
+  const date = moved ? dateField.parse(studyDay(start)) : old.date
+  if (patch.date && patch.date !== date && patch.date !== physicalDate) throw new StudyError("invalid local date")
   // Metadata and check-ins preserve the original shorter planned effort and overnight ownership.
   const durationMinutes = changed ? (end - start) / minute : old.durationMinutes
-  const physicalDate = timestamp(start).slice(0, 10)
-  const offset = patch.dayOffset ?? (changed ? 0 : old.dayOffset)
-  if (physicalDate !== addDays(date, offset) ||
+  const offset = date === physicalDate ? 0 : 1
+  if (physicalDate !== addDays(date, offset) || (patch.dayOffset === 1 && !offset) ||
       (changed && timestamp(end).slice(0, 10) !== physicalDate && end !== instant(addDays(physicalDate, 1), "00:00")) ||
       durationMinutes <= 0 || durationMinutes > 1500 || !Number.isInteger(durationMinutes) ||
       (patch.durationMinutes !== undefined && patch.durationMinutes !== durationMinutes)) {

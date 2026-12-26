@@ -193,6 +193,10 @@ try {
 }
 
 async function verifyQueues(token: string) {
+  const { code } = await call("/mobile/pairing-code", {}, 201)
+  const { accessToken } = await call(mobile + "/pair", { code, platform: "windows" }, 201)
+  const desktop = (path: string, body?: object) => call(mobile + path, body, 200, body ? "POST" : "GET",
+    accessToken, "http://tauri.localhost")
   const root = "/system/queues/"
   const list = root + "failures"
   await call(list, undefined, 403, "GET", token)
@@ -214,6 +218,7 @@ async function verifyQueues(token: string) {
     }
   }
   assert.equal((await call(list)).items.length, 6)
+  assert.deepEqual(await desktop(list + "?queue=all&limit=30"), await call(list))
   assert.equal((await call("/background-jobs?status=failed")).items[0].lastError, "analysis_error")
   const archived = "personal:" + randomUUID()
   run("INSERT INTO chat_conversations VALUES (?,'example','manual','2026-01-01','2026-01-01','2026-01-02',1)", [archived])
@@ -233,10 +238,10 @@ async function verifyQueues(token: string) {
     await call(clear, { all: true }, 403, "POST", token)
     assert.equal((await call("/status")).queues[queue].failed, 2)
     const jobId = queue + "retry"
-    const results = await Promise.all([call(retry, { jobId }), call(retry, { jobId })])
+    const results = await Promise.all([desktop(retry, { jobId }), call(retry, { jobId })])
     assert.equal(results[0].succeeded + results[1].succeeded, 1)
     if (queue === "conversation") assert.equal((await call(retry, { all: true })).reasons.restricted, 1)
-    assert.equal((await call(clear, { all: true })).succeeded, 1)
+    assert.equal((await desktop(clear, { all: true })).succeeded, 1)
     assert.equal((await call(clear, { jobId })).skipped, 1)
     const status = await call("/status")
     assert.equal(status.queues[queue].failed, 0)

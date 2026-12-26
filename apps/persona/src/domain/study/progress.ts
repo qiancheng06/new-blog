@@ -6,7 +6,7 @@ import { query } from "../../infra/db/pool.js"
 import { isReviewableText } from "../event/visibility.js"
 import { type Block, findPlan, listBlocks, requirePlan, subjects } from "./plan.js"
 import { projectTimetableRange, readTimetable } from "./timetable.js"
-import { addDays, dateField, daysBetween, monday, StudyError, today } from "./time.js"
+import { addDays, dateField, daysBetween, monday, StudyError, today, studyDay, dayCutoffHour } from "./time.js"
 
 function summarize(blocks: Block[]) {
   const counts = { scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 }
@@ -36,12 +36,14 @@ function progress(planId: string, date: string, weekStart: string) {
 const overviewInput = z.strictObject({ date: dateField.optional(), weekStart: dateField.optional() })
 
 export function overviewDates(input: unknown) {
-  const { date = today(), weekStart = monday(date) } = overviewInput.parse(input)
+  const currentStudyDate = studyDay()
+  const parsed = overviewInput.parse(input)
+  const { date = currentStudyDate, weekStart = monday(date) } = parsed
   if (monday(weekStart) !== weekStart) throw new StudyError("weekStart must be a Monday")
-  return { date, weekStart }
+  return { date, weekStart, currentStudyDate, courseDate: parsed.date ?? today() }
 }
 
-export function overview({ date, weekStart }: ReturnType<typeof overviewDates>) {
+export function overview({ date, weekStart, currentStudyDate, courseDate }: ReturnType<typeof overviewDates>) {
   const plan = requirePlan()
   const { day, bySubject, weekSummary } = progress(plan.id, date, weekStart)
   const totals = query<{ subjectId: string; minutes: number }>(`SELECT subject_id AS subjectId,
@@ -55,12 +57,12 @@ export function overview({ date, weekStart }: ReturnType<typeof overviewDates>) 
   }
   const table = readTimetable()
   return {
-    plan, daysUntilExam: daysBetween(date, plan.examDate),
+    plan, currentStudyDate, dayCutoffHour, daysUntilExam: daysBetween(date, plan.examDate),
     subjects: bySubject.map(({ subject, week }) => ({
       ...subject, ...outlineProgress(subject.id), weekScheduledMinutes: week.scheduledMinutes, weekDoneMinutes: week.doneMinutes,
       totalDoneMinutes: totals.find(row => row.subjectId === subject.id)?.minutes ?? 0,
     })),
-    activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(date, date, table),
+    activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(courseDate, courseDate, table),
     weekSummary, streakDays, carryover: carryover(plan.id, date),
   }
 }
@@ -88,7 +90,7 @@ export function studySummary(date: string, safe: (name: string) => boolean) {
 export function studyContext() {
   const plan = findPlan()
   if (!plan) return ""
-  const date = today()
+  const date = studyDay()
   const { day, bySubject } = progress(plan.id, date, monday(date))
   const { scheduledBlocks, doneBlocks, doneMinutes } = summarize(day)
   const recent = new Set(listBlocks(plan.id, addDays(date, -2), date).filter(b => b.status === "done").map(b => b.subjectId))
@@ -107,11 +109,12 @@ export function studyContext() {
 }
 
 export function studyRecall() {
-  const date = today()
+  const date = studyDay()
   const plan = findPlan()
   const blocks = plan ? listBlocks(plan.id, date, date).filter(b => isReviewableText(b.title))
     .map(b => `${b.startsAt} ${b.title} ${b.durationMinutes}分钟 ${b.status}`) : []
-  const courses = projectTimetableRange(date, date).filter(c => isReviewableText(c.name))
+  const courseDate = today()
+  const courses = projectTimetableRange(courseDate, courseDate).filter(c => isReviewableText(c.name))
     .map(c => `${c.startsAt}–${c.endsAt} ${c.name}`)
   const summary = plan && carrySummary(plan.id, date)
   const backlog = summary ? "近7天待补学" + summary.unfinishedCount + "块共" + summary.unfinishedMinutes +

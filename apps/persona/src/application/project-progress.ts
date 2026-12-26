@@ -24,13 +24,13 @@ const create = edit.extend({
 })
 const patch = z.strictObject({ ...fields, allowBotAutoProgress: z.boolean().optional(), reason: text(500).optional() })
 
-function project(id: string) {
+export function project(id: string) {
   const row = getProjectById(id)
   if (!row || !contextSourcesVisible(row.source_event_id, row.state_event_id)) throw new ProgressError(404, "project_not_found")
   return row
 }
 
-function audit(projectId: string, type: string, payload: Record<string, unknown>, bot = false) {
+export function audit(projectId: string, type: string, payload: Record<string, unknown>, bot = false) {
   return insertEvent({ source: bot ? "system" : "web", type, timestamp: new Date().toISOString(),
     payload: { projectId, ...payload }, metadata: { purpose: "project_management", visibility: "user" } }).id
 }

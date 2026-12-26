@@ -44,8 +44,6 @@ const WEB_ONLY_DESKTOP_API_PREFIXES = [
   "/api/background-jobs",
   "/api/analysis-jobs",
   "/api/conversation-jobs",
-  "/api/system/queues",
-  "/api/integrations/maimemo",
   "/api/mobile/devices",
   "/api/mobile/pairing-code",
   "/api/blog",

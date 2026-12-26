@@ -677,10 +677,10 @@ type Queue = { pending: number | null, failed: number | null }
 | 字段 | 读数口径 |
 | --- | --- |
 | `runtime` | `apiListening` 取处理请求的 HTTP Server 的监听状态。`timeZone` 是服务端使用的规范化时区，无法解析时为 `null`。`sqliteConnected` 表示能查询 SQLite 系统表。缺少业务表时它仍可为真，此时 `components.database.status` 为 `failed`。 |
-| `llm` | 服务端默认 Companion 配置。DeepSeek 取 `LLM_MODEL`，Hermes 取 `HERMES_MODEL`，本地模拟返回 `mock`。未知 provider 归为 `unsupported`，无法安全展示的模型名为 `null`。`ready` 与 `components.llm.status === "ok"` 一致，只验证本地配置，不访问厂商或推断网络可用性。单次聊天覆盖和独立 Analysis 配置不参与。 |
+| `llm` | 服务端默认 Companion 配置。[动态配置](management.md)优先，未覆盖时 DeepSeek 取 `LLM_MODEL`，Hermes 取 `HERMES_MODEL`，本地模拟返回 `mock`。未知 provider 归为 `unsupported`，无法安全展示的模型名为 `null`。`ready` 与 `components.llm.status === "ok"` 一致，只验证本地配置，不访问厂商或推断网络可用性。单次聊天覆盖和独立 Analysis 配置不参与。 |
 | `telegram` | `configured` 表示有效配置对象中存在 Token，不能证明认证成功。`enabled` 表示本轮已启用轮询，含启动中和启动失败，禁用或停止为假。`running` 仅在收到轮询启动回调且状态仍为 `running` 时为真。无远端心跳探测。 |
 | `schedulers.dailySummary`、`schedulers.personaSnapshot` | `configuredEnabled` 是配置开关，无法解析为 `null`。`enabled` 反映本进程启动选项，`disabled` 和 `stopped` 为假。`status` 来自运行中的调度器。`lastRun` 读取已开始的自动任务，按开始时间倒序，同秒按目标日倒序。`date` 是总结的本地日期或快照计划日，格式为 `YYYY-MM-DD`。无可识别记录或读取失败为 `null`。停止调度仍保留历史，手动执行不计入。 |
-| `queues.background`、`queues.analysis`、`queues.conversation` | 各自持久化任务中的当前行数。`pending` 对后台任务取 `queued`（含延迟重试），另两类取 `pending`，均排除运行中任务。`failed` 只统计尚未清理的失败行。[拓扑与队列契约](management.md)说明 Web topology 字段和操作。读取失败时该队列两项为 `null`，正常空队列为零。旧 `background_tasks.pending` 仍合计排队、运行中和其他内存任务。 |
+| `queues.background`、`queues.analysis`、`queues.conversation` | 各自持久化任务中的当前行数。`pending` 对后台任务取 `queued`（含延迟重试），另两类取 `pending`，均排除运行中任务。`failed` 只统计尚未清理的失败行。[拓扑与队列契约](management.md)说明 Web 与 Windows M 的 topology 字段和操作。读取失败时该队列两项为 `null`，正常空队列为零。旧 `background_tasks.pending` 仍合计排队、运行中和其他内存任务。 |
 
 `components` 保留原组件状态、调度日期、下次运行时间、失败次数和累计计数。可选组件失败可使整体状态变为 `degraded`，核心就绪仍由 SQLite 和 LLM 配置决定。旧计数保留数值回退，判断队列是否可读请使用 `queues`。
 
@@ -688,7 +688,7 @@ type Queue = { pending: number | null, failed: number | null }
 
 ### Orca 快照
 
-`/api/orca/snapshot` 只缓存 Orca 层级 2 的展示摘要。`initializeDb()` 在新旧 SQLite 库上执行 `schema.sql`，按需创建 `orca_snapshot` 表，首次为空。每次成功接收用一条 UPSERT 原子替换 `id = 1` 的 `payload_json`、`generated_at`、`received_at`、`source_host`。按成功写入顺序保留一份，不对 `generatedAt` 排序。失败时保留原行。读写都不触发业务动作，不写 Event、Memory 或 Profile。
+`/api/orca/snapshot` 只缓存 Orca 层级 2 的展示摘要。`initializeDb()` 在新旧 SQLite 库上执行 `schema.sql`，按需创建 `orca_snapshot` 表，首次为空。每次成功接收用一条 UPSERT 原子替换 `id = 1` 的 `payload_json`、`generated_at`、`received_at`、`source_host`。按成功写入顺序保留一份，不对 `generatedAt` 排序。失败时保留原行。快照本身不写 Memory 或 Profile。有待执行指令时，同步会使失效指令过期并追加审计 Event。
 
 #### 本机脚本推送
 
@@ -718,7 +718,7 @@ type Queue = { pending: number | null, failed: number | null }
 }
 ```
 
-- 每层对象均由 Zod 严格校验。示例字段全部必填，禁止任何额外字段，包括 `description`、对话正文和客户端 `receivedAt`。
+- 每层对象均由 Zod 严格校验。见[项目桥接](orca-bridge.md)列出的可选字段与版本 1 扩展，禁止白名单外字段，包括 `description`、对话正文和客户端 `receivedAt`。
 - `schemaVersion` 固定为数字 `1`。`generatedAt` 和 `updatedAt` 为有效的 ISO 8601 日期时间，带 `Z` 或时区偏移。全部计数和 `number` 为非负安全整数，`paused`、`needsDecision` 为布尔值。
 - `bots` 最多 50 条，`items` 最多 100 条，均可为空。`status` 仅允许 `needs_you`、`in_progress`、`waiting`、`planned`。`summary` 由上游统计，可与截断后的数组长度、状态小计不同。
 - `sourceHost`、`name`、`agent`、`botName` 最多 64 个 Unicode 码点，`title` 最多 160 个。均须单行且不能全为空白，支持中文。上游必须使用安全的主机别名、名称和标题，移除对话、路径、账号、凭据和其他私人内容。后端拒收常见本机路径、密钥格式、令牌赋值和已配置的密钥值，无法识别所有自然语言隐私、任意编码或拆分的秘密。

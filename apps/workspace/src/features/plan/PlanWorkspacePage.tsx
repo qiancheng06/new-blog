@@ -3,10 +3,11 @@
 import { Suspense, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { Archive, BellRing, CheckSquare, FolderKanban, Layers3, X } from "lucide-react"
+import { Archive, BellRing, Bot, CheckSquare, FolderKanban, Layers3, Users, X } from "lucide-react"
 import { ProjectProgressSection } from "@/features/projects/ProjectProgressSection"
 import { RuntimeProjectsPanel } from "@/features/projects/RuntimeProjectsPanel"
 import { RuntimeTodosPanel } from "@/features/todos/RuntimeTodosPanel"
+import { formatProjectOrcaBindingBadge } from "@/features/workspace/runtimeWorkApi"
 import { useWorkspaceSnapshot } from "@/features/workspace/WorkspaceDataProvider"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import { StateBlock } from "@/shared/ui/StateBlock"
@@ -187,18 +188,31 @@ function PlanWorkspaceContent({ initialTab = "actions" }: { initialTab?: PlanTab
                   </div>
                 ) : (
                   <div className="runtime-record-list runtime-projects-grid">
-                    {archivedProjects.map(project => (
-                      <article key={project.id} className="runtime-project-card">
-                        <div className="runtime-card-heading">
-                          <span className={`runtime-status ${project.status}`}>
-                            <span aria-hidden="true" />
-                            {project.status === "done" ? "已完成" : "已归档"}
-                          </span>
-                        </div>
-                        <h3>{project.name}</h3>
-                        {project.summary ? <p className="runtime-summary">{project.summary}</p> : null}
-                      </article>
-                    ))}
+                    {archivedProjects.map(project => {
+                      const orcaBadge = formatProjectOrcaBindingBadge(project.orcaBinding)
+                      return (
+                        <article key={project.id} className="runtime-project-card">
+                          <div className="runtime-card-heading">
+                            <div className="runtime-project-badges">
+                              <span className={`runtime-status ${project.status}`}>
+                                <span aria-hidden="true" />
+                                {project.status === "done" ? "已完成" : "已归档"}
+                              </span>
+                              {orcaBadge ? (
+                                <span className="project-orca-binding-pill">
+                                  {project.orcaBinding?.targetType === "group"
+                                    ? <Users size={10} aria-hidden="true" />
+                                    : <Bot size={10} aria-hidden="true" />}
+                                  <span>{orcaBadge}</span>
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <h3>{project.name}</h3>
+                          {project.summary ? <p className="runtime-summary">{project.summary}</p> : null}
+                        </article>
+                      )
+                    })}
                   </div>
                 )}
               </section>

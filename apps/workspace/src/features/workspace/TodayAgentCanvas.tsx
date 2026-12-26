@@ -7,6 +7,7 @@ import { ChatActionCards } from "@/features/chat/ChatActionCards"
 import { InjectedMemoriesBadge } from "@/features/chat/InjectedMemoriesBadge"
 import { validateConversationTitle } from "@/features/chat/chatSyncApi"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
+import { HOTKEY_FOCUS_AGENT_EVENT } from "@/features/hotkeys/hotkeys"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
 import { TodayFocus } from "./TodayFocus"
 
@@ -81,6 +82,14 @@ export function TodayAgentCanvas({
     prependAnchorRef.current = null
     setRenaming(false)
   }, [activeConversationId])
+
+  useEffect(() => {
+    const onFocusAgent = () => {
+      textareaRef.current?.focus()
+    }
+    window.addEventListener(HOTKEY_FOCUS_AGENT_EVENT, onFocusAgent)
+    return () => window.removeEventListener(HOTKEY_FOCUS_AGENT_EVENT, onFocusAgent)
+  }, [])
 
   useEffect(() => {
     if (!renaming) return

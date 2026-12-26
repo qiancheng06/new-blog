@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
@@ -12,7 +12,7 @@ import {
   Clock3,
   Cpu,
   Database,
-  KeyRound,
+  Keyboard,
   Layers3,
   PlugZap,
   Radio,
@@ -23,12 +23,12 @@ import {
   SlidersHorizontal,
   Trash2,
   Video,
-  Zap,
 } from "lucide-react"
 import { AiConsoleProvider, useOptionalAiConsole } from "@/features/ai-console/AiConsoleShell"
 import { AiModelsPage } from "@/features/ai-console/AiModelsPage"
 import { AiSettingsPage } from "@/features/ai-console/AiSettingsPage"
 import { MOBILE_PAIRING_ANCHOR, MOBILE_PAIRING_FOCUS_EVENT } from "@/features/ai-console/mobilePairingQr"
+import { HotkeysSettingsPanel } from "@/features/hotkeys/HotkeysSettingsPanel"
 import { fetchOrcaSnapshot, type OrcaSnapshotResponse } from "@/features/orca/orcaSnapshotApi"
 import { ClientDownloadsSection } from "@/features/releases/ClientDownloadsSection"
 import { DesktopUpdateSection } from "@/features/releases/DesktopUpdateSection"
@@ -46,18 +46,17 @@ import { DESKTOP_UPDATE_ANCHOR, DESKTOP_UPDATE_FOCUS_EVENT, isDesktopBundle } fr
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   clearSystemQueueFailures,
-  describeMaimemoConfigError,
   describeQueueActionResult,
+  fetchLlmConfig,
+  fetchMaimemoConfig,
+  fetchOrcaConfig,
   fetchSystemQueueFailures,
+  fetchSystemSchedulers,
+  fetchTelegramConfig,
   retrySystemQueueFailure,
-  syncMaimemoNow,
-  testMaimemoConnection,
-  updateMaimemoConfig,
 } from "./systemManagementApi"
 import {
   formatAnalysisJobErrorCode,
-  formatMaimemoErrorMessage,
-  formatMaimemoSourceLabel,
   formatQueueFailureError,
   formatQueueKindLabel,
   formatQueueLabel,
@@ -65,20 +64,30 @@ import {
   normalizeSystemStatus,
   type FailedAnalysisJob,
   type FailedBackgroundJob,
+  type LlmConfigPayload,
   type MaimemoConfigPayload,
+  type OrcaConfigPayload,
   type PersonaHealthPayload,
   type PersonaReadyPayload,
   type PersonaStatusPayload,
+  type SchedulerItemPayload,
   type SystemQueueFailureItem,
   type SystemQueueFilter,
   type SystemQueueName,
+  type TelegramConfigPayload,
 } from "./systemStatus"
+import {
+  SchedulersControlPanel,
+  TopologyControlPanel,
+  type InteractiveTopologyNodeId,
+} from "./TopologyControlPanel"
 
-export type SystemTab = "overview" | "models" | "settings"
+export type SystemTab = "overview" | "models" | "hotkeys" | "settings"
 
 const SYSTEM_TABS: Array<{ id: SystemTab; label: string; icon: typeof Activity }> = [
   { id: "overview", label: "运行总览", icon: Activity },
   { id: "models", label: "模型连接", icon: PlugZap },
+  { id: "hotkeys", label: "快捷键", icon: Keyboard },
   { id: "settings", label: "外观与服务", icon: SlidersHorizontal },
 ]
 
@@ -88,6 +97,15 @@ const QUEUE_FILTER_OPTIONS: Array<{ id: SystemQueueFilter; label: string }> = [
   { id: "analysis", label: "记忆分析" },
   { id: "conversation", label: "会话执行" },
 ]
+
+const INTERACTIVE_TOPOLOGY_NODES = new Set<string>([
+  "maimemo",
+  "schedulers",
+  "orca",
+  "telegram",
+  "llm",
+  "queues",
+])
 
 const publicBlogUrl = process.env.NEXT_PUBLIC_BLOG_BASE_URL?.replace(/\/+$/, "") || "http://127.0.0.1:5175"
 const videoNotesUrl = process.env.NEXT_PUBLIC_VIDEO_NOTES_URL?.replace(/\/+$/, "") || "http://127.0.0.1:43827"
@@ -99,8 +117,12 @@ interface PendingQueueClearConfirm {
 }
 
 function parseSystemTab(value: string | null | undefined, fallback: SystemTab): SystemTab {
-  if (value === "overview" || value === "models" || value === "settings") return value
+  if (value === "overview" || value === "models" || value === "hotkeys" || value === "settings") return value
   return fallback
+}
+
+function isInteractiveDrawerNode(id: string): id is InteractiveTopologyNodeId {
+  return id === "maimemo" || id === "schedulers" || id === "orca" || id === "telegram" || id === "llm"
 }
 
 function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: SystemTab }) {
@@ -131,25 +153,22 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   const [retryingAnalysisJobId, setRetryingAnalysisJobId] = useState("")
   const [analysisRetryError, setAnalysisRetryError] = useState("")
 
-  // Maimemo Web-only config state
+  // Interactive topology config overrides (shared across Web & paired Windows Desktop)
+  const [activeTopologyNode, setActiveTopologyNode] = useState<InteractiveTopologyNodeId | null>(null)
   const [maimemoOverride, setMaimemoOverride] = useState<MaimemoConfigPayload | null>(null)
-  const [maimemoConfigOpen, setMaimemoConfigOpen] = useState(false)
-  const [maimemoApiKeyInput, setMaimemoApiKeyInput] = useState("")
-  const [maimemoBookInput, setMaimemoBookInput] = useState("")
-  const [maimemoDailyGoalInput, setMaimemoDailyGoalInput] = useState("")
-  const [maimemoCacheSecondsInput, setMaimemoCacheSecondsInput] = useState("")
-  const [maimemoBusy, setMaimemoBusy] = useState<"" | "save" | "clear" | "test" | "sync">("")
-  const [maimemoNotice, setMaimemoNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
-  const [maimemoClearConfirm, setMaimemoClearConfirm] = useState(false)
+  const [orcaConfigOverride, setOrcaConfigOverride] = useState<OrcaConfigPayload | null>(null)
+  const [telegramConfigOverride, setTelegramConfigOverride] = useState<TelegramConfigPayload | null>(null)
+  const [llmConfigOverride, setLlmConfigOverride] = useState<LlmConfigPayload | null>(null)
+  const [schedulersOverride, setSchedulersOverride] = useState<SchedulerItemPayload[] | null>(null)
 
-  // Queue troubleshooting state
+  // Queue troubleshooting state (enabled on both Web & Windows Desktop)
   const [queueExpandedManual, setQueueExpandedManual] = useState<boolean | null>(null)
   const [queueFilter, setQueueFilter] = useState<SystemQueueFilter>("all")
   const [queueBusyKey, setQueueBusyKey] = useState("")
   const [queueNotice, setQueueNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
   const [pendingQueueClear, setPendingQueueClear] = useState<PendingQueueClearConfirm | null>(null)
 
-  const desktopMode = isDesktop || isDesktopBundle()
+  const queuesSectionRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -303,6 +322,11 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       analysisJobsResult,
       queueFailuresResult,
       orcaResult,
+      schedulersResult,
+      maimemoConfigResult,
+      orcaConfigResult,
+      telegramConfigResult,
+      llmConfigResult,
     ] = await Promise.allSettled([
       getPersonaJson<PersonaStatusPayload>("/api/status"),
       desktop
@@ -315,14 +339,16 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       desktop
         ? Promise.resolve<{ items?: FailedAnalysisJob[] }>({ items: [] })
         : getPersonaJson<{ items?: FailedAnalysisJob[] }>("/api/analysis-jobs?status=failed&limit=20&offset=0"),
-      desktop
-        ? Promise.resolve<{ items: SystemQueueFailureItem[]; limit: number }>({ items: [], limit: 30 })
-        : fetchSystemQueueFailures({ queue: "all", limit: 30 }),
+      fetchSystemQueueFailures({ queue: "all", limit: 30 }),
       fetchOrcaSnapshot(),
+      fetchSystemSchedulers(),
+      fetchMaimemoConfig(),
+      fetchOrcaConfig(),
+      fetchTelegramConfig(),
+      fetchLlmConfig(),
     ])
 
     setStatusPayload(statusResult.status === "fulfilled" ? statusResult.value : null)
-    setMaimemoOverride(null)
     setReadyPayload(readyResult.status === "fulfilled" ? readyResult.value : null)
     setHealthPayload(healthResult.status === "fulfilled" ? healthResult.value : null)
     setFailedJobs(
@@ -335,7 +361,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
         ? normalizeFailedAnalysisJobs(analysisJobsResult.value)
         : [],
     )
-    if (!desktop && queueFailuresResult.status === "fulfilled") {
+    if (queueFailuresResult.status === "fulfilled") {
       setQueueFailures(queueFailuresResult.value.items)
       setQueueFailuresAvailable(true)
     } else {
@@ -343,6 +369,11 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       setQueueFailuresAvailable(false)
     }
     setOrcaSnapshot(orcaResult.status === "fulfilled" ? orcaResult.value : null)
+    setSchedulersOverride(schedulersResult.status === "fulfilled" ? schedulersResult.value : null)
+    setMaimemoOverride(maimemoConfigResult.status === "fulfilled" ? maimemoConfigResult.value : null)
+    setOrcaConfigOverride(orcaConfigResult.status === "fulfilled" ? orcaConfigResult.value : null)
+    setTelegramConfigOverride(telegramConfigResult.status === "fulfilled" ? telegramConfigResult.value : null)
+    setLlmConfigOverride(llmConfigResult.status === "fulfilled" ? llmConfigResult.value : null)
     setLoading(false)
   }, [isDesktop])
 
@@ -380,6 +411,10 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       failedAnalysisJobs,
       queueFailures,
       maimemoConfigOverride: maimemoOverride,
+      orcaConfigOverride,
+      telegramConfigOverride,
+      llmConfigOverride,
+      schedulersOverride,
       orcaSnapshot,
     }),
     [
@@ -392,6 +427,10 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
       failedAnalysisJobs,
       queueFailures,
       maimemoOverride,
+      orcaConfigOverride,
+      telegramConfigOverride,
+      llmConfigOverride,
+      schedulersOverride,
       orcaSnapshot,
     ],
   )
@@ -406,171 +445,40 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
     [snapshot.queueFailures, queueFilter],
   )
 
-  function openMaimemoConfigPanel() {
-    const current = snapshot.maimemoTopology
-    setMaimemoApiKeyInput("")
-    setMaimemoBookInput(current?.book ?? "")
-    setMaimemoDailyGoalInput(current?.dailyGoal != null ? String(current.dailyGoal) : "")
-    setMaimemoCacheSecondsInput(current?.cacheSeconds != null ? String(current.cacheSeconds) : "")
-    setMaimemoClearConfirm(false)
-    setMaimemoNotice(null)
-    setMaimemoConfigOpen((open) => !open)
-  }
-
-  async function handleSaveMaimemoConfig(event: FormEvent) {
-    event.preventDefault()
-    if (desktopMode || maimemoBusy) return
-    setMaimemoNotice(null)
-    setMaimemoClearConfirm(false)
-
-    const current = snapshot.maimemoTopology
-    const trimmedKey = maimemoApiKeyInput.trim()
-    const trimmedBook = maimemoBookInput.trim()
-    const trimmedGoal = maimemoDailyGoalInput.trim()
-    const trimmedCache = maimemoCacheSecondsInput.trim()
-
-    let dailyGoal: number | null | undefined
-    if (trimmedGoal) {
-      const parsed = Number(trimmedGoal)
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100_000) {
-        setMaimemoNotice({ tone: "error", text: "每日目标需为 1–100000 的整数。" })
-        return
-      }
-      dailyGoal = parsed
-    } else if (current?.dailyGoal != null) {
-      dailyGoal = null
-    }
-
-    let cacheSeconds: number | null | undefined
-    if (trimmedCache) {
-      const parsed = Number(trimmedCache)
-      if (!Number.isInteger(parsed) || parsed < 15 || parsed > 86_400) {
-        setMaimemoNotice({ tone: "error", text: "缓存秒数需为 15–86400 的整数。" })
-        return
-      }
-      cacheSeconds = parsed
-    } else if (current?.cacheSeconds != null) {
-      cacheSeconds = null
-    }
-
-    let book: string | null | undefined
-    if (trimmedBook) {
-      if (trimmedBook.length > 100) {
-        setMaimemoNotice({ tone: "error", text: "词书名称不能超过 100 字符。" })
-        return
-      }
-      if (trimmedBook !== (current?.book ?? "")) {
-        book = trimmedBook
-      }
-    } else if (current?.book) {
-      book = null
-    }
-
-    const payload: {
-      apiKey?: string
-      book?: string | null
-      dailyGoal?: number | null
-      cacheSeconds?: number | null
-    } = {}
-    if (trimmedKey) payload.apiKey = trimmedKey
-    if (book !== undefined) payload.book = book
-    if (dailyGoal !== undefined && dailyGoal !== current?.dailyGoal) payload.dailyGoal = dailyGoal
-    if (cacheSeconds !== undefined && cacheSeconds !== current?.cacheSeconds) payload.cacheSeconds = cacheSeconds
-
-    if (Object.keys(payload).length === 0) {
-      setMaimemoNotice({ tone: "error", text: "请先输入新 API Key 或修改至少一项配置。" })
+  function handleTopologyNodeClick(nodeId: string) {
+    if (nodeId === "queues") {
+      setQueueExpandedManual(true)
+      setActiveTopologyNode(null)
+      requestAnimationFrame(() => {
+        const reduced =
+          typeof document !== "undefined"
+          && (document.documentElement.dataset.motion === "off"
+            || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+        queuesSectionRef.current?.scrollIntoView({
+          behavior: reduced ? "auto" : "smooth",
+          block: "nearest",
+        })
+      })
       return
     }
-
-    setMaimemoBusy("save")
-    try {
-      const updated = await updateMaimemoConfig(payload)
-      setMaimemoApiKeyInput("")
-      if (updated) setMaimemoOverride(updated)
-      setMaimemoNotice({
-        tone: "ok",
-        text: trimmedKey ? "墨墨 API Key 已安全保存，旧缓存已失效。" : "墨墨配置已更新。",
-      })
-      await loadSystemStatus()
-    } catch (error) {
-      setMaimemoNotice({
-        tone: "error",
-        text: describeMaimemoConfigError(error, "保存墨墨配置失败，请稍后重试。"),
-      })
-    } finally {
-      setMaimemoBusy("")
+    if (isInteractiveDrawerNode(nodeId)) {
+      setActiveTopologyNode((current) => (current === nodeId ? null : nodeId))
     }
   }
 
-  async function handleClearMaimemoKey() {
-    if (desktopMode || maimemoBusy) return
-    setMaimemoBusy("clear")
-    setMaimemoNotice(null)
-    try {
-      const updated = await updateMaimemoConfig({ clearApiKey: true })
-      setMaimemoApiKeyInput("")
-      setMaimemoClearConfirm(false)
-      if (updated) setMaimemoOverride(updated)
-      setMaimemoNotice({
-        tone: "ok",
-        text: updated?.source === "env"
-          ? "已清空 DB Key，已回退环境变量。"
-          : "已清空 DB Key。",
-      })
-      await loadSystemStatus()
-    } catch (error) {
-      setMaimemoNotice({
-        tone: "error",
-        text: describeMaimemoConfigError(error, "清空 DB Key 失败，请稍后重试。"),
-      })
-    } finally {
-      setMaimemoBusy("")
-    }
-  }
-
-  async function handleTestMaimemo() {
-    if (desktopMode || maimemoBusy) return
-    setMaimemoBusy("test")
-    setMaimemoNotice(null)
-    try {
-      const oneShotKey = maimemoConfigOpen ? maimemoApiKeyInput.trim() : ""
-      const res = await testMaimemoConnection(oneShotKey ? { apiKey: oneShotKey } : {})
-      setMaimemoNotice({
-        tone: res.ok ? "ok" : "error",
-        text: res.ok
-          ? (oneShotKey ? "测试通过（一次性密钥有效，尚未保存）。" : "连通测试通过。")
-          : `连通失败：${formatMaimemoErrorMessage(res.errorMessage || res.status)}`,
-      })
-    } catch (error) {
-      setMaimemoNotice({
-        tone: "error",
-        text: describeMaimemoConfigError(error, "墨墨连通测试失败，请稍后重试。"),
-      })
-    } finally {
-      setMaimemoBusy("")
-    }
-  }
-
-  async function handleSyncMaimemo() {
-    if (maimemoBusy) return
-    setMaimemoBusy("sync")
-    setMaimemoNotice(null)
-    try {
-      await syncMaimemoNow()
-      setMaimemoNotice({ tone: "ok", text: "已触发墨墨立即同步。" })
-      await loadSystemStatus()
-    } catch (error) {
-      setMaimemoNotice({
-        tone: "error",
-        text: describeMaimemoConfigError(error, "墨墨同步失败，请检查配置或稍后重试。"),
-      })
-    } finally {
-      setMaimemoBusy("")
-    }
+  function handleSchedulerItemUpdated(updated: SchedulerItemPayload) {
+    setSchedulersOverride((prev) => {
+      const list = prev ?? snapshot.schedulerItems
+      const idx = list.findIndex((item) => item.id === updated.id)
+      if (idx < 0) return [...list, updated]
+      const copy = [...list]
+      copy[idx] = updated
+      return copy
+    })
   }
 
   async function handleRetryQueue(queue: SystemQueueName, target: { jobId: string } | { all: true }) {
-    if (desktopMode || queueBusyKey) return
+    if (queueBusyKey) return
     const key = "all" in target ? `retry-all-${queue}` : `retry-${target.jobId}`
     setQueueBusyKey(key)
     setQueueNotice(null)
@@ -590,7 +498,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
   }
 
   async function handleConfirmClearQueue() {
-    if (desktopMode || !pendingQueueClear || queueBusyKey) return
+    if (!pendingQueueClear || queueBusyKey) return
     const { queue, jobId } = pendingQueueClear
     const key = jobId ? `clear-${jobId}` : `clear-all-${queue}`
     setQueueBusyKey(key)
@@ -722,215 +630,75 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                 <div>
                   <Server size={14} />
                   <strong>服务拓扑</strong>
+                  <span className="system-section-hint">点击节点展开配置与操作</span>
                 </div>
                 {snapshot.timeZone ? <span>{snapshot.timeZone}</span> : null}
               </header>
-              <div className="system-topology-grid system-topology-grid-8">
-                {snapshot.nodes.map((node) => (
-                  <article
-                    key={node.id}
-                    data-topology-node={node.id}
-                    className={`system-node-card tone-${node.tone}`}
-                  >
-                    <div className="system-node-top">
-                      <strong>{node.title}</strong>
-                      <span className={`system-badge tone-${node.tone}`}>{node.badge}</span>
-                    </div>
-                    {node.detail ? <p className="system-node-detail">{node.detail}</p> : null}
-                    {node.meta ? <p className="system-node-meta">{node.meta}</p> : null}
-                    {node.id === "maimemo" ? (
-                      <div className="system-node-actions">
-                        {!desktopMode ? (
-                          <>
-                            <button
-                              type="button"
-                              className={`system-mini-btn${maimemoConfigOpen ? " active" : ""}`}
-                              data-maimemo-config-toggle="true"
-                              aria-expanded={maimemoConfigOpen}
-                              onClick={openMaimemoConfigPanel}
-                            >
-                              <KeyRound size={11} aria-hidden="true" />
-                              <span>{maimemoConfigOpen ? "收起配置" : "配置 Key"}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="system-mini-btn"
-                              disabled={maimemoBusy !== ""}
-                              onClick={() => void handleTestMaimemo()}
-                            >
-                              <Zap size={11} aria-hidden="true" />
-                              <span>{maimemoBusy === "test" ? "测试中…" : "测试连通"}</span>
-                            </button>
-                          </>
-                        ) : null}
-                        <button
-                          type="button"
-                          className="system-mini-btn"
-                          disabled={maimemoBusy !== ""}
-                          onClick={() => void handleSyncMaimemo()}
-                        >
-                          <RefreshCw size={11} aria-hidden="true" />
-                          <span>{maimemoBusy === "sync" ? "同步中…" : "立即同步"}</span>
-                        </button>
+              <div className="system-topology-grid system-topology-grid-interactive">
+                {snapshot.nodes.map((node) => {
+                  const interactive = INTERACTIVE_TOPOLOGY_NODES.has(node.id)
+                  const selected = activeTopologyNode === node.id
+                    || (node.id === "queues" && queueExpanded && activeTopologyNode === null)
+                  if (!interactive) {
+                    return (
+                      <article
+                        key={node.id}
+                        data-topology-node={node.id}
+                        className={`system-node-card tone-${node.tone}`}
+                      >
+                        <div className="system-node-top">
+                          <strong>{node.title}</strong>
+                          <span className={`system-badge tone-${node.tone}`}>{node.badge}</span>
+                        </div>
+                        {node.detail ? <p className="system-node-detail">{node.detail}</p> : null}
+                        {node.meta ? <p className="system-node-meta">{node.meta}</p> : null}
+                      </article>
+                    )
+                  }
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      data-topology-node={node.id}
+                      data-topology-interactive="true"
+                      aria-expanded={activeTopologyNode === node.id || (node.id === "queues" && queueExpanded)}
+                      className={`system-node-card is-interactive tone-${node.tone}${selected ? " is-selected" : ""}`}
+                      onClick={() => handleTopologyNodeClick(node.id)}
+                    >
+                      <div className="system-node-top">
+                        <strong>{node.title}</strong>
+                        <span className={`system-badge tone-${node.tone}`}>{node.badge}</span>
                       </div>
-                    ) : null}
-                  </article>
-                ))}
+                      {node.detail ? <p className="system-node-detail">{node.detail}</p> : null}
+                      {node.meta ? <p className="system-node-meta">{node.meta}</p> : null}
+                      <span className="system-node-affordance">
+                        {activeTopologyNode === node.id
+                          ? "收起控制面"
+                          : node.id === "queues"
+                            ? (queueExpanded ? "定位失败明细" : "展开队列明细")
+                            : "点击配置"}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
 
-              {maimemoNotice && !maimemoConfigOpen ? (
-                <p
-                  className={`system-inline-feedback${maimemoNotice.tone === "error" ? " is-error" : ""}`}
-                  role={maimemoNotice.tone === "error" ? "alert" : "status"}
-                >
-                  {maimemoNotice.text}
-                </p>
-              ) : null}
-
-              {!desktopMode && maimemoConfigOpen ? (
-                <form
-                  className="system-maimemo-panel"
-                  data-maimemo-config-panel="true"
-                  onSubmit={(event) => void handleSaveMaimemoConfig(event)}
-                >
-                  <div className="system-maimemo-panel-head">
-                    <div>
-                      <strong>墨墨背单词 OpenAPI 配置</strong>
-                      <span className="system-maimemo-meta">
-                        当前来源：{formatMaimemoSourceLabel(snapshot.maimemoTopology?.source)}
-                        {snapshot.maimemoTopology?.maskedKey ? ` · ${snapshot.maimemoTopology.maskedKey}` : ""}
-                      </span>
-                    </div>
-                    {snapshot.maimemoTopology?.source === "db" || snapshot.maimemoTopology?.configured ? (
-                      <button
-                        type="button"
-                        className="system-mini-btn danger"
-                        disabled={maimemoBusy !== ""}
-                        onClick={() => setMaimemoClearConfirm((v) => !v)}
-                      >
-                        <Trash2 size={11} aria-hidden="true" />
-                        <span>清空 DB Key</span>
-                      </button>
-                    ) : null}
-                  </div>
-
-                  <div className="system-maimemo-fields">
-                    <label className="system-maimemo-field system-maimemo-field-key">
-                      <span>新 API Key（留空保持当前）</span>
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={maimemoApiKeyInput}
-                        placeholder="输入墨墨 OpenAPI Token，保存后不回显"
-                        aria-label="墨墨 API Key"
-                        disabled={maimemoBusy !== ""}
-                        onChange={(event) => setMaimemoApiKeyInput(event.target.value)}
-                      />
-                    </label>
-                    <label className="system-maimemo-field">
-                      <span>词书备注（可选）</span>
-                      <input
-                        type="text"
-                        maxLength={100}
-                        value={maimemoBookInput}
-                        placeholder="如：英语一核心"
-                        aria-label="墨墨词书备注"
-                        disabled={maimemoBusy !== ""}
-                        onChange={(event) => setMaimemoBookInput(event.target.value)}
-                      />
-                    </label>
-                    <label className="system-maimemo-field">
-                      <span>每日目标（可选）</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={100000}
-                        value={maimemoDailyGoalInput}
-                        placeholder="如：50"
-                        aria-label="墨墨每日目标"
-                        disabled={maimemoBusy !== ""}
-                        onChange={(event) => setMaimemoDailyGoalInput(event.target.value)}
-                      />
-                    </label>
-                    <label className="system-maimemo-field">
-                      <span>缓存秒数（15–86400）</span>
-                      <input
-                        type="number"
-                        min={15}
-                        max={86400}
-                        value={maimemoCacheSecondsInput}
-                        placeholder="默认 90"
-                        aria-label="墨墨缓存秒数"
-                        disabled={maimemoBusy !== ""}
-                        onChange={(event) => setMaimemoCacheSecondsInput(event.target.value)}
-                      />
-                    </label>
-                  </div>
-
-                  {maimemoClearConfirm ? (
-                    <div className="system-confirm-bar" role="region" aria-label="确认清空墨墨 DB Key">
-                      <span>确认清空 DB Key 并立即回退环境变量？</span>
-                      <div className="system-confirm-actions">
-                        <button
-                          type="button"
-                          className="system-mini-btn"
-                          disabled={maimemoBusy !== ""}
-                          onClick={() => setMaimemoClearConfirm(false)}
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          className="system-mini-btn danger active"
-                          disabled={maimemoBusy !== ""}
-                          onClick={() => void handleClearMaimemoKey()}
-                        >
-                          {maimemoBusy === "clear" ? "清空中…" : "确认清空"}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  <div className="system-maimemo-panel-foot">
-                    <div className="system-maimemo-feedback-slot">
-                      {maimemoNotice ? (
-                        <span
-                          className={`system-inline-feedback${maimemoNotice.tone === "error" ? " is-error" : ""}`}
-                          role={maimemoNotice.tone === "error" ? "alert" : "status"}
-                        >
-                          {maimemoNotice.text}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="system-maimemo-buttons">
-                      <button
-                        type="button"
-                        className="system-mini-btn"
-                        disabled={maimemoBusy !== ""}
-                        onClick={() => void handleTestMaimemo()}
-                      >
-                        <Zap size={11} aria-hidden="true" />
-                        <span>{maimemoBusy === "test" ? "测试中…" : "测试连通"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="system-mini-btn"
-                        disabled={maimemoBusy !== ""}
-                        onClick={() => void handleSyncMaimemo()}
-                      >
-                        <RefreshCw size={11} aria-hidden="true" />
-                        <span>{maimemoBusy === "sync" ? "同步中…" : "立即同步"}</span>
-                      </button>
-                      <button
-                        type="submit"
-                        className="system-mini-btn primary"
-                        disabled={maimemoBusy !== ""}
-                      >
-                        <span>{maimemoBusy === "save" ? "保存中…" : "保存配置"}</span>
-                      </button>
-                    </div>
-                  </div>
-                </form>
+              {activeTopologyNode ? (
+                <TopologyControlPanel
+                  activeNode={activeTopologyNode}
+                  maimemo={snapshot.maimemoTopology}
+                  orca={snapshot.orcaConfig}
+                  telegram={snapshot.telegramConfig}
+                  llm={snapshot.llmConfig}
+                  schedulers={snapshot.schedulerItems}
+                  onClose={() => setActiveTopologyNode(null)}
+                  onMaimemoUpdated={setMaimemoOverride}
+                  onOrcaUpdated={setOrcaConfigOverride}
+                  onTelegramUpdated={setTelegramConfigOverride}
+                  onLlmUpdated={setLlmConfigOverride}
+                  onSchedulerUpdated={handleSchedulerItemUpdated}
+                  onReloadAll={loadSystemStatus}
+                />
               ) : null}
             </section>
 
@@ -942,20 +710,32 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                     <strong>定时任务</strong>
                   </div>
                 </header>
-                <div className="system-list">
-                  {snapshot.schedulers.map((scheduler) => (
-                    <div key={scheduler.id} className="system-list-row">
-                      <div>
-                        <strong>{scheduler.label}</strong>
-                        {scheduler.detail ? <small>{scheduler.detail}</small> : null}
+                {snapshot.schedulerItems.length > 0 ? (
+                  <div className="system-schedulers-embedded">
+                    <SchedulersControlPanel
+                      schedulers={snapshot.schedulerItems}
+                      onUpdated={handleSchedulerItemUpdated}
+                      onReloadAll={loadSystemStatus}
+                      embedded
+                    />
+                  </div>
+                ) : (
+                  <div className="system-list">
+                    {snapshot.schedulers.map((scheduler) => (
+                      <div key={scheduler.id} className="system-list-row">
+                        <div>
+                          <strong>{scheduler.label}</strong>
+                          {scheduler.detail ? <small>{scheduler.detail}</small> : null}
+                        </div>
+                        <span className={`system-badge tone-${scheduler.tone}`}>{scheduler.statusLabel}</span>
                       </div>
-                      <span className={`system-badge tone-${scheduler.tone}`}>{scheduler.statusLabel}</span>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </section>
 
               <section
+                ref={queuesSectionRef}
                 className={`system-section system-queues-section${hasQueueFailures ? " has-failures" : ""}`}
                 aria-label="后台队列健康度"
                 data-queue-expanded={queueExpanded ? "true" : "false"}
@@ -1008,7 +788,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                                 ? "未上报"
                                 : `待 ${queue.pending ?? 0} / 败 ${queue.failed ?? 0}`}
                             </span>
-                            {!desktopMode && (queue.failed ?? 0) > 0 ? (
+                            {(queue.failed ?? 0) > 0 ? (
                               <>
                                 <button
                                   type="button"
@@ -1038,114 +818,112 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                       ))}
                     </div>
 
-                    {!desktopMode ? (
-                      <div className="system-queue-failures-box">
-                        <div className="system-queue-filter-bar" role="group" aria-label="按队列筛选失败明细">
-                          {QUEUE_FILTER_OPTIONS.map((opt) => {
-                            const count = opt.id === "all"
-                              ? snapshot.queueFailures.length
-                              : snapshot.queueFailures.filter((item) => item.queue === opt.id).length
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                className={`system-queue-filter-pill${queueFilter === opt.id ? " active" : ""}`}
-                                aria-pressed={queueFilter === opt.id}
-                                onClick={() => setQueueFilter(opt.id)}
-                              >
-                                <span>{opt.label}</span>
-                                {count > 0 ? <small>{count}</small> : null}
-                              </button>
-                            )
-                          })}
-                        </div>
-
-                        {pendingQueueClear ? (
-                          <div className="system-confirm-bar" role="region" aria-label="确认清理失败任务">
-                            <span>确认清理「{pendingQueueClear.label}」？原审计与历史记录将保留。</span>
-                            <div className="system-confirm-actions">
-                              <button
-                                type="button"
-                                className="system-mini-btn"
-                                disabled={queueBusyKey !== ""}
-                                onClick={() => setPendingQueueClear(null)}
-                              >
-                                取消
-                              </button>
-                              <button
-                                type="button"
-                                className="system-mini-btn danger active"
-                                disabled={queueBusyKey !== ""}
-                                onClick={() => void handleConfirmClearQueue()}
-                              >
-                                {queueBusyKey.startsWith("clear-") ? "清理中…" : "确认清理"}
-                              </button>
-                            </div>
-                          </div>
-                        ) : null}
-
-                        {queueNotice ? (
-                          <p
-                            className={`system-inline-feedback${queueNotice.tone === "error" ? " is-error" : ""}`}
-                            role={queueNotice.tone === "error" ? "alert" : "status"}
-                          >
-                            {queueNotice.text}
-                          </p>
-                        ) : null}
-
-                        {filteredQueueFailures.length === 0 ? (
-                          <p className="system-queue-empty">暂无待排查的失败明细</p>
-                        ) : (
-                          <div className="system-queue-failure-list">
-                            {filteredQueueFailures.map((item) => (
-                              <div
-                                key={`${item.queue}-${item.id}`}
-                                className="system-queue-failure-row"
-                                data-queue-failure-id={item.id}
-                              >
-                                <div className="system-queue-failure-main">
-                                  <div className="system-queue-failure-head">
-                                    <span className="system-queue-tag">{formatQueueLabel(item.queue)}</span>
-                                    <strong>{formatQueueKindLabel(item.kind)}</strong>
-                                    <span className="system-queue-error-code">{formatQueueFailureError(item.errorMessage)}</span>
-                                  </div>
-                                  <small className="system-queue-failure-meta">
-                                    尝试 {item.attempts} 次
-                                    {item.updatedAt ? ` · ${formatEventTime(item.updatedAt)}` : ""}
-                                    {!item.retryable ? " · 不可从 Web 重试" : ""}
-                                  </small>
-                                </div>
-                                <div className="system-queue-failure-actions">
-                                  <button
-                                    type="button"
-                                    className="system-mini-btn"
-                                    disabled={!item.retryable || queueBusyKey !== ""}
-                                    title={item.retryable ? "重试此失败任务" : "受限来源或已归档会话不支持从 Web 重试"}
-                                    onClick={() => void handleRetryQueue(item.queue, { jobId: item.id })}
-                                  >
-                                    <RotateCcw size={11} aria-hidden="true" />
-                                    <span>{queueBusyKey === `retry-${item.id}` ? "重试中…" : "重试"}</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="system-mini-btn danger"
-                                    disabled={queueBusyKey !== ""}
-                                    onClick={() => setPendingQueueClear({
-                                      queue: item.queue,
-                                      jobId: item.id,
-                                      label: `${formatQueueLabel(item.queue)} · ${formatQueueKindLabel(item.kind)}`,
-                                    })}
-                                  >
-                                    <Trash2 size={11} aria-hidden="true" />
-                                    <span>清除</span>
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                    <div className="system-queue-failures-box">
+                      <div className="system-queue-filter-bar" role="group" aria-label="按队列筛选失败明细">
+                        {QUEUE_FILTER_OPTIONS.map((opt) => {
+                          const count = opt.id === "all"
+                            ? snapshot.queueFailures.length
+                            : snapshot.queueFailures.filter((item) => item.queue === opt.id).length
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className={`system-queue-filter-pill${queueFilter === opt.id ? " active" : ""}`}
+                              aria-pressed={queueFilter === opt.id}
+                              onClick={() => setQueueFilter(opt.id)}
+                            >
+                              <span>{opt.label}</span>
+                              {count > 0 ? <small>{count}</small> : null}
+                            </button>
+                          )
+                        })}
                       </div>
-                    ) : null}
+
+                      {pendingQueueClear ? (
+                        <div className="system-confirm-bar" role="region" aria-label="确认清理失败任务">
+                          <span>确认清理「{pendingQueueClear.label}」？原审计与历史记录将保留。</span>
+                          <div className="system-confirm-actions">
+                            <button
+                              type="button"
+                              className="system-mini-btn"
+                              disabled={queueBusyKey !== ""}
+                              onClick={() => setPendingQueueClear(null)}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="system-mini-btn danger active"
+                              disabled={queueBusyKey !== ""}
+                              onClick={() => void handleConfirmClearQueue()}
+                            >
+                              {queueBusyKey.startsWith("clear-") ? "清理中…" : "确认清理"}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {queueNotice ? (
+                        <p
+                          className={`system-inline-feedback${queueNotice.tone === "error" ? " is-error" : ""}`}
+                          role={queueNotice.tone === "error" ? "alert" : "status"}
+                        >
+                          {queueNotice.text}
+                        </p>
+                      ) : null}
+
+                      {filteredQueueFailures.length === 0 ? (
+                        <p className="system-queue-empty">暂无待排查的失败明细</p>
+                      ) : (
+                        <div className="system-queue-failure-list">
+                          {filteredQueueFailures.map((item) => (
+                            <div
+                              key={`${item.queue}-${item.id}`}
+                              className="system-queue-failure-row"
+                              data-queue-failure-id={item.id}
+                            >
+                              <div className="system-queue-failure-main">
+                                <div className="system-queue-failure-head">
+                                  <span className="system-queue-tag">{formatQueueLabel(item.queue)}</span>
+                                  <strong>{formatQueueKindLabel(item.kind)}</strong>
+                                  <span className="system-queue-error-code">{formatQueueFailureError(item.errorMessage)}</span>
+                                </div>
+                                <small className="system-queue-failure-meta">
+                                  尝试 {item.attempts} 次
+                                  {item.updatedAt ? ` · ${formatEventTime(item.updatedAt)}` : ""}
+                                  {!item.retryable ? " · 不可重试" : ""}
+                                </small>
+                              </div>
+                              <div className="system-queue-failure-actions">
+                                <button
+                                  type="button"
+                                  className="system-mini-btn"
+                                  disabled={!item.retryable || queueBusyKey !== ""}
+                                  title={item.retryable ? "重试此失败任务" : "受限来源或已归档会话不支持重试"}
+                                  onClick={() => void handleRetryQueue(item.queue, { jobId: item.id })}
+                                >
+                                  <RotateCcw size={11} aria-hidden="true" />
+                                  <span>{queueBusyKey === `retry-${item.id}` ? "重试中…" : "重试"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="system-mini-btn danger"
+                                  disabled={queueBusyKey !== ""}
+                                  onClick={() => setPendingQueueClear({
+                                    queue: item.queue,
+                                    jobId: item.id,
+                                    label: `${formatQueueLabel(item.queue)} · ${formatQueueKindLabel(item.kind)}`,
+                                  })}
+                                >
+                                  <Trash2 size={11} aria-hidden="true" />
+                                  <span>清除</span>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </section>
@@ -1161,9 +939,18 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                     </strong>
                     {snapshot.orcaSync.detail ? <small>{snapshot.orcaSync.detail}</small> : null}
                   </div>
-                  <span className={`system-badge tone-${snapshot.orcaSync.tone}`}>
-                    {snapshot.orcaSync.badge}
-                  </span>
+                  <div className="system-queue-row-right">
+                    <span className={`system-badge tone-${snapshot.orcaSync.tone}`}>
+                      {snapshot.orcaSync.badge}
+                    </span>
+                    <button
+                      type="button"
+                      className="system-mini-btn"
+                      onClick={() => setActiveTopologyNode((cur) => cur === "orca" ? null : "orca")}
+                    >
+                      <span>配置</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>
@@ -1293,6 +1080,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
         ) : null}
 
         {tab === "models" ? <AiModelsPage embedded /> : null}
+        {tab === "hotkeys" ? <HotkeysSettingsPanel /> : null}
         {tab === "settings" ? <AiSettingsPage embedded /> : null}
       </section>
     </main>

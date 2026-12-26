@@ -5,8 +5,12 @@ import java.time.format.DateTimeFormatter
 
 internal data class StudyDates(
   val today: LocalDate, val selected: LocalDate, val server: ZoneId, val device: ZoneId,
-  val wordDay: LocalDate = today,
+  val naturalDay: LocalDate = today,
 ) {
+  fun resolved(overview: StudyOverview?) = copy(today = runCatching {
+    LocalDate.parse(overview?.currentStudyDate)
+  }.getOrDefault(today))
+
   val monday get() = today.with(DayOfWeek.MONDAY)
   // Query the server dates that cover the device's visible day, including DST changes.
   val range get() = CalendarRange(
@@ -83,8 +87,8 @@ internal data class BlockDraft(
       to == OffsetDateTime.parse(original.endsAt).toLocalTime()) {
       return BlockWrite(title = title.trim().ifEmpty { original.title }, status = "scheduled".takeIf { reopen })
     }
-    val start = date.atTime(from).atZone(zone)
-    val end = date.atTime(to).atZone(zone)
+    val start = date.plusDays(if (from.hour < 3) 1 else 0).atTime(from).atZone(zone)
+    val end = start.toLocalDate().atTime(to).atZone(zone)
     if (start.toLocalTime() != from || end.toLocalTime() != to || !end.isAfter(start)) return null
     val format = DateTimeFormatter.ISO_OFFSET_DATE_TIME
     return BlockWrite(

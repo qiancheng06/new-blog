@@ -37,6 +37,7 @@ export interface PersonaSnapshotSchedulerSnapshot {
 
 export interface PersonaSnapshotSchedulerOptions {
   enabled?: boolean
+  catchUp?: boolean
   timeZone?: string
   localTime?: string
   now?: () => Date
@@ -209,7 +210,8 @@ export function startPersonaSnapshotScheduler(
 
   activeScheduler = controller
   schedulerSnapshot = emptySnapshot("idle")
-  void execute(getLatestScheduledDate(now(), localTime, timeZone))
+  if (options.catchUp === false) scheduleDaily()
+  else void controller.runNow()
   return controller
 }
 

@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import java.time.Instant
-import java.time.LocalTime
 import java.time.ZoneId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,7 +128,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       while (true) {
         value = Instant.now()
-        delay(minOf(60_000L, 86_400_000L - LocalTime.now().toNanoOfDay() / 1_000_000))
+        delay(60_000L - value.toEpochMilli() % 60_000L)
       }
     }
   }
@@ -138,7 +137,9 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
 
-  LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.conversations.refresh() }
+  key(personaState.calendarKey) {
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.conversations.refresh() }
+  }
 
   LaunchedEffect(personaState.calendarKey) {
     val deviceId = personaState.calendarKey
@@ -162,33 +163,69 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     }
   }
 
-  Scaffold(
-    snackbarHost = { SnackbarHost(notices) },
-    containerColor = MaterialTheme.colorScheme.background,
-    bottomBar = {
-      if (!WindowInsets.isImeVisible) PersonaBottomBar(
-        selectedRoute = currentRoute,
-        hasUpdate = personaState.paired && update.release != null,
-        onNavigate = { route ->
-          nav.navigate(route) {
-            popUpTo("today") { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+  val navigate: (String) -> Unit = { route ->
+    if (route != currentRoute) nav.navigate(route) {
+      popUpTo("today") { saveState = true }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+  val hasUpdate = personaState.paired && update.release != null
+  BoxWithConstraints(Modifier.fillMaxSize()) {
+    val wide = useRail(maxWidth.value)
+    Scaffold(
+      snackbarHost = { SnackbarHost(notices) },
+      bottomBar = {
+        if (!wide && !WindowInsets.isImeVisible) PersonaBottomBar(currentRoute, hasUpdate, navigate) { add(AddMode.Event) }
+      },
+    ) { padding ->
+      Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+        if (wide) PersonaRail(currentRoute, hasUpdate, navigate) { add(AddMode.Event) }
+        NavHost(navController = nav, startDestination = "today", modifier = Modifier.weight(1f)) {
+          composable("today") {
+            key(personaState.calendarKey) {
+              TodayScreen(calendar, persona.todos, persona.study, now, add, wide) { ChatScreen(persona, calendar, true) }
+            }
           }
-        },
-        onAdd = { add(AddMode.Event) },
-      )
-    },
-  ) { padding ->
-    NavHost(navController = nav, startDestination = "today", modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding()) {
-      composable("today") { TodayScreen(calendar, persona.todos, persona.study, now, add) }
-      composable("tools") { ToolsScreen() }
-      composable("chat") { ChatScreen(persona, calendar) }
-      composable("settings") { SettingsScreen(persona) }
+          composable("tools") { ToolsScreen() }
+          composable("chat") { ChatScreen(persona, calendar) }
+          composable("settings") {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+              Box(Modifier.widthIn(max = 720.dp)) { SettingsScreen(persona) }
+            }
+          }
+        }
+      }
     }
   }
 
   editor.draft?.let { QuickAddSheet(it, persona, calendar, today) }
+}
+
+internal fun useRail(widthDp: Float) = widthDp >= 600f
+
+@Composable
+private fun PersonaRail(route: String, update: Boolean, navigate: (String) -> Unit, add: () -> Unit) {
+  val colors = MaterialTheme.colorScheme
+  NavigationRail(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+      horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Surface(shape = CircleShape, color = colors.primaryContainer) {
+        Icon(Icons.Outlined.Spa, "Today", Modifier.padding(10.dp).size(26.dp), tint = colors.primary)
+      }
+      destinations.forEachIndexed { index, item ->
+        if (index == 2) FloatingActionButton(add, shape = CircleShape, containerColor = colors.primary) {
+          Icon(Icons.Outlined.Add, "快速记录")
+        }
+        NavigationRailItem(route == item.route, { navigate(item.route) }, icon = {
+          if (update && item.route == "settings") BadgedBox(badge = { Badge() }) {
+            Icon(item.icon, "发现新版")
+          } else Icon(item.icon, null)
+        }, label = { Text(item.label) }, colors = NavigationRailItemDefaults.colors(
+          indicatorColor = colors.primary, selectedIconColor = colors.onPrimary, selectedTextColor = colors.primary))
+      }
+    }
+  }
 }
 
 @Composable
@@ -233,12 +270,12 @@ private fun PersonaBottomBar(selectedRoute: String, hasUpdate: Boolean, onNaviga
 }
 
 @Composable
-private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel) {
+private fun ChatScreen(viewModel: PersonaViewModel, calendar: CalendarViewModel, embedded: Boolean = false) {
   val state by viewModel.state.collectAsState()
   val chats = viewModel.conversations
   key(chats) {
     val directory by chats.state.collectAsState()
-    LaunchedEffect(chats) { chats.refresh() }
+    if (!embedded) LaunchedEffect(chats) { chats.refresh() }
     directory.history?.let { history ->
       key(history) {
         ConversationScreen(state, chats, directory, history) { action, direct ->
@@ -267,79 +304,83 @@ private fun ConversationScreen(
   }
   LaunchedEffect(newest) { if (follow) scroll.scrollToItem(0) }
 
-  Column(Modifier.fillMaxSize()) {
-    ConversationHeader(chats, directory, chat.refreshing, state.paired)
-    (chat.notice ?: directory.error)?.let { Text(it, Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall) }
-    // The bottom is index zero. Older pages extend the far end, leaving the
-    // visible turn and offset intact even when the history button disappears.
-    LazyColumn(
-      state = scroll, modifier = Modifier.weight(1f).fillMaxWidth(),
-      reverseLayout = true,
-      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
-    ) {
-      if (turns.isEmpty()) item { ChatBubble(false, "今天想聊什么？") }
-      items(turns.asReversed(), key = { it.key }) { turn ->
-        val local = turn.mine(state.deviceId)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          if (!local) turn.origin.badge?.let { badge ->
-            Text(badge, Modifier.align(Alignment.End).padding(end = 8.dp),
-              color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-          }
-          ChatBubble(true, turn.userText)
-          turn.replyText?.let {
-            ChatBubble(false, it)
-            if (turn.status == "succeeded" && turn.injectedMemories.isNotEmpty()) {
-              ReferenceChip(turn.injectedMemories)
+  // A landscape IME can leave less room than the header and composer together.
+  BoxWithConstraints(Modifier.fillMaxSize()) {
+    val short = maxHeight < 190.dp
+    Column(Modifier.fillMaxSize()) {
+      if (!short) ConversationHeader(chats, directory, chat.refreshing, state.paired)
+      if (!short) (chat.notice ?: directory.error)?.let { Text(it, Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall) }
+      // The bottom is index zero. Older pages extend the far end, leaving the
+      // visible turn and offset intact even when the history button disappears.
+      LazyColumn(
+        state = scroll, modifier = Modifier.weight(1f).fillMaxWidth(),
+        reverseLayout = true,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+      ) {
+        if (turns.isEmpty()) item { ChatBubble(false, "今天想聊什么？") }
+        items(turns.asReversed(), key = { it.key }) { turn ->
+          val local = turn.mine(state.deviceId)
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!local) turn.origin.badge?.let { badge ->
+              Text(badge, Modifier.align(Alignment.End).padding(end = 8.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
-          }
-          if (turn.status == "failed" && !(local && chat.sendingId != null && turn.clientRequestId == chat.sendingId)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text("消息处理失败", color = MaterialTheme.colorScheme.error)
-              if (!chat.archived && turn.retryable(state.deviceId)) TextButton(onClick = { history.submit(turn) }, enabled = !state.busy && !sending) {
-                Text("重试")
+            ChatBubble(true, turn.userText)
+            turn.replyText?.let {
+              ChatBubble(false, it)
+              if (turn.status == "succeeded" && turn.injectedMemories.isNotEmpty()) {
+                ReferenceChip(turn.injectedMemories)
               }
             }
-          } else if (turn.status != "succeeded") {
-            Text("正在思考…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (turn.status == "failed" && !(local && chat.sendingId != null && turn.clientRequestId == chat.sendingId)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("消息处理失败", color = MaterialTheme.colorScheme.error)
+                if (!chat.archived && turn.retryable(state.deviceId)) TextButton(onClick = { history.submit(turn) }, enabled = !state.busy && !sending) {
+                  Text("重试")
+                }
+              }
+            } else if (turn.status != "succeeded") {
+              Text("正在思考…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            turn.actions.forEach { action ->
+              val status = statuses[action.actionId] ?: ActionStatus()
+              ChatActionCard(action, status, local, chat.archived,
+                confirm = { direct -> confirm(action, direct) },
+                ignore = { history.resolve(action, confirm = false) },
+                undo = { history.undo(action) })
+            }
           }
-          turn.actions.forEach { action ->
-            val status = statuses[action.actionId] ?: ActionStatus()
-            ChatActionCard(action, status, local, chat.archived,
-              confirm = { direct -> confirm(action, direct) },
-              ignore = { history.resolve(action, confirm = false) },
-              undo = { history.undo(action) })
+        }
+        if (chat.snapshot.hasMoreBefore) item(key = "history") {
+          TextButton(onClick = history::earlier, enabled = !chat.loadingBefore, modifier = Modifier.fillMaxWidth()) {
+            Text(if (chat.loadingBefore) "加载中…" else "加载更早记录")
           }
         }
       }
-      if (chat.snapshot.hasMoreBefore) item(key = "history") {
-        TextButton(onClick = history::earlier, enabled = !chat.loadingBefore, modifier = Modifier.fillMaxWidth()) {
-          Text(if (chat.loadingBefore) "加载中…" else "加载更早记录")
+      if (chat.archived) Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("对话已归档，恢复后可操作", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        directory.index.current?.let { item ->
+          TextButton(onClick = { chats.restore(item) }, enabled = !directory.writing) { Text("恢复对话") }
         }
+      } else Row(
+        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        OutlinedTextField(
+          value = chat.draft, onValueChange = history::draft, modifier = Modifier.weight(1f),
+          placeholder = { Text("说点什么…") }, maxLines = if (short) 1 else 4, shape = RoundedCornerShape(24.dp), readOnly = sending,
+        )
+        Spacer(Modifier.width(8.dp))
+        FilledIconButton(
+          onClick = { history.submit() },
+          enabled = chat.draft.isNotBlank() && !state.busy && !sending,
+          modifier = Modifier.size(48.dp),
+        ) { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送") }
       }
-    }
-    if (chat.archived) Row(
-      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text("对话已归档，恢复后可操作", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-      directory.index.current?.let { item ->
-        TextButton(onClick = { chats.restore(item) }, enabled = !directory.writing) { Text("恢复对话") }
-      }
-    } else Row(
-      modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      OutlinedTextField(
-        value = chat.draft, onValueChange = history::draft, modifier = Modifier.weight(1f),
-        placeholder = { Text("说点什么…") }, maxLines = 4, shape = RoundedCornerShape(24.dp), readOnly = sending,
-      )
-      Spacer(Modifier.width(8.dp))
-      FilledIconButton(
-        onClick = { history.submit() },
-        enabled = chat.draft.isNotBlank() && !state.busy && !sending,
-        modifier = Modifier.size(48.dp),
-      ) { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送") }
     }
   }
 }
@@ -461,6 +502,7 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
         }
       }
     }
+    if (state.paired) key(viewModel.projects) { ProjectSettings(viewModel.projects) }
     if (state.paired) key(viewModel.memories) { MemorySettings(viewModel.memories) }
     Card {
       ListItem(

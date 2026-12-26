@@ -208,6 +208,7 @@ CREATE TABLE IF NOT EXISTS topics (
 CREATE INDEX IF NOT EXISTS idx_topics_last_active ON topics(last_active_at DESC);
 
 CREATE TABLE IF NOT EXISTS projects (
+  orca_binding_json TEXT,
   allow_bot_auto_progress INTEGER NOT NULL DEFAULT 1 CHECK(allow_bot_auto_progress IN (0,1)),
   manual_stage TEXT,
   manual_percent INTEGER,
@@ -231,6 +232,28 @@ CREATE TABLE IF NOT EXISTS projects (
     (status = 'archived' AND completed_at IS NULL AND archived_at IS NOT NULL)
   )
 );
+
+CREATE TABLE IF NOT EXISTS orca_commands (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  action TEXT NOT NULL CHECK(action IN ('answer_needs_you','dispatch_task','request_sync')),
+  target_type TEXT NOT NULL CHECK(target_type IN ('group','bot')),
+  target_name TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  context_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','claimed','succeeded','failed','expired')),
+  requested_by TEXT NOT NULL CHECK(requested_by IN ('web','windows','android')),
+  result_summary TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  claimed_at TEXT,
+  completed_at TEXT,
+  expires_at TEXT NOT NULL,
+  lease_hash TEXT,
+  receipt_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_orca_claim ON orca_commands(status,created_at);
+CREATE INDEX IF NOT EXISTS idx_orca_history ON orca_commands(project_id,created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_projects_status_updated
   ON projects(status, updated_at DESC);
@@ -804,4 +827,10 @@ CREATE TABLE IF NOT EXISTS timetable_overrides (
   CHECK((action = 'cancel' AND new_date IS NULL AND new_start_time IS NULL AND new_end_time IS NULL AND new_location IS NULL)
      OR (action = 'reschedule' AND new_date IS NOT NULL AND new_start_time IS NOT NULL
          AND new_end_time IS NOT NULL AND new_end_time > new_start_time))
+);
+
+-- JSON contains only explicitly set fields. Missing fields inherit startup defaults.
+CREATE TABLE IF NOT EXISTS runtime_settings (
+  scope TEXT PRIMARY KEY,
+  overrides TEXT NOT NULL CHECK (json_valid(overrides) AND json_type(overrides) = 'object')
 );

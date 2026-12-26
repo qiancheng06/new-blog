@@ -2,7 +2,7 @@ import { z } from "zod"
 import { run } from "../../infra/db/pool.js"
 import { insertBlock, occupied, type NewBlock } from "./blocks.js"
 import { findPlan, listBlocks, requirePlan, subjects, type Block } from "./plan.js"
-import { addDays, instant, minute, monday, range, rangeFields, timestamp, type Conflict } from "./time.js"
+import { addDays, instant, minute, monday, range, rangeFields, timestamp, studyDay, type Conflict } from "./time.js"
 
 const buffer = 15 * minute
 const rangeInput = z.strictObject(rangeFields)
@@ -50,7 +50,7 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
   const plan = requirePlan()
   const window = range(input)
   const { startDate, endDate } = window
-  const first = monday(startDate)
+  const first = monday(studyDay(instant(startDate, window.dayStart)))
   const last = monday(endDate)
   const active = subjects(plan.id).filter(s => !s.archived && s.activationState === "active")
   const retained: Block[] = []
@@ -58,7 +58,7 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
   // Count the whole week even for a partial request. Include neighboring
   // dates in the occupancy query for the buffer at midnight.
   for (const b of listBlocks(plan.id, addDays(first, -1), addDays(last, 7))) {
-    if (input.replaceAuto && b.date >= startDate && b.date <= endDate && !b.outlineNodeId && b.source === "auto" && b.status === "scheduled") {
+    if (input.replaceAuto && b.startsAt.slice(0, 10) >= startDate && b.startsAt.slice(0, 10) <= endDate && !b.outlineNodeId && b.source === "auto" && b.status === "scheduled") {
       replacedIds.push(b.id)
     } else if (b.status !== "skipped") retained.push(b)
   }
@@ -77,10 +77,18 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
 
   const proposed: NewBlock[] = []
   let next = -Infinity
-  for (let date = startDate; date <= endDate; date = addDays(date, 1)) {
+  // Split windows at the learning boundary before charging daily and weekly quotas.
+  const windowsByDay = slots.flatMap(slot => {
+    const start = Date.parse(slot.startsAt)
+    const end = Date.parse(slot.endsAt)
+    const cutoff = instant(slot.date, "03:00")
+    const part = (a: number, b: number) => ({ date: studyDay(a), startsAt: timestamp(a), endsAt: timestamp(b) })
+    return start < cutoff && end > cutoff ? [part(start, cutoff), part(cutoff, end)] : [part(start, end)]
+  })
+  for (const date of new Set(windowsByDay.map(slot => slot.date))) {
     const quotas = weeks.get(monday(date))!
     let daily = plan.dailyTargetMinutes - (days.get(date) ?? 0)
-    const windows = slots.filter(s => s.date === date).map(s => {
+    const windows = windowsByDay.filter(s => s.date === date).map(s => {
       const hour = Number(s.startsAt.slice(11, 13))
       const period = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"
       return { period, cursor: Math.max(next, Date.parse(s.startsAt)), end: Date.parse(s.endsAt) }
@@ -125,7 +133,7 @@ export function generateSchedule(input: z.infer<typeof generateInput>) {
   }
   return {
     dryRun: input.dryRun, replaceAuto: input.replaceAuto, ...window, replacedIds,
-    blocks: input.dryRun ? proposed.map(b => ({ ...b, dayOffset: 0, id: null, createdAt: null, updatedAt: null })) : proposed.map(b => insertBlock(b)),
+    blocks: input.dryRun ? proposed.map(b => ({ ...b, dayOffset: b.date === b.startsAt.slice(0, 10) ? 0 : 1, id: null, createdAt: null, updatedAt: null })) : proposed.map(b => insertBlock(b)),
     generatedMinutes: proposed.reduce((sum, b) => sum + b.durationMinutes, 0),
     weeks: Array.from(weeks, ([weekStart, bySubject]) => ({ weekStart, bySubject })),
   }

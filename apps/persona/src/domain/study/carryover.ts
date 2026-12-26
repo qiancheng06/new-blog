@@ -3,7 +3,7 @@ import { withTransaction } from "../../infra/db/pool.js"
 import { instantField, saveBlock } from "./blocks.js"
 import { type Block, findPlan, listBlocks, requireBlock, subjects } from "./plan.js"
 import { getStudyRange } from "./schedule.js"
-import { addDays, dateField, minute, StudyError, timestamp, today } from "./time.js"
+import { addDays, dateField, minute, StudyError, timestamp, studyDay, today } from "./time.js"
 
 const windowDays = 7
 const single = z.discriminatedUnion("action", [
@@ -53,7 +53,9 @@ function reschedule(block: Block, date: string, startsAt?: string, endsAt?: stri
   const { subjectId, title, durationMinutes, outlineNodeId, outlineStep } = block
   const now = Date.now()
   if (!startsAt || !endsAt) {
-    const { freeSlots } = getStudyRange({ startDate: date, dayStart: "09:30", dayEnd: "23:30" })
+    const { freeSlots } = getStudyRange(date < today()
+      ? { startDate: addDays(date, 1), dayStart: "00:00", dayEnd: "03:00" }
+      : { startDate: date, dayStart: "09:30", dayEnd: "23:30" })
     const earliest = Math.ceil(now / minute) * minute
     for (const slot of freeSlots) {
       const start = Math.max(earliest, Date.parse(slot.startsAt))
@@ -68,22 +70,22 @@ function reschedule(block: Block, date: string, startsAt?: string, endsAt?: stri
   if (Date.parse(startsAt) < now) throw new StudyError("顺延时间不能早于当前时间")
   const replacement = saveBlock({ subjectId, title, date, startsAt, endsAt, durationMinutes, outlineNodeId, outlineStep },
     undefined, { previous: block.notes, reason: "顺延自 " + block.date })
-  return { block: skip(block, "已顺延至 " + date), replacement }
+  return { block: skip(block, "已顺延至 " + replacement.date), replacement }
 }
 
 export function carryBlock(id: string, input: unknown) {
   const options = single.parse(input)
-  const date = today()
+  const date = studyDay()
   const block = expired(id, date)
   if (options.action === "complete") return { block: saveBlock({ status: "done" }, id) }
   if (options.action === "dismiss") return { block: skip(block, "已弹性跳过") }
-  const { targetDate = date, startsAt, endsAt } = options
+  const { startsAt, endsAt, targetDate = startsAt ? studyDay(Date.parse(startsAt)) : date } = options
   if (targetDate < date || !!startsAt !== !!endsAt) throw new StudyError("请指定有效目标日期和成对起止时间")
   return reschedule(block, targetDate, startsAt, endsAt)
 }
 
 export function carryBatch(input: unknown) {
-  const date = today()
+  const date = studyDay()
   const { targetDate = date, blockIds } = batch.parse(input)
   if (targetDate < date) throw new StudyError("目标日期不能早于今天")
   const plan = findPlan()

@@ -9,6 +9,7 @@ import {
 import { deviceEventVisible } from "./events.js"
 import { isReviewableText } from "./visible-content.js"
 import { studySummary } from "../domain/study/progress.js"
+import { studyDay } from "../domain/study/time.js"
 
 interface ReviewOptions {
   date?: string
@@ -102,7 +103,7 @@ function readDailyReview(options: ReviewOptions, device: boolean) {
 
     const review = {
       date, timeZone,
-      studySummary: studySummary(date, safe),
+      studySummary: studySummary(options.date ?? studyDay(), safe),
       captures: page(captures, options.captureOffset),
       dailySummary: summaryAllowed ? existingSummary(date, safe) : null,
       pendingProposals: page(pending, options.proposalOffset),

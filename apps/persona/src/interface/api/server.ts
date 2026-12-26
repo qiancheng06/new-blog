@@ -1,3 +1,6 @@
+import { orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
+import { schedulers, runScheduler, updateScheduler } from "../../application/schedulers.js"
+import { SettingsError } from "../../application/runtime-settings.js"
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { findPackageJSON } from "node:module"
@@ -75,7 +78,8 @@ import {
 import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
 import * as progress from "../../application/project-progress.js"
 import { listFailures, manageFailures, QueueInputError } from "../../application/queue-failures.js"
-import { getOrcaSnapshot, orcaTopology, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
+import * as bridge from "../../application/orca-commands.js"
+import { getOrcaSnapshot, orcaTopology } from "../../application/orca-snapshot.js"
 import {
   deleteProfileAvatar, getProfileAvatar, saveProfileAvatar, type ProfileAvatar,
 } from "../../application/profile-avatar.js"
@@ -567,7 +571,7 @@ function handleConversationHistoryById(id: string, res: ServerResponse) {
   }
 }
 
-function handleStatus(apiListening: boolean, res: ServerResponse, device: boolean) {
+function handleStatus(apiListening: boolean, res: ServerResponse, device: boolean, full = !device) {
   const snapshot = getRuntimeStatusSnapshot(apiListening)
   let health = snapshot.health
   let topology
@@ -588,7 +592,13 @@ function handleStatus(apiListening: boolean, res: ServerResponse, device: boolea
     try {
       eventsToday = countConversationEventsToday()
       memory = getMemoryStatusStats()
-      if (!device) topology = { maimemo: study.maimemoConfig(), orca: orcaTopology() }
+      if (full) {
+        const { enabled } = orcaConfig()
+        const orca = orcaTopology()
+        topology = { maimemo: study.maimemoConfig(), orca: { ...orca, enabled,
+          status: !enabled && orca.configured ? "disabled" : orca.status },
+          queues: snapshot.queues, schedulers: schedulers(), telegram: telegramConfig(), llm: llmConfig() }
+      }
       todos = getTodosStatus()
       projects = getProjectsStatus()
       captures = getCapturesStatus()
@@ -851,9 +861,11 @@ function handleProjectById(id: string, res: ServerResponse) {
   }
 }
 
-async function handleProjectCreate(req: IncomingMessage, res: ServerResponse) {
+async function handleProjectCreate(req: IncomingMessage, res: ServerResponse, android: boolean) {
   const parsed = await readJsonObject<{ name?: unknown; summary?: unknown; topics?: unknown }>(req, res)
   if (!parsed) return
+  if ("orcaBinding" in parsed) return android ? json(res, 403, { error: "windows_required" })
+    : json(res, 400, { error: "patch_required" })
   try {
     const result = createProject({ name: parsed.name ?? "", summary: parsed.summary, topics: parsed.topics })
     json(res, 201, { eventId: result.event.id, project: result.project })
@@ -862,9 +874,15 @@ async function handleProjectCreate(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-async function handleProjectChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string) {
+async function handleProjectChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string,
+  actor: AuthenticatedDevice["platform"] | "web") {
   const parsed = await readJsonObject(req, res)
   if (!parsed) return
+  if ("orcaBinding" in parsed) {
+    if (actor === "android") return json(res, 403, { error: "windows_required" })
+    if (operation !== "patch") return json(res, 400, { error: "patch_required" })
+    return json(res, 200, bridge.bind(id, parsed, actor))
+  }
   if (operation === "patch" && ["allowBotAutoProgress", "progressPercent", "stage"].some(k => k in parsed)) {
     return json(res, 200, progress.patchProgressSettings(id, parsed))
   }
@@ -1124,13 +1142,68 @@ async function handleReleases(
   }
 }
 
+const configReaders = { maimemo: study.maimemoConfig, orca: orcaConfig, telegram: telegramConfig, llm: llmConfig }
+const adminRoute = /^\/(?:integrations\/(?:(?:maimemo|orca|llm|telegram)\/config|(?:maimemo|llm|telegram)\/test)|system\/(?:queues\/(?:failures|[^/]+\/(?:retry|clear-failed))|schedulers(?:\/[^/]+(?:\/run)?)?))$/
+const desktopOrigin = "http://tauri.localhost"
+
+function desktopPath(path: string) {
+  if (!path.startsWith("/api/mobile/v1/")) return false
+  const route = path.slice("/api/mobile/v1".length)
+  return /^\/projects(?:\/[^/]+(?:\/(?:orca(?:\/commands)?|details|state|progress(?:\/[^/]+(?:\/revert)?)?))?)?$/.test(route) ||
+    adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route)
+}
+
+async function handleManagement(req: IncomingMessage, res: ServerResponse, url: URL, route: string) {
+  res.setHeader("Cache-Control", "no-store")
+  const [, section, name, action, operation] = route.split("/")
+  const method = req.method
+  if (section === "integrations") {
+    if (action === "config") {
+      if (method === "GET") return json(res, 200, configReaders[name as keyof typeof configReaders]())
+      if (method === "PUT") {
+        const body = await readJsonObject(req, res)
+        if (body) json(res, 200, name === "maimemo" ? study.updateMaimemo(body) : await updateIntegration(name, body))
+        return
+      }
+    } else if (method === "POST") {
+      const body = await readJsonObject(req, res, true)
+      if (!body) return
+      if (name !== "maimemo" && Object.keys(body).length) throw new SettingsError()
+      return json(res, 200, name === "maimemo" ? await study.testMaimemo(body)
+        : name === "telegram" ? await testTelegram() : await testLlm())
+    }
+  } else if (name === "queues") {
+    if (!operation && method === "GET") return json(res, 200, listFailures(url.searchParams))
+    if (operation && method === "POST") {
+      const body = await readJsonObject(req, res)
+      if (body) json(res, 200, await manageFailures(action, operation === "clear-failed", body))
+      return
+    }
+  } else if (name === "schedulers") {
+    if (!action && method === "GET") return json(res, 200, { schedulers: schedulers() })
+    if (action && !operation && method === "PUT") {
+      const body = await readJsonObject(req, res)
+      if (body) json(res, 200, updateScheduler(action, body))
+      return
+    }
+    if (operation === "run" && method === "POST") {
+      const body = await readJsonObject(req, res, true)
+      if (!body) return
+      if (Object.keys(body).length) throw new SettingsError()
+      return json(res, 200, await runScheduler(action))
+    }
+  }
+  return json(res, 404, { error: "not found" })
+}
+
 async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL, apiListening: boolean) {
   res.setHeader("Cache-Control", "no-store")
   const path = url.pathname
   const method = req.method
   const v1 = path.startsWith("/api/mobile/v1/")
   const route = path.slice("/api/mobile/v1".length)
-  const forbiddenOrigin = req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)
+  const forbiddenOrigin = req.headers.origin === desktopOrigin ? !desktopPath(path)
+    : req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)
   if (forbiddenOrigin && (!v1 || (method === "POST" && (route === "/pair" || route === "/token/refresh")))) {
     return json(res, 403, { error: "origin not allowed" })
   }
@@ -1177,6 +1250,14 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     if (!device) return json(res, 401, { error: "valid mobile bearer token is required" })
     const deviceId = device.id
     if (forbiddenOrigin) return json(res, 403, { error: "origin not allowed" })
+    if (adminRoute.test(route)) {
+      if (device.platform !== "windows") return json(res, 403, { error: "windows_required" })
+      return await handleManagement(req, res, url, route)
+    }
+    if (route === "/status" && method === "GET") {
+      deviceData.add(res)
+      return handleStatus(apiListening, res, true, device.platform === "windows")
+    }
     const conversations = conversationRoute.exec(route)
     if (conversations) return await handleChatConversations(req, res, url, conversations[1])
     if (route.startsWith("/releases/")) return await handleReleases(req, res, url, "/api/mobile/v1/releases")
@@ -1202,7 +1283,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       })
       return json(res, 200, route === "/bootstrap" ? { deviceId, calendar, captures: getCaptures() } : calendar)
     }
-    return await handleSharedRoutes(req, res, url, route, apiListening, true)
+    return await handleSharedRoutes(req, res, url, route, apiListening, device.platform)
   } catch (err) {
     if (err instanceof MobileDeviceValidationError) return json(res, 400, { error: err.message })
     if (err instanceof MobileDeviceNotFoundError) return json(res, 404, { error: err.message })
@@ -1211,10 +1292,10 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
   }
 }
 
-async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
+async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse, machine?: URL) {
   res.setHeader("Cache-Control", "no-store")
   const origin = req.headers.origin
-  if (req.method === "GET") {
+  if (!machine && req.method === "GET") {
     if (origin !== undefined && !config.allowedOrigins.includes(origin)) {
       return json(res, 403, { error: "origin not allowed" })
     }
@@ -1223,7 +1304,7 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
 
   // Scripts may arrive through a gateway. Only the sync bearer authenticates a write.
   if (origin !== undefined) return json(res, 403, { error: "origin not allowed" })
-  if (!config.orcaSyncToken) return json(res, 503, { error: "orca_sync_disabled" })
+  if (!orcaConfig().enabled || !config.orcaSyncToken) return json(res, 503, { error: "orca_sync_disabled" })
 
   // Node exposes raw HTTP header bytes as Latin-1. Compare the original bytes.
   const bearer = /^Bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]
@@ -1234,9 +1315,18 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
     return json(res, 401, { error: "unauthorized" })
   }
 
+  const lease = req.headers["x-orca-lease"]
+  const credential = typeof lease === "string" ? lease : ""
+  if (machine && req.method === "GET") {
+    const params = machine.searchParams
+    if (params.size === 1 && params.has("check")) return json(res, 200, bridge.leased(params.get("check")!, credential))
+    return json(res, 200, bridge.claim(params))
+  }
   const input = await readJsonObject(req, res)
   if (!input) return
-  const result = saveOrcaSnapshot(input)
+  if (!orcaConfig().enabled || config.orcaSyncToken !== expected.toString("utf8")) return json(res, 401, { error: "unauthorized" })
+  if (machine) return json(res, 200, bridge.leased(machine.pathname.split("/")[4], credential, input))
+  const result = bridge.sync(input)
   if (!result) return json(res, 400, { error: "invalid_orca_snapshot" })
   return json(res, 200, result)
 }
@@ -1299,17 +1389,39 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
   try {
     const requestUrl = new URL(req.url || "/", "http://localhost")
     const url = requestUrl.pathname
+    if (url.startsWith("/api/orca/commands/")) {
+      res.setHeader("Cache-Control", "no-store")
+      if (req.headers.origin !== undefined) return json(res, 403, { error: "origin not allowed" })
+      if ((url === "/api/orca/commands/pending" && req.method === "GET") ||
+          (/^\/api\/orca\/commands\/[^/]+\/ack$/.test(url) && req.method === "POST")) {
+        return await handleOrcaSnapshot(req, res, requestUrl)
+      }
+      return json(res, 404, { error: "not found" })
+    }
+    const desktop = req.headers.origin === desktopOrigin
+    if (desktop && !url.startsWith("/api/mobile/v1/")) return json(res, 403, { error: "origin not allowed" })
+    if (desktopPath(url) && (desktop || !req.headers.origin || config.allowedOrigins.includes(req.headers.origin))) {
+      if (desktop) res.setHeader("Access-Control-Allow-Origin", desktopOrigin)
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key")
+      res.setHeader("Vary", "Origin")
+    }
     const avatar = url === "/api/profile/avatar"
-    if (req.headersDistinct.authorization && /^\/api\/(integrations\/maimemo|system\/queues)\//.test(url)) {
+    if (req.headersDistinct.authorization && url.startsWith("/api/") && adminRoute.test(url.slice(4))) {
       return json(res, 403, { error: "workspace access required" })
     }
     const planner = /^\/api\/(bot\/)?study\/subjects\/([^/]+)\/outline$/.exec(url)
     if (req.method === "OPTIONS" && !avatar) {
       const origin = req.headers.origin
-      if (origin && !config.allowedOrigins.includes(origin)) {
+      if (desktop ? !desktopPath(url) : origin && !config.allowedOrigins.includes(origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
-      if ((planner && !planner[1]) || url === "/api/study/timetable" || url === "/api/integrations/maimemo/config") res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+      const suffix = url.replace(/^\/api(?:\/mobile\/v1)?/, "")
+      if ((planner && !planner[1]) || url === "/api/study/timetable" ||
+          (adminRoute.test(suffix) && /(?:\/config|\/schedulers\/[^/]+)$/.test(suffix))) {
+        res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+      } else if (desktop && /^\/study\/subjects\/[^/]+\/outline$/.test(suffix)) {
+        res.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS")
+      }
       res.writeHead(204)
       res.end()
       return
@@ -1334,27 +1446,14 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "workspace access required" })
     }
-    if (/^\/api\/(?:system\/queues|integrations\/maimemo|(?:conversation|analysis|background)-jobs|projects|working-state|memory)(?:\/|$)/.test(url)) {
+    if (/^\/api\/(?:status|system\/(?:queues|schedulers)|integrations|(?:conversation|analysis|background)-jobs|projects|working-state|memory)(?:\/|$)/.test(url)) {
       res.setHeader("Cache-Control", "no-store")
       if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
     }
-    if (url === "/api/integrations/maimemo/config" && req.method === "GET") return json(res, 200, study.maimemoConfig())
-    if ((url === "/api/integrations/maimemo/config" && req.method === "PUT") ||
-        (url === "/api/integrations/maimemo/test" && req.method === "POST")) {
-      const body = await readJsonObject(req, res)
-      if (body) json(res, 200, req.method === "PUT" ? study.updateMaimemo(body) : await study.testMaimemo(body))
-      return
-    }
-    if (url === "/api/system/queues/failures" && req.method === "GET") {
-      return json(res, 200, listFailures(requestUrl.searchParams))
-    }
-    const queue = /^\/api\/system\/queues\/([^/]+)\/(retry|clear-failed)$/.exec(url)
-    if (queue && req.method === "POST") {
-      const body = await readJsonObject(req, res)
-      if (body) json(res, 200, await manageFailures(queue[1], queue[2] === "clear-failed", body))
-      return
+    if (url.startsWith("/api/") && adminRoute.test(url.slice(4))) {
+      return await handleManagement(req, res, requestUrl, url.slice(4))
     }
     const action = /^\/api\/chat\/actions\/([^/]+)\/(confirm|dismiss|undo)$/.exec(url)
     const chatSync = url === "/api/chat/sync" && req.method === "GET"
@@ -1433,11 +1532,12 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       return await handlePersonaSnapshotArchive(req, res)
     }
     if (url.startsWith("/api/")) {
-      return await handleSharedRoutes(req, res, requestUrl, url.slice("/api".length), apiListening, false)
+      return await handleSharedRoutes(req, res, requestUrl, url.slice("/api".length), apiListening, "web")
     }
     json(res, 404, { error: "not found" })
   } catch (err) {
     if (err instanceof progress.ProgressError) return json(res, err.status, { error: err.message })
+    if (err instanceof SettingsError) return json(res, err.status, { error: err.message })
     if (err instanceof QueueInputError) return json(res, 400, { error: "invalid_queue_request" })
     if (err instanceof study.StudyError) {
       return json(res, err.status, { error: err.message, conflicts: err.conflicts })
@@ -1454,9 +1554,21 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 // Explicit shared allowlist. Both callers have already enforced their own
 // credential and origin boundary. No fallback to the Web dispatcher.
 async function handleSharedRoutes(
-  req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean, device: boolean,
+  req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean,
+  actor: AuthenticatedDevice["platform"] | "web",
 ) {
+  const device = actor !== "web"
   const method = req.method
+  const orcaPath = /^\/projects\/([^/]+)\/orca(\/commands)?$/.exec(route)
+  if (orcaPath) {
+    const [, id, commands] = orcaPath
+    if (method === "GET") return json(res, 200, commands ? bridge.history(id, url.searchParams) : bridge.overview(id))
+    if (commands && method === "POST") {
+      const input = await readJsonObject(req, res)
+      if (input) return json(res, 201, bridge.enqueue(id, input, actor))
+      return
+    }
+  }
   const progressPath = /^\/projects\/([^/]+)\/progress(?:\/([^/]+)(\/revert)?)?$/.exec(route)
   if (progressPath) {
     const [, id, entryId, revert] = progressPath
@@ -1470,7 +1582,7 @@ async function handleSharedRoutes(
   }
   if (route.startsWith("/study/")) {
     res.setHeader("Cache-Control", "no-store")
-    if (req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
+    if (!device && req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
       return json(res, 403, { error: "origin not allowed" })
     }
     const params = Object.fromEntries(url.searchParams)
@@ -1561,7 +1673,7 @@ async function handleSharedRoutes(
       case "/ai/test": return handleAiConnectionTest(req, res, device)
       case "/memory/working-state":
       case "/working-state": return handleWorkingStateChange(req, res)
-      case "/projects": return handleProjectCreate(req, res)
+      case "/projects": return handleProjectCreate(req, res, actor === "android")
       case "/todos": return handleTodoCreate(req, res)
       case "/calendar/events": return handleCalendarEventCreate(req, res)
       case "/calendar/events/bulk": return handleCalendarEventBulkCreate(req, res)
@@ -1570,7 +1682,7 @@ async function handleSharedRoutes(
     }
     if (device && route === "/daily-summaries/generate") return handleDailySummaryGeneration(req, res, device)
     const project = /^\/projects\/([^/]+)\/(details|state)$/.exec(route)
-    if (project) return handleProjectChange(req, project[1], res, project[2])
+    if (project) return handleProjectChange(req, project[1], res, project[2], actor)
     const todo = /^\/todos\/([^/]+)\/(state|project)$/.exec(route)
     if (todo) return handleTodoChange(req, todo[1], res, todo[2])
     const review = /^\/memory\/proposals\/([^/]+)\/(review|approve|reject)$/.exec(route)
@@ -1602,7 +1714,7 @@ async function handleSharedRoutes(
       return method === "PATCH" ? handleCalendarTagUpdate(req, id, res) : handleCalendarTagDelete(req, id, res)
     }
     const project = (device || method === "PATCH") && /^\/projects\/([^/]+)$/.exec(route)
-    if (project) return handleProjectChange(req, project[1], res, method === "DELETE" ? "archive" : "patch")
+    if (project) return handleProjectChange(req, project[1], res, method === "DELETE" ? "archive" : "patch", actor)
     const todo = device && method === "PATCH" && /^\/todos\/([^/]+)(?:\/(project))?$/.exec(route)
     if (todo) return handleTodoChange(req, todo[1], res, todo[2] ?? "patch")
   }
@@ -1880,7 +1992,7 @@ function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   }
 
   const origin = req.headers.origin
-  if (origin && config.allowedOrigins.includes(origin)) {
+  if (origin && origin !== desktopOrigin && config.allowedOrigins.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin)
     res.setHeader("Vary", "Origin")
   }

@@ -111,11 +111,51 @@ export async function verifyStudy(port: number, token?: string) {
   } finally {
     mock.timers.reset()
   }
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2029-01-01T01:00:00+08:00") })
+  try {
+    const path = "/study/blocks"
+    const current = "2029-01-01", previous = "2028-12-31"
+    const create = async (date: string, start: string, end: string, status = "scheduled") =>
+      (await call(path, "POST", { subjectId: math, ...span(date, start, end), status }, 201)).block
+    const older = await create("2028-12-30", "10:00", "10:30")
+    const result = await call(path + "/" + older.id + "/carryover", "POST", { action: "reschedule" })
+    assert.equal(result.replacement.date, previous)
+    assert.equal(result.replacement.startsAt, at(current, "01:00"))
+    const early = await create(current, "02:59", "03:00", "done")
+    assert.equal(early.date, previous)
+    assert.equal(early.dayOffset, 1)
+    const later = await create(current, "03:00", "03:30", "done")
+    assert.equal(later.date, current)
+    const move = await create(current, "05:00", "06:00")
+    const moved = await call(path + "/" + move.id, "PATCH", span(current, "02:00", "02:30"))
+    assert.equal(moved.block.date, previous)
+    mock.timers.tick(7199999)
+    const before = await call("/study/overview")
+    assert.equal(before.dayCutoffHour, 3)
+    assert.equal(before.currentStudyDate, previous)
+    assert.equal(before.streakDays, 1)
+    assert.equal(before.weekSummary.weekStart, "2028-12-25")
+    assert.equal(before.weekSummary.doneMinutes, 1)
+    assert.equal(before.todayBlocks.length, 3)
+    assert.equal((await call(path)).blocks.length, 3)
+    mock.timers.tick(1)
+    const after = await call("/study/overview")
+    assert.equal(after.currentStudyDate, current)
+    assert.equal(after.streakDays, 2)
+    assert.equal(after.todayBlocks.length, 1)
+    assert.equal(after.weekSummary.doneMinutes, 30)
+    assert.equal(after.carryover.unfinishedCount, 2)
+    const history = await call("/study/overview?date=" + previous)
+    assert.equal(history.currentStudyDate, current)
+    assert.deepEqual(history.todayBlocks, before.todayBlocks)
+  } finally {
+    mock.timers.reset()
+  }
   if (!token) {
     // Server and UTC are both on the previous day. The configured local day is Monday.
     const previous = process.env.TZ
     process.env.TZ = "America/New_York"
-    mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-05-02T16:30:00Z") })
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-05-02T19:30:00Z") })
     try {
       assert.equal(getCurrentDailySummaryDate(), "2027-05-03")
       assert.equal((await call("/study/overview")).weekSummary.weekStart, "2027-05-03")
