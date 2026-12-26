@@ -42,6 +42,7 @@ Application 处理 Event、版本校验和持久化。
 | 三步大纲 | `GET /study/outline?subjectId=…`、`POST /study/outline/nodes`、`PATCH/DELETE /study/outline/nodes/{id}` | 考研详情 → 聚焦科目 |
 | 墨墨深诊 | `GET /study/maimemo/diagnosis`、手动刷新加 `?refresh=1` | 考研详情 → 墨墨深诊 |
 | 项目进展 | `GET /projects`、`GET/POST /projects/{id}/progress`、`POST /projects/{id}/progress/{entryId}/revert` | Settings → 项目进展 |
+| 项目与 Orca | `GET /projects/{id}/orca`、`POST /projects/{id}/orca/commands` | Settings → 项目进展 → 选择项目 |
 | 墨墨进度 | `GET /study/maimemo`、手动刷新加 `?refresh=1` | Today 紧凑条、考研详情卡片 |
 | 弹性补学 | `POST /study/blocks/{id}/carryover`、`POST /study/carryover/reschedule` | 两页单条处理，考研详情可全部顺延今日 |
 | 学习块和课次 | `GET /study/blocks?startDate=…&endDate=…`、`POST /study/blocks`、`PATCH/DELETE /study/blocks/{id}` | Today 选日日程、计划详情 |
@@ -139,6 +140,16 @@ Chat 与工作台和 Windows 同步个人对话。点顶栏历史图标或标题
 ### Settings → 项目进展
 
 配对后打开项目页读取列表，展示阶段、百分比和最近进展。点项目读取活动时间线，可翻页、新增摘要（阶段和百分比选填）或确认撤回。`Bot · 名称` 来自服务端作者字段。设备仅以用户身份提交，撤回正文为 `{}`，写后更新项目并回读时间线，结果未知时先刷新核对。旧服缺进展接口时保留项目列表。
+
+手机和平板共用项目页。Android 仅使用配对设备 Bearer，绑定 `orcaBinding` 只读。展开项目读取群组或 Bot、同步状态、匹配任务及当前目标的最近指令。旧服务 404 或未绑定时仍可查看和编辑时间线。Orca 右侧刷新图标只回读状态。
+
+- 待你处理 → 回复决定。快捷选项只填入输入框，可改写。点击发送才提交 `answer_needs_you`（最多 1000 字）。
+- 派单提交 `dispatch_task`，标题最多 120 字、正文最多 2000 字。群组可选授权成员，默认主控和单 Bot 均省略 `botName`。仅输入单行文本，避免路径、凭据、CLI 开关及命令连接符。
+- 请求同步提交 `request_sync`，载荷为 `{}`，等待桥接端下一次认领。过时的快照可请求同步，刷新到正常后再答复或派单。
+
+发送前复查目标和问题，提交后回读。201 表示已入队，`succeeded` 显示「已投递」，任务结果以刷新后的 `matchedItems` 为准。同一版本的问题被认领后不能重复投递。失败、过期、冲突或结果未知时请到 Orca 人工核对，勿重复提交。
+
+本基线的 `contract:mobile` 不含新增桥接接口。`ProjectOrcaTest` 用本地 MockWebServer 和实际 Mobile 客户端对照后端提交 `ed7dd273` 的 Mobile v1 与 Orca 桥接契约，验证 Bearer、请求正文、回读、目标变化及旧服务降级。
 
 ### Settings → 记忆与偏好
 

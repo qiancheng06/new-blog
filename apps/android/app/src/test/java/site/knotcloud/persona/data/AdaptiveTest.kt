@@ -58,6 +58,8 @@ class AdaptiveTest {
 
   @Test fun projectReadCannotRestoreDisconnectedState() = runTest {
     val api = object : ProjectApi {
+      override suspend fun orca(id: String): OrcaOverview = error("unexpected")
+      override suspend fun command(id: String, request: OrcaRequest): OrcaReceipt = error("unexpected")
       override suspend fun projects(offset: Int, limit: Int): ProjectPage = withContext(NonCancellable) {
         delay(10)
         ProjectPage(listOf(Project("p", "旧项目")), 1)

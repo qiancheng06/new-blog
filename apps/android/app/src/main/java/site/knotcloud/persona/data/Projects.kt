@@ -9,6 +9,12 @@ import retrofit2.HttpException
 import retrofit2.http.*
 
 interface ProjectApi {
+  @GET("api/mobile/v1/projects/{id}/orca")
+  suspend fun orca(@Path("id") id: String): OrcaOverview
+
+  @POST("api/mobile/v1/projects/{id}/orca/commands")
+  suspend fun command(@Path("id") id: String, @Body request: OrcaRequest): OrcaReceipt
+
   @GET("api/mobile/v1/projects")
   suspend fun projects(@Query("offset") offset: Int, @Query("limit") limit: Int = 50): ProjectPage
 
@@ -27,7 +33,7 @@ interface ProjectApi {
 @Serializable data class ProgressPage(val items: List<ProgressEntry>, val total: Int)
 @Serializable data class Project(
   val id: String, val name: String, val stage: String? = null, val progressPercent: Int? = null,
-  val latestProgress: ProgressEntry? = null,
+  val latestProgress: ProgressEntry? = null, val orcaBinding: OrcaBinding? = null,
 )
 @Serializable data class ProgressEntry(
   val id: String, val summary: String, val authorType: String? = null, val authorName: String? = null,
@@ -49,11 +55,13 @@ internal data class ProjectsState(
 )
 
 internal class Projects(private val scope: CoroutineScope, private var api: ProjectApi?) {
+  val bridge = ProjectOrca(scope, api)
   private val ui = MutableStateFlow(ProjectsState())
   val state = ui.asStateFlow()
   private var job: Job? = null
 
   fun clear() {
+    bridge.clear()
     api = null
     job?.cancel()
     ui.value = ProjectsState()
@@ -82,6 +90,7 @@ internal class Projects(private val scope: CoroutineScope, private var api: Proj
   }
 
   fun list(more: Boolean = false) = run {
+    bridge.reset()
     val previous = if (more) ui.value.page?.items.orEmpty() else emptyList()
     val page = projects(previous.size)
     currentCoroutineContext().ensureActive()
@@ -90,6 +99,7 @@ internal class Projects(private val scope: CoroutineScope, private var api: Proj
   }
 
   fun select(id: String, more: Boolean = false) = run {
+    if (!more) bridge.select(id)
     val previous = if (more && ui.value.selected == id) ui.value.timeline?.items.orEmpty() else emptyList()
     ui.value = ui.value.copy(selected = id, timeline = ui.value.timeline.takeIf { more })
     val page = timeline(id, previous.size)
@@ -104,6 +114,7 @@ internal class Projects(private val scope: CoroutineScope, private var api: Proj
       val project = if (request != null) append(id, request).project else revert(id, requireNotNull(entry)).project
       currentCoroutineContext().ensureActive()
       check(project.id == id)
+      bridge.select(id)
       val page = ui.value.page ?: return@run
       ui.value = ui.value.copy(page = page.copy(items = page.items.map { if (it.id == id) project else it }))
       val result = timeline(id, 0)

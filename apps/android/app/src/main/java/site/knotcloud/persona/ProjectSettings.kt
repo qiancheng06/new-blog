@@ -21,6 +21,7 @@ import site.knotcloud.persona.data.*
 internal fun ProjectSettings(projects: Projects) {
   var open by rememberSaveable { mutableStateOf(false) }
   val state by projects.state.collectAsState()
+  val orca by projects.bridge.state.collectAsState()
   Card {
     ListItem(headlineContent = { Text("项目进展") }, leadingContent = { Icon(Icons.Outlined.Folder, null) },
       trailingContent = { Icon(Icons.Outlined.ChevronRight, null) },
@@ -54,8 +55,9 @@ internal fun ProjectSettings(projects: Projects) {
               }
             }
           }
-          val timeline = state.timeline ?: return@forEach
           if (!selected) return@forEach
+          if (orca.id == project.id) orcaSection(project.id, orca, projects.bridge)
+          val timeline = state.timeline ?: return@forEach
           if (timeline.items.isEmpty()) item { Text("暂无进展") }
           items(timeline.items, key = { "entry-${it.id}" }) { entry ->
             var confirming by remember { mutableStateOf(false) }
