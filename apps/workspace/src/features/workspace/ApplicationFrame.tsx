@@ -68,15 +68,25 @@ import {
   SIDEBAR_WIDTH_DEFAULT,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
+  swapSidebarSectionOrder,
   TODAY_SPLIT_PERCENT_DEFAULT,
   toggleWorkspaceHomeLayoutValue,
+  toggleWorkspaceSidebarPin,
+  toggleWorkspaceTodayCardCollapsed,
   updateWorkspaceHomeLayout,
   updateWorkspacePaneLayout,
   updateWorkspaceSidebarCollapsed,
+  updateWorkspaceSidebarItemOrder,
   updateWorkspaceSidebarProjectsCollapsed,
+  updateWorkspaceSidebarSectionOrder,
+  updateWorkspaceSidebarSessionsCollapsed,
   updateWorkspaceTodayCardHeight,
+  updateWorkspaceTodayColumnCards,
   WORKSPACE_APPEARANCE_CHANGE_EVENT,
   WORKSPACE_APPEARANCE_KEY,
+  type SidebarSectionId,
+  type TodayCardId,
+  type TodayColumnCards,
   type WorkspaceHomeLayout,
   type WorkspaceTodayCardHeights,
   type WorkspaceTodayCardKey,
@@ -113,9 +123,22 @@ export interface WorkspaceShellControls {
   sidebarCollapsed: boolean
   setSidebarCollapsed: (next: boolean) => void
   toggleSidebarCollapsed: () => void
+  sidebarSessionsCollapsed: boolean
+  toggleSidebarSessionsCollapsed: () => void
   sidebarProjectsCollapsed: boolean
   setSidebarProjectsCollapsed: (next: boolean) => void
   toggleSidebarProjectsCollapsed: () => void
+  sidebarSectionOrder: SidebarSectionId[]
+  setSidebarSectionOrder: (next: SidebarSectionId[]) => void
+  swapSidebarSections: () => void
+  pinnedSessionIds: string[]
+  sessionOrder: string[]
+  pinnedProjectIds: string[]
+  projectOrder: string[]
+  togglePinnedSession: (sessionId: string) => void
+  commitSessionOrder: (orderedIds: string[]) => void
+  togglePinnedProject: (projectId: string) => void
+  commitProjectOrder: (orderedIds: string[]) => void
   effectiveRightWidth: number
   requestedRightWidth: number
   previewRightWidth: (nextWidth: number) => number
@@ -128,6 +151,10 @@ export interface WorkspaceShellControls {
   resetTodayCenterSplitPercent: () => void
   todayCardHeights: WorkspaceTodayCardHeights
   commitTodayCardHeight: (cardKey: WorkspaceTodayCardKey, heightPx: number | null) => void
+  todayColumnCards: TodayColumnCards
+  commitTodayColumnCards: (next: TodayColumnCards) => void
+  collapsedTodayCards: TodayCardId[]
+  toggleTodayCardCollapsed: (cardId: TodayCardId) => void
 }
 
 const WorkspaceShellControlsContext = createContext<WorkspaceShellControls | null>(null)
@@ -146,9 +173,22 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
       sidebarCollapsed: defaultWorkspaceAppearance.sidebarCollapsed,
       setSidebarCollapsed: () => {},
       toggleSidebarCollapsed: () => {},
+      sidebarSessionsCollapsed: defaultWorkspaceAppearance.sidebarSessionsCollapsed,
+      toggleSidebarSessionsCollapsed: () => {},
       sidebarProjectsCollapsed: defaultWorkspaceAppearance.sidebarProjectsCollapsed,
       setSidebarProjectsCollapsed: () => {},
       toggleSidebarProjectsCollapsed: () => {},
+      sidebarSectionOrder: defaultWorkspaceAppearance.sidebarSectionOrder,
+      setSidebarSectionOrder: () => {},
+      swapSidebarSections: () => {},
+      pinnedSessionIds: [],
+      sessionOrder: [],
+      pinnedProjectIds: [],
+      projectOrder: [],
+      togglePinnedSession: () => {},
+      commitSessionOrder: () => {},
+      togglePinnedProject: () => {},
+      commitProjectOrder: () => {},
       effectiveRightWidth: RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
       requestedRightWidth: RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
       previewRightWidth: (nextWidth) => nextWidth,
@@ -161,6 +201,10 @@ export function useWorkspaceShellControls(): WorkspaceShellControls {
       resetTodayCenterSplitPercent: () => {},
       todayCardHeights: {},
       commitTodayCardHeight: () => {},
+      todayColumnCards: defaultWorkspaceAppearance.todayColumnCards,
+      commitTodayColumnCards: () => {},
+      collapsedTodayCards: [],
+      toggleTodayCardCollapsed: () => {},
     }
   }
   return ctx
@@ -171,6 +215,18 @@ const COLLAPSED_LEFT_WIDTH = 56
 
 function sameCardHeights(a: WorkspaceTodayCardHeights, b: WorkspaceTodayCardHeights): boolean {
   return a.todos === b.todos && a.study === b.study && a.calendar === b.calendar
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function sameTodayColumnCards(a: TodayColumnCards, b: TodayColumnCards): boolean {
+  return sameStringArray(a.left, b.left) && sameStringArray(a.right, b.right)
 }
 
 export function ApplicationFrame(props: ApplicationFrameProps) {
@@ -205,9 +261,19 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   const [todayRailOpen, setTodayRailOpen] = useState(true)
   const [homeLayout, setHomeLayoutState] = useState<WorkspaceHomeLayout>(defaultWorkspaceAppearance.homeLayout)
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(defaultWorkspaceAppearance.sidebarCollapsed)
+  const [sidebarSessionsCollapsed, setSidebarSessionsCollapsedState] = useState<boolean>(
+    defaultWorkspaceAppearance.sidebarSessionsCollapsed,
+  )
   const [sidebarProjectsCollapsed, setSidebarProjectsCollapsedState] = useState<boolean>(
     defaultWorkspaceAppearance.sidebarProjectsCollapsed,
   )
+  const [sidebarSectionOrder, setSidebarSectionOrderState] = useState<SidebarSectionId[]>(
+    defaultWorkspaceAppearance.sidebarSectionOrder,
+  )
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>([])
+  const [sessionOrder, setSessionOrder] = useState<string[]>([])
+  const [pinnedProjectIds, setPinnedProjectIds] = useState<string[]>([])
+  const [projectOrder, setProjectOrder] = useState<string[]>([])
   const [sidebarWidth, setSidebarWidth] = useState<number>(defaultWorkspaceAppearance.sidebarWidth)
   const [rightRailWidthToday, setRightRailWidthToday] = useState<number>(defaultWorkspaceAppearance.rightRailWidthToday)
   const [rightRailWidthAgent, setRightRailWidthAgent] = useState<number>(defaultWorkspaceAppearance.rightRailWidthAgent)
@@ -216,6 +282,12 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
   )
   const [todayCardHeights, setTodayCardHeightsState] = useState<WorkspaceTodayCardHeights>(
     defaultWorkspaceAppearance.todayCardHeights,
+  )
+  const [todayColumnCards, setTodayColumnCardsState] = useState<TodayColumnCards>(
+    defaultWorkspaceAppearance.todayColumnCards,
+  )
+  const [collapsedTodayCards, setCollapsedTodayCardsState] = useState<TodayCardId[]>(
+    defaultWorkspaceAppearance.collapsedTodayCards,
   )
   const [viewportWidth, setViewportWidth] = useState<number | null>(null)
   const [isResizing, setIsResizing] = useState(false)
@@ -267,6 +339,53 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     const current = readWorkspaceAppearance().sidebarProjectsCollapsed
     const saved = updateWorkspaceSidebarProjectsCollapsed(!current)
     setSidebarProjectsCollapsedState(saved.sidebarProjectsCollapsed)
+  }, [])
+
+  const toggleSidebarSessionsCollapsed = useCallback(() => {
+    const current = readWorkspaceAppearance().sidebarSessionsCollapsed
+    const saved = updateWorkspaceSidebarSessionsCollapsed(!current)
+    setSidebarSessionsCollapsedState(saved.sidebarSessionsCollapsed)
+  }, [])
+
+  const setSidebarSectionOrder = useCallback((next: SidebarSectionId[]) => {
+    const saved = updateWorkspaceSidebarSectionOrder(next)
+    setSidebarSectionOrderState(saved.sidebarSectionOrder)
+  }, [])
+
+  const swapSidebarSections = useCallback(() => {
+    const current = readWorkspaceAppearance().sidebarSectionOrder
+    const saved = updateWorkspaceSidebarSectionOrder(swapSidebarSectionOrder(current))
+    setSidebarSectionOrderState(saved.sidebarSectionOrder)
+  }, [])
+
+  const togglePinnedSession = useCallback((sessionId: string) => {
+    const saved = toggleWorkspaceSidebarPin("sessions", sessionId)
+    setPinnedSessionIds(saved.pinnedSessionIds)
+  }, [])
+
+  const commitSessionOrder = useCallback((orderedIds: string[]) => {
+    const saved = updateWorkspaceSidebarItemOrder("sessions", orderedIds)
+    setSessionOrder(saved.sessionOrder)
+  }, [])
+
+  const togglePinnedProject = useCallback((projectId: string) => {
+    const saved = toggleWorkspaceSidebarPin("projects", projectId)
+    setPinnedProjectIds(saved.pinnedProjectIds)
+  }, [])
+
+  const commitProjectOrder = useCallback((orderedIds: string[]) => {
+    const saved = updateWorkspaceSidebarItemOrder("projects", orderedIds)
+    setProjectOrder(saved.projectOrder)
+  }, [])
+
+  const commitTodayColumnCards = useCallback((next: TodayColumnCards) => {
+    const saved = updateWorkspaceTodayColumnCards(next)
+    setTodayColumnCardsState(saved.todayColumnCards)
+  }, [])
+
+  const toggleTodayCardCollapsed = useCallback((cardId: TodayCardId) => {
+    const saved = toggleWorkspaceTodayCardCollapsed(cardId)
+    setCollapsedTodayCardsState(saved.collapsedTodayCards)
   }, [])
 
   useEffect(() => {
@@ -338,8 +457,26 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       setSidebarCollapsedState((current) =>
         current === appearance.sidebarCollapsed ? current : appearance.sidebarCollapsed,
       )
+      setSidebarSessionsCollapsedState((current) =>
+        current === appearance.sidebarSessionsCollapsed ? current : appearance.sidebarSessionsCollapsed,
+      )
       setSidebarProjectsCollapsedState((current) =>
         current === appearance.sidebarProjectsCollapsed ? current : appearance.sidebarProjectsCollapsed,
+      )
+      setSidebarSectionOrderState((current) =>
+        sameStringArray(current, appearance.sidebarSectionOrder) ? current : appearance.sidebarSectionOrder,
+      )
+      setPinnedSessionIds((current) =>
+        sameStringArray(current, appearance.pinnedSessionIds) ? current : appearance.pinnedSessionIds,
+      )
+      setSessionOrder((current) =>
+        sameStringArray(current, appearance.sessionOrder) ? current : appearance.sessionOrder,
+      )
+      setPinnedProjectIds((current) =>
+        sameStringArray(current, appearance.pinnedProjectIds) ? current : appearance.pinnedProjectIds,
+      )
+      setProjectOrder((current) =>
+        sameStringArray(current, appearance.projectOrder) ? current : appearance.projectOrder,
       )
       setSidebarWidth((current) => (current === appearance.sidebarWidth ? current : appearance.sidebarWidth))
       setRightRailWidthToday((current) =>
@@ -353,6 +490,12 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       )
       setTodayCardHeightsState((current) =>
         sameCardHeights(current, appearance.todayCardHeights) ? current : appearance.todayCardHeights,
+      )
+      setTodayColumnCardsState((current) =>
+        sameTodayColumnCards(current, appearance.todayColumnCards) ? current : appearance.todayColumnCards,
+      )
+      setCollapsedTodayCardsState((current) =>
+        sameStringArray(current, appearance.collapsedTodayCards) ? current : appearance.collapsedTodayCards,
       )
       setAiSettings({
         ...parseAiSettings(localStorage.getItem(AI_SETTINGS_KEY)),
@@ -664,9 +807,22 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       sidebarCollapsed,
       setSidebarCollapsed,
       toggleSidebarCollapsed,
+      sidebarSessionsCollapsed,
+      toggleSidebarSessionsCollapsed,
       sidebarProjectsCollapsed,
       setSidebarProjectsCollapsed,
       toggleSidebarProjectsCollapsed,
+      sidebarSectionOrder,
+      setSidebarSectionOrder,
+      swapSidebarSections,
+      pinnedSessionIds,
+      sessionOrder,
+      pinnedProjectIds,
+      projectOrder,
+      togglePinnedSession,
+      commitSessionOrder,
+      togglePinnedProject,
+      commitProjectOrder,
       effectiveRightWidth,
       requestedRightWidth,
       previewRightWidth,
@@ -679,6 +835,10 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       resetTodayCenterSplitPercent,
       todayCardHeights,
       commitTodayCardHeight,
+      todayColumnCards,
+      commitTodayColumnCards,
+      collapsedTodayCards,
+      toggleTodayCardCollapsed,
     }),
     [
       aiSettings,
@@ -690,9 +850,22 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       sidebarCollapsed,
       setSidebarCollapsed,
       toggleSidebarCollapsed,
+      sidebarSessionsCollapsed,
+      toggleSidebarSessionsCollapsed,
       sidebarProjectsCollapsed,
       setSidebarProjectsCollapsed,
       toggleSidebarProjectsCollapsed,
+      sidebarSectionOrder,
+      setSidebarSectionOrder,
+      swapSidebarSections,
+      pinnedSessionIds,
+      sessionOrder,
+      pinnedProjectIds,
+      projectOrder,
+      togglePinnedSession,
+      commitSessionOrder,
+      togglePinnedProject,
+      commitProjectOrder,
       effectiveRightWidth,
       requestedRightWidth,
       previewRightWidth,
@@ -704,6 +877,10 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       resetTodayCenterSplitPercent,
       todayCardHeights,
       commitTodayCardHeight,
+      todayColumnCards,
+      commitTodayColumnCards,
+      collapsedTodayCards,
+      toggleTodayCardCollapsed,
     ],
   )
 

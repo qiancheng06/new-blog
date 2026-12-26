@@ -1,25 +1,48 @@
 "use client"
 
-import { createContext, Suspense, useContext, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react"
 import {
+  createContext,
+  Suspense,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type ReactNode,
+} from "react"
+import {
+  ArrowUpDown,
   BrainCircuit,
   CalendarDays,
   ChevronRight,
   FolderKanban,
   GraduationCap,
+  GripVertical,
+  History,
   Home,
   ImagePlus,
   ListTodo,
+  MessageSquare,
   PanelLeftClose,
+  Pin,
   Plus,
   RotateCcw,
   Settings,
 } from "lucide-react"
 import Link from "next/link"
-import { usePathname, useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { DESKTOP_UPDATE_FOCUS_EVENT, DESKTOP_UPDATE_HREF } from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
+import {
+  reorderSidebarItemIds,
+  sortWithPinAndOrder,
+  type SidebarSectionId,
+} from "./appearance"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
 import { useDesktopSession } from "./DesktopPairingGate"
 import {
@@ -98,7 +121,8 @@ export const PRIMARY_NAV_ITEMS: PrimaryNavItem[] = [
   },
 ]
 
-const MAX_SIDEBAR_PROJECTS = 5
+const MAX_SIDEBAR_PROJECTS = 6
+const MAX_SIDEBAR_SESSIONS = 7
 
 const SidebarForceExpandedContext = createContext(false)
 
@@ -163,14 +187,36 @@ function TodayBrandIcon() {
 }
 
 function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
+  const router = useRouter()
   const pathname = normalizeWorkspacePathname(usePathname())
   const forceExpanded = useContext(SidebarForceExpandedContext)
   const {
+    aiSettings,
     sidebarCollapsed,
     toggleSidebarCollapsed,
+    sidebarSessionsCollapsed,
+    toggleSidebarSessionsCollapsed,
     sidebarProjectsCollapsed,
     toggleSidebarProjectsCollapsed,
+    sidebarSectionOrder,
+    swapSidebarSections,
+    pinnedSessionIds,
+    sessionOrder,
+    pinnedProjectIds,
+    projectOrder,
+    togglePinnedSession,
+    commitSessionOrder,
+    togglePinnedProject,
+    commitProjectOrder,
   } = useWorkspaceShellControls()
+  const {
+    conversations,
+    activeConversationId,
+    selectConversation,
+    createConversation,
+    openHistoryModal,
+    conversationMutating,
+  } = useWorkspaceChat(aiSettings)
   const collapsed = !forceExpanded && sidebarCollapsed
   const { isDesktop, updateCheck } = useDesktopSession()
   const {
@@ -186,19 +232,48 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [avatarFeedback, setAvatarFeedback] = useState<{ tone: "info" | "error"; text: string } | null>(null)
 
+  // Drag state for section swap & item reorder
+  const [draggingSection, setDraggingSection] = useState<SidebarSectionId | null>(null)
+  const [dragOverSection, setDragOverSection] = useState<SidebarSectionId | null>(null)
+  const [draggingItem, setDraggingItem] = useState<{ kind: SidebarSectionId; id: string } | null>(null)
+  const [dragOverItem, setDragOverItem] = useState<{ kind: SidebarSectionId; id: string } | null>(null)
+
   const avatarSectionRef = useRef<HTMLDivElement>(null)
   const avatarTriggerRef = useRef<HTMLButtonElement>(null)
   const avatarFileInputRef = useRef<HTMLInputElement>(null)
+  const sessionsListId = useId()
   const projectsListId = useId()
 
   const openRuntimeTodoCount = useMemo(
     () => runtimeTodos.filter((todo) => todo.status === "open").length,
     [runtimeTodos],
   )
-  const activeProjects = useMemo(
-    () => runtimeProjects.filter((project) => project.status === "active").slice(0, MAX_SIDEBAR_PROJECTS),
-    [runtimeProjects],
-  )
+
+  const sortedSessions = useMemo(() => {
+    const active = conversations.filter((item) => !item.archivedAt)
+    const sorted = sortWithPinAndOrder(
+      active,
+      (item) => item.conversationId,
+      pinnedSessionIds,
+      sessionOrder,
+    )
+    const pinnedSet = new Set(pinnedSessionIds)
+    const pinnedCount = sorted.filter((item) => pinnedSet.has(item.conversationId)).length
+    return sorted.slice(0, Math.max(MAX_SIDEBAR_SESSIONS, pinnedCount + 2))
+  }, [conversations, pinnedSessionIds, sessionOrder])
+
+  const sortedProjects = useMemo(() => {
+    const active = runtimeProjects.filter((project) => project.status === "active")
+    const sorted = sortWithPinAndOrder(
+      active,
+      (project) => project.id,
+      pinnedProjectIds,
+      projectOrder,
+    )
+    const pinnedSet = new Set(pinnedProjectIds)
+    const pinnedCount = sorted.filter((project) => pinnedSet.has(project.id)).length
+    return sorted.slice(0, Math.max(MAX_SIDEBAR_PROJECTS, pinnedCount + 2))
+  }, [runtimeProjects, pinnedProjectIds, projectOrder])
 
   useEffect(() => {
     let active = true
@@ -265,6 +340,7 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
   const systemTitle = hasDesktopUpdate ? "系统 · 有新版本" : "系统"
   const systemAriaLabel = hasDesktopUpdate ? "系统 · 有新版本" : "系统设置"
   const projectRouteActive = pathname === "/plan" && Boolean(activeProjectId)
+  const chatRouteActive = pathname === "/" || pathname === "/ai"
 
   const handleAvatarFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
@@ -304,6 +380,394 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     } finally {
       setAvatarBusy(false)
     }
+  }
+
+  function handleSectionDragStart(event: DragEvent, sectionId: SidebarSectionId) {
+    event.stopPropagation()
+    setDraggingSection(sectionId)
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData("text/x-sidebar-section", sectionId)
+  }
+
+  function handleSectionDragOver(event: DragEvent, targetSection: SidebarSectionId) {
+    if (!draggingSection || draggingSection === targetSection) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "move"
+    if (dragOverSection !== targetSection) setDragOverSection(targetSection)
+  }
+
+  function handleSectionDrop(event: DragEvent, targetSection: SidebarSectionId) {
+    event.preventDefault()
+    const source = draggingSection || (event.dataTransfer.getData("text/x-sidebar-section") as SidebarSectionId)
+    setDraggingSection(null)
+    setDragOverSection(null)
+    if (source && source !== targetSection) {
+      swapSidebarSections()
+    }
+  }
+
+  function handleItemDragStart(event: DragEvent, kind: SidebarSectionId, id: string) {
+    event.stopPropagation()
+    setDraggingItem({ kind, id })
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData("text/x-sidebar-item", `${kind}:${id}`)
+  }
+
+  function handleItemDragOver(event: DragEvent, kind: SidebarSectionId, targetId: string) {
+    if (!draggingItem || draggingItem.kind !== kind || draggingItem.id === targetId) return
+    const pinnedList = kind === "sessions" ? pinnedSessionIds : pinnedProjectIds
+    const pinnedSet = new Set(pinnedList)
+    if (pinnedSet.has(draggingItem.id) !== pinnedSet.has(targetId)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "move"
+    if (!dragOverItem || dragOverItem.kind !== kind || dragOverItem.id !== targetId) {
+      setDragOverItem({ kind, id: targetId })
+    }
+  }
+
+  function handleItemDrop(event: DragEvent, kind: SidebarSectionId, targetId: string) {
+    event.preventDefault()
+    event.stopPropagation()
+    const source = draggingItem
+    setDraggingItem(null)
+    setDragOverItem(null)
+    if (!source || source.kind !== kind || source.id === targetId) return
+    if (kind === "sessions") {
+      const visibleIds = sortedSessions.map((item) => item.conversationId)
+      const nextOrder = reorderSidebarItemIds(visibleIds, pinnedSessionIds, source.id, targetId)
+      if (nextOrder) commitSessionOrder(nextOrder)
+    } else {
+      const visibleIds = sortedProjects.map((item) => item.id)
+      const nextOrder = reorderSidebarItemIds(visibleIds, pinnedProjectIds, source.id, targetId)
+      if (nextOrder) commitProjectOrder(nextOrder)
+    }
+  }
+
+  async function handleNewSessionClick() {
+    if (conversationMutating) return
+    const created = await createConversation()
+    if (created && !chatRouteActive) {
+      router.push("/")
+    }
+  }
+
+  function renderSessionsSection() {
+    if (collapsed) {
+      return (
+        <section
+          key="sessions"
+          className="sidebar-section sidebar-sessions-collapsed-section"
+          data-sidebar-section="sessions"
+          aria-label="对话"
+        >
+          <button
+            type="button"
+            title="对话与历史"
+            aria-label="打开对话历史"
+            className={`nav-item sidebar-collapsed-section-btn${chatRouteActive ? " active" : ""}`}
+            onClick={openHistoryModal}
+          >
+            <MessageSquare size={15} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </section>
+      )
+    }
+
+    const pinnedSet = new Set(pinnedSessionIds)
+
+    return (
+      <section
+        key="sessions"
+        data-sidebar-section="sessions"
+        className={`sidebar-section sidebar-sessions-section${sidebarSessionsCollapsed ? " is-collapsed" : ""}${dragOverSection === "sessions" ? " is-section-drag-over" : ""}`}
+        aria-label="对话列表"
+        onDragOver={(event) => handleSectionDragOver(event, "sessions")}
+        onDragLeave={() => {
+          if (dragOverSection === "sessions") setDragOverSection(null)
+        }}
+        onDrop={(event) => handleSectionDrop(event, "sessions")}
+      >
+        <div
+          className="sidebar-section-head"
+          draggable
+          onDragStart={(event) => handleSectionDragStart(event, "sessions")}
+          onDragEnd={() => {
+            setDraggingSection(null)
+            setDragOverSection(null)
+          }}
+        >
+          <span className="sidebar-section-drag-grip" title="拖拽与项目分组互换顺序" aria-hidden="true">
+            <GripVertical size={10} />
+          </span>
+          <button
+            type="button"
+            className="sidebar-section-toggle"
+            data-sidebar-sessions-toggle="true"
+            aria-expanded={!sidebarSessionsCollapsed}
+            aria-controls={sessionsListId}
+            title={sidebarSessionsCollapsed ? "展开对话" : "收起对话"}
+            onClick={toggleSidebarSessionsCollapsed}
+          >
+            <ChevronRight
+              size={11}
+              strokeWidth={2}
+              className={`sidebar-section-chevron${sidebarSessionsCollapsed ? "" : " is-open"}`}
+              aria-hidden="true"
+            />
+            <span>对话</span>
+          </button>
+          <div className="sidebar-section-actions">
+            <button
+              type="button"
+              className="sidebar-section-action sidebar-section-swap-btn"
+              data-sidebar-section-swap="sessions"
+              title="与项目分组互换位置"
+              aria-label="与项目分组互换位置"
+              onClick={swapSidebarSections}
+            >
+              <ArrowUpDown size={10.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="sidebar-section-action"
+              title="历史对话"
+              aria-label="历史对话"
+              onClick={openHistoryModal}
+            >
+              <History size={11.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="sidebar-section-action"
+              title="新建对话"
+              aria-label="新建对话"
+              disabled={conversationMutating}
+              onClick={() => void handleNewSessionClick()}
+            >
+              <Plus size={12} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {!sidebarSessionsCollapsed ? (
+          <nav id={sessionsListId} className="nav-group sidebar-sessions-list" aria-label="近期对话">
+            {sortedSessions.length > 0 ? (
+              sortedSessions.map((conv) => {
+                const isPinned = pinnedSet.has(conv.conversationId)
+                const isActive = chatRouteActive && activeConversationId === conv.conversationId
+                const isDragOver = dragOverItem?.kind === "sessions" && dragOverItem.id === conv.conversationId
+                return (
+                  <div
+                    key={conv.conversationId}
+                    draggable
+                    data-sidebar-session-id={conv.conversationId}
+                    data-pinned={isPinned ? "true" : "false"}
+                    className={`sidebar-sortable-row${isActive ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDragOver ? " is-drag-over" : ""}`}
+                    onDragStart={(event) => handleItemDragStart(event, "sessions", conv.conversationId)}
+                    onDragOver={(event) => handleItemDragOver(event, "sessions", conv.conversationId)}
+                    onDragLeave={() => {
+                      if (dragOverItem?.id === conv.conversationId) setDragOverItem(null)
+                    }}
+                    onDrop={(event) => handleItemDrop(event, "sessions", conv.conversationId)}
+                    onDragEnd={() => {
+                      setDraggingItem(null)
+                      setDragOverItem(null)
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className={`nav-item sidebar-session-item${isActive ? " active" : ""}`}
+                      title={conv.title}
+                      aria-current={isActive ? "page" : undefined}
+                      onClick={() => {
+                        selectConversation(conv.conversationId, conv)
+                        if (!chatRouteActive) router.push("/")
+                      }}
+                    >
+                      <MessageSquare size={12.5} strokeWidth={1.7} aria-hidden="true" />
+                      <span className="sidebar-item-ellipsis">{conv.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`sidebar-pin-btn${isPinned ? " is-pinned" : ""}`}
+                      data-pin-toggle="session"
+                      aria-pressed={isPinned}
+                      title={isPinned ? "取消置顶" : "置顶对话"}
+                      aria-label={isPinned ? `取消置顶对话：${conv.title}` : `置顶对话：${conv.title}`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        togglePinnedSession(conv.conversationId)
+                      }}
+                    >
+                      <Pin size={10.5} strokeWidth={1.9} aria-hidden="true" />
+                    </button>
+                  </div>
+                )
+              })
+            ) : (
+              <button
+                type="button"
+                className="nav-item sidebar-project-empty"
+                disabled={conversationMutating}
+                onClick={() => void handleNewSessionClick()}
+              >
+                <Plus size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>新建对话</span>
+              </button>
+            )}
+          </nav>
+        ) : null}
+      </section>
+    )
+  }
+
+  function renderProjectsSection() {
+    if (collapsed) {
+      return (
+        <section
+          key="projects"
+          className="sidebar-section sidebar-projects-collapsed-section"
+          data-sidebar-section="projects"
+          aria-label="项目"
+        >
+          <Link
+            href="/plan?tab=projects"
+            title="项目"
+            aria-label="项目"
+            aria-current={projectRouteActive ? "page" : undefined}
+            className={`nav-item sidebar-projects-collapsed-link${projectRouteActive ? " active" : ""}`}
+          >
+            <FolderKanban size={15} strokeWidth={1.75} aria-hidden="true" />
+          </Link>
+        </section>
+      )
+    }
+
+    const pinnedSet = new Set(pinnedProjectIds)
+
+    return (
+      <section
+        key="projects"
+        data-sidebar-section="projects"
+        className={`sidebar-section sidebar-projects-section${sidebarProjectsCollapsed ? " is-collapsed" : ""}${dragOverSection === "projects" ? " is-section-drag-over" : ""}`}
+        aria-label="活跃项目"
+        onDragOver={(event) => handleSectionDragOver(event, "projects")}
+        onDragLeave={() => {
+          if (dragOverSection === "projects") setDragOverSection(null)
+        }}
+        onDrop={(event) => handleSectionDrop(event, "projects")}
+      >
+        <div
+          className="sidebar-section-head"
+          draggable
+          onDragStart={(event) => handleSectionDragStart(event, "projects")}
+          onDragEnd={() => {
+            setDraggingSection(null)
+            setDragOverSection(null)
+          }}
+        >
+          <span className="sidebar-section-drag-grip" title="拖拽与对话分组互换顺序" aria-hidden="true">
+            <GripVertical size={10} />
+          </span>
+          <button
+            type="button"
+            className="sidebar-section-toggle"
+            data-sidebar-projects-toggle="true"
+            aria-expanded={!sidebarProjectsCollapsed}
+            aria-controls={projectsListId}
+            title={sidebarProjectsCollapsed ? "展开项目" : "收起项目"}
+            onClick={toggleSidebarProjectsCollapsed}
+          >
+            <ChevronRight
+              size={11}
+              strokeWidth={2}
+              className={`sidebar-section-chevron${sidebarProjectsCollapsed ? "" : " is-open"}`}
+              aria-hidden="true"
+            />
+            <span>项目</span>
+          </button>
+          <div className="sidebar-section-actions">
+            <button
+              type="button"
+              className="sidebar-section-action sidebar-section-swap-btn"
+              data-sidebar-section-swap="projects"
+              title="与对话分组互换位置"
+              aria-label="与对话分组互换位置"
+              onClick={swapSidebarSections}
+            >
+              <ArrowUpDown size={10.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+            <Link
+              href="/plan?tab=projects&new=1"
+              className="sidebar-section-action"
+              title="新建项目"
+              aria-label="新建项目"
+            >
+              <Plus size={12} strokeWidth={2} aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+        {!sidebarProjectsCollapsed ? (
+          <nav id={projectsListId} className="nav-group sidebar-projects-list" aria-label="项目列表">
+            {sortedProjects.length > 0 ? (
+              sortedProjects.map((project) => {
+                const selected = pathname === "/plan" && activeProjectId === project.id
+                const isPinned = pinnedSet.has(project.id)
+                const isDragOver = dragOverItem?.kind === "projects" && dragOverItem.id === project.id
+                return (
+                  <div
+                    key={project.id}
+                    draggable
+                    data-sidebar-project-id={project.id}
+                    data-pinned={isPinned ? "true" : "false"}
+                    className={`sidebar-sortable-row${selected ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDragOver ? " is-drag-over" : ""}`}
+                    onDragStart={(event) => handleItemDragStart(event, "projects", project.id)}
+                    onDragOver={(event) => handleItemDragOver(event, "projects", project.id)}
+                    onDragLeave={() => {
+                      if (dragOverItem?.id === project.id) setDragOverItem(null)
+                    }}
+                    onDrop={(event) => handleItemDrop(event, "projects", project.id)}
+                    onDragEnd={() => {
+                      setDraggingItem(null)
+                      setDragOverItem(null)
+                    }}
+                  >
+                    <Link
+                      href={`/plan?project=${encodeURIComponent(project.id)}`}
+                      title={project.name}
+                      aria-current={selected ? "page" : undefined}
+                      className={`nav-item sidebar-project-item ${selected ? "active" : ""}`}
+                    >
+                      <FolderKanban size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <span className="sidebar-item-ellipsis">{project.name}</span>
+                    </Link>
+                    <button
+                      type="button"
+                      className={`sidebar-pin-btn${isPinned ? " is-pinned" : ""}`}
+                      data-pin-toggle="project"
+                      aria-pressed={isPinned}
+                      title={isPinned ? "取消置顶" : "置顶项目"}
+                      aria-label={isPinned ? `取消置顶项目：${project.name}` : `置顶项目：${project.name}`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        togglePinnedProject(project.id)
+                      }}
+                    >
+                      <Pin size={10.5} strokeWidth={1.9} aria-hidden="true" />
+                    </button>
+                  </div>
+                )
+              })
+            ) : !runtimeLoading ? (
+              <Link href="/plan?tab=projects&new=1" className="nav-item sidebar-project-empty">
+                <Plus size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>新建项目</span>
+              </Link>
+            ) : null}
+          </nav>
+        ) : null}
+      </section>
+    )
   }
 
   return (
@@ -387,78 +851,9 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
           })}
         </nav>
 
-        {/* Section 2: Collapsible Active Projects (live SQLite) */}
-        {collapsed ? (
-          <section className="sidebar-section sidebar-projects-collapsed-section" aria-label="项目">
-            <Link
-              href="/plan?tab=projects"
-              title="项目"
-              aria-label="项目"
-              aria-current={projectRouteActive ? "page" : undefined}
-              className={`nav-item sidebar-projects-collapsed-link${projectRouteActive ? " active" : ""}`}
-            >
-              <FolderKanban size={15} strokeWidth={1.75} aria-hidden="true" />
-            </Link>
-          </section>
-        ) : (
-          <section
-            className={`sidebar-section sidebar-projects-section${sidebarProjectsCollapsed ? " is-collapsed" : ""}`}
-            aria-label="活跃项目"
-          >
-            <div className="sidebar-section-head">
-              <button
-                type="button"
-                className="sidebar-section-toggle"
-                data-sidebar-projects-toggle="true"
-                aria-expanded={!sidebarProjectsCollapsed}
-                aria-controls={projectsListId}
-                title={sidebarProjectsCollapsed ? "展开项目" : "收起项目"}
-                onClick={toggleSidebarProjectsCollapsed}
-              >
-                <ChevronRight
-                  size={11}
-                  strokeWidth={2}
-                  className={`sidebar-section-chevron${sidebarProjectsCollapsed ? "" : " is-open"}`}
-                  aria-hidden="true"
-                />
-                <span>项目</span>
-              </button>
-              <Link
-                href="/plan?tab=projects&new=1"
-                className="sidebar-section-action"
-                title="新建项目"
-                aria-label="新建项目"
-              >
-                <Plus size={12} strokeWidth={2} aria-hidden="true" />
-              </Link>
-            </div>
-            {!sidebarProjectsCollapsed ? (
-              <nav id={projectsListId} className="nav-group sidebar-projects-list" aria-label="项目列表">
-                {activeProjects.length > 0 ? (
-                  activeProjects.map((project) => {
-                    const selected = pathname === "/plan" && activeProjectId === project.id
-                    return (
-                      <Link
-                        key={project.id}
-                        href={`/plan?project=${encodeURIComponent(project.id)}`}
-                        title={project.name}
-                        aria-current={selected ? "page" : undefined}
-                        className={`nav-item sidebar-project-item ${selected ? "active" : ""}`}
-                      >
-                        <FolderKanban size={13} strokeWidth={1.7} aria-hidden="true" />
-                        <span className="sidebar-item-ellipsis">{project.name}</span>
-                      </Link>
-                    )
-                  })
-                ) : !runtimeLoading ? (
-                  <Link href="/plan?tab=projects&new=1" className="nav-item sidebar-project-empty">
-                    <Plus size={13} strokeWidth={1.75} aria-hidden="true" />
-                    <span>新建项目</span>
-                  </Link>
-                ) : null}
-              </nav>
-            ) : null}
-          </section>
+        {/* Section 2 & 3: Reorderable Collapsible Sessions & Active Projects (no Devices section) */}
+        {sidebarSectionOrder.map((sectionId) =>
+          sectionId === "sessions" ? renderSessionsSection() : renderProjectsSection(),
         )}
       </div>
 
@@ -583,7 +978,7 @@ function SidebarWithParams() {
   return <SidebarContent activeProjectId={activeProjectId} />
 }
 
-/** Plan A minimal collapsible workspace sidebar: Core 5 + Collapsible Projects + Avatar/System footer. */
+/** Plan B/v1.5.0 collapsible workspace sidebar: Core 5 + Reorderable Collapsible Sessions & Projects with Pinning + Avatar/System footer. */
 export function WorkspaceSidebar() {
   return (
     <Suspense fallback={<SidebarContent activeProjectId="" />}>

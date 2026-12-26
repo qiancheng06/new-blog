@@ -11875,3 +11875,188 @@ body.workspace-pane-resizing-row * {
   color: var(--accent-on, #FCFAF6);
   font-weight: 500;
 }
+
+/* ===== Item 126: Collapsible Sidebar Sessions, Section/Item Pinning & Reorder, Today Card Reorder & Collapse ===== */
+.demo-shell .sidebar-section-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  opacity: 0;
+  cursor: grab;
+  margin-right: -2px;
+  transition: opacity 120ms ease;
+}
+.demo-shell .sidebar-section-head:hover .sidebar-section-drag-grip,
+.demo-shell .sidebar-section-head:focus-within .sidebar-section-drag-grip {
+  opacity: 0.78;
+}
+.demo-shell .sidebar-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.demo-shell .sidebar-section-swap-btn {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.demo-shell .sidebar-section-head:hover .sidebar-section-swap-btn,
+.demo-shell .sidebar-section-head:focus-within .sidebar-section-swap-btn {
+  opacity: 1;
+}
+.demo-shell .sidebar-section.is-section-drag-over {
+  outline: 1.5px dashed var(--accent, #4A6349);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.demo-shell .sidebar-sessions-collapsed-section {
+  display: flex;
+  justify-content: center;
+}
+.demo-shell .sidebar-collapsed-section-btn {
+  width: 36px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  justify-content: center;
+  cursor: pointer;
+}
+.demo-shell .sidebar-sortable-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+}
+.demo-shell .sidebar-sortable-row.is-drag-over {
+  box-shadow: inset 0 2px 0 0 var(--accent, #4A6349);
+}
+.demo-shell .sidebar-sortable-row > .nav-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  padding-right: 22px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.demo-shell .sidebar-pin-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.demo-shell .sidebar-sortable-row:hover .sidebar-pin-btn,
+.demo-shell .sidebar-sortable-row:focus-within .sidebar-pin-btn,
+.demo-shell .sidebar-pin-btn.is-pinned {
+  opacity: 1;
+}
+.demo-shell .sidebar-pin-btn.is-pinned {
+  color: var(--accent, #4A6349);
+}
+:root[data-theme="dark"] .demo-shell .sidebar-pin-btn.is-pinned {
+  color: var(--accent, #7DA17B);
+}
+.demo-shell .sidebar-pin-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+/* Today Center Card Drag & Collapse */
+.demo-shell .today-stage-card-slot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.demo-shell .today-stage-card-slot.is-collapsed {
+  flex: 0 0 auto;
+}
+.demo-shell .today-stage-todos.is-collapsed,
+.demo-shell .today-stage-calendar.is-collapsed {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+.demo-shell .today-card-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  opacity: 0.35;
+  cursor: grab;
+  flex-shrink: 0;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+.demo-shell .today-rail-sec-head:hover .today-card-drag-grip,
+.demo-shell .today-card-head:hover .today-card-drag-grip,
+.demo-shell .today-card-drag-grip:hover {
+  opacity: 1;
+  color: var(--muted);
+}
+.demo-shell .today-card-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.demo-shell .today-card-move-col-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.demo-shell .today-rail-sec-head:hover .today-card-move-col-btn,
+.demo-shell .today-rail-sec-head:focus-within .today-card-move-col-btn,
+.demo-shell .today-card-head:hover .today-card-move-col-btn,
+.demo-shell .today-card-head:focus-within .today-card-move-col-btn {
+  opacity: 0.9;
+}
+.demo-shell .today-card-move-col-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.demo-shell .is-card-drag-over {
+  outline: 1.5px dashed var(--accent, #4A6349);
+  outline-offset: -1px;
+  border-radius: 8px;
+}
+.demo-shell .today-center-col.is-col-drag-over {
+  background: rgba(74, 99, 73, 0.05);
+  border-radius: 8px;
+}
+.demo-shell .today-col-empty-dropzone {
+  flex: 1 1 auto;
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}

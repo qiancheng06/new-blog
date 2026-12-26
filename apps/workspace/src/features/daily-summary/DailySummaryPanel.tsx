@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { ChevronDown, ChevronRight } from "lucide-react"
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
+import { FormEvent, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { getPersonaJson, PersonaApiError, postPersonaJson } from "@/shared/api/personaApi"
 import { toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
@@ -44,12 +44,16 @@ export function DailySummaryPanel({
   collapsible = false,
   collapsed = false,
   onToggleCollapse,
+  headerPrefix,
+  headerExtra,
 }: {
   compact?: boolean
   refreshTick?: number
   collapsible?: boolean
   collapsed?: boolean
   onToggleCollapse?: () => void
+  headerPrefix?: ReactNode
+  headerExtra?: ReactNode
 }) {
   const [date, setDate] = useState(() => toLocalDateKey(new Date()))
   const userEditedDateRef = useRef(false)
@@ -151,6 +155,7 @@ export function DailySummaryPanel({
       <article className={`today-card daily-note-panel daily-note-compact${collapsed ? " is-collapsed" : ""}`} aria-label="每日总结">
         <header className="today-card-head">
           <div className="today-card-title">
+            {headerPrefix}
             {collapsible ? (
               <button
                 type="button"
@@ -168,6 +173,7 @@ export function DailySummaryPanel({
             {eventCount !== null ? <span className="today-card-sub">{eventCount} 事件</span> : null}
           </div>
           <div className="daily-note-head-actions">
+            {headerExtra}
             <form className="daily-note-inline-gen" onSubmit={generate}>
               <button className="today-mini-action-btn" type="submit" disabled={!date || generating}>
                 {generating ? "生成中" : "生成"}

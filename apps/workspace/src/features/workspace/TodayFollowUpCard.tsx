@@ -17,6 +17,8 @@ interface TodayFollowUpCardProps {
   collapsible?: boolean
   collapsed?: boolean
   onToggleCollapse?: () => void
+  headerPrefix?: ReactNode
+  headerExtra?: ReactNode
 }
 
 export function TodayFollowUpCard({
@@ -28,6 +30,8 @@ export function TodayFollowUpCard({
   collapsible = false,
   collapsed = false,
   onToggleCollapse,
+  headerPrefix,
+  headerExtra,
 }: TodayFollowUpCardProps) {
   const [proposals, setProposals] = useState<PendingMemoryProposal[]>([])
   const [proposalsLoading, setProposalsLoading] = useState(true)
@@ -69,6 +73,7 @@ export function TodayFollowUpCard({
     <article className={`today-card today-followup-card${collapsed ? " is-collapsed" : ""}`} aria-label="待跟进">
       <header className="today-card-head">
         <div className="today-card-title">
+          {headerPrefix}
           {collapsible ? (
             <button
               type="button"
@@ -85,6 +90,7 @@ export function TodayFollowUpCard({
           <span className="today-count-pill">{totalCount}</span>
         </div>
         <div className="daily-note-head-actions">
+          {headerExtra}
           <Link href="/plan?tab=waiting" className="text-button">
             等待队列<ChevronRight size={12} aria-hidden="true" />
           </Link>

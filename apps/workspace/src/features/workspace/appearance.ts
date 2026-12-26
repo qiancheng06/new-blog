@@ -1,6 +1,13 @@
 export type WorkspaceTheme = "light" | "dark" | "system"
 export type WorkspaceHomeLayout = "today-center" | "agent-center"
 export type WorkspaceTodayCardKey = "todos" | "study" | "calendar"
+export type SidebarSectionId = "sessions" | "projects"
+export type TodayCardId = "todos" | "study" | "followup" | "calendar" | "summary"
+
+export interface TodayColumnCards {
+  left: TodayCardId[]
+  right: TodayCardId[]
+}
 
 export interface WorkspaceTodayCardHeights {
   todos?: number
@@ -14,12 +21,20 @@ export interface WorkspaceAppearanceConfig {
   motion: boolean
   homeLayout: WorkspaceHomeLayout
   sidebarCollapsed: boolean
+  sidebarSessionsCollapsed: boolean
   sidebarProjectsCollapsed: boolean
+  sidebarSectionOrder: SidebarSectionId[]
+  pinnedSessionIds: string[]
+  sessionOrder: string[]
+  pinnedProjectIds: string[]
+  projectOrder: string[]
   sidebarWidth: number
   rightRailWidthToday: number
   rightRailWidthAgent: number
   todayCenterSplitPercent: number
   todayCardHeights: WorkspaceTodayCardHeights
+  todayColumnCards: TodayColumnCards
+  collapsedTodayCards: TodayCardId[]
 }
 
 export const WORKSPACE_APPEARANCE_KEY = "persona-workspace-appearance"
@@ -50,18 +65,244 @@ export const SHELL_LEFT_HANDLE_WIDTH = 6
 export const SHELL_RIGHT_HANDLE_WIDTH = 8
 export const SHELL_OUTER_RIGHT_PADDING = 8
 
+export const DEFAULT_SIDEBAR_SECTION_ORDER: readonly SidebarSectionId[] = ["sessions", "projects"]
+export const ALL_TODAY_CARD_IDS: readonly TodayCardId[] = ["todos", "study", "followup", "calendar", "summary"]
+export const DEFAULT_TODAY_COLUMN_CARDS: Readonly<TodayColumnCards> = {
+  left: ["todos", "study", "followup"],
+  right: ["calendar", "summary"],
+}
+
 export const defaultWorkspaceAppearance: WorkspaceAppearanceConfig = {
   theme: "light",
   accentHue: 260,
   motion: true,
   homeLayout: "today-center",
   sidebarCollapsed: false,
+  sidebarSessionsCollapsed: false,
   sidebarProjectsCollapsed: false,
+  sidebarSectionOrder: [...DEFAULT_SIDEBAR_SECTION_ORDER],
+  pinnedSessionIds: [],
+  sessionOrder: [],
+  pinnedProjectIds: [],
+  projectOrder: [],
   sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
   rightRailWidthToday: RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
   rightRailWidthAgent: RIGHT_RAIL_WIDTH_AGENT_DEFAULT,
   todayCenterSplitPercent: TODAY_SPLIT_PERCENT_DEFAULT,
   todayCardHeights: {},
+  todayColumnCards: {
+    left: [...DEFAULT_TODAY_COLUMN_CARDS.left],
+    right: [...DEFAULT_TODAY_COLUMN_CARDS.right],
+  },
+  collapsedTodayCards: [],
+}
+
+function cloneDefaultAppearance(): WorkspaceAppearanceConfig {
+  return {
+    ...defaultWorkspaceAppearance,
+    sidebarSectionOrder: [...DEFAULT_SIDEBAR_SECTION_ORDER],
+    pinnedSessionIds: [],
+    sessionOrder: [],
+    pinnedProjectIds: [],
+    projectOrder: [],
+    todayCardHeights: {},
+    todayColumnCards: {
+      left: [...DEFAULT_TODAY_COLUMN_CARDS.left],
+      right: [...DEFAULT_TODAY_COLUMN_CARDS.right],
+    },
+    collapsedTodayCards: [],
+  }
+}
+
+export function normalizeSidebarSectionOrder(value: unknown): SidebarSectionId[] {
+  const valid: SidebarSectionId[] = []
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if ((item === "sessions" || item === "projects") && !valid.includes(item)) {
+        valid.push(item)
+      }
+    }
+  }
+  for (const fallback of DEFAULT_SIDEBAR_SECTION_ORDER) {
+    if (!valid.includes(fallback)) valid.push(fallback)
+  }
+  return valid
+}
+
+export function swapSidebarSectionOrder(order: readonly SidebarSectionId[]): SidebarSectionId[] {
+  const normalized = normalizeSidebarSectionOrder(order)
+  return normalized.length >= 2 ? [normalized[1]!, normalized[0]!] : [...DEFAULT_SIDEBAR_SECTION_ORDER]
+}
+
+export function normalizeStringIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== "string") continue
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function isTodayCardId(value: unknown): value is TodayCardId {
+  return value === "todos" || value === "study" || value === "followup" || value === "calendar" || value === "summary"
+}
+
+export function normalizeTodayColumnCards(value: unknown): TodayColumnCards {
+  const seen = new Set<TodayCardId>()
+  const left: TodayCardId[] = []
+  const right: TodayCardId[] = []
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as { left?: unknown; right?: unknown }
+    if (Array.isArray(record.left)) {
+      for (const item of record.left) {
+        if (isTodayCardId(item) && !seen.has(item)) {
+          seen.add(item)
+          left.push(item)
+        }
+      }
+    }
+    if (Array.isArray(record.right)) {
+      for (const item of record.right) {
+        if (isTodayCardId(item) && !seen.has(item)) {
+          seen.add(item)
+          right.push(item)
+        }
+      }
+    }
+  }
+  for (const card of DEFAULT_TODAY_COLUMN_CARDS.left) {
+    if (!seen.has(card)) {
+      seen.add(card)
+      left.push(card)
+    }
+  }
+  for (const card of DEFAULT_TODAY_COLUMN_CARDS.right) {
+    if (!seen.has(card)) {
+      seen.add(card)
+      right.push(card)
+    }
+  }
+  return { left, right }
+}
+
+export function normalizeCollapsedTodayCards(value: unknown): TodayCardId[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<TodayCardId>()
+  const out: TodayCardId[] = []
+  for (const item of value) {
+    if (isTodayCardId(item) && !seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
+/**
+ * Pure deterministic sorter for sidebar sessions & projects:
+ * - Pinned items are always placed at the top.
+ * - Both pinned zone and normal zone respect `orderedIds` independently.
+ * - New or untracked items naturally append at the tail of their zone and are never dropped.
+ */
+export function sortWithPinAndOrder<T>(
+  items: readonly T[],
+  getId: (item: T) => string,
+  pinnedIds: readonly string[],
+  orderedIds: readonly string[],
+): T[] {
+  const pinnedSet = new Set(pinnedIds)
+  const orderIndex = new Map<string, number>()
+  orderedIds.forEach((id, idx) => {
+    if (!orderIndex.has(id)) orderIndex.set(id, idx)
+  })
+  const pinnedFallbackIndex = new Map<string, number>()
+  pinnedIds.forEach((id, idx) => {
+    if (!pinnedFallbackIndex.has(id)) pinnedFallbackIndex.set(id, idx)
+  })
+
+  const pinned: Array<{ item: T; originalIndex: number; id: string }> = []
+  const normal: Array<{ item: T; originalIndex: number; id: string }> = []
+
+  items.forEach((item, originalIndex) => {
+    const id = getId(item)
+    if (pinnedSet.has(id)) {
+      pinned.push({ item, originalIndex, id })
+    } else {
+      normal.push({ item, originalIndex, id })
+    }
+  })
+
+  pinned.sort((a, b) => {
+    const ai = orderIndex.get(a.id)
+    const bi = orderIndex.get(b.id)
+    if (ai !== undefined && bi !== undefined) return ai - bi
+    if (ai !== undefined) return -1
+    if (bi !== undefined) return 1
+    const api = pinnedFallbackIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER
+    const bpi = pinnedFallbackIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER
+    if (api !== bpi) return api - bpi
+    return a.originalIndex - b.originalIndex
+  })
+
+  normal.sort((a, b) => {
+    const ai = orderIndex.get(a.id)
+    const bi = orderIndex.get(b.id)
+    if (ai !== undefined && bi !== undefined) return ai - bi
+    if (ai !== undefined) return -1
+    if (bi !== undefined) return 1
+    return a.originalIndex - b.originalIndex
+  })
+
+  return [...pinned.map((x) => x.item), ...normal.map((x) => x.item)]
+}
+
+/**
+ * Reorders `sourceId` to `targetId` strictly within the same pin zone (pinned↔pinned or normal↔normal).
+ * Returns the new full order list, or `null` if crossing zones or invalid.
+ */
+export function reorderSidebarItemIds(
+  visibleIds: readonly string[],
+  pinnedIds: readonly string[],
+  sourceId: string,
+  targetId: string,
+): string[] | null {
+  if (!sourceId || !targetId || sourceId === targetId) return null
+  const pinnedSet = new Set(pinnedIds)
+  if (pinnedSet.has(sourceId) !== pinnedSet.has(targetId)) return null
+  const fromIdx = visibleIds.indexOf(sourceId)
+  const toIdx = visibleIds.indexOf(targetId)
+  if (fromIdx < 0 || toIdx < 0) return null
+  const next = [...visibleIds]
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved!)
+  return next
+}
+
+/**
+ * Moves a Today card within the same column or across left/right columns, guaranteeing
+ * every card in `ALL_TODAY_CARD_IDS` appears exactly once.
+ */
+export function moveTodayCard(
+  columns: TodayColumnCards,
+  cardId: TodayCardId,
+  targetColumn: "left" | "right",
+  targetIndex?: number,
+): TodayColumnCards {
+  const normalized = normalizeTodayColumnCards(columns)
+  const nextLeft = normalized.left.filter((id) => id !== cardId)
+  const nextRight = normalized.right.filter((id) => id !== cardId)
+  const dest = targetColumn === "left" ? nextLeft : nextRight
+  const safeIndex =
+    typeof targetIndex === "number" && Number.isFinite(targetIndex)
+      ? Math.max(0, Math.min(dest.length, Math.trunc(targetIndex)))
+      : dest.length
+  dest.splice(safeIndex, 0, cardId)
+  return normalizeTodayColumnCards({ left: nextLeft, right: nextRight })
 }
 
 export function normalizeWorkspaceHomeLayout(value: unknown): WorkspaceHomeLayout {
@@ -104,7 +345,7 @@ export function normalizeWorkspaceAppearance(
   raw: Partial<WorkspaceAppearanceConfig> | null | undefined,
 ): WorkspaceAppearanceConfig {
   if (!raw || typeof raw !== "object") {
-    return { ...defaultWorkspaceAppearance, todayCardHeights: {} }
+    return cloneDefaultAppearance()
   }
   return {
     theme: raw.theme === "dark" || raw.theme === "system" ? raw.theme : "light",
@@ -118,10 +359,19 @@ export function normalizeWorkspaceAppearance(
     motion: raw.motion !== false,
     homeLayout: normalizeWorkspaceHomeLayout(raw.homeLayout),
     sidebarCollapsed: normalizeWorkspaceBoolean(raw.sidebarCollapsed, defaultWorkspaceAppearance.sidebarCollapsed),
+    sidebarSessionsCollapsed: normalizeWorkspaceBoolean(
+      raw.sidebarSessionsCollapsed,
+      defaultWorkspaceAppearance.sidebarSessionsCollapsed,
+    ),
     sidebarProjectsCollapsed: normalizeWorkspaceBoolean(
       raw.sidebarProjectsCollapsed,
       defaultWorkspaceAppearance.sidebarProjectsCollapsed,
     ),
+    sidebarSectionOrder: normalizeSidebarSectionOrder(raw.sidebarSectionOrder),
+    pinnedSessionIds: normalizeStringIdList(raw.pinnedSessionIds),
+    sessionOrder: normalizeStringIdList(raw.sessionOrder),
+    pinnedProjectIds: normalizeStringIdList(raw.pinnedProjectIds),
+    projectOrder: normalizeStringIdList(raw.projectOrder),
     sidebarWidth: normalizeClampedInteger(
       raw.sidebarWidth,
       SIDEBAR_WIDTH_MIN,
@@ -147,28 +397,30 @@ export function normalizeWorkspaceAppearance(
       TODAY_SPLIT_PERCENT_DEFAULT,
     ),
     todayCardHeights: normalizeWorkspaceTodayCardHeights(raw.todayCardHeights),
+    todayColumnCards: normalizeTodayColumnCards(raw.todayColumnCards),
+    collapsedTodayCards: normalizeCollapsedTodayCards(raw.collapsedTodayCards),
   }
 }
 
 export function parseWorkspaceAppearance(value: string | null): WorkspaceAppearanceConfig {
-  if (!value) return { ...defaultWorkspaceAppearance, todayCardHeights: {} }
+  if (!value) return cloneDefaultAppearance()
 
   try {
     const parsed = JSON.parse(value) as Partial<WorkspaceAppearanceConfig>
     return normalizeWorkspaceAppearance(parsed)
   } catch {
-    return { ...defaultWorkspaceAppearance, todayCardHeights: {} }
+    return cloneDefaultAppearance()
   }
 }
 
 export function readWorkspaceAppearance(
   storage: Pick<Storage, "getItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
 ): WorkspaceAppearanceConfig {
-  if (!storage) return { ...defaultWorkspaceAppearance, todayCardHeights: {} }
+  if (!storage) return cloneDefaultAppearance()
   try {
     return parseWorkspaceAppearance(storage.getItem(WORKSPACE_APPEARANCE_KEY))
   } catch {
-    return { ...defaultWorkspaceAppearance, todayCardHeights: {} }
+    return cloneDefaultAppearance()
   }
 }
 
@@ -229,6 +481,101 @@ export function updateWorkspaceSidebarProjectsCollapsed(
   const current = readWorkspaceAppearance(storage)
   return saveWorkspaceAppearance(
     { ...current, sidebarProjectsCollapsed: normalizeWorkspaceBoolean(sidebarProjectsCollapsed) },
+    storage,
+    eventTarget,
+  )
+}
+
+export function updateWorkspaceSidebarSessionsCollapsed(
+  sidebarSessionsCollapsed: boolean,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  return saveWorkspaceAppearance(
+    { ...current, sidebarSessionsCollapsed: normalizeWorkspaceBoolean(sidebarSessionsCollapsed) },
+    storage,
+    eventTarget,
+  )
+}
+
+export function updateWorkspaceSidebarSectionOrder(
+  sidebarSectionOrder: SidebarSectionId[],
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  return saveWorkspaceAppearance(
+    { ...current, sidebarSectionOrder: normalizeSidebarSectionOrder(sidebarSectionOrder) },
+    storage,
+    eventTarget,
+  )
+}
+
+export function toggleWorkspaceSidebarPin(
+  kind: SidebarSectionId,
+  itemId: string,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const trimmed = itemId.trim()
+  const current = readWorkspaceAppearance(storage)
+  if (!trimmed) return current
+  const list = kind === "sessions" ? current.pinnedSessionIds : current.pinnedProjectIds
+  const nextList = list.includes(trimmed)
+    ? list.filter((id) => id !== trimmed)
+    : [trimmed, ...list]
+  return saveWorkspaceAppearance(
+    kind === "sessions"
+      ? { ...current, pinnedSessionIds: nextList }
+      : { ...current, pinnedProjectIds: nextList },
+    storage,
+    eventTarget,
+  )
+}
+
+export function updateWorkspaceSidebarItemOrder(
+  kind: SidebarSectionId,
+  orderedIds: string[],
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  const normalized = normalizeStringIdList(orderedIds)
+  return saveWorkspaceAppearance(
+    kind === "sessions"
+      ? { ...current, sessionOrder: normalized }
+      : { ...current, projectOrder: normalized },
+    storage,
+    eventTarget,
+  )
+}
+
+export function updateWorkspaceTodayColumnCards(
+  todayColumnCards: TodayColumnCards,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  return saveWorkspaceAppearance(
+    { ...current, todayColumnCards: normalizeTodayColumnCards(todayColumnCards) },
+    storage,
+    eventTarget,
+  )
+}
+
+export function toggleWorkspaceTodayCardCollapsed(
+  cardId: TodayCardId,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !== "undefined" ? window.localStorage : null,
+  eventTarget: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): WorkspaceAppearanceConfig {
+  const current = readWorkspaceAppearance(storage)
+  const exists = current.collapsedTodayCards.includes(cardId)
+  const nextCollapsed = exists
+    ? current.collapsedTodayCards.filter((id) => id !== cardId)
+    : [...current.collapsedTodayCards, cardId]
+  return saveWorkspaceAppearance(
+    { ...current, collapsedTodayCards: nextCollapsed },
     storage,
     eventTarget,
   )
