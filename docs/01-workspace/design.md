@@ -53,6 +53,7 @@ apps/workspace/
                                首页双模式布局总览 WorkspaceOverview & 对话画布 TodayAgentCanvas（`appearance.ts` 持久化 `homeLayout: "today-center" | "agent-center"`，默认「今日居中 + 右侧 364px Agent 伴随栏」，一键换位或经 `/system?tab=settings` 实时切换至「Agent 居中 + 右侧 324px 今日上下文栏」，两种模式均满足 1440×900 & 1366×768 零外层滚动与零底沿裁切；TodayAgentCanvas、/ai 与 ChatDock 顶部均完整保留历史会话搜索/归档/恢复弹窗、`+` 新建对话与内联重命名）、
                                appearance.ts（`WORKSPACE_APPEARANCE_KEY` 持久化 `theme` / `accentHue` / `motion` / `homeLayout` / `sidebarCollapsed` / `sidebarProjectsCollapsed` 及多栏自由拉伸尺寸 `sidebarWidth` / `rightRailWidthToday` / `rightRailWidthAgent` / `todayCenterSplitPercent` / `todayCardHeights`，提供确定性窄窗动态夹紧纯函数 `computeEffectiveShellWidths`，旧版缺失或非法字段均安全回退默认值，通过 `persona-appearance-change` + `storage` 事件实现组件间与跨标签页实时同步且零 SSR hydration mismatch）、
                                PaneResizeHandle.tsx（通用无障碍 60fps 指针拖拽分割线组件，支持 `vertical` / `horizontal`、Pointer Capture + `window` 兜底监听、`requestAnimationFrame` 防抖、拖拽期间 `body.workspace-pane-resizing` 锁定选区与光标、键盘方向键步进与 `Home`/双击一键重置）、
+                               usePointerReorder.ts（纯 Pointer Events 指针重排 Hook 与命中计算纯函数，彻底替代 HTML5 Drag-and-Drop 以根治 Windows Tauri WebView2 原生文件拖放拦截；严格主按键 `button === 0`、`4px` 位移阈值防误触点击、全局 `window` 指针与 `Esc` 取消、松手防误点、跟手浮层预览与 `2px` 鼠尾草绿插入指示线，统一服务左栏「对话」↔「项目」分组互换、左栏条目同区排序与首页今日卡片同列/跨列换位）、
                                TodayFocus、TodayCapturesCard、TodayFollowUpCard、followUpApi.ts、
                                WorkspaceDataProvider（含待审提案实时计数）、runtimeWorkApi.ts、dateUtils.ts、useLocalNow.ts
     captures/                  随手记 API 适配器 capturesApi.ts（GET/POST /api/captures、幂等 requestId 复用与 CAPTURES_CHANGED_EVENT）与顶栏浮层 GlobalQuickCapture.tsx
@@ -190,6 +191,11 @@ apps/workspace/scripts/sync-projects.js
      - `next.config.mjs` 在 `NEXT_EXPORT === "1"` 时强制注入 `env: { NEXT_PUBLIC_WORKSPACE_RUNTIME: "desktop", NEXT_PUBLIC_DESKTOP_BUNDLE: "1" }`（`export-desktop-static.mjs` 同步注入）；默认 Web SSR 构建注入 `"web-portal"` 并支持外部显式传 `NEXT_PUBLIC_WORKSPACE_RUNTIME=desktop` 覆盖；
      - `resolveWorkspaceRuntimeMode({ envRuntime, isDesktopBundleEnv, isLocalDesktopOrigin })` 保证凡满足本地 Tauri 源（`tauri.localhost` / `tauri:`）、静态桌面包标记或显式 `desktop` 环境变量一律返回 `"desktop"`，否则返回 `"web-portal"`；
      - `ApplicationFrame.tsx` 首帧仅消费编译期 `getBuildWorkspaceRuntimeMode()` 并于客户端 `useEffect` 同步 `detectClientWorkspaceRuntimeMode()`，确保零 React SSR hydration mismatch、全站零 `window.confirm` / `alert` / `prompt`。
+
+15. **根治 Windows Tauri WebView2 拖拽失效：左栏与今日卡片全面切换纯 Pointer Events 指针重排（item 133，`feat/pointer-drag-reorder`，基线 `ec542106`）**：
+   - **根因与架构收口**：Windows Tauri v2 WebView2 默认挂载原生文件拖放监听，会吞掉 HTML5 `draggable` / `onDragStart` / `onDragOver` / `onDrop` 事件；本次彻底清除 `WorkspaceSidebar.tsx` 与 `WorkspaceOverview.tsx` 全部 HTML5 Drag-and-Drop 代码，抽离通用纯指针重排模块 `usePointerReorder.ts`（复刻已验证在 WebView2 100% 稳定的 Pointer Events 模式），契约单测严格禁止两文件再出现 HTML5 DnD 关键字。
+   - **交互与视觉规范**：仅响应主按键（`e.button === 0`），内置 `4px` 位移阈值（`< 4px` 视为普通点击，绝不干扰折叠、打开、置顶图钉、按钮或 `PaneResizeHandle` 拉伸；`>= 4px` 进入拖拽态并在 `body.workspace-pointer-reordering` 锁定 `user-select: none` 与 `cursor: grabbing`，松手自动抑制误触发 `click`）；全局监听 `window` 的 `pointermove` / `pointerup` / `pointercancel` / `keydown(Escape)`（按 `Esc` 立即取消并还原、不提交任何改动）；依据实时 `getBoundingClientRect()` 计算 `before` / `after` / 空列落点，呈现 Plan B 温润鼠尾草浅/深双主题半透明源项、跟手轻量浮层预览与 `2px` 鼠尾草绿水平插入指示线（跨空列时呈现清晰虚线落点框）。
+   - **三处场景统一覆盖与持久化**：① 左栏「对话」与「项目」两个分组抬头统一渲染对齐一致的六点拖拽把手（`data-sidebar-section-grip`），拖拽跨越另一分组松手即互换 `sidebarSectionOrder` 并持久化至 `WORKSPACE_APPEARANCE_KEY`；② 左栏「对话」与「项目」每条记录左侧统一配置六点把手（`data-sidebar-item-grip`），严格隔离置顶区与普通区（跨区悬停显示明确提示且不提交），松手持久化 `sessionOrder` / `projectOrder`；③ 首页「今日居中」5 张卡片（`todos` / `study` / `followup` / `calendar` / `summary`）头部六点把手（`data-today-card-grip`）支持同列上下换位与跨左右列拖放换位（含空列落点），松手持久化 `todayColumnCards`，并完整保留键盘/按钮换位兜底。
 
 ## 验证
 

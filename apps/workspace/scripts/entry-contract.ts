@@ -392,6 +392,16 @@ import {
   WORKSPACE_APPEARANCE_KEY,
 } from "../src/features/workspace/appearance.js"
 import {
+  computeSectionSwapTarget,
+  computeVerticalDropTarget,
+  hasExceededPointerThreshold,
+  isHoveringDisallowedItem,
+  POINTER_REORDER_BODY_CLASS,
+  POINTER_REORDER_THRESHOLD_PX,
+  reorderIdsByDropEdge,
+  resolvePointerContainer,
+} from "../src/features/workspace/usePointerReorder.js"
+import {
   compressAvatarCanvasToDataUrl,
   computeCenterSquareCrop,
   estimateDataUrlByteLength,
@@ -8459,6 +8469,221 @@ assert(
       `${label} must never call native window.confirm/alert/prompt dialogs`,
     )
   }
+}
+
+// ===== Item 133: Pure Pointer Events Reorder (Windows Tauri WebView2 Fix, Zero HTML5 DnD) =====
+{
+  const pointerReorderSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "usePointerReorder.ts"),
+    "utf-8",
+  )
+
+  // 1. Source contract: WorkspaceSidebar & WorkspaceOverview MUST contain zero HTML5 DnD APIs
+  const forbiddenHtml5DragPattern = /\b(?:draggable|onDragStart|onDragOver|onDrop|DragEvent)\b/
+  assert(
+    !forbiddenHtml5DragPattern.test(workspaceSidebar),
+    "WorkspaceSidebar.tsx must not contain HTML5 draggable/onDragStart/onDragOver/onDrop/DragEvent",
+  )
+  assert(
+    !forbiddenHtml5DragPattern.test(overview),
+    "WorkspaceOverview.tsx must not contain HTML5 draggable/onDragStart/onDragOver/onDrop/DragEvent",
+  )
+  assert(
+    pointerReorderSource.includes("POINTER_REORDER_THRESHOLD_PX = 4")
+      && pointerReorderSource.includes("event.button !== 0")
+      && pointerReorderSource.includes('"pointermove"')
+      && pointerReorderSource.includes('"pointerup"')
+      && pointerReorderSource.includes('"pointercancel"')
+      && pointerReorderSource.includes('"Escape"')
+      && pointerReorderSource.includes("POINTER_REORDER_BODY_CLASS")
+      && workspaceSidebar.includes("usePointerReorder")
+      && workspaceSidebar.includes("onPointerDown")
+      && workspaceSidebar.includes('renderSectionDragGrip("sessions")')
+      && workspaceSidebar.includes('renderSectionDragGrip("projects")')
+      && workspaceSidebar.includes('data-sidebar-section-grip={sectionId}')
+      && workspaceSidebar.includes('data-sidebar-item-grip={kind}')
+      && overview.includes("usePointerReorder")
+      && overview.includes("onPointerDown")
+      && overview.includes("data-today-card-grip={cardId}")
+      && compactStyles.includes("body.workspace-pointer-reordering")
+      && compactStyles.includes(".pointer-drag-preview")
+      && compactStyles.includes(".is-drop-before::before")
+      && compactStyles.includes(".is-drop-after::after")
+      && compactStyles.includes(".today-col-empty-dropzone.is-drop-empty"),
+    "Item 133 must wire pure Pointer Events reorder with 4px threshold, Esc cancel, unified sidebar grips, and Plan B drop indicators",
+  )
+  assert(
+    !/window\.(?:confirm|alert|prompt)\s*\(/.test(pointerReorderSource),
+    "usePointerReorder.ts must never call native window.confirm/alert/prompt dialogs",
+  )
+
+  // 2. Threshold pure tests (< 4px is click, >= 4px enters drag)
+  assert(
+    POINTER_REORDER_THRESHOLD_PX === 4
+      && POINTER_REORDER_BODY_CLASS === "workspace-pointer-reordering"
+      && !hasExceededPointerThreshold(100, 100, 100, 100)
+      && !hasExceededPointerThreshold(100, 100, 103, 100)
+      && !hasExceededPointerThreshold(100, 100, 102, 102)
+      && hasExceededPointerThreshold(100, 100, 104, 100)
+      && hasExceededPointerThreshold(100, 100, 103, 103)
+      && !hasExceededPointerThreshold(Number.NaN, 0, 10, 10),
+    "hasExceededPointerThreshold must treat <4px as click and >=4px as drag",
+  )
+
+  // 3. Sidebar section swap hit-testing (Sessions ↔ Projects)
+  const sectionRects = [
+    { id: "sessions" as const, rect: { top: 200, bottom: 420, left: 0, right: 180, width: 180, height: 220 } },
+    { id: "projects" as const, rect: { top: 430, bottom: 640, left: 0, right: 180, width: 180, height: 210 } },
+  ]
+  const dragProjectsUpToSessions = computeSectionSwapTarget({
+    clientY: 230,
+    sourceId: "projects",
+    sections: sectionRects,
+  })
+  const dragProjectsStayOwn = computeSectionSwapTarget({
+    clientY: 460,
+    sourceId: "projects",
+    sections: sectionRects,
+  })
+  const dragSessionsDownToProjectsHeader = computeSectionSwapTarget({
+    clientY: 440,
+    sourceId: "sessions",
+    sections: sectionRects,
+  })
+  const dragSessionsStayOwn = computeSectionSwapTarget({
+    clientY: 310,
+    sourceId: "sessions",
+    sections: sectionRects,
+  })
+  assert(
+    dragProjectsUpToSessions?.targetId === "sessions"
+      && dragProjectsUpToSessions.edge === "before"
+      && dragProjectsStayOwn === null
+      && dragSessionsDownToProjectsHeader?.targetId === "projects"
+      && dragSessionsDownToProjectsHeader.edge === "after"
+      && dragSessionsStayOwn === null,
+    "computeSectionSwapTarget must resolve section swap immediately when crossing into the other section",
+  )
+
+  // 4. Sidebar item vertical hit-testing + strict pinned/normal zone isolation
+  const sidebarItems = [
+    { id: "p1", containerId: "sessions" as const, rect: { top: 100, bottom: 130, left: 8, right: 170, width: 162, height: 30 } },
+    { id: "p2", containerId: "sessions" as const, rect: { top: 132, bottom: 162, left: 8, right: 170, width: 162, height: 30 } },
+    { id: "n1", containerId: "sessions" as const, rect: { top: 164, bottom: 194, left: 8, right: 170, width: 162, height: 30 } },
+    { id: "n2", containerId: "sessions" as const, rect: { top: 196, bottom: 226, left: 8, right: 170, width: 162, height: 30 } },
+    { id: "n3", containerId: "sessions" as const, rect: { top: 228, bottom: 258, left: 8, right: 170, width: 162, height: 30 } },
+  ]
+  const pinnedList = ["p1", "p2"]
+  const normalFilter = (id: string) => !pinnedList.includes(id)
+  const normalDragDown = computeVerticalDropTarget({
+    clientX: 80,
+    clientY: 250,
+    sourceId: "n1",
+    items: sidebarItems,
+    canDropOnItem: normalFilter,
+  })
+  const normalDragNoOp = computeVerticalDropTarget({
+    clientX: 80,
+    clientY: 180,
+    sourceId: "n1",
+    items: sidebarItems,
+    canDropOnItem: normalFilter,
+  })
+  const hoveringPinnedFromNormal = isHoveringDisallowedItem(145, "n1", sidebarItems, normalFilter)
+  const hoveringNormalFromNormal = isHoveringDisallowedItem(210, "n1", sidebarItems, normalFilter)
+  const appliedNormalDown = normalDragDown && normalDragDown.targetId && normalDragDown.edge !== "empty"
+    ? reorderIdsByDropEdge(["p1", "p2", "n1", "n2", "n3"], pinnedList, "n1", normalDragDown.targetId, normalDragDown.edge)
+    : null
+  const appliedPinnedSwap = reorderIdsByDropEdge(["p1", "p2", "n1", "n2", "n3"], pinnedList, "p2", "p1", "before")
+  const blockedCrossZone = reorderIdsByDropEdge(["p1", "p2", "n1", "n2", "n3"], pinnedList, "n1", "p1", "before")
+  assert(
+    normalDragDown?.targetId === "n3"
+      && normalDragDown.edge === "after"
+      && normalDragDown.insertIndex === 2
+      && normalDragNoOp === null
+      && hoveringPinnedFromNormal === true
+      && hoveringNormalFromNormal === false
+      && appliedNormalDown?.join(",") === "p1,p2,n2,n3,n1"
+      && appliedPinnedSwap?.join(",") === "p2,p1,n1,n2,n3"
+      && blockedCrossZone === null,
+    "Sidebar item hit-testing and reorderIdsByDropEdge must reorder accurately within pin zones and reject cross-zone drops",
+  )
+
+  // 5. Today center multi-column card hit-testing (same-column, cross-column, and empty-column drop)
+  const todayContainers = [
+    { containerId: "left" as const, rect: { top: 120, bottom: 860, left: 200, right: 620, width: 420, height: 740 } },
+    { containerId: "right" as const, rect: { top: 120, bottom: 860, left: 632, right: 1052, width: 420, height: 740 } },
+  ]
+  const todayCards = [
+    { id: "todos", containerId: "left" as const, rect: { top: 120, bottom: 260, left: 200, right: 620, width: 420, height: 140 } },
+    { id: "study", containerId: "left" as const, rect: { top: 270, bottom: 560, left: 200, right: 620, width: 420, height: 290 } },
+    { id: "followup", containerId: "left" as const, rect: { top: 570, bottom: 840, left: 200, right: 620, width: 420, height: 270 } },
+    { id: "calendar", containerId: "right" as const, rect: { top: 120, bottom: 480, left: 632, right: 1052, width: 420, height: 360 } },
+    { id: "summary", containerId: "right" as const, rect: { top: 490, bottom: 840, left: 632, right: 1052, width: 420, height: 350 } },
+  ]
+  const sameColCardTarget = computeVerticalDropTarget({
+    clientX: 360,
+    clientY: 790,
+    sourceId: "todos",
+    items: todayCards,
+    containers: todayContainers,
+    matchContainerAxis: true,
+  })
+  const crossColTopTarget = computeVerticalDropTarget({
+    clientX: 820,
+    clientY: 160,
+    sourceId: "todos",
+    items: todayCards,
+    containers: todayContainers,
+    matchContainerAxis: true,
+  })
+  const crossColMidTarget = computeVerticalDropTarget({
+    clientX: 820,
+    clientY: 520,
+    sourceId: "study",
+    items: todayCards,
+    containers: todayContainers,
+    matchContainerAxis: true,
+  })
+  const emptyColTarget = computeVerticalDropTarget({
+    clientX: 820,
+    clientY: 300,
+    sourceId: "todos",
+    items: todayCards.filter((c) => c.containerId === "left"),
+    containers: todayContainers,
+    matchContainerAxis: true,
+  })
+  const movedSameCol = sameColCardTarget
+    ? moveTodayCard(defaultWorkspaceAppearance.todayColumnCards, "todos", sameColCardTarget.containerId, sameColCardTarget.insertIndex)
+    : null
+  const movedCrossColTop = crossColTopTarget
+    ? moveTodayCard(defaultWorkspaceAppearance.todayColumnCards, "todos", crossColTopTarget.containerId, crossColTopTarget.insertIndex)
+    : null
+  const movedCrossColMid = crossColMidTarget
+    ? moveTodayCard(defaultWorkspaceAppearance.todayColumnCards, "study", crossColMidTarget.containerId, crossColMidTarget.insertIndex)
+    : null
+  assert(
+    resolvePointerContainer(625, 300, todayContainers) === "left"
+      && resolvePointerContainer(628, 300, todayContainers) === "right"
+      && sameColCardTarget?.containerId === "left"
+      && sameColCardTarget.edge === "after"
+      && sameColCardTarget.targetId === "followup"
+      && movedSameCol?.left.join(",") === "study,followup,todos"
+      && crossColTopTarget?.containerId === "right"
+      && crossColTopTarget.edge === "before"
+      && crossColTopTarget.targetId === "calendar"
+      && crossColTopTarget.insertIndex === 0
+      && movedCrossColTop?.right.join(",") === "todos,calendar,summary"
+      && movedCrossColTop?.left.join(",") === "study,followup"
+      && crossColMidTarget?.containerId === "right"
+      && crossColMidTarget.insertIndex === 1
+      && movedCrossColMid?.right.join(",") === "calendar,study,summary"
+      && emptyColTarget?.containerId === "right"
+      && emptyColTarget.edge === "empty"
+      && emptyColTarget.targetId === null
+      && emptyColTarget.insertIndex === 0,
+    "Today multi-column hit-testing must accurately compute same-column, cross-column, and empty-column card drops",
+  )
 }
 
 function assert(condition: unknown, message: string): asserts condition {
