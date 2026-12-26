@@ -779,6 +779,92 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `/study` 浅色（墨墨深度诊断展开态） | 4 块诊断视图完整渲染（真生词 48 / 熟词率 63% / 3 批次胶囊 / D+1–D+3 负载条与 `控速警戒` / 可展开同根词芯片 + 3 条控速建议）；实测 `409 configuration_changed` 单次自动重拉恢复（`refreshCalls = 2`）与删父节点 `409` 页内中文冲突提示 | `0` | `0 / 0` |
 | `/study` 深色（`data-theme="dark"`） | 深色鼠尾草对比清晰、大纲与 4 块诊断视图完整无裁切；首页 `/`、`/calendar`、`/ai/review` 跨页回归均零错误 | `0` | `0 / 0` |
 
+## 多栏可拖拽自由拉伸、窄窗防裁切与今日卡片空间自适应（Item 122）
+
+基于基线 `fcb3065a` 在独立纯前端话题分支 `feat/workspace-resizable-panes` 交付，严格延续 Plan B 温润鼠尾草风格、零 SSR hydration mismatch、全站零 `window.confirm` / `alert` / `prompt`，Web SSR 与 Windows 桌面本地静态包（`export:desktop`）双通：
+
+### 1. 可持久化尺寸模型与拖拽交互规范（`appearance.ts` + `PaneResizeHandle.tsx`）
+
+| 拖拽区域 | 方向 | 持久化字段 | 范围 | 默认值 | 重置方式 |
+| --- | --- | --- | --- | --- | --- |
+| 左栏 ↔ 中栏（左栏展开态显示，收起 `56px` 时隐藏） | `vertical`（`col-resize`） | `sidebarWidth` | `156px – 280px` | `180px` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 中栏 ↔ 右栏（`today-center` Agent 栏） | `vertical`（`col-resize`） | `rightRailWidthToday` | `260px – 560px` | `364px` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 中栏 ↔ 右栏（`agent-center` 今日栏 & 非首页 Companion Dock） | `vertical`（`col-resize`） | `rightRailWidthAgent` | `260px – 560px` | `324px` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 「今日居中」左列 ↔ 右列 | `vertical`（`col-resize`） | `todayCenterSplitPercent` | `35% – 65%` | `50%` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 「今日居中」列内相邻卡片（待办 / 28 考研 / 日程） | `horizontal`（`row-resize`） | `todayCardHeights.{todos,study,calendar}` | `todos 56–460` / `study 96–540` / `calendar 176–560` | `auto`（省略键，不写硬编码 px） | 双击 / `Home` 恢复 `auto` / 设置页「恢复外观默认」 |
+
+- **交互与无障碍**：默认隐形热区（`6–10px`），hover 或拖拽时平滑浮现 `2px` 鼠尾草细线；拖拽中通过 `requestAnimationFrame` 直写 CSS 变量并在 `body` 添加 `workspace-pane-resizing` 锁定光标与禁止文字误选，`pointerup` 一次性落盘到 `WORKSPACE_APPEARANCE_KEY`；完整暴露 `role="separator"`、`aria-orientation`、`aria-label`、`aria-valuemin/max/now`、`tabIndex={0}` 与方向键步进（`8px` / `2%` / `12px`）。
+- **空待办自适应空间分配**：`今日待办` 按未完成条目数自动标记 `data-todo-density="empty | sparse | normal"`——为空（`0` 条）时自动收紧至内容贴合高度（`~62px`），极少条目（`1–3` 条）时按需紧凑占位，将纵向空间自然让给下方 `28 考研` 卡片。
+
+### 2. 窄桌面窗口动态夹紧防裁切（`computeEffectiveShellWidths`）
+
+- 客户端挂载后由 `ResizeObserver` + `window.resize` 追踪实时容器宽度（SSR 首帧使用默认尺寸，零 hydration mismatch），经纯函数 `computeEffectiveShellWidths` 动态计算生效左右栏宽，确保中栏在 `1024 / 1180 / 1280 / 1366 / 1440px` 任意桌面宽度下均保有 `>= 420px` 且总宽不超视口。
+- `.demo-shell` 改用 `width: 100%; max-width: 100%`，并全面约束主区、右侧 Agent 栏、输入框与发送按钮的 `min-width: 0; max-width: 100%; box-sizing: border-box`，彻底消除右栏与输入框被裁出视口的问题；窄列内卡片标题同步启用 `flex-wrap: wrap` + `white-space: nowrap` 防止竖排折行。
+
+### 3. Headless Chrome 真机指针拖拽与多视口实测结果（Item 122）
+
+| 场景 / 视口 | 关键实测数值 | `overflowX / overflowY` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| `1440×900` 默认态（空待办 + 6 条 28 考研块） | 左栏 `180px`、中栏 `874px`（左/右列 `419px / 419px` = `50/50`）、右 Agent 栏 `364px`；空 `今日待办` 紧缩为 `61.8px`，`28 考研` 舒展至 `408.2px` 且 `studyScrollOverflowY = 0` | `0 / 0` | `0 / 0` |
+| `1440×900` 真实指针拖拽 + `reload()` 持久化态 | 右 Agent 栏 `364px → 468px → 刷新后 468px`；左/右列 `419px/419px (50%) → 440.4px/293.6px (60%) → 刷新后 440.4px/293.6px (60%)`；纵向拖拽待办卡 `61.8px → 162px`，双击复位 `61.8px`（`todayCardHeights: {}`）；左栏收起 `56px` 后左分割线彻底隐藏 | `0 / 0` | `0 / 0` |
+| `1180×820` 偏窄窗（保留拉宽后 `468px` 持久化偏好） | 中栏 `510px`、右 Agent 栏 `468px`（`right = 1172 <= 1180`）、输入框 `right = 1161 <= 1180`、发送按钮 `right = 1153 <= 1180` 全部完整可见 | `0 / 0` | `0 / 0` |
+| `1024×768` 极限窄窗压力态（`sidebarWidth=260` + `rightRailWidthToday=540`） | 自动动态夹紧至左栏 `201px`、中栏 `420px`、右 Agent 栏 `381px`（`right = 1016 <= 1024`）、输入框 `right = 1005 <= 1024`、发送按钮 `right = 997 <= 1024` | `0` | `0 / 0` |
+
+## v1.5.0 交互拓扑与桌面平权 + Obsidian 快捷键 + 左栏会话与全可排置顶（Items 119 / 124 / 126）
+
+基于基线 `1af214c` 在独立前端分支 `feat/workspace-v150-ux-and-topology` 交付：
+
+### 1. 服务拓扑交互控制面、Windows 桌面平权与 `03:00` 切日（Item 119）
+
+- **Windows 桌面端 100% 管理平权**：`personaApi.ts` 移除 `/api/integrations/*`、`/api/system/schedulers*`、`/api/system/queues/*` 的 Web-only 限制，经 `/api/mobile/v1/*` 1:1 透传至已配对 Windows 桌面端；`systemStatus.ts` 完整消费 `GET /status` 的 `topology: { maimemo, orca, queues, schedulers, telegram, llm }`，消除桌面端「未上报」占位与队列明细隐藏。
+- **点击即可调的服务拓扑（`/system`）**：拓扑中 6 个可控节点（`LLM / Agent`、`Telegram`、`墨墨背单词`、`Orca 协同`、`定时任务`、`后台队列`）均支持点击选中/展开内联控制面板（零原生弹窗，客户端严格拒绝提交 `********` 掩码）：
+  - **墨墨背单词**：API Key 更新/页内确认清空、词书/目标/缓存、`测试连通`、`立即同步`；
+  - **定时任务**：`daily_summary` 与 `obsidian_snapshot` 启停开关、触发时间 `HH:mm` 编辑、`立即运行`（遇 `409 scheduler_busy` 展示明确中文提示）及上次运行状态/报错/下次运行时间；
+  - **Orca 协同**：启用开关、新鲜度阈值 `staleAfterSeconds`、`syncToken` 更新/清空；
+  - **Telegram Bot Gateway**：启用开关、`botToken` 更新/清空、`allowedChatIds` 非零整数解析校验、`测试连通`（显示 `@username`）与 `requiresRestart` 柔和提示；
+  - **LLM / Agent**：只读 `provider`、在线调整 `model`/`baseUrl`/`apiKey` 与连通测试（显示 `latencyMs`）；
+  - **后台队列**：点击节点直接展开/定位失败明细面板，支持按队列筛选、单条/批量重试与页内确认清理。
+- **`03:00` 切日对齐**：`/study`、首页 `28 考研` 条与 `/calendar` 优先读取后端 `GET /api/study/overview` 返回的 `currentStudyDate` 与 `dayCutoffHour`，`/study` 与 `/calendar` 顶部标注克制微徽标 `03:00 切日`。
+
+### 2. Obsidian 风格快捷键、命令面板与 `/system?tab=hotkeys`（Item 124）
+
+- **统一注册表与平台化渲染（`src/features/hotkeys/hotkeys.ts`）**：Windows/Linux 渲染 `Ctrl` / `Alt` / `Shift`（顶栏搜索框修正为 `Ctrl K`），macOS 渲染 `⌘` / `⌥` / `⇧`；SSR 首帧使用平台中性/默认态并于客户端挂载后同步，零 hydration mismatch。
+- **内置 16 项高频命令**：`Mod+P`（命令面板）、`Mod+K`（全局搜索）、`Mod+,`（系统设置）、`Mod+\`（左栏收起/展开）、`Mod+Shift+\`（右栏收起/展开）、`Mod+Shift+L`（互换首页双模式）、`Mod+Shift+D`（切换深浅主题）、`Alt+1..5`（直达今日/计划/日历/考研/复盘与记忆）、`Alt+N`（快速随记）、`Mod+Shift+N`（聚焦新建待办）、`Mod+Shift+O`（聚焦 Agent 输入框）、`Mod+/`（快捷键速查浮层）。
+- **防误触铁律**：中文输入法合成态（`isComposing || keyCode === 229`）不触发；焦点在输入框内时普通键不拦截，仅放行 `Mod+K`/`Mod+P`/`Mod+,`/`Mod+/` 等全局修饰键；按键录制态自动暂停全局快捷键分发。
+- **命令面板与调节页**：`CommandPaletteModal` 支持中英文模糊检索、键盘上下选择与回车执行；`/system?tab=hotkeys` 支持搜索、筛选（`全部` / `已自定义` / `有冲突`）、实时按键录制（`Esc` 取消）、冲突高亮与一键「覆盖并解除旧绑定」、单条清空/恢复默认及「恢复全部默认」，顶栏搜索框与随手记徽标实时同步。
+
+### 3. 左栏可折叠「对话」+ 分组/条目置顶排序 + 今日卡片换位与折叠（Item 126）
+
+- **左栏恢复可折叠「对话」分组（绝不放「设备」组）**：保留 `+` 新建对话与「历史」入口并持久化折叠态，`56px` 窄栏态以极简图标直达对话历史与项目，零溢出裁切。
+- **分组与条目全可排/可置顶**：`appearance.ts` 持久化 `sidebarSectionOrder`（「对话」↔「项目」支持拖拽与按钮互换）、`pinnedSessionIds` / `sessionOrder` / `pinnedProjectIds` / `projectOrder`；`sortWithPinAndOrder()` 确保已置顶条目固定在顶部，置顶区与普通区各自支持拖拽调序且新条目自然追加不丢失。
+- **首页「今日居中」卡片拖拽换位与折叠**：持久化 `todayColumnCards`（默认左列 `todos / study / followup`，右列 `calendar / summary`）与 `collapsedTodayCards`，全部 5 张卡片支持同列/跨列拖放换位、键盘「移至左/右列」兜底与折叠态记忆，并与列内纵向高度拉伸无缝协同；`/system?tab=settings`「恢复外观默认」同步重置。
+
+## v1.5.0 收官：项目详情页 Orca 群组/Bot 绑定、Needs you 回复与派单（Item 125）
+
+基于基线 `8c88b61` 在独立纯前端分支 `feat/workspace-project-orca-bridge` 交付，严格对齐核心后端契约 `ed7dd273:docs/04-application/orca-bridge.md`（不合并后端提交），延续 Plan B 温润鼠尾草紧凑风格（浅 `#F2EDE4` / `#FCFAF6` / `#4A6349`，深 `#191816` / `#21201D` / `#7DA17B`），全站零 `window.confirm` / `alert` / `prompt`，Web SSR 与 Windows 桌面本地静态包（`export:desktop`）100% 平权：
+
+### 1. API 映射与类型契约（`runtimeWorkApi.ts` + `projectOrcaApi.ts` + `personaApi.ts`）
+- **Web / Windows 桌面端 1:1 平权透传**：`GET /api/projects`、`GET /api/projects/:id`、`PATCH /api/projects/:id`、`GET /api/projects/:id/orca`、`GET /api/projects/:id/orca/commands`、`POST /api/projects/:id/orca/commands` 在桌面打包态经 `mapWorkspacePathToDesktopMobilePath` 1:1 映射至 `/api/mobile/v1/*` 且绝不划为 Web-only。
+- **绑定与白名单动作**：
+  - `RuntimeProject.orcaBinding` 归一化 `{ targetType: "group" | "bot", targetName, botNames?, autoWriteProgress? } | null`，通过 `PATCH /api/projects/:id` 保存、更新或解绑（`{ orcaBinding: null }`）；
+  - `POST /api/projects/:id/orca/commands` 严格构造并校验 3 类白名单动作：`answer_needs_you`（`{ itemNumber, answerText }`）、`dispatch_task`（`{ subject, body, botName? }`）与 `request_sync`（`{}`），客户端先行拦截换行、路径斜杠、CLI 开关与命令连接符。
+- **优雅降级**：旧服务端 `404`、离线或未配置/过期 Orca 快照时静默降级展示柔和提示，零崩溃、零控制台报错。
+
+### 2. 项目卡片与详情页交互面板（`ProjectOrcaBridgeSection.tsx`）
+- **绑定徽标与内联配置条**：项目卡片（`RuntimeProjectsPanel`、`PlanWorkspacePage`）与项目详情头（`ProjectProgressSection`）统一展示紧凑徽标（如 `Orca 群组 · person agent`、`Orca Bot · 泽矩官网开发`）；点击「绑定 / 调整 Orca」展开内联配置区，支持切换 `Orca 群组` / `单个 Bot`、从快照列表下拉或手动输入目标名、群组成员范围多选、`结项自动回写项目进展`（`autoWriteProgress`）勾选、保存及**页内二次确认解绑**。
+- **实时 Orca 任务与可交互 `Needs you` 决策卡**：展示连接状态（在线/新鲜度/同步时间）与 `matchedItems`（`Needs you` 优先置顶），每张 `Needs you` 卡片展示所属 Bot、编号、`waitsOn`、`askQuestion`、`askOptions` 快捷回复按钮与自定义回复表单，提交后立即展示入队反馈并刷新 `GET /projects/:id/orca`。
+- **页内派单、请求同步与回执文案铁律**：
+  - 紧凑派单表单支持标题 `subject`、单行正文 `body` 与绑定群组可选成员 `botName`（留空默认群主控）；提供「请求 Orca 同步」按钮（`request_sync`）；
+  - `recentCommands` 明确区分 5 态徽标：`pending`（排队中）/ `claimed`（执行中）/ `succeeded`（**已投递**，绝不写作「已完成」，真实状态以刷新后 `matchedItems` 为准）/ `failed`（失败）/ `expired`（已过期），展示来源端、脱敏 `resultSummary` / `errorMessage` 与时间戳。
+
+### 3. Headless Chrome `1440×900` 实测结果（Item 125）
+
+| 主题 / 场景 | 关键实测验证 | `overflowX` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| 浅色 `1440×900`（`rgb(242, 237, 228)`） | 项目详情头与 Orca 协同条均显示 `Orca 群组 · person agent`；2 张 `Needs you` 决策卡含 5 个快捷选项按钮与自定义回复框；派单表单与 `已投递` / `执行中` 命令回执完整渲染 | `0` | `0 / 0` |
+| 实时交互闭环（浅色） | 依次触发快捷选项回复（`#7`）、自定义回复（`#11`）、派单提交（清空标题/内容）与「请求 Orca 同步」（4 条 `POST /api/projects/:id/orca/commands` 均命中精确契约），并验证页内二次确认解绑条（零 `window.confirm`） | `0` | `0 / 0` |
+| 深色 `1440×900`（`rgb(25, 24, 22)`） | 深色温润鼠尾草对比清晰、`Orca 群组 · person agent` 与 `已投递` 回执完整无裁切 | `0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

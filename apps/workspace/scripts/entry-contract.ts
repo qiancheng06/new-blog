@@ -56,8 +56,10 @@ import {
   buildTodoStatusReason,
   fetchAllRuntimePages,
   formatProgressAuthorBadge,
+  formatProjectOrcaBindingBadge,
   listProjectProgress,
   MAX_RUNTIME_REASON_LENGTH,
+  normalizeProjectOrcaBinding,
   normalizeProjectProgressEntry,
   normalizeRuntimeProject,
   patchRuntimeProjectProgressSettings,
@@ -65,30 +67,82 @@ import {
   updateProjectProgressEntry,
 } from "../src/features/workspace/runtimeWorkApi.js"
 import {
+  buildAnswerNeedsYouCommand,
+  buildDispatchTaskCommand,
+  buildProjectOrcaBindingPatch,
+  buildRequestSyncCommand,
+  describeProjectOrcaError,
+  fetchProjectOrcaCommands,
+  fetchProjectOrcaOverview,
+  formatOrcaCommandActionLabel,
+  formatOrcaCommandStatus,
+  formatOrcaRequestedByLabel,
+  formatProjectOrcaStatusBadge,
+  normalizeProjectOrcaOverview,
+  resolveGroupBotCandidates,
+  sendProjectOrcaCommand,
+  updateProjectOrcaBinding,
+} from "../src/features/projects/projectOrcaApi.js"
+import {
   formatAnalysisJobErrorCode,
+  formatConfigSourceLabel,
   formatMaimemoSourceLabel,
   formatMaimemoStatusLabel,
   formatOrcaTopologyStatusLabel,
   formatQueueFailureError,
   formatQueueKindLabel,
+  formatSchedulerLabel,
   normalizeFailedAnalysisJobs,
+  normalizeLlmConfig,
   normalizeMaimemoTopology,
+  normalizeOrcaConfig,
   normalizeOrcaSyncStatus,
   normalizeOrcaTopology,
   normalizeQueueActionResult,
   normalizeQueueFailuresResponse,
+  normalizeSchedulerList,
   normalizeSystemStatus,
+  normalizeTelegramConfig,
 } from "../src/features/system/systemStatus.js"
 import {
   clearSystemQueueFailures,
+  describeLlmConfigError,
   describeMaimemoConfigError,
+  describeOrcaConfigError,
   describeQueueActionResult,
+  describeSchedulerError,
+  describeTelegramConfigError,
   fetchSystemQueueFailures,
+  isMaskedSecretPlaceholder,
+  parseTelegramAllowedChatIds,
   retrySystemQueueFailure,
+  runSystemScheduler,
   syncMaimemoNow,
+  testLlmConnection,
   testMaimemoConnection,
+  testTelegramConnection,
+  updateLlmConfig,
   updateMaimemoConfig,
+  updateOrcaConfig,
+  updateSystemScheduler,
+  updateTelegramConfig,
 } from "../src/features/system/systemManagementApi.js"
+import {
+  clearCommandHotkey,
+  filterHotkeyCommands,
+  findHotkeyConflicts,
+  formatHotkeyDisplay,
+  getConflictsForCommand,
+  getEffectiveHotkeys,
+  matchHotkeyCommand,
+  overrideCommandHotkeyResolvingConflicts,
+  readHotkeyOverrides,
+  resetAllHotkeys,
+  resetCommandHotkey,
+  saveHotkeyOverrides,
+  setCommandHotkey,
+  setHotkeyRecordingActive,
+} from "../src/features/hotkeys/hotkeys.js"
 import {
   CAPTURES_CHANGED_EVENT,
   createCaptureRequest,
@@ -175,6 +229,7 @@ import {
   formatStudyBlockStartLabel,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
+  formatStudyCutoffBadge,
   formatStudyMinutes,
   generateStudySchedule,
   getMaimemoReferenceRhythm,
@@ -198,6 +253,7 @@ import {
   patchStudyBlock,
   patchStudyOutlineNode,
   rescheduleStudyCarryoverBatch,
+  resolveEffectiveStudyDate,
   resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
@@ -285,16 +341,47 @@ import {
   type TauriWindowHostLike,
 } from "../src/features/workspace/desktopWindowControls.js"
 import {
+  computeEffectiveShellWidths,
   defaultWorkspaceAppearance,
+  moveTodayCard,
+  normalizeCollapsedTodayCards,
+  normalizeSidebarSectionOrder,
+  normalizeTodayColumnCards,
   normalizeWorkspaceBoolean,
   normalizeWorkspaceHomeLayout,
+  normalizeWorkspaceTodayCardHeights,
   parseWorkspaceAppearance,
   readWorkspaceAppearance,
+  reorderSidebarItemIds,
+  resetWorkspacePaneLayout,
+  RIGHT_RAIL_WIDTH_AGENT_DEFAULT,
+  RIGHT_RAIL_WIDTH_MAX,
+  RIGHT_RAIL_WIDTH_MIN,
+  RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
   saveWorkspaceAppearance,
+  SHELL_MIN_CENTER_WIDTH,
+  SIDEBAR_WIDTH_COLLAPSED,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  sortWithPinAndOrder,
+  swapSidebarSectionOrder,
+  TODAY_CARD_HEIGHT_LIMITS,
+  TODAY_SPLIT_PERCENT_DEFAULT,
+  TODAY_SPLIT_PERCENT_MAX,
+  TODAY_SPLIT_PERCENT_MIN,
   toggleWorkspaceHomeLayoutValue,
+  toggleWorkspaceSidebarPin,
+  toggleWorkspaceTodayCardCollapsed,
   updateWorkspaceHomeLayout,
+  updateWorkspacePaneLayout,
   updateWorkspaceSidebarCollapsed,
+  updateWorkspaceSidebarItemOrder,
   updateWorkspaceSidebarProjectsCollapsed,
+  updateWorkspaceSidebarSectionOrder,
+  updateWorkspaceSidebarSessionsCollapsed,
+  updateWorkspaceTodayCardHeight,
+  updateWorkspaceTodayColumnCards,
   WORKSPACE_APPEARANCE_CHANGE_EVENT,
   WORKSPACE_APPEARANCE_KEY,
 } from "../src/features/workspace/appearance.js"
@@ -417,7 +504,14 @@ assert(
     && applicationFrame.includes("todayRailOpen"),
   "ApplicationFrame must default-collapse non-home desktop ChatDock, avoid duplicate chat on / and /ai, and expose Today rail toggle",
 )
-assert(applicationFrame.includes('role="separator"'), "Workspace columns must expose accessible resize controls")
+const paneResizeHandleSource = readFileSync(
+  join(workspaceRoot, "src", "features", "workspace", "PaneResizeHandle.tsx"),
+  "utf-8",
+)
+assert(
+  applicationFrame.includes("<PaneResizeHandle") && paneResizeHandleSource.includes('role="separator"'),
+  "Workspace columns must expose accessible resize controls via PaneResizeHandle",
+)
 const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.css"), "utf-8")
 assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
 assert(compactStyles.includes('.assistant-shell.mobile-open'), "Narrow screens must have an explicit Companion toggle")
@@ -5954,19 +6048,27 @@ assert(
 
 // ===== Item 109: Service Topology (Maimemo + Orca + Manual Key), Queue Troubleshooting, 4-Tier Memory Panorama & Project Bot Progress =====
 {
-  // 1. Web-only admin routes vs Desktop 1:1 /api/mobile/v1/ route mapping
+  // 1. Web-only admin routes vs Desktop 1:1 /api/mobile/v1/ route mapping (updated for Item 119 Windows parity)
   assert(
-    isWebOnlyDesktopApiPath("/api/integrations/maimemo/config")
-      && isWebOnlyDesktopApiPath("/api/integrations/maimemo/test")
-      && isWebOnlyDesktopApiPath("/api/system/queues/failures")
-      && isWebOnlyDesktopApiPath("/api/system/queues/background/retry")
-      && isWebOnlyDesktopApiPath("/api/system/queues/analysis/clear-failed")
+    !isWebOnlyDesktopApiPath("/api/integrations/maimemo/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/maimemo/test")
+      && !isWebOnlyDesktopApiPath("/api/integrations/orca/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/telegram/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/telegram/test")
+      && !isWebOnlyDesktopApiPath("/api/integrations/llm/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/llm/test")
+      && !isWebOnlyDesktopApiPath("/api/system/schedulers")
+      && !isWebOnlyDesktopApiPath("/api/system/schedulers/daily_summary")
+      && !isWebOnlyDesktopApiPath("/api/system/schedulers/daily_summary/run")
+      && !isWebOnlyDesktopApiPath("/api/system/queues/failures")
+      && !isWebOnlyDesktopApiPath("/api/system/queues/background/retry")
+      && !isWebOnlyDesktopApiPath("/api/system/queues/analysis/clear-failed")
       && !isWebOnlyDesktopApiPath("/api/memory/overview")
       && !isWebOnlyDesktopApiPath("/api/memory/timeline/e1")
       && !isWebOnlyDesktopApiPath("/api/memory/working-state")
       && !isWebOnlyDesktopApiPath("/api/projects/p1/progress")
       && !isWebOnlyDesktopApiPath("/api/projects/p1/progress/e1/revert"),
-    "isWebOnlyDesktopApiPath must classify Maimemo config/test and queue management as Web-only while keeping 4-tier memory & project progress desktop-compatible",
+    "isWebOnlyDesktopApiPath must allow Windows-parity topology/integration/scheduler/queue/memory/project routes on desktop",
   )
 
   const mappedOverview = mapWorkspacePathToDesktopMobilePath("GET", "/api/memory/overview")
@@ -6534,14 +6636,19 @@ assert(
     join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
     "utf-8",
   )
+  const topologyControlPanelSource = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf-8",
+  )
+  const combinedSystemSource = `${systemPage}\n${topologyControlPanelSource}`
   assert(
-    systemPage.includes("data-maimemo-config-panel")
-      && systemPage.includes("clearApiKey: true")
-      && systemPage.includes("testMaimemoConnection")
-      && systemPage.includes("syncMaimemoNow")
-      && systemPage.includes("fetchSystemQueueFailures")
-      && systemPage.includes("retrySystemQueueFailure")
-      && systemPage.includes("clearSystemQueueFailures")
+    combinedSystemSource.includes("data-maimemo-config-panel")
+      && combinedSystemSource.includes("clearApiKey: true")
+      && combinedSystemSource.includes("testMaimemoConnection")
+      && combinedSystemSource.includes("syncMaimemoNow")
+      && combinedSystemSource.includes("fetchSystemQueueFailures")
+      && combinedSystemSource.includes("retrySystemQueueFailure")
+      && combinedSystemSource.includes("clearSystemQueueFailures")
       && aiMemory.includes("MemoryOverviewStrip")
       && aiMemory.includes("updateMemoryTimeline")
       && aiMemory.includes("pinMemoryTimeline")
@@ -6553,7 +6660,7 @@ assert(
       && projectProgressSource.includes("formatProgressAuthorBadge")
       && runtimeProjectsSource.includes("ProjectProgressSection")
       && planPageSource.includes("ProjectProgressSection"),
-    "All Item 109 UI surfaces must wire topology/queues, 4-tier memory panorama, and project bot progress timeline",
+    "All Item 109/119 UI surfaces must wire topology/queues, 4-tier memory panorama, and project bot progress timeline",
   )
   for (const [label, src] of [
     ["SystemWorkspacePage.tsx", systemPage],
@@ -7042,6 +7149,1159 @@ assert(
     ["MaimemoDiagnosisPanel.tsx", maimemoDiagnosisPanelSource],
     ["MaimemoProgressStrip.tsx", maimemoStripSource],
     ["studyApi.ts", studyApiSource],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// Item 122: Resizable Multi-Pane Layout, Narrow-Viewport Clamping & Adaptive Empty-Todo Space Allocation
+{
+  // 1. appearance.ts defaults, clamping, legacy fallback, auto card-height omission, and reset
+  assert(
+    defaultWorkspaceAppearance.sidebarWidth === SIDEBAR_WIDTH_DEFAULT
+      && SIDEBAR_WIDTH_DEFAULT === 180
+      && SIDEBAR_WIDTH_MIN === 156
+      && SIDEBAR_WIDTH_MAX === 280
+      && SIDEBAR_WIDTH_COLLAPSED === 56
+      && defaultWorkspaceAppearance.rightRailWidthToday === RIGHT_RAIL_WIDTH_TODAY_DEFAULT
+      && RIGHT_RAIL_WIDTH_TODAY_DEFAULT === 364
+      && defaultWorkspaceAppearance.rightRailWidthAgent === RIGHT_RAIL_WIDTH_AGENT_DEFAULT
+      && RIGHT_RAIL_WIDTH_AGENT_DEFAULT === 324
+      && RIGHT_RAIL_WIDTH_MIN === 260
+      && RIGHT_RAIL_WIDTH_MAX === 560
+      && defaultWorkspaceAppearance.todayCenterSplitPercent === TODAY_SPLIT_PERCENT_DEFAULT
+      && TODAY_SPLIT_PERCENT_DEFAULT === 50
+      && TODAY_SPLIT_PERCENT_MIN === 35
+      && TODAY_SPLIT_PERCENT_MAX === 65
+      && Object.keys(defaultWorkspaceAppearance.todayCardHeights).length === 0,
+    "Item 122 appearance defaults and bounds must match exact Plan B resizable pane specification",
+  )
+
+  const legacyPaneFallback = parseWorkspaceAppearance(
+    JSON.stringify({ theme: "dark", homeLayout: "today-center", sidebarCollapsed: false }),
+  )
+  assert(
+    legacyPaneFallback.sidebarWidth === 180
+      && legacyPaneFallback.rightRailWidthToday === 364
+      && legacyPaneFallback.rightRailWidthAgent === 324
+      && legacyPaneFallback.todayCenterSplitPercent === 50
+      && Object.keys(legacyPaneFallback.todayCardHeights).length === 0,
+    "Legacy appearance payload without pane dimensions must safely fall back to defaults",
+  )
+
+  const clampedOutOfBounds = parseWorkspaceAppearance(
+    JSON.stringify({
+      sidebarWidth: 999,
+      rightRailWidthToday: 120,
+      rightRailWidthAgent: 900,
+      todayCenterSplitPercent: 12,
+      todayCardHeights: { todos: 10, study: 999, calendar: -50, unknown: 200 },
+    }),
+  )
+  assert(
+    clampedOutOfBounds.sidebarWidth === 280
+      && clampedOutOfBounds.rightRailWidthToday === 260
+      && clampedOutOfBounds.rightRailWidthAgent === 560
+      && clampedOutOfBounds.todayCenterSplitPercent === 35
+      && clampedOutOfBounds.todayCardHeights.todos === TODAY_CARD_HEIGHT_LIMITS.todos.min
+      && clampedOutOfBounds.todayCardHeights.study === TODAY_CARD_HEIGHT_LIMITS.study.max
+      && clampedOutOfBounds.todayCardHeights.calendar === undefined
+      && !("calendar" in clampedOutOfBounds.todayCardHeights)
+      && !("unknown" in clampedOutOfBounds.todayCardHeights),
+    "Out-of-range pane widths, split percent, and card heights must be strictly clamped and invalid keys dropped",
+  )
+
+  const malformedPanePayload = parseWorkspaceAppearance(
+    JSON.stringify({
+      sidebarWidth: "wide",
+      rightRailWidthToday: null,
+      rightRailWidthAgent: Number.NaN,
+      todayCenterSplitPercent: "60%",
+      todayCardHeights: ["not-an-object"],
+    }),
+  )
+  assert(
+    malformedPanePayload.sidebarWidth === 180
+      && malformedPanePayload.rightRailWidthToday === 364
+      && malformedPanePayload.rightRailWidthAgent === 324
+      && malformedPanePayload.todayCenterSplitPercent === 50
+      && Object.keys(normalizeWorkspaceTodayCardHeights(["bad"])).length === 0
+      && Object.keys(malformedPanePayload.todayCardHeights).length === 0,
+    "Malformed non-numeric pane fields must cleanly fall back to defaults",
+  )
+
+  const paneStore = new Map<string, string>()
+  const paneEvents: string[] = []
+  const paneStorage = {
+    getItem: (key: string) => paneStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      paneStore.set(key, value)
+    },
+  }
+  const paneEventTarget = {
+    dispatchEvent: (event: Event) => {
+      paneEvents.push(event.type)
+      return true
+    },
+  }
+
+  const resized = updateWorkspacePaneLayout(
+    {
+      sidebarWidth: 232,
+      rightRailWidthToday: 448,
+      rightRailWidthAgent: 390,
+      todayCenterSplitPercent: 58,
+    },
+    paneStorage,
+    paneEventTarget,
+  )
+  assert(
+    resized.sidebarWidth === 232
+      && resized.rightRailWidthToday === 448
+      && resized.rightRailWidthAgent === 390
+      && resized.todayCenterSplitPercent === 58
+      && readWorkspaceAppearance(paneStorage).rightRailWidthToday === 448
+      && paneEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspacePaneLayout must persist clamped dimensions and emit WORKSPACE_APPEARANCE_CHANGE_EVENT",
+  )
+
+  const withTodosHeight = updateWorkspaceTodayCardHeight("todos", 184, paneStorage, paneEventTarget)
+  const withStudyHeight = updateWorkspaceTodayCardHeight("study", 310, paneStorage, paneEventTarget)
+  assert(
+    withTodosHeight.todayCardHeights.todos === 184
+      && withStudyHeight.todayCardHeights.todos === 184
+      && withStudyHeight.todayCardHeights.study === 310,
+    "updateWorkspaceTodayCardHeight must persist per-card heights without clobbering sibling cards",
+  )
+  const clearedTodosAuto = updateWorkspaceTodayCardHeight("todos", null, paneStorage, paneEventTarget)
+  assert(
+    clearedTodosAuto.todayCardHeights.todos === undefined
+      && !("todos" in clearedTodosAuto.todayCardHeights)
+      && clearedTodosAuto.todayCardHeights.study === 310,
+    "Resetting a card height to null must omit the key so auto adaptive mode writes zero hardcoded pixels",
+  )
+
+  const resetPaneOnly = resetWorkspacePaneLayout(paneStorage, paneEventTarget)
+  assert(
+    resetPaneOnly.sidebarWidth === 180
+      && resetPaneOnly.rightRailWidthToday === 364
+      && resetPaneOnly.rightRailWidthAgent === 324
+      && resetPaneOnly.todayCenterSplitPercent === 50
+      && Object.keys(resetPaneOnly.todayCardHeights).length === 0,
+    "resetWorkspacePaneLayout must reset all pane widths, split ratio, and card heights",
+  )
+
+  // /system?tab=settings reset button saves defaultWorkspaceAppearance and must clear customized dimensions
+  updateWorkspacePaneLayout({ sidebarWidth: 260, rightRailWidthToday: 520, todayCenterSplitPercent: 62 }, paneStorage, paneEventTarget)
+  updateWorkspaceTodayCardHeight("calendar", 360, paneStorage, paneEventTarget)
+  const fullReset = saveWorkspaceAppearance(defaultWorkspaceAppearance, paneStorage, paneEventTarget)
+  assert(
+    fullReset.sidebarWidth === 180
+      && fullReset.rightRailWidthToday === 364
+      && fullReset.rightRailWidthAgent === 324
+      && fullReset.todayCenterSplitPercent === 50
+      && Object.keys(fullReset.todayCardHeights).length === 0
+      && aiSettings.includes("updateAppearance(defaultWorkspaceAppearance)"),
+    "Settings '恢复外观默认' must reset all persisted pane widths, split ratio, and custom card heights",
+  )
+
+  // 2. Deterministic multi-viewport clamping tests across 1024 / 1180 / 1280 / 1366 / 1440
+  for (const vw of [1024, 1180, 1280, 1366, 1440]) {
+    // Case A: Extreme wide preferences (left=280, right=560) with right pane open
+    const extreme = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 280,
+      requestedRightWidth: 560,
+      sidebarCollapsed: false,
+      hasRightPane: true,
+    })
+    assert(
+      extreme.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && extreme.leftWidth >= SIDEBAR_WIDTH_MIN
+        && extreme.leftWidth <= SIDEBAR_WIDTH_MAX
+        && extreme.rightWidth >= RIGHT_RAIL_WIDTH_MIN
+        && extreme.rightWidth <= RIGHT_RAIL_WIDTH_MAX
+        && extreme.leftWidth + extreme.rightWidth + extreme.centerWidth + extreme.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, max sides) must preserve center >= 420px and zero horizontal overflow`,
+    )
+
+    // Case B: Default widths (left=180, right=364)
+    const defaults = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 180,
+      requestedRightWidth: 364,
+      sidebarCollapsed: false,
+      hasRightPane: true,
+    })
+    assert(
+      defaults.leftWidth === 180
+        && defaults.rightWidth === 364
+        && defaults.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && !defaults.clamped
+        && defaults.leftWidth + defaults.rightWidth + defaults.centerWidth + defaults.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, defaults) must fit without clamping and keep center >= 420px`,
+    )
+
+    // Case C: Collapsed sidebar (56px) + wide right rail (560px)
+    const collapsedWideRight = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 280,
+      requestedRightWidth: 560,
+      sidebarCollapsed: true,
+      hasRightPane: true,
+    })
+    assert(
+      collapsedWideRight.leftWidth === SIDEBAR_WIDTH_COLLAPSED
+        && collapsedWideRight.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && collapsedWideRight.rightWidth >= RIGHT_RAIL_WIDTH_MIN
+        && collapsedWideRight.leftWidth + collapsedWideRight.rightWidth + collapsedWideRight.centerWidth + collapsedWideRight.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, collapsed sidebar) must lock left to 56px and prevent overflow`,
+    )
+
+    // Case D: Right pane closed
+    const noRight = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 280,
+      requestedRightWidth: 560,
+      sidebarCollapsed: false,
+      hasRightPane: false,
+    })
+    assert(
+      noRight.rightWidth === 0
+        && noRight.leftWidth === 280
+        && noRight.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && noRight.leftWidth + noRight.centerWidth + noRight.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, no right pane) must zero rightWidth and avoid overflow`,
+    )
+  }
+
+  // Verify 1024px & 1180px actually clamp maxed sides while 1366px & 1440px do not
+  const clamp1024 = computeEffectiveShellWidths({
+    viewportWidth: 1024,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  const clamp1180 = computeEffectiveShellWidths({
+    viewportWidth: 1180,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  const wide1366 = computeEffectiveShellWidths({
+    viewportWidth: 1366,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  const ultraNarrow720 = computeEffectiveShellWidths({
+    viewportWidth: 720,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  assert(
+    clamp1024.clamped
+      && clamp1024.centerWidth >= 420
+      && clamp1180.clamped
+      && clamp1180.centerWidth >= 420
+      && !wide1366.clamped
+      && wide1366.leftWidth === 280
+      && wide1366.rightWidth === 560
+      && ultraNarrow720.clamped
+      && ultraNarrow720.leftWidth + ultraNarrow720.rightWidth + ultraNarrow720.centerWidth + ultraNarrow720.chromeOverhead <= 720,
+    "computeEffectiveShellWidths must smoothly clamp narrow windows while preserving exact user sizes on wide screens and never overflowing even at 720px",
+  )
+
+  // 3. Component & CSS contracts: PaneResizeHandle accessibility, sidebar-collapsed handle hiding,
+  //    adaptive empty-todo layout, export:desktop safety, and zero native dialogs
+  assert(
+    paneResizeHandleSource.includes('role="separator"')
+      && paneResizeHandleSource.includes("aria-orientation={orientation}")
+      && paneResizeHandleSource.includes("aria-label={label}")
+      && paneResizeHandleSource.includes("aria-valuemin={min}")
+      && paneResizeHandleSource.includes("aria-valuemax={max}")
+      && paneResizeHandleSource.includes("aria-valuenow={roundedValue}")
+      && paneResizeHandleSource.includes("tabIndex={0}")
+      && paneResizeHandleSource.includes("ArrowLeft")
+      && paneResizeHandleSource.includes("ArrowRight")
+      && paneResizeHandleSource.includes("ArrowUp")
+      && paneResizeHandleSource.includes("ArrowDown")
+      && paneResizeHandleSource.includes('"Home"')
+      && paneResizeHandleSource.includes("onDoubleClick")
+      && paneResizeHandleSource.includes("setPointerCapture")
+      && paneResizeHandleSource.includes("requestAnimationFrame")
+      && paneResizeHandleSource.includes("workspace-pane-resizing"),
+    "PaneResizeHandle must implement full ARIA separator semantics, keyboard step/Home reset, double-click reset, pointer capture, and rAF throttling",
+  )
+
+  assert(
+    applicationFrame.includes("computeEffectiveShellWidths")
+      && applicationFrame.includes("ResizeObserver")
+      && applicationFrame.includes("left-handle-spacer")
+      && applicationFrame.includes('dataHandleId="shell-left"')
+      && applicationFrame.includes('dataHandleId="shell-right-dock"')
+      && applicationFrame.includes("--today-right-width")
+      && !applicationFrame.includes("WIDTHS_STORAGE_KEY"),
+    "ApplicationFrame must hide left resize handle when sidebar is collapsed, observe viewport width, and persist all widths through appearance.ts",
+  )
+
+  assert(
+    overview.includes("<PaneResizeHandle")
+      && overview.includes('dataHandleId="today-center-split"')
+      && overview.includes('dataHandleId="today-card-todos"')
+      && overview.includes('dataHandleId="today-card-study"')
+      && overview.includes('dataHandleId="today-card-calendar"')
+      && overview.includes("home-right-agent")
+      && overview.includes("home-right-today")
+      && overview.includes("data-todo-density={todoDensity}")
+      && overview.includes("is-${todoDensity}")
+      && overview.includes("--today-split-left")
+      && overview.includes("--card-custom-height"),
+    "WorkspaceOverview must mount center/rail, column-split, and adjacent-card resize handles plus empty/sparse todo density classes",
+  )
+
+  assert(
+    compactStyles.includes("body.workspace-pane-resizing")
+      && compactStyles.includes(".demo-shell .pane-resize-handle.is-vertical")
+      && compactStyles.includes(".demo-shell .pane-resize-handle.is-horizontal")
+      && compactStyles.includes(".demo-shell .today-stage-todos.is-empty")
+      && compactStyles.includes(".demo-shell .today-stage-todos.is-sparse")
+      && compactStyles.includes(".demo-shell .today-stage-todos.has-custom-height")
+      && compactStyles.includes("var(--today-right-width")
+      && compactStyles.includes("var(--today-split-left"),
+    "demo-workspace.css must style resizable handles, adaptive empty/sparse todos, custom card heights, and narrow-window anti-clipping",
+  )
+
+  for (const [label, src] of [
+    ["PaneResizeHandle.tsx", paneResizeHandleSource],
+    ["appearance.ts", appearance],
+    ["ApplicationFrame.tsx", applicationFrame],
+    ["WorkspaceOverview.tsx", overview],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== v1.5.0 Frontend Overhaul: Item 119 (Interactive Topology + Desktop Parity + 03:00 Cutoff) + Item 124 (Obsidian Hotkeys) + Item 126 (Sidebar Sessions + Pin/Drag Reorder + Today Card Reorder) =====
+{
+  // ---- Item 119: Desktop 1:1 /api/mobile/v1 Mapping, Masked Secret Guard, 409 scheduler_busy, Full Topology & 03:00 Study Cutoff ----
+  const parityRoutes: ReadonlyArray<[string, string, string]> = [
+    ["GET", "/api/status", "/api/mobile/v1/status"],
+    ["GET", "/api/integrations/maimemo/config", "/api/mobile/v1/integrations/maimemo/config"],
+    ["PUT", "/api/integrations/maimemo/config", "/api/mobile/v1/integrations/maimemo/config"],
+    ["POST", "/api/integrations/maimemo/test", "/api/mobile/v1/integrations/maimemo/test"],
+    ["GET", "/api/integrations/orca/config", "/api/mobile/v1/integrations/orca/config"],
+    ["PUT", "/api/integrations/orca/config", "/api/mobile/v1/integrations/orca/config"],
+    ["GET", "/api/integrations/telegram/config", "/api/mobile/v1/integrations/telegram/config"],
+    ["PUT", "/api/integrations/telegram/config", "/api/mobile/v1/integrations/telegram/config"],
+    ["POST", "/api/integrations/telegram/test", "/api/mobile/v1/integrations/telegram/test"],
+    ["GET", "/api/integrations/llm/config", "/api/mobile/v1/integrations/llm/config"],
+    ["PUT", "/api/integrations/llm/config", "/api/mobile/v1/integrations/llm/config"],
+    ["POST", "/api/integrations/llm/test", "/api/mobile/v1/integrations/llm/test"],
+    ["GET", "/api/system/schedulers", "/api/mobile/v1/system/schedulers"],
+    ["PUT", "/api/system/schedulers/daily_summary", "/api/mobile/v1/system/schedulers/daily_summary"],
+    ["POST", "/api/system/schedulers/obsidian_snapshot/run", "/api/mobile/v1/system/schedulers/obsidian_snapshot/run"],
+    ["GET", "/api/system/queues/failures?queue=all&limit=30", "/api/mobile/v1/system/queues/failures"],
+    ["POST", "/api/system/queues/background/retry", "/api/mobile/v1/system/queues/background/retry"],
+    ["POST", "/api/system/queues/analysis/clear-failed", "/api/mobile/v1/system/queues/analysis/clear-failed"],
+  ]
+  for (const [method, webPath, expectedMobilePath] of parityRoutes) {
+    const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath)
+    assert(
+      mapped.method === method
+        && mapped.path === expectedMobilePath
+        && !isWebOnlyDesktopApiPath(webPath),
+      `Item 119 desktop parity must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+    )
+  }
+
+  // Masked placeholder secret must NEVER be submitted to backend
+  assert(
+    isMaskedSecretPlaceholder("********")
+      && isMaskedSecretPlaceholder("****")
+      && !isMaskedSecretPlaceholder("real-token-1234567890"),
+    "isMaskedSecretPlaceholder must reject asterisk masks and allow real credentials",
+  )
+
+  let leakedMaskCall = false
+  const failMutator = async <T,>(): Promise<T> => {
+    leakedMaskCall = true
+    return {} as T
+  }
+  const maskedAttempts = [
+    () => updateMaimemoConfig({ apiKey: "********" }, { mutator: failMutator }),
+    () => testMaimemoConnection({ apiKey: "********" }, { mutator: failMutator }),
+    () => updateOrcaConfig({ syncToken: "********" }, { mutator: failMutator }),
+    () => updateTelegramConfig({ botToken: "********" }, { mutator: failMutator }),
+    () => updateLlmConfig({ apiKey: "********" }, { mutator: failMutator }),
+  ]
+  for (const attempt of maskedAttempts) {
+    let rejected = false
+    try {
+      await attempt()
+    } catch (error) {
+      rejected = error instanceof PersonaApiError && error.status === 400
+    }
+    assert(rejected && !leakedMaskCall, "Masked secret placeholder must be rejected client-side before sending HTTP request")
+  }
+
+  // Schedulers, Orca, Telegram, LLM API client contracts & 409 scheduler_busy handling
+  const busyErrText = describeSchedulerError(new PersonaApiError("scheduler_busy", 409), "fallback")
+  const vaultErrText = describeSchedulerError(new PersonaApiError("vault_required", 400), "fallback")
+  const parsedChatIdsOk = parseTelegramAllowedChatIds("-100123456, 789012, -100123456")
+  const parsedChatIdsBad = parseTelegramAllowedChatIds("0, abc")
+  assert(
+    busyErrText.includes("正在运行中")
+      && vaultErrText.includes("Vault")
+      && parsedChatIdsOk.valid
+      && parsedChatIdsOk.ids.length === 2
+      && parsedChatIdsOk.ids[0] === -100123456
+      && !parsedChatIdsBad.valid
+      && formatSchedulerLabel("daily_summary") === "每日总结定时任务"
+      && formatSchedulerLabel("obsidian_snapshot") === "Obsidian 快照定时任务"
+      && formatConfigSourceLabel("db") === "DB 覆盖"
+      && describeOrcaConfigError(new PersonaApiError("invalid_config", 400), "err").includes("16 字节")
+      && describeTelegramConfigError(new PersonaApiError("unconfigured", 400), "err").includes("Bot Token")
+      && describeLlmConfigError(new PersonaApiError("invalid_config", 400), "err").includes("新密钥"),
+    "Item 119 error formatters and Telegram chat ID parser must match management.md rules",
+  )
+
+  const mgmtCalls: Array<{ path: string; body: unknown }> = []
+  const schedUpdated = await updateSystemScheduler("daily_summary", { enabled: true, scheduleTime: "03:15" }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        id: "daily_summary",
+        enabled: true,
+        scheduleTime: "03:15",
+        lastRunAt: "2026-12-24 16:05:00",
+        lastStatus: "succeeded",
+        lastError: null,
+        nextRunAt: "2026-12-25T19:15:00.000Z",
+        source: { enabled: "db", scheduleTime: "db" },
+      } as T
+    },
+  })
+  const schedRun = await runSystemScheduler("obsidian_snapshot", {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        ok: true,
+        id: "obsidian_snapshot",
+        enabled: false,
+        scheduleTime: "00:15",
+        lastRunAt: "2026-12-25 00:00:00",
+        lastStatus: "succeeded",
+        lastError: null,
+        nextRunAt: null,
+        source: { enabled: "db", scheduleTime: "env" },
+      } as T
+    },
+  })
+  const tgTested = await testTelegramConnection({
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return { ok: true, username: "today_helper_bot", errorMessage: null } as T
+    },
+  })
+  const llmTested = await testLlmConnection({
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return { ok: true, status: "ok", latencyMs: 82, model: "deepseek-chat", errorMessage: null } as T
+    },
+  })
+  const orcaSaved = await updateOrcaConfig({ enabled: false, staleAfterSeconds: 600, syncToken: null }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        enabled: false,
+        configured: false,
+        staleAfterSeconds: 600,
+        maskedToken: null,
+        source: { enabled: "db", staleAfterSeconds: "db", syncToken: "db" },
+      } as T
+    },
+  })
+  const tgSaved = await updateTelegramConfig({ enabled: true, allowedChatIds: [-100123] }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        enabled: true,
+        configured: true,
+        status: "running",
+        maskedToken: "********",
+        maskedChatIds: ["********"],
+        note: "running",
+        requiresRestart: true,
+        source: { enabled: "db", botToken: "env", allowedChatIds: "db" },
+      } as T
+    },
+  })
+  const llmSaved = await updateLlmConfig({ model: "deepseek-chat", apiKey: null }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        baseUrl: "https://api.deepseek.com/v1/chat/completions",
+        configured: false,
+        maskedApiKey: null,
+        source: { model: "db", baseUrl: "env", apiKey: "db" },
+      } as T
+    },
+  })
+  assert(
+    mgmtCalls[0]?.path === "/api/system/schedulers/daily_summary"
+      && schedUpdated?.scheduleTime === "03:15"
+      && mgmtCalls[1]?.path === "/api/system/schedulers/obsidian_snapshot/run"
+      && schedRun.ok === true
+      && tgTested.ok === true && tgTested.username === "today_helper_bot"
+      && llmTested.ok === true && llmTested.latencyMs === 82
+      && orcaSaved?.staleAfterSeconds === 600 && (mgmtCalls[4]?.body as { syncToken?: unknown })?.syncToken === null
+      && tgSaved?.requiresRestart === true
+      && llmSaved?.provider === "deepseek" && llmSaved.configured === false
+      && normalizeOrcaConfig(orcaSaved)?.enabled === false
+      && normalizeTelegramConfig(tgSaved)?.requiresRestart === true
+      && normalizeLlmConfig(llmSaved)?.model === "deepseek-chat"
+      && normalizeSchedulerList({ schedulers: [schedUpdated] }).length === 1,
+    "Item 119 management API helpers & normalizers must strictly align with management.md",
+  )
+
+  // Full 6-section desktop topology status normalization (zero "未上报")
+  const fullDesktopTopo = normalizeSystemStatus({
+    apiBaseUrl: "https://workbench.knotcloud.me/persona-api/",
+    workspaceUrl: "http://tauri.localhost",
+    statusPayload: {
+      status: "ok",
+      runtime: { apiListening: true, sqliteConnected: true, timeZone: "Asia/Shanghai" },
+      topology: {
+        maimemo: {
+          configured: true,
+          source: "db",
+          maskedKey: "********",
+          status: "ok",
+          lastSyncAt: "2026-12-26T02:30:00.000Z",
+          lastStatus: "ok",
+          errorMessage: null,
+          today: { finished: 45, total: 100, remaining: 55, fetchedAt: "2026-12-26T02:30:00.000Z" },
+          book: "英语一核心",
+          dailyGoal: 100,
+          cacheSeconds: 90,
+        },
+        orca: {
+          configured: true,
+          enabled: true,
+          status: "fresh",
+          lastSyncAt: "2026-12-26T02:40:00.000Z",
+          staleAfterSeconds: 900,
+          needsYou: 1,
+          inProgress: 2,
+          activeWorkers: 2,
+          errorMessage: null,
+        },
+        telegram: {
+          enabled: true,
+          configured: true,
+          status: "running",
+          maskedToken: "********",
+          maskedChatIds: ["********"],
+          note: "running",
+          requiresRestart: false,
+          source: { enabled: "db", botToken: "env", allowedChatIds: "db" },
+        },
+        llm: {
+          provider: "deepseek",
+          model: "deepseek-chat",
+          baseUrl: "https://api.deepseek.com/v1/chat/completions",
+          configured: true,
+          maskedApiKey: "********",
+          source: { model: "db", baseUrl: "env", apiKey: "db" },
+        },
+        schedulers: [
+          {
+            id: "daily_summary",
+            enabled: true,
+            scheduleTime: "00:05",
+            lastRunAt: "2026-12-25 16:05:00",
+            lastStatus: "succeeded",
+            lastError: null,
+            nextRunAt: "2026-12-26T16:05:00.000Z",
+            source: { enabled: "env", scheduleTime: "env" },
+          },
+          {
+            id: "obsidian_snapshot",
+            enabled: false,
+            scheduleTime: "23:30",
+            lastRunAt: null,
+            lastStatus: null,
+            lastError: null,
+            nextRunAt: null,
+            source: { enabled: "db", scheduleTime: "db" },
+          },
+        ],
+        queues: {
+          background: { pending: 0, failed: 1 },
+          analysis: { pending: 0, failed: 0 },
+          conversation: { pending: 0, failed: 0 },
+        },
+      },
+    },
+    readyPayload: null,
+    healthPayload: { ok: true },
+    failedJobs: [],
+  })
+  assert(
+    fullDesktopTopo.nodes.every((n) => n.badge !== "未上报")
+      && fullDesktopTopo.schedulerItems.length === 2
+      && fullDesktopTopo.llmConfig?.model === "deepseek-chat"
+      && fullDesktopTopo.telegramConfig?.status === "running"
+      && fullDesktopTopo.totalFailedQueues === 1,
+    "Full topology payload from Windows /api/mobile/v1/status must hydrate every node without 未上报 placeholders",
+  )
+
+  // 03:00 Study Day Cutoff alignment
+  const cutoffOverview = normalizeStudyOverview({
+    plan: {
+      id: "p1",
+      title: "2028 考研",
+      examYear: 2028,
+      examDate: "2027-12-18",
+      targetSchool: null,
+      targetMajor: null,
+      stage: "foundation",
+      dailyTargetMinutes: 360,
+      createdAt: "2026-12-25T00:00:00.000Z",
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    },
+    dayCutoffHour: 3,
+    currentStudyDate: "2026-12-25",
+    daysUntilExam: 358,
+    subjects: [],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 3,
+  })
+  assert(
+    cutoffOverview !== null
+      && cutoffOverview.dayCutoffHour === 3
+      && cutoffOverview.currentStudyDate === "2026-12-25"
+      && resolveEffectiveStudyDate(cutoffOverview, "2026-12-26") === "2026-12-25"
+      && resolveEffectiveStudyDate(null, "2026-12-26") === "2026-12-26"
+      && formatStudyCutoffBadge(cutoffOverview.dayCutoffHour) === "03:00 切日",
+    "Study overview must honor backend dayCutoffHour=3 and currentStudyDate over local calendar date after midnight",
+  )
+
+  // ---- Item 124: Obsidian Hotkeys, Platform Formatting, Conflict Detection/Resolution, IME & Input Anti-Misfire ----
+  assert(
+    formatHotkeyDisplay("Mod+K", "windows") === "Ctrl K"
+      && formatHotkeyDisplay("Mod+K", "mac") === "⌘ K"
+      && formatHotkeyDisplay("Mod+Shift+L", "windows") === "Ctrl Shift L"
+      && formatHotkeyDisplay("Mod+Shift+L", "mac") === "⌘ ⇧ L"
+      && formatHotkeyDisplay("Alt+N", "windows") === "Alt N"
+      && formatHotkeyDisplay("Alt+N", "mac") === "⌥ N"
+      && formatHotkeyDisplay(null, "windows") === "",
+    "Platform hotkey formatting must render Windows Ctrl/Alt/Shift and macOS ⌘/⌥/⇧ accurately",
+  )
+
+  const hkStore = new Map<string, string>()
+  const hkMockStorage: Pick<Storage, "getItem" | "setItem"> = {
+    getItem: (k) => hkStore.get(k) ?? null,
+    setItem: (k, v) => { hkStore.set(k, v) },
+  }
+  const custom1 = setCommandHotkey({}, "toggle-theme", "Mod+K") // intentional conflict with global-search
+  saveHotkeyOverrides(custom1, hkMockStorage, null)
+  const reloadedHk = readHotkeyOverrides(hkMockStorage)
+  const conflictsAfter = findHotkeyConflicts(reloadedHk)
+  const themeConflicts = getConflictsForCommand(reloadedHk, "toggle-theme")
+  const resolvedHk = overrideCommandHotkeyResolvingConflicts(reloadedHk, "toggle-theme", "Mod+K")
+  const clearedHk = clearCommandHotkey(resolvedHk, "quick-capture")
+  const resetOneHk = resetCommandHotkey(clearedHk, "toggle-theme")
+  const resetAllHk = resetAllHotkeys()
+  assert(
+    reloadedHk["toggle-theme"] === "Mod+K"
+      && (conflictsAfter["Mod+K"]?.length ?? 0) === 2
+      && themeConflicts.includes("global-search")
+      && getEffectiveHotkeys(resolvedHk)["toggle-theme"] === "Mod+K"
+      && getEffectiveHotkeys(resolvedHk)["global-search"] === null
+      && Object.keys(findHotkeyConflicts(resolvedHk)).length === 0
+      && getEffectiveHotkeys(clearedHk)["quick-capture"] === null
+      && getEffectiveHotkeys(resetOneHk)["toggle-theme"] === "Mod+Shift+D"
+      && getEffectiveHotkeys(resetAllHk)["global-search"] === "Mod+K"
+      && filterHotkeyCommands("palette", {}, "windows").some((c) => c.id === "command-palette"),
+    "Hotkey persistence, conflict detection, one-click conflict override, clear, and reset must work deterministically",
+  )
+
+  // IME composing, input anti-misfire, and recording pause
+  assert(
+    matchHotkeyCommand(
+      { key: "k", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: true },
+      {},
+      "windows",
+    ) === null
+      && matchHotkeyCommand(
+        { key: "Process", keyCode: 229, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        {},
+        "windows",
+      ) === null
+      && matchHotkeyCommand(
+        { key: "n", code: "KeyN", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false, target: { tagName: "INPUT" } },
+        {},
+        "windows",
+      ) === null
+      && matchHotkeyCommand(
+        { key: "p", code: "KeyP", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, target: { tagName: "TEXTAREA" } },
+        {},
+        "windows",
+      ) === "command-palette"
+      && matchHotkeyCommand(
+        { key: "k", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, target: { tagName: "INPUT" } },
+        {},
+        "windows",
+      ) === "global-search"
+      && matchHotkeyCommand(
+        { key: "k", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        {},
+        "windows",
+        { recording: true },
+      ) === null,
+    "Hotkey matcher must block IME composing, block non-global shortcuts in inputs, allow global Mod+K/Mod+P in inputs, and pause while recording",
+  )
+  setHotkeyRecordingActive(true)
+  assert(
+    matchHotkeyCommand(
+      { key: "p", code: "KeyP", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      {},
+      "windows",
+    ) === null,
+    "Global recording lock must pause hotkey execution",
+  )
+  setHotkeyRecordingActive(false)
+
+  // ---- Item 126: Sidebar Sessions Restoration, Section Swap, Pin + Drag Reorder, Today Card Reorder & Collapse ----
+  const pinItems = [
+    { id: "a", title: "A" },
+    { id: "b", title: "B" },
+    { id: "c", title: "C" },
+    { id: "d", title: "D" },
+    { id: "e", title: "E (new)" },
+  ]
+  const sortedItems = sortWithPinAndOrder(pinItems, (x) => x.id, ["c", "b"], ["b", "c", "d", "a"])
+  const reorderedSamePinned = reorderSidebarItemIds(["b", "c", "d", "a", "e"], ["c", "b"], "c", "b")
+  const reorderedCrossZone = reorderSidebarItemIds(["b", "c", "d", "a", "e"], ["c", "b"], "d", "b")
+  assert(
+    sortedItems.map((x) => x.id).join(",") === "b,c,d,a,e"
+      && reorderedSamePinned?.join(",") === "c,b,d,a,e"
+      && reorderedCrossZone === null
+      && swapSidebarSectionOrder(["sessions", "projects"]).join(",") === "projects,sessions"
+      && normalizeSidebarSectionOrder(["projects"]).join(",") === "projects,sessions",
+    "sortWithPinAndOrder and reorderSidebarItemIds must keep pinned zone on top, allow independent reordering, preserve new items, and swap sections cleanly",
+  )
+
+  // Today cards same-column reorder, cross-column move, collapse & persistence
+  const colStore = new Map<string, string>()
+  const colMockStorage: Pick<Storage, "getItem" | "setItem"> = {
+    getItem: (k) => colStore.get(k) ?? null,
+    setItem: (k, v) => { colStore.set(k, v) },
+  }
+  const sameColMoved = moveTodayCard(defaultWorkspaceAppearance.todayColumnCards, "followup", "left", 0)
+  const crossColMoved = moveTodayCard(sameColMoved, "calendar", "left", 1)
+  updateWorkspaceTodayColumnCards(crossColMoved, colMockStorage, null)
+  toggleWorkspaceTodayCardCollapsed("summary", colMockStorage, null)
+  updateWorkspaceSidebarSectionOrder(["projects", "sessions"], colMockStorage, null)
+  updateWorkspaceSidebarSessionsCollapsed(true, colMockStorage, null)
+  toggleWorkspaceSidebarPin("sessions", "personal:s2", colMockStorage, null)
+  updateWorkspaceSidebarItemOrder("sessions", ["personal:s2", "personal:main"], colMockStorage, null)
+  const persisted126 = readWorkspaceAppearance(colMockStorage)
+  assert(
+    sameColMoved.left[0] === "followup"
+      && crossColMoved.left.includes("calendar")
+      && !crossColMoved.right.includes("calendar")
+      && (crossColMoved.left.length + crossColMoved.right.length) === 5
+      && normalizeTodayColumnCards({ left: ["todos"], right: [] }).left.length
+        + normalizeTodayColumnCards({ left: ["todos"], right: [] }).right.length === 5
+      && normalizeCollapsedTodayCards(["summary", "summary", "invalid" as never]).join(",") === "summary"
+      && persisted126.todayColumnCards.left.includes("calendar")
+      && persisted126.collapsedTodayCards.includes("summary")
+      && persisted126.sidebarSectionOrder.join(",") === "projects,sessions"
+      && persisted126.sidebarSessionsCollapsed === true
+      && persisted126.pinnedSessionIds.includes("personal:s2")
+      && persisted126.sessionOrder[0] === "personal:s2",
+    "Today card same/cross-column moves, collapse state, and sidebar section/pin/order preferences must persist cleanly",
+  )
+
+  // UI wiring & zero window.confirm / alert / prompt across all v1.5.0 files
+  const hotkeysSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "hotkeys.ts"), "utf-8")
+  const commandPaletteSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "CommandPaletteModal.tsx"), "utf-8")
+  const hotkeysHelpSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "HotkeysHelpModal.tsx"), "utf-8")
+  const hotkeysSettingsSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "HotkeysSettingsPanel.tsx"), "utf-8")
+  const topologyPanelSource = readFileSync(join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"), "utf-8")
+  assert(
+    systemPage.includes('id: "hotkeys"')
+      && systemPage.includes("<HotkeysSettingsPanel")
+      && systemPage.includes("<TopologyControlPanel")
+      && systemPage.includes("data-topology-interactive")
+      && applicationFrame.includes("<CommandPaletteModal")
+      && applicationFrame.includes("<HotkeysHelpModal")
+      && applicationFrame.includes('data-hotkey-badge="global-search"')
+      && workspaceSidebar.includes("sidebar-sessions-section")
+      && !workspaceSidebar.includes("sidebar-devices-section")
+      && workspaceSidebar.includes("sortWithPinAndOrder")
+      && workspaceSidebar.includes("data-pin-toggle")
+      && overview.includes("moveTodayCard")
+      && overview.includes("today-card-drag-grip")
+      && overview.includes("data-move-card-col"),
+    "All v1.5.0 UI surfaces (interactive topology, hotkeys tab, command palette, sidebar sessions+pin+reorder, today card reorder) must be wired cleanly",
+  )
+  for (const [label, src] of [
+    ["hotkeys.ts", hotkeysSource],
+    ["CommandPaletteModal.tsx", commandPaletteSource],
+    ["HotkeysHelpModal.tsx", hotkeysHelpSource],
+    ["HotkeysSettingsPanel.tsx", hotkeysSettingsSource],
+    ["TopologyControlPanel.tsx", topologyPanelSource],
+    ["SystemWorkspacePage.tsx", systemPage],
+    ["WorkspaceSidebar.tsx", workspaceSidebar],
+    ["WorkspaceOverview.tsx", overview],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== v1.5.0 Finale: Item 125 (Project Orca Group/Bot Binding, Interactive Needs you & Command Dispatch) =====
+{
+  // 1. Desktop local bundle 1:1 /api/mobile/v1 parity for project Orca endpoints
+  const orcaParityRoutes: ReadonlyArray<[string, string, string, Record<string, string>?]> = [
+    ["GET", "/api/projects", "/api/mobile/v1/projects"],
+    ["GET", "/api/projects/proj-125", "/api/mobile/v1/projects/proj-125"],
+    ["PATCH", "/api/projects/proj-125", "/api/mobile/v1/projects/proj-125"],
+    ["GET", "/api/projects/proj-125/orca", "/api/mobile/v1/projects/proj-125/orca"],
+    ["GET", "/api/projects/proj-125/orca/commands?limit=20", "/api/mobile/v1/projects/proj-125/orca/commands", { limit: "20" }],
+    ["POST", "/api/projects/proj-125/orca/commands", "/api/mobile/v1/projects/proj-125/orca/commands"],
+  ]
+  for (const [method, webPath, expectedMobilePath, expectedQuery] of orcaParityRoutes) {
+    const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath, method === "POST" ? { action: "request_sync", payload: {} } : undefined)
+    assert(
+      mapped.method === method
+        && mapped.path === expectedMobilePath
+        && !isWebOnlyDesktopApiPath(webPath)
+        && (!expectedQuery || mapped.query?.limit === expectedQuery.limit),
+      `Item 125 desktop parity must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+    )
+  }
+
+  // 2. orcaBinding normalization & badge formatting
+  const groupProject = normalizeRuntimeProject({
+    id: "proj-125",
+    name: "Persona OS",
+    status: "active",
+    topics: ["orca"],
+    summary: "项目协同",
+    created_at: "2026-12-26 08:00:00",
+    updated_at: "2026-12-26 08:30:00",
+    completed_at: null,
+    archived_at: null,
+    orcaBinding: {
+      targetType: "group",
+      targetName: "person agent",
+      botNames: ["架构师", "核心后端", "架构师"],
+      autoWriteProgress: true,
+    },
+  })
+  const botBinding = normalizeProjectOrcaBinding({
+    targetType: "bot",
+    targetName: "泽矩官网开发",
+  })
+  const unboundProject = normalizeRuntimeProject({
+    id: "proj-unbound",
+    name: "未绑定项目",
+    status: "active",
+    topics: [],
+    summary: "",
+    created_at: "2026-12-26 08:00:00",
+    updated_at: "2026-12-26 08:00:00",
+    completed_at: null,
+    archived_at: null,
+    orcaBinding: null,
+  })
+  assert(
+    groupProject.orcaBinding?.targetType === "group"
+      && groupProject.orcaBinding.targetName === "person agent"
+      && groupProject.orcaBinding.botNames?.length === 2
+      && groupProject.orcaBinding.autoWriteProgress === true
+      && formatProjectOrcaBindingBadge(groupProject.orcaBinding) === "Orca 群组 · person agent"
+      && formatProjectOrcaBindingBadge(botBinding) === "Orca Bot · 泽矩官网开发"
+      && unboundProject.orcaBinding === null
+      && formatProjectOrcaBindingBadge(null) === null,
+    "orcaBinding normalization and badge formatting must strictly match orca-bridge.md",
+  )
+
+  // 3. Overview normalization (needs_you first), binding patch, 3 whitelisted commands & 404/offline graceful degradation
+  const overview = normalizeProjectOrcaOverview({
+    binding: { targetType: "group", targetName: "person agent", autoWriteProgress: true },
+    orcaStatus: {
+      configured: true,
+      enabled: true,
+      connected: true,
+      status: "fresh",
+      lastSyncAt: "2026-12-26T08:00:00Z",
+      staleAfterSeconds: 900,
+      activeWorkers: 1,
+      needsYou: 1,
+      inProgress: 1,
+      errorMessage: null,
+    },
+    availableGroups: [{ name: "person agent", botNames: ["架构师", "核心后端", "前台与内容"], controller: "架构师" }],
+    availableBots: [
+      { name: "架构师", role: "codex" },
+      { name: "核心后端", role: "codex" },
+      { name: "泽矩官网开发", role: "codex" },
+    ],
+    matchedItems: [
+      {
+        number: 12,
+        botName: "架构师",
+        title: "整理发布说明",
+        status: "in_progress",
+        chatTitle: "person agent",
+        updatedAt: "2026-12-26T08:10:00Z",
+      },
+      {
+        number: 7,
+        botName: "核心后端",
+        title: "确认 v1.5.0 范围",
+        status: "needs_you",
+        needsDecision: true,
+        chatTitle: "person agent",
+        askQuestion: "是否包含桌面端同步测试？",
+        askOptions: ["包含，按方案推进", "暂不包含"],
+        waitsOn: "主人确认范围",
+        updatedAt: "2026-12-26T07:59:00Z",
+      },
+    ],
+    recentCommands: [
+      {
+        id: "cmd-1",
+        projectId: "proj-125",
+        action: "dispatch_task",
+        targetType: "group",
+        targetName: "person agent",
+        payload: { subject: "核对范围", body: "请核对并回报", botName: "核心后端" },
+        status: "succeeded",
+        requestedBy: "web",
+        createdAt: "2026-12-26T08:00:00.000Z",
+        expiresAt: "2026-12-26T08:15:00.000Z",
+        claimedAt: "2026-12-26T08:00:10.000Z",
+        completedAt: "2026-12-26T08:00:14.000Z",
+        resultSummary: "已投递",
+        errorMessage: null,
+      },
+    ],
+  })
+  const groupCandidates = resolveGroupBotCandidates(overview.binding, overview.availableGroups)
+  assert(
+    overview.available
+      && overview.orcaStatus.connected
+      && formatProjectOrcaStatusBadge(overview.orcaStatus).label === "在线 · 新鲜"
+      && overview.matchedItems[0]?.number === 7
+      && overview.matchedItems[0]?.askOptions.length === 2
+      && overview.matchedItems[1]?.number === 12
+      && groupCandidates.controller === "架构师"
+      && groupCandidates.botNames.length === 3,
+    "Project Orca overview normalization must sort needs_you first and resolve group controller/roster",
+  )
+
+  // Silent degradation on 404 (older server) and offline error
+  const degraded404 = await fetchProjectOrcaOverview("proj-125", {
+    fetcher: async () => {
+      throw new PersonaApiError("not_found", 404, { error: "not_found" })
+    },
+  })
+  const degradedOffline = await fetchProjectOrcaOverview("proj-125", {
+    fetcher: async () => {
+      throw new TypeError("Failed to fetch")
+    },
+  })
+  const degradedCmds = await fetchProjectOrcaCommands("proj-125", {
+    fetcher: async () => {
+      throw new PersonaApiError("not_found", 404)
+    },
+  })
+  assert(
+    !degraded404.available
+      && degraded404.degradedReason === "unsupported"
+      && !degradedOffline.available
+      && degradedOffline.degradedReason === "offline"
+      && degradedCmds.items.length === 0,
+    "Project Orca API reads must gracefully degrade on 404 or offline without throwing",
+  )
+
+  // Whitelisted 3 command payloads + binding patch payloads
+  const answerCmd = buildAnswerNeedsYouCommand({ itemNumber: 7, answerText: "包含，按方案推进" })
+  const dispatchWithBotCmd = buildDispatchTaskCommand({
+    subject: "核对范围",
+    body: "请核对并回报",
+    botName: "核心后端",
+  })
+  const dispatchDefaultCmd = buildDispatchTaskCommand({
+    subject: "同步状态",
+    body: "请回报当前进度",
+    botName: "",
+  })
+  const syncCmd = buildRequestSyncCommand()
+  const unbindPatch = buildProjectOrcaBindingPatch(null)
+  const botPatch = buildProjectOrcaBindingPatch({ targetType: "bot", targetName: "泽矩官网开发", botNames: ["不应传"] })
+  assert(
+    answerCmd.action === "answer_needs_you"
+      && answerCmd.payload.itemNumber === 7
+      && answerCmd.payload.answerText === "包含，按方案推进"
+      && dispatchWithBotCmd.action === "dispatch_task"
+      && dispatchWithBotCmd.payload.botName === "核心后端"
+      && !("botName" in dispatchDefaultCmd.payload)
+      && syncCmd.action === "request_sync"
+      && Object.keys(syncCmd.payload).length === 0
+      && unbindPatch.orcaBinding === null
+      && botPatch.orcaBinding?.targetType === "bot"
+      && !("botNames" in (botPatch.orcaBinding ?? {})),
+    "3 whitelisted Orca command builders and binding patches must match strict backend schema",
+  )
+
+  // Client validation rejects multiline / CLI flags / shell operators before HTTP
+  let rejectedBadCmd = false
+  try {
+    buildDispatchTaskCommand({ subject: "ok", body: "bad && rm" })
+  } catch (err) {
+    rejectedBadCmd = err instanceof PersonaApiError && err.status === 400
+  }
+  assert(rejectedBadCmd, "Orca command builder must reject shell operators and invalid text")
+
+  // Mutators invoke exact routes
+  const orcaMutCalls: Array<{ path: string; body: unknown }> = []
+  const bindRes = await updateProjectOrcaBinding(
+    "proj-125",
+    { targetType: "group", targetName: "person agent", botNames: ["架构师", "核心后端"], autoWriteProgress: true },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        orcaMutCalls.push({ path, body })
+        return { eventId: "ev-b1", project: groupProject } as T
+      },
+    },
+  )
+  const cmdRes = await sendProjectOrcaCommand("proj-125", answerCmd, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      orcaMutCalls.push({ path, body })
+      return {
+        eventId: "ev-c1",
+        command: {
+          id: "cmd-2",
+          projectId: "proj-125",
+          action: "answer_needs_you",
+          targetType: "group",
+          targetName: "person agent",
+          payload: answerCmd.payload,
+          status: "pending",
+          requestedBy: "web",
+          createdAt: "2026-12-26T08:05:00.000Z",
+          expiresAt: "2026-12-26T08:20:00.000Z",
+          claimedAt: null,
+          completedAt: null,
+          resultSummary: null,
+          errorMessage: null,
+        },
+      } as T
+    },
+  })
+  assert(
+    orcaMutCalls[0]?.path === "/api/projects/proj-125"
+      && bindRes.project.orcaBinding?.targetName === "person agent"
+      && orcaMutCalls[1]?.path === "/api/projects/proj-125/orca/commands"
+      && cmdRes.command?.status === "pending",
+    "updateProjectOrcaBinding and sendProjectOrcaCommand must hit exact PATCH /projects/:id and POST /projects/:id/orca/commands",
+  )
+
+  // 4. Copywriting iron law: succeeded MUST map to 「已投递」, NEVER 「已完成」
+  const stPending = formatOrcaCommandStatus("pending")
+  const stClaimed = formatOrcaCommandStatus("claimed")
+  const stSucceeded = formatOrcaCommandStatus("succeeded")
+  const stFailed = formatOrcaCommandStatus("failed")
+  const stExpired = formatOrcaCommandStatus("expired")
+  assert(
+    stPending.label === "排队中"
+      && stClaimed.label === "执行中"
+      && stSucceeded.label === "已投递"
+      && stSucceeded.label !== "已完成"
+      && stFailed.label === "失败"
+      && stExpired.label === "已过期"
+      && formatOrcaCommandActionLabel("answer_needs_you") === "答复待确认"
+      && formatOrcaCommandActionLabel("dispatch_task") === "派发任务"
+      && formatOrcaCommandActionLabel("request_sync") === "请求同步"
+      && formatOrcaRequestedByLabel("windows") === "桌面"
+      && formatOrcaRequestedByLabel("android") === "手机"
+      && describeProjectOrcaError(new PersonaApiError("windows_required", 403), "e").includes("Windows")
+      && describeProjectOrcaError(new PersonaApiError("already_answered", 409), "e").includes("已提交")
+      && describeProjectOrcaError(new PersonaApiError("orca_sync_disabled", 503), "e").includes("停用"),
+    "Item 125 command status mapping (succeeded -> 已投递, never 已完成) and error descriptions must match orca-bridge.md",
+  )
+
+  // 5. UI integration, zero native dialogs & Plan B styling contract
+  const projectOrcaApiSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "projectOrcaApi.ts"),
+    "utf-8",
+  )
+  const projectOrcaSectionSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "ProjectOrcaBridgeSection.tsx"),
+    "utf-8",
+  )
+  const projectProgressSource125 = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "ProjectProgressSection.tsx"),
+    "utf-8",
+  )
+  const runtimeProjectsSource125 = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
+    "utf-8",
+  )
+  const planPageSource125 = readFileSync(
+    join(workspaceRoot, "src", "features", "plan", "PlanWorkspacePage.tsx"),
+    "utf-8",
+  )
+  assert(
+    projectProgressSource125.includes("<ProjectOrcaBridgeSection")
+      && projectProgressSource125.includes("formatProjectOrcaBindingBadge")
+      && runtimeProjectsSource125.includes("formatProjectOrcaBindingBadge")
+      && runtimeProjectsSource125.includes("data-open-project-orca")
+      && planPageSource125.includes("formatProjectOrcaBindingBadge")
+      && projectOrcaSectionSource.includes("data-orca-needs-you-card")
+      && projectOrcaSectionSource.includes("data-orca-dispatch-form")
+      && projectOrcaSectionSource.includes("data-orca-unbind-confirm")
+      && projectOrcaSectionSource.includes("data-orca-request-sync")
+      && projectOrcaSectionSource.includes("已投递")
+      && projectOrcaApiSource.includes('label: "已投递"')
+      && !projectOrcaApiSource.includes('label: "已完成"')
+      && compactStyles.includes(".demo-shell .project-orca-section")
+      && compactStyles.includes(".demo-shell .project-orca-needs-card")
+      && compactStyles.includes(".demo-shell .project-orca-cmd-status.tone-succeeded"),
+    "ProjectOrcaBridgeSection must be integrated into project cards/details with Plan B styles and copywriting iron law",
+  )
+  for (const [label, src] of [
+    ["projectOrcaApi.ts", projectOrcaApiSource],
+    ["ProjectOrcaBridgeSection.tsx", projectOrcaSectionSource],
+    ["ProjectProgressSection.tsx", projectProgressSource125],
+    ["RuntimeProjectsPanel.tsx", runtimeProjectsSource125],
+    ["PlanWorkspacePage.tsx", planPageSource125],
   ] as const) {
     assert(
       !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),

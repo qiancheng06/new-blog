@@ -27,9 +27,11 @@ import {
   formatStudyBlockStartLabel,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
+  formatStudyCutoffBadge,
   formatStudyMinutes,
   getStudyEntrySortKey,
   patchStudyBlock,
+  resolveEffectiveStudyDate,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
@@ -135,6 +137,8 @@ export function CalendarWorkspace() {
   const [studyBlocks, setStudyBlocks] = useState<StudyBlock[]>([])
   const [studyCourses, setStudyCourses] = useState<StudyCourseOccurrence[]>([])
   const [studySubjectColors, setStudySubjectColors] = useState<Record<string, string>>({})
+  const [studyCutoffHour, setStudyCutoffHour] = useState<number>(3)
+  const [currentStudyDate, setCurrentStudyDate] = useState<string | null>(null)
   const [focusedStudyBlockId, setFocusedStudyBlockId] = useState<string | null>(null)
   const [busyStudyBlockId, setBusyStudyBlockId] = useState<string | null>(null)
 
@@ -172,17 +176,6 @@ export function CalendarWorkspace() {
 
   useEffect(() => {
     let active = true
-    void fetchStudyBlocks({ startDate: range.from, endDate: range.to })
-      .then((result) => {
-        if (!active) return
-        setStudyBlocks(result.blocks)
-        setStudyCourses(result.courses)
-      })
-      .catch(() => {
-        if (!active) return
-        setStudyBlocks([])
-        setStudyCourses([])
-      })
     void fetchStudyOverview()
       .then((overview) => {
         if (!active) return
@@ -191,9 +184,32 @@ export function CalendarWorkspace() {
           colors[subject.id] = subject.color
         }
         setStudySubjectColors(colors)
+        setStudyCutoffHour(overview.dayCutoffHour)
+        const effectiveStudyDate = resolveEffectiveStudyDate(overview, "")
+        setCurrentStudyDate(effectiveStudyDate || null)
+        const effectiveStart = effectiveStudyDate && effectiveStudyDate < range.from
+          ? effectiveStudyDate
+          : range.from
+        return fetchStudyBlocks({ startDate: effectiveStart, endDate: range.to })
+      })
+      .then((result) => {
+        if (!active || !result) return
+        setStudyBlocks(result.blocks)
+        setStudyCourses(result.courses)
       })
       .catch(() => {
-        /* Study API offline or uninitialized; keep calendar overlay silent. */
+        if (!active) return
+        void fetchStudyBlocks({ startDate: range.from, endDate: range.to })
+          .then((result) => {
+            if (!active) return
+            setStudyBlocks(result.blocks)
+            setStudyCourses(result.courses)
+          })
+          .catch(() => {
+            if (!active) return
+            setStudyBlocks([])
+            setStudyCourses([])
+          })
       })
     return () => { active = false }
   }, [range.from, range.to, externalRefreshTick])
@@ -532,6 +548,16 @@ export function CalendarWorkspace() {
               <button key={option.value} type="button" className={view === option.value ? "active" : ""} aria-pressed={view === option.value} onClick={() => setView(option.value)}>{option.label}</button>
             ))}
           </div>
+          {currentStudyDate ? (
+            <span
+              className="study-cutoff-badge tabular-nums"
+              data-study-cutoff-hour={studyCutoffHour}
+              data-study-current-date={currentStudyDate}
+              title={`学习块按每日 ${String(studyCutoffHour).padStart(2, "0")}:00 切日，当前学习日 ${currentStudyDate}`}
+            >
+              {formatStudyCutoffBadge(studyCutoffHour)}
+            </span>
+          ) : null}
           <button className="quiet-button" type="button" onClick={jumpToday}><CalendarDays size={13} />今天</button>
         </div>
         <div className="heading-actions">

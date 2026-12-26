@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 import Link from "next/link"
-import { Archive, Bot, Check, CirclePause, CirclePlay, History, ListTodo, Pencil, Plus, RefreshCw } from "lucide-react"
+import { Archive, Bot, Check, CirclePause, CirclePlay, History, ListTodo, Pencil, Plus, Radio, RefreshCw, Users } from "lucide-react"
 import { Panel } from "@/shared/ui/Panel"
 import { SkeletonRows, StateBlock } from "@/shared/ui/StateBlock"
 import {
@@ -10,6 +10,7 @@ import {
   changeRuntimeProjectStatus,
   createRuntimeProject,
   formatProgressAuthorBadge,
+  formatProjectOrcaBindingBadge,
   listAllRuntimeProjects,
   listAllRuntimeTodos,
   MAX_RUNTIME_REASON_LENGTH,
@@ -51,6 +52,7 @@ export function RuntimeProjectsPanel({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState<ProjectDraft | null>(null)
   const [activeProgressProjectId, setActiveProgressProjectId] = useState<string>(selectedProjectId)
+  const [openOrcaConfigOnSelect, setOpenOrcaConfigOnSelect] = useState(false)
 
   useEffect(() => {
     if (defaultCreateOpen) setCreateOpen(true)
@@ -84,7 +86,7 @@ export function RuntimeProjectsPanel({
   const visibleProjects = useMemo(() => {
     if (!normalizedQuery) return projects
     return projects.filter((project) =>
-      `${project.name} ${project.summary} ${project.stage ?? ""} ${project.latestProgress?.summary ?? ""} ${project.topics.join(" ")}`
+      `${project.name} ${project.summary} ${project.stage ?? ""} ${project.latestProgress?.summary ?? ""} ${project.orcaBinding?.targetName ?? ""} ${project.topics.join(" ")}`
         .toLowerCase()
         .includes(normalizedQuery),
     )
@@ -187,7 +189,8 @@ export function RuntimeProjectsPanel({
         <ProjectProgressSection
           project={activeProgressProject}
           onProjectUpdated={handleProjectUpdated}
-          onClose={() => setActiveProgressProjectId("")}
+          defaultOrcaConfigOpen={openOrcaConfigOnSelect}
+          onClose={() => { setActiveProgressProjectId(""); setOpenOrcaConfigOnSelect(false) }}
         />
       ) : null}
 
@@ -226,6 +229,7 @@ export function RuntimeProjectsPanel({
               const actions = availableTransitions(project.status)
               const percent = typeof project.progressPercent === "number" ? project.progressPercent : null
               const botEnabled = project.allowBotAutoProgress !== false
+              const orcaBadge = formatProjectOrcaBindingBadge(project.orcaBinding)
               const selectedForProgress = activeProgressProjectId === project.id
 
               return (
@@ -259,6 +263,14 @@ export function RuntimeProjectsPanel({
                             <Bot size={10} aria-hidden="true" />
                             <span>{botEnabled ? "Bot 自动" : "Bot 已关"}</span>
                           </span>
+                          {orcaBadge ? (
+                            <span className="project-orca-binding-pill" data-project-card-orca-badge={project.id}>
+                              {project.orcaBinding?.targetType === "group"
+                                ? <Users size={10} aria-hidden="true" />
+                                : <Bot size={10} aria-hidden="true" />}
+                              <span>{orcaBadge}</span>
+                            </span>
+                          ) : null}
                         </div>
                         <span className="runtime-card-meta">更新于 {formatDate(project.updated_at)}</span>
                       </div>
@@ -294,9 +306,23 @@ export function RuntimeProjectsPanel({
                           type="button"
                           className={`runtime-text-button${selectedForProgress ? " primary" : ""}`}
                           data-open-project-progress={project.id}
-                          onClick={() => setActiveProgressProjectId(selectedForProgress ? "" : project.id)}
+                          onClick={() => {
+                            setOpenOrcaConfigOnSelect(false)
+                            setActiveProgressProjectId(selectedForProgress ? "" : project.id)
+                          }}
                         >
                           <History size={13} />进展
+                        </button>
+                        <button
+                          type="button"
+                          className={`runtime-text-button${selectedForProgress && openOrcaConfigOnSelect ? " primary" : ""}`}
+                          data-open-project-orca={project.id}
+                          onClick={() => {
+                            setOpenOrcaConfigOnSelect(!project.orcaBinding)
+                            setActiveProgressProjectId(project.id)
+                          }}
+                        >
+                          <Radio size={13} />Orca
                         </button>
                         <Link href={`/plan?project=${encodeURIComponent(project.id)}`} className="runtime-text-button">
                           <ListTodo size={13} />待办

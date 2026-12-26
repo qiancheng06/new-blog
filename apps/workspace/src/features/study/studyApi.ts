@@ -402,6 +402,8 @@ export interface CarryoverBatchRescheduleResponse {
 
 export interface StudyOverviewResponse {
   plan: StudyPlan
+  dayCutoffHour: number
+  currentStudyDate: string | null
   daysUntilExam: number
   subjects: StudySubject[]
   activeSemester: StudySemester | null
@@ -670,6 +672,22 @@ export function formatMaimemoRiskBadge(level: MaimemoRiskLevel): {
     default:
       return { label: "安全", tone: "safe" }
   }
+}
+
+export function resolveEffectiveStudyDate(
+  overview: Pick<StudyOverviewResponse, "currentStudyDate"> | null | undefined,
+  fallbackDateKey: string,
+): string {
+  const candidate = typeof overview?.currentStudyDate === "string" ? overview.currentStudyDate.trim() : ""
+  if (/^\d{4}-\d{2}-\d{2}$/.test(candidate)) return candidate
+  return fallbackDateKey
+}
+
+export function formatStudyCutoffBadge(dayCutoffHour: number | null | undefined = 3): string {
+  const hour = typeof dayCutoffHour === "number" && Number.isFinite(dayCutoffHour)
+    ? Math.max(0, Math.min(23, Math.trunc(dayCutoffHour)))
+    : 3
+  return `${String(hour).padStart(2, "0")}:00 切日`
 }
 
 export function notifyStudyDataChanged(): void {
@@ -1686,8 +1704,17 @@ export function normalizeStudyOverview(raw: unknown): StudyOverviewResponse | nu
   const maimemo = rawMaimemo ? normalizeMaimemoResponse(rawMaimemo) : null
   const maimemoCarryover = maimemo?.carryover ?? normalizeMaimemoCarryover(rawMaimemo?.carryover)
 
+  const rawCutoff = obj.dayCutoffHour
+  const dayCutoffHour = typeof rawCutoff === "number" && Number.isFinite(rawCutoff)
+    ? Math.max(0, Math.min(23, Math.trunc(rawCutoff)))
+    : 3
+  const rawStudyDate = readString(obj.currentStudyDate)
+  const currentStudyDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStudyDate) ? rawStudyDate : null
+
   return {
     plan,
+    dayCutoffHour,
+    currentStudyDate,
     daysUntilExam: readInt(obj.daysUntilExam, 0),
     subjects,
     activeSemester: normalizeStudySemester(obj.activeSemester),

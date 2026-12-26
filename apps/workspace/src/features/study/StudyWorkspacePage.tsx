@@ -42,6 +42,7 @@ import {
   formatMaimemoRiskBadge,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
+  formatStudyCutoffBadge,
   formatStudyMinutes,
   generateStudySchedule,
   getStudyEntrySortKey,
@@ -52,6 +53,7 @@ import {
   patchStudyPlan,
   patchStudySubject,
   rescheduleStudyCarryoverBatch,
+  resolveEffectiveStudyDate,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_OUTLINE_STEP_OPTIONS,
   STUDY_STAGE_OPTIONS,
@@ -307,10 +309,22 @@ export function StudyWorkspacePage() {
     const seq = ++requestSeqRef.current
     setLoading(true)
     try {
-      const nextOverview = await fetchStudyOverview({ date: todayKey, weekStart })
+      const overviewParams = userPinnedDateRef.current ? { date: todayKey, weekStart } : {}
+      const nextOverview = await fetchStudyOverview(overviewParams)
       if (seq !== requestSeqRef.current) return
-      const nextRange = await fetchStudyBlocks({ startDate: rangeStart, endDate: rangeEnd })
+      const effectiveToday = resolveEffectiveStudyDate(nextOverview, todayKey)
+      const effectiveAnchor = userPinnedDateRef.current ? anchorDate : effectiveToday
+      const effectiveWeekStart = getWeekStartMonday(effectiveAnchor)
+      const effectiveRangeStart = viewMode === "week" ? effectiveWeekStart : effectiveAnchor
+      const effectiveRangeEnd = viewMode === "week" ? getWeekEndSunday(effectiveAnchor) : effectiveAnchor
+      const nextRange = await fetchStudyBlocks({ startDate: effectiveRangeStart, endDate: effectiveRangeEnd })
       if (seq !== requestSeqRef.current) return
+      if (effectiveToday !== todayKey) {
+        setTodayKey(effectiveToday)
+      }
+      if (!userPinnedDateRef.current && effectiveAnchor !== anchorDate) {
+        setAnchorDate(effectiveAnchor)
+      }
       setOverview(nextOverview)
       if (nextOverview.maimemo && nextOverview.maimemo.configured) {
         setMaimemo((prev) => prev ?? nextOverview.maimemo)
@@ -327,7 +341,7 @@ export function StudyWorkspacePage() {
         setLoading(false)
       }
     }
-  }, [todayKey, weekStart, rangeStart, rangeEnd])
+  }, [todayKey, anchorDate, viewMode, weekStart])
 
   useEffect(() => {
     void loadData()
@@ -932,6 +946,14 @@ export function StudyWorkspacePage() {
           <div className="study-hero-title-row">
             <h1>{overview?.plan.title ?? "2028 考研"}</h1>
             <span className="study-countdown-pill tabular-nums">{examCountdownLabel}</span>
+            <span
+              className="study-cutoff-badge tabular-nums"
+              data-study-cutoff-hour={overview?.dayCutoffHour ?? 3}
+              data-study-current-date={overview?.currentStudyDate ?? todayKey}
+              title={`按上海时间每日 ${String(overview?.dayCutoffHour ?? 3).padStart(2, "0")}:00 切日，凌晨 ${overview?.dayCutoffHour ?? 3} 点前归属前一天`}
+            >
+              {formatStudyCutoffBadge(overview?.dayCutoffHour)}
+            </span>
             <div className="study-stage-pills" role="group" aria-label="备考阶段">
               {STUDY_STAGE_OPTIONS.map((option) => {
                 const active = overview?.plan.stage === option.value

@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown"
 import { BookOpen, Check, ChevronDown, FolderKanban, History, Layers3, MessageCircle, PanelRightClose, Plus, Send, X } from "lucide-react"
 import Link from "next/link"
 import { getPersonaJson } from "@/shared/api/personaApi"
+import { HOTKEY_FOCUS_AGENT_EVENT } from "../hotkeys/hotkeys"
 import { defaultAiSettings, type AiSettingsConfig } from "./aiSettings"
 import { ChatActionCards } from "./ChatActionCards"
 import { validateConversationTitle } from "./chatSyncApi"
@@ -63,6 +64,14 @@ export function ChatDock({
     prependAnchorRef.current = null
     setRenaming(false)
   }, [activeConversationId])
+
+  useEffect(() => {
+    const onFocusAgent = () => {
+      inputRef.current?.focus()
+    }
+    window.addEventListener(HOTKEY_FOCUS_AGENT_EVENT, onFocusAgent)
+    return () => window.removeEventListener(HOTKEY_FOCUS_AGENT_EVENT, onFocusAgent)
+  }, [])
 
   useEffect(() => {
     if (!renaming) return
