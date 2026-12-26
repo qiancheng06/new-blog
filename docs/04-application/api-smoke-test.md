@@ -688,7 +688,7 @@ type Queue = { pending: number | null, failed: number | null }
 
 ### Orca 快照
 
-`/api/orca/snapshot` 只缓存 Orca 层级 2 的展示摘要。`initializeDb()` 在新旧 SQLite 库上执行 `schema.sql`，按需创建 `orca_snapshot` 表，首次为空。每次成功接收用一条 UPSERT 原子替换 `id = 1` 的 `payload_json`、`generated_at`、`received_at`、`source_host`。按成功写入顺序保留一份，不对 `generatedAt` 排序。失败时保留原行。读写都不触发业务动作，不写 Event、Memory 或 Profile。
+`/api/orca/snapshot` 只缓存 Orca 层级 2 的展示摘要。`initializeDb()` 在新旧 SQLite 库上执行 `schema.sql`，按需创建 `orca_snapshot` 表，首次为空。每次成功接收用一条 UPSERT 原子替换 `id = 1` 的 `payload_json`、`generated_at`、`received_at`、`source_host`。按成功写入顺序保留一份，不对 `generatedAt` 排序。失败时保留原行。快照本身不写 Memory 或 Profile。有待执行指令时，同步会使失效指令过期并追加审计 Event。
 
 #### 本机脚本推送
 
@@ -718,7 +718,7 @@ type Queue = { pending: number | null, failed: number | null }
 }
 ```
 
-- 每层对象均由 Zod 严格校验。示例字段全部必填，禁止任何额外字段，包括 `description`、对话正文和客户端 `receivedAt`。
+- 每层对象均由 Zod 严格校验。见[项目桥接](orca-bridge.md)列出的可选字段与版本 1 扩展，禁止白名单外字段，包括 `description`、对话正文和客户端 `receivedAt`。
 - `schemaVersion` 固定为数字 `1`。`generatedAt` 和 `updatedAt` 为有效的 ISO 8601 日期时间，带 `Z` 或时区偏移。全部计数和 `number` 为非负安全整数，`paused`、`needsDecision` 为布尔值。
 - `bots` 最多 50 条，`items` 最多 100 条，均可为空。`status` 仅允许 `needs_you`、`in_progress`、`waiting`、`planned`。`summary` 由上游统计，可与截断后的数组长度、状态小计不同。
 - `sourceHost`、`name`、`agent`、`botName` 最多 64 个 Unicode 码点，`title` 最多 160 个。均须单行且不能全为空白，支持中文。上游必须使用安全的主机别名、名称和标题，移除对话、路径、账号、凭据和其他私人内容。后端拒收常见本机路径、密钥格式、令牌赋值和已配置的密钥值，无法识别所有自然语言隐私、任意编码或拆分的秘密。

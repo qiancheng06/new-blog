@@ -104,6 +104,8 @@ L4 始终只有 primary，列表统计有当前项目、非空主题或问题的
 
 ## W/M 项目与 B 写入
 
+项目另含 orcaBinding，默认 null。绑定仅 Web 和 Windows 可改，查看和三种操作同时支持 Android。同步令牌还用于无 Origin 的队列认领和回执，详见[本机桥接与双端契约](orca-bridge.md)。
+
 GET /projects、GET /projects/:id 的项目增加 `{"allowBotAutoProgress":true,"stage":null,"progressPercent":null,"latestProgress":null}`，新旧项目默认开启。latestProgress 有值时含 id、summary、authorType、authorName、createdAt。PATCH /projects/:id 用 `{"allowBotAutoProgress":false}` 或 `{"stage":"验证","progressPercent":0}`，可合用，可加 reason（1–500 字符），返回 {eventId,project}。原详情和状态 PATCH 仍需 reason，与进展字段分开提交；旧 /details、/state 不变。
 
 - GET /projects/:id/progress?status=active&limit=30&offset=0 默认按写入顺序倒序，status 可改 reverted。limit 1–100，offset 非负。返回 {items,total,limit,offset}，空列表 items 为 []。非法参数 400 invalid_page。

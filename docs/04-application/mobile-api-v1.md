@@ -42,6 +42,9 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | — | POST /session/revoke · GET /bootstrap | 仅撤销本机。启动可传 from、to，返回 deviceId、calendar、captures |
 | 根路径 GET /health · GET /ready | GET /health | 根探针保留原行为，M 仅 200 {ok:true,timeZone,serverVersion}，版本取运行包 package.json，M 无 ready |
 | GET /status · GET /orca/snapshot | GET /status · GET /orca/snapshot | 脱敏状态聚合，M 最近事件仅列可见来源且预览为空。Orca 仅最新快照与时效 |
+| GET /projects/:id/orca，GET、POST /projects/:id/orca/commands | 同 Web | [绑定、待答、派单、重同步和回执](orca-bridge.md)，含 Android 平板 |
+| PATCH /projects/:id 带 orcaBinding | 仅 Windows | Android 混合更新整体拒绝，403 |
+| GET /orca/commands/pending，POST /orca/commands/:id/ack | — | 专用脚本，拒绝 Origin |
 | POST /orca/snapshot | — | 仅无 Origin 的同步脚本，专用同步 Bearer，设备不能上传 |
 | POST /ai/test | POST /ai/test | W 支持原 ai 参数，M 传 {} 或空正文，仅探测服务端配置，拒绝外部连接参数、指令和密钥，成功返回固定 reply=OK 与实测 latencyMs |
 | GET、PUT、DELETE /profile/avatar | GET、PUT、DELETE /profile/avatar | 共用 user_avatar。GET 默认 {hasAvatar,contentType,updatedAt,dataUrl}，raw=1 取原图，无图 404。PUT {dataUrl} 校验 PNG/JPEG/WebP 文件头、规范 Base64、350 KiB JSON 和 256 KiB 解码上限，DELETE 清空 |
@@ -97,7 +100,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 ## Windows 管理入口
 
-以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study 路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置与调度 PUT。没有设备管理、脚本上传、进程或发布管理权限。
+以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study 和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置与调度 PUT。没有设备管理、脚本上传、进程或发布管理权限。
 
 | 两端方法及后缀 | 请求与响应摘要 |
 | --- | --- |

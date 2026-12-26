@@ -1,18 +1,23 @@
 import { z } from "zod"
 import { config } from "../infra/config/index.js"
 import { queryOne, run } from "../infra/db/pool.js"
-import { containsSecret, unsafeDisplayText } from "./visible-content.js"
+import { privateText } from "./integrations.js"
+import { containsSecret } from "./visible-content.js"
 
 // Display labels still need upstream redaction. Reject recognizable paths and
 // credentials on both ingress and readback without rewriting the supplied text.
-function label(max: number) {
+export function label(max: number) {
   return z.string().refine(value => {
     if (!value.trim() || [...value].length > max || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) return false
-    return !unsafeDisplayText(value)
+    if (/[\p{Cf}]|\/|(?:^|\s)--|[a-z0-9_-]{43,}/iu.test(value.normalize("NFKC"))) return false
+    return !privateText(value)
   })
 }
 
 const name = label(64)
+export const target = name.refine(v => /^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u.test(v) && v.trim() === v && !v.includes(".."))
+export const members = z.array(target).min(1).max(50).refine(unique)
+function unique(values: unknown[]) { return new Set(values).size === values.length }
 const count = z.int().nonnegative()
 const timestamp = z.iso.datetime({ offset: true }).refine(value => Number.isFinite(Date.parse(value)) && !containsSecret(value))
 const snapshotSchema = z.object({
@@ -28,20 +33,29 @@ const snapshotSchema = z.object({
     planned: count,
     activeWorkers: count,
   }).strict(),
+  groups: z.array(z.strictObject({
+    name: target, botNames: members, controller: target.optional(),
+  }).refine(g => !g.controller || g.botNames.includes(g.controller))).max(50)
+    .refine(groups => unique(groups.map(g => g.name))).optional(),
   bots: z.array(z.object({
     name,
-    agent: name,
-    paused: z.boolean(),
-    openItems: count,
-    needsYou: count,
-    activeWorkers: count,
+    agent: name.optional(),
+    paused: z.boolean().optional(),
+    openItems: count.optional(),
+    needsYou: count.optional(),
+    activeWorkers: count.optional(),
+    role: name.optional(),
   }).strict()).max(50),
   items: z.array(z.object({
     number: count,
     botName: name,
     title: label(160),
     status: z.enum(["needs_you", "in_progress", "waiting", "planned"]),
-    needsDecision: z.boolean(),
+    needsDecision: z.boolean().optional(),
+    chatTitle: label(120).nullish(),
+    waitsOn: label(200).nullish(),
+    askQuestion: label(500).nullish(),
+    askOptions: z.array(label(160)).max(12).optional(),
     updatedAt: timestamp,
   }).strict()).max(100),
 }).strict()

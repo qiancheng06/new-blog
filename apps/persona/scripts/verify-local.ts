@@ -62,7 +62,7 @@ for (const step of steps) {
   if (step.localOnly && isCi) continue
   await runStep(step)
   if (step.script === "contract:api") {
-    for (const name of ["maimemo", "management", "topology"]) {
+    for (const name of ["maimemo", "management", "topology", "orca-bridge"]) {
       await runStep({ name: name + " offline contract", script: "contract:api" }, name)
     }
   }

@@ -78,7 +78,8 @@ import {
 import { getRuntimeHealthSnapshot, getRuntimeStatusSnapshot, summarizeRuntimeHealth } from "../../application/runtime-health.js"
 import * as progress from "../../application/project-progress.js"
 import { listFailures, manageFailures, QueueInputError } from "../../application/queue-failures.js"
-import { getOrcaSnapshot, orcaTopology, saveOrcaSnapshot } from "../../application/orca-snapshot.js"
+import * as bridge from "../../application/orca-commands.js"
+import { getOrcaSnapshot, orcaTopology } from "../../application/orca-snapshot.js"
 import {
   deleteProfileAvatar, getProfileAvatar, saveProfileAvatar, type ProfileAvatar,
 } from "../../application/profile-avatar.js"
@@ -860,9 +861,11 @@ function handleProjectById(id: string, res: ServerResponse) {
   }
 }
 
-async function handleProjectCreate(req: IncomingMessage, res: ServerResponse) {
+async function handleProjectCreate(req: IncomingMessage, res: ServerResponse, android: boolean) {
   const parsed = await readJsonObject<{ name?: unknown; summary?: unknown; topics?: unknown }>(req, res)
   if (!parsed) return
+  if ("orcaBinding" in parsed) return android ? json(res, 403, { error: "windows_required" })
+    : json(res, 400, { error: "patch_required" })
   try {
     const result = createProject({ name: parsed.name ?? "", summary: parsed.summary, topics: parsed.topics })
     json(res, 201, { eventId: result.event.id, project: result.project })
@@ -871,9 +874,15 @@ async function handleProjectCreate(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-async function handleProjectChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string) {
+async function handleProjectChange(req: IncomingMessage, id: string, res: ServerResponse, operation: string,
+  actor: AuthenticatedDevice["platform"] | "web") {
   const parsed = await readJsonObject(req, res)
   if (!parsed) return
+  if ("orcaBinding" in parsed) {
+    if (actor === "android") return json(res, 403, { error: "windows_required" })
+    if (operation !== "patch") return json(res, 400, { error: "patch_required" })
+    return json(res, 200, bridge.bind(id, parsed, actor))
+  }
   if (operation === "patch" && ["allowBotAutoProgress", "progressPercent", "stage"].some(k => k in parsed)) {
     return json(res, 200, progress.patchProgressSettings(id, parsed))
   }
@@ -1140,7 +1149,8 @@ const desktopOrigin = "http://tauri.localhost"
 function desktopPath(path: string) {
   if (!path.startsWith("/api/mobile/v1/")) return false
   const route = path.slice("/api/mobile/v1".length)
-  return adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route)
+  return /^\/projects(?:\/[^/]+(?:\/(?:orca(?:\/commands)?|details|state|progress(?:\/[^/]+(?:\/revert)?)?))?)?$/.test(route) ||
+    adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route)
 }
 
 async function handleManagement(req: IncomingMessage, res: ServerResponse, url: URL, route: string) {
@@ -1273,7 +1283,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       })
       return json(res, 200, route === "/bootstrap" ? { deviceId, calendar, captures: getCaptures() } : calendar)
     }
-    return await handleSharedRoutes(req, res, url, route, apiListening, true)
+    return await handleSharedRoutes(req, res, url, route, apiListening, device.platform)
   } catch (err) {
     if (err instanceof MobileDeviceValidationError) return json(res, 400, { error: err.message })
     if (err instanceof MobileDeviceNotFoundError) return json(res, 404, { error: err.message })
@@ -1282,10 +1292,10 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
   }
 }
 
-async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
+async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse, machine?: URL) {
   res.setHeader("Cache-Control", "no-store")
   const origin = req.headers.origin
-  if (req.method === "GET") {
+  if (!machine && req.method === "GET") {
     if (origin !== undefined && !config.allowedOrigins.includes(origin)) {
       return json(res, 403, { error: "origin not allowed" })
     }
@@ -1305,10 +1315,18 @@ async function handleOrcaSnapshot(req: IncomingMessage, res: ServerResponse) {
     return json(res, 401, { error: "unauthorized" })
   }
 
+  const lease = req.headers["x-orca-lease"]
+  const credential = typeof lease === "string" ? lease : ""
+  if (machine && req.method === "GET") {
+    const params = machine.searchParams
+    if (params.size === 1 && params.has("check")) return json(res, 200, bridge.leased(params.get("check")!, credential))
+    return json(res, 200, bridge.claim(params))
+  }
   const input = await readJsonObject(req, res)
   if (!input) return
   if (!orcaConfig().enabled || config.orcaSyncToken !== expected.toString("utf8")) return json(res, 401, { error: "unauthorized" })
-  const result = saveOrcaSnapshot(input)
+  if (machine) return json(res, 200, bridge.leased(machine.pathname.split("/")[4], credential, input))
+  const result = bridge.sync(input)
   if (!result) return json(res, 400, { error: "invalid_orca_snapshot" })
   return json(res, 200, result)
 }
@@ -1371,6 +1389,15 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
   try {
     const requestUrl = new URL(req.url || "/", "http://localhost")
     const url = requestUrl.pathname
+    if (url.startsWith("/api/orca/commands/")) {
+      res.setHeader("Cache-Control", "no-store")
+      if (req.headers.origin !== undefined) return json(res, 403, { error: "origin not allowed" })
+      if ((url === "/api/orca/commands/pending" && req.method === "GET") ||
+          (/^\/api\/orca\/commands\/[^/]+\/ack$/.test(url) && req.method === "POST")) {
+        return await handleOrcaSnapshot(req, res, requestUrl)
+      }
+      return json(res, 404, { error: "not found" })
+    }
     const desktop = req.headers.origin === desktopOrigin
     if (desktop && !url.startsWith("/api/mobile/v1/")) return json(res, 403, { error: "origin not allowed" })
     if (desktopPath(url) && (desktop || !req.headers.origin || config.allowedOrigins.includes(req.headers.origin))) {
@@ -1505,7 +1532,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       return await handlePersonaSnapshotArchive(req, res)
     }
     if (url.startsWith("/api/")) {
-      return await handleSharedRoutes(req, res, requestUrl, url.slice("/api".length), apiListening, false)
+      return await handleSharedRoutes(req, res, requestUrl, url.slice("/api".length), apiListening, "web")
     }
     json(res, 404, { error: "not found" })
   } catch (err) {
@@ -1527,9 +1554,21 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 // Explicit shared allowlist. Both callers have already enforced their own
 // credential and origin boundary. No fallback to the Web dispatcher.
 async function handleSharedRoutes(
-  req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean, device: boolean,
+  req: IncomingMessage, res: ServerResponse, url: URL, route: string, apiListening: boolean,
+  actor: AuthenticatedDevice["platform"] | "web",
 ) {
+  const device = actor !== "web"
   const method = req.method
+  const orcaPath = /^\/projects\/([^/]+)\/orca(\/commands)?$/.exec(route)
+  if (orcaPath) {
+    const [, id, commands] = orcaPath
+    if (method === "GET") return json(res, 200, commands ? bridge.history(id, url.searchParams) : bridge.overview(id))
+    if (commands && method === "POST") {
+      const input = await readJsonObject(req, res)
+      if (input) return json(res, 201, bridge.enqueue(id, input, actor))
+      return
+    }
+  }
   const progressPath = /^\/projects\/([^/]+)\/progress(?:\/([^/]+)(\/revert)?)?$/.exec(route)
   if (progressPath) {
     const [, id, entryId, revert] = progressPath
@@ -1634,7 +1673,7 @@ async function handleSharedRoutes(
       case "/ai/test": return handleAiConnectionTest(req, res, device)
       case "/memory/working-state":
       case "/working-state": return handleWorkingStateChange(req, res)
-      case "/projects": return handleProjectCreate(req, res)
+      case "/projects": return handleProjectCreate(req, res, actor === "android")
       case "/todos": return handleTodoCreate(req, res)
       case "/calendar/events": return handleCalendarEventCreate(req, res)
       case "/calendar/events/bulk": return handleCalendarEventBulkCreate(req, res)
@@ -1643,7 +1682,7 @@ async function handleSharedRoutes(
     }
     if (device && route === "/daily-summaries/generate") return handleDailySummaryGeneration(req, res, device)
     const project = /^\/projects\/([^/]+)\/(details|state)$/.exec(route)
-    if (project) return handleProjectChange(req, project[1], res, project[2])
+    if (project) return handleProjectChange(req, project[1], res, project[2], actor)
     const todo = /^\/todos\/([^/]+)\/(state|project)$/.exec(route)
     if (todo) return handleTodoChange(req, todo[1], res, todo[2])
     const review = /^\/memory\/proposals\/([^/]+)\/(review|approve|reject)$/.exec(route)
@@ -1675,7 +1714,7 @@ async function handleSharedRoutes(
       return method === "PATCH" ? handleCalendarTagUpdate(req, id, res) : handleCalendarTagDelete(req, id, res)
     }
     const project = (device || method === "PATCH") && /^\/projects\/([^/]+)$/.exec(route)
-    if (project) return handleProjectChange(req, project[1], res, method === "DELETE" ? "archive" : "patch")
+    if (project) return handleProjectChange(req, project[1], res, method === "DELETE" ? "archive" : "patch", actor)
     const todo = device && method === "PATCH" && /^\/todos\/([^/]+)(?:\/(project))?$/.exec(route)
     if (todo) return handleTodoChange(req, todo[1], res, todo[2] ?? "patch")
   }

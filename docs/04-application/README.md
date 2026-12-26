@@ -106,8 +106,8 @@ Orca 层级 2 只展示本机脚本已脱敏的摘要。脚本可直连后端或
 `POST /api/orca/snapshot` 推送，两种方式都须携带 `ORCA_SYNC_TOKEN` 作为 Bearer
 凭据，且不带浏览器 `Origin`。SQLite 只保留最后一次成功接收的快照。
 工作台通过 `GET /api/orca/snapshot` 读取，无需同步令牌。默认接收满 900 秒
-标记过期。该缓存不属于业务输入，不产生 Event、Memory、Profile 更新或后台
-任务，不触发 Companion、Orca 操作或 Obsidian 导出。
+标记过期。同步不更新 Memory 或 Profile，不触发 Companion 或 Obsidian 导出。
+[项目桥接](orca-bridge.md)独立管理三类指令，快照更新可使旧指令过期并追加审计 Event。
 
 Working State 通过 `GET/POST /api/working-state` 进入 Application。写入必须
 携带原因并先追加审计 Event；Project 进入 done/archived 时，Application 会在
