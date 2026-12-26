@@ -34,7 +34,51 @@ import {
   type VocabPlanPhase,
   type VocabPlanResponse,
   type VocabRiskBanner,
+  type VocabTrack,
 } from "./studyApi"
+
+export interface VocabTrackCumulativeBadge {
+  label: string
+  percentLabel: string
+  percent: number
+}
+
+/**
+ * Formats the compact cumulative mastery footer badge for dual-track cards
+ * (`foundation_3500` and `exam_core`) strictly from backend-provided `lexiconTotal`.
+ * Returns null on legacy servers missing `cumulativeMastered` / `lexiconTotal`.
+ */
+export function formatVocabTrackCumulativeBadge(
+  track: Pick<VocabTrack, "id" | "cumulativeMastered" | "lexiconTotal">,
+): VocabTrackCumulativeBadge | null {
+  if (track.id !== "foundation_3500" && track.id !== "exam_core") {
+    return null
+  }
+  if (
+    typeof track.cumulativeMastered !== "number"
+    || !Number.isFinite(track.cumulativeMastered)
+    || track.cumulativeMastered < 0
+    || typeof track.lexiconTotal !== "number"
+    || !Number.isFinite(track.lexiconTotal)
+    || track.lexiconTotal <= 0
+  ) {
+    return null
+  }
+  const mastered = Math.trunc(track.cumulativeMastered)
+  const total = Math.trunc(track.lexiconTotal)
+  const verb = track.id === "foundation_3500" ? "累计已扫" : "累计已攻克"
+  const rawPercent = Math.min(100, (mastered / total) * 100)
+  const percentLabel = rawPercent === 0
+    ? "0%"
+    : rawPercent < 1
+      ? `${rawPercent.toFixed(1)}%`
+      : `${Math.round(rawPercent)}%`
+  return {
+    label: `${verb} ${mastered} / ${total}`,
+    percentLabel,
+    percent: rawPercent,
+  }
+}
 
 export interface SmartVocabSingleAlert {
   tone: "watch" | "alert"
@@ -617,6 +661,7 @@ export function SmartVocabPlanCard({
         <div className="study-vocab-tracks-grid" data-vocab-tracks="true" aria-label="今日四轨自动任务">
           {todayPlan.tracks.map((track) => {
             const badge = formatVocabTrackStatusBadge(track.status)
+            const cumulativeBadge = formatVocabTrackCumulativeBadge(track)
             return (
               <article
                 key={track.id}
@@ -636,6 +681,15 @@ export function SmartVocabPlanCard({
                   <span>约 {track.recommendedMinutes} 分钟</span>
                 </div>
                 {track.detail ? <p className="study-vocab-track-detail">{track.detail}</p> : null}
+                {cumulativeBadge ? (
+                  <div
+                    className="study-vocab-track-cumulative tabular-nums"
+                    data-vocab-track-cumulative={track.id}
+                  >
+                    <span className="study-vocab-track-cumulative-label">{cumulativeBadge.label}</span>
+                    <span className="study-vocab-track-cumulative-pct">{cumulativeBadge.percentLabel}</span>
+                  </div>
+                ) : null}
               </article>
             )
           })}

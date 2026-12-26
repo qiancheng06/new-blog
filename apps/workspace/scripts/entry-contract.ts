@@ -9507,6 +9507,249 @@ assert(
       `${label} must never call window.confirm/alert/prompt`,
     )
   }
+
+  // 6. Item 144: lexiconBreakdown & dual-track cumulative mastery normalization + UI helpers
+  const { formatVocabTrackCumulativeBadge } = await import("../src/features/study/SmartVocabPlanCard")
+  const { buildDiagnosisLexiconSegments } = await import("../src/features/study/MaimemoDiagnosisPanel")
+  const { normalizeLexiconBreakdown } = await import("../src/features/study/studyApi")
+  const diagnosisPanelSourceV160 = readFileSync(
+    join(workspaceRoot, "src", "features", "study", "MaimemoDiagnosisPanel.tsx"),
+    "utf8",
+  )
+
+  const sampleLexicon = {
+    highschool3500: {
+      lexiconTotal: 3674,
+      todayTotal: 3,
+      todayFinished: 1,
+      todayKnown: 2,
+      todayTrueNew: 1,
+      cumulativeMastered: 2,
+    },
+    kaoyanCore: {
+      lexiconTotal: 2470,
+      todayTotal: 2,
+      todayFinished: 1,
+      todayKnown: 0,
+      todayTrueNew: 1,
+      cumulativeMastered: 1,
+    },
+    extended: {
+      todayTotal: 2,
+      todayFinished: 1,
+    },
+  }
+
+  const normalizedLexicon = normalizeLexiconBreakdown(sampleLexicon)
+  assert(
+    normalizedLexicon !== undefined
+      && normalizedLexicon.highschool3500.lexiconTotal === 3674
+      && normalizedLexicon.highschool3500.cumulativeMastered === 2
+      && normalizedLexicon.kaoyanCore.lexiconTotal === 2470
+      && normalizedLexicon.kaoyanCore.todayTrueNew === 1
+      && normalizedLexicon.extended.todayFinished === 1
+      && normalizedLexicon.extended.todayTotal === 2
+      && normalizeLexiconBreakdown(undefined) === undefined
+      && normalizeLexiconBreakdown(null) === undefined
+      && normalizeLexiconBreakdown({ highschool3500: { todayTotal: 1 }, kaoyanCore: {}, extended: {} }) === undefined,
+    "normalizeLexiconBreakdown must normalize complete payloads and return undefined when absent or missing lexiconTotal",
+  )
+
+  const vocabPlanWithLexicon = normalizeVocabPlanResponse({
+    config: {
+      enabled: true,
+      phase: "1A_screening_and_start",
+      trueNewDailyCap: 90,
+      foundationTrackMinutes: 50,
+      examTrackNewTarget: 35,
+      sundayReviewOnly: true,
+      sleepCutoff: "01:00",
+      targetMilestoneDate: "2027-03-01",
+      targetTotalWords: 4800,
+      updatedAt: "2026-12-27T01:00:00.000Z",
+    },
+    todayPlan: {
+      currentStudyDate: "2026-12-27",
+      dayOfWeek: 7,
+      mode: "normal_dual_track",
+      headline: "精准分轨",
+      dataStatus: "ok",
+      degraded: false,
+      cached: false,
+      stale: false,
+      partial: false,
+      asOf: "2026-12-27T01:00:00.000Z",
+      autoCompletion: {
+        percent: 43,
+        completed: false,
+        finishedWords: 3,
+        totalPlannedWords: 7,
+        remainingWords: 4,
+        trueNewCount: 2,
+        trueNewCap: 90,
+        studyMinutes: 18,
+        estimatedRemainingMinutes: 20,
+      },
+      tracks: [
+        {
+          id: "foundation_3500",
+          title: "高中 3500 快筛",
+          recommendedWords: 55,
+          recommendedMinutes: 50,
+          status: "in_progress",
+          detail: "推进中",
+          todayTotal: 3,
+          completedWords: 1,
+          knownCount: 2,
+          trueNewCount: 1,
+          cumulativeMastered: 2,
+          lexiconTotal: 3674,
+        },
+        {
+          id: "exam_core",
+          title: "考研核心词",
+          recommendedWords: 35,
+          recommendedMinutes: 53,
+          status: "in_progress",
+          detail: "推进中",
+          todayTotal: 2,
+          completedWords: 1,
+          knownCount: 0,
+          trueNewCount: 1,
+          cumulativeMastered: 1,
+          lexiconTotal: 2470,
+        },
+        {
+          id: "anti_forgetting_review",
+          title: "抗遗忘复习",
+          recommendedWords: 10,
+          recommendedMinutes: 15,
+          status: "pending",
+          detail: "待开始",
+        },
+      ],
+      lexiconBreakdown: sampleLexicon,
+      riskBanner: null,
+      milestone: { targetDate: "2027-03-01", daysRemaining: 64, targetTotalWords: 4800 },
+    },
+  })
+  const overviewWithLexicon = normalizeStudyOverview({
+    plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
+    daysUntilExam: 356,
+    subjects: [],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 3,
+    vocabPlan: {
+      enabled: true,
+      phase: "1A_screening_and_start",
+      currentStudyDate: "2026-12-27",
+      mode: "normal_dual_track",
+      headline: "双轨推进",
+      dataStatus: "ok",
+      degraded: false,
+      autoCompletion: { percent: 43, completed: false, finishedWords: 3, totalPlannedWords: 7, remainingWords: 4, trueNewCount: 2, trueNewCap: 90, studyMinutes: 18, estimatedRemainingMinutes: 20 },
+      lexiconBreakdown: sampleLexicon,
+      riskBanner: null,
+      checkedInToday: true,
+      checkedInDays: 5,
+    },
+  })
+  const diagnosisWithLexicon = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "ok",
+    cached: false,
+    stale: false,
+    errorMessage: null,
+    asOf: "2026-12-27T01:00:00.000Z",
+    partial: false,
+    summary: { finished: 3, total: 7, studyMinutes: 18, newCount: 5, reviewCount: 2, unstartedCount: 2, inProgressCount: 2, trueNewCount: 2, knownRate: 0.4, trueNewDensity: 0.4 },
+    batches: [],
+    forecast: { next3Days: [{ date: "2026-12-28", due: 40 }], next3dTotal: 40, next7dTotal: 90, stickingCount: 1, riskLevel: "safe" },
+    cognateClusters: [],
+    recommendations: [],
+    lexiconBreakdown: sampleLexicon,
+  })
+  const diagnosisLegacyWithoutLexicon = normalizeMaimemoDiagnosisResponse({
+    configured: true,
+    status: "ok",
+    cached: false,
+    stale: false,
+    errorMessage: null,
+    asOf: "2026-12-27T01:00:00.000Z",
+    partial: false,
+    summary: { finished: 3, total: 7, studyMinutes: 18, newCount: 5, reviewCount: 2, unstartedCount: 2, inProgressCount: 2, trueNewCount: 2, knownRate: 0.4, trueNewDensity: 0.4 },
+    batches: [],
+    forecast: null,
+    cognateClusters: [],
+    recommendations: [],
+  })
+
+  assert(
+    vocabPlanWithLexicon !== null
+      && vocabPlanWithLexicon.todayPlan.lexiconBreakdown?.highschool3500.lexiconTotal === 3674
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.cumulativeMastered === 2
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.lexiconTotal === 3674
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.todayTotal === 3
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.completedWords === 1
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.knownCount === 2
+      && vocabPlanWithLexicon.todayPlan.tracks[0]?.trueNewCount === 1
+      && vocabPlanWithLexicon.todayPlan.tracks[1]?.cumulativeMastered === 1
+      && vocabPlanWithLexicon.todayPlan.tracks[1]?.lexiconTotal === 2470
+      && vocabPlanWithLexicon.todayPlan.tracks[2]?.cumulativeMastered === undefined
+      && vocabPlanWithLexicon.todayPlan.tracks[2]?.lexiconTotal === undefined
+      && overviewWithLexicon?.vocabPlan?.lexiconBreakdown?.kaoyanCore.lexiconTotal === 2470
+      && diagnosisWithLexicon?.lexiconBreakdown?.highschool3500.cumulativeMastered === 2
+      && diagnosisLegacyWithoutLexicon?.lexiconBreakdown === undefined,
+    "All 3 study endpoints (vocab-plan, overview, diagnosis) and VocabTrack must normalize lexiconBreakdown & optional track counters while keeping legacy responses undefined",
+  )
+
+  const badgeHs = formatVocabTrackCumulativeBadge({ id: "foundation_3500", cumulativeMastered: 2, lexiconTotal: 3674 })
+  const badgeKy = formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 1, lexiconTotal: 2470 })
+  const badgeDynamic = formatVocabTrackCumulativeBadge({ id: "foundation_3500", cumulativeMastered: 15, lexiconTotal: 4123 })
+  const badgeDynamicKy = formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 9, lexiconTotal: 1987 })
+  assert(
+    badgeHs?.label === "累计已扫 2 / 3674"
+      && badgeKy?.label === "累计已攻克 1 / 2470"
+      && badgeDynamic?.label === "累计已扫 15 / 4123"
+      && badgeDynamicKy?.label === "累计已攻克 9 / 1987"
+      && formatVocabTrackCumulativeBadge({ id: "foundation_3500" }) === null
+      && formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 1, lexiconTotal: 0 }) === null
+      && formatVocabTrackCumulativeBadge({ id: "anti_forgetting_review", cumulativeMastered: 1, lexiconTotal: 100 }) === null
+      && !/\b(?:3674|2470|2100)\b/.test(smartVocabSourceV160)
+      && smartVocabSourceV160.includes("data-vocab-track-cumulative"),
+    "SmartVocabPlanCard track cumulative badge must read lexiconTotal dynamically without hardcoded denominators and degrade silently when absent",
+  )
+
+  const diagSegments = buildDiagnosisLexiconSegments(diagnosisWithLexicon?.lexiconBreakdown)
+  const diagSegmentsDynamic = buildDiagnosisLexiconSegments({
+    highschool3500: { lexiconTotal: 4123, todayTotal: 5, todayFinished: 3, todayKnown: 2, todayTrueNew: 1, cumulativeMastered: 88 },
+    kaoyanCore: { lexiconTotal: 1987, todayTotal: 4, todayFinished: 2, todayKnown: 1, todayTrueNew: 2, cumulativeMastered: 42 },
+    extended: { todayTotal: 3, todayFinished: 2 },
+  })
+  assert(
+    diagSegments !== null
+      && diagSegments.length === 3
+      && diagSegments[0]?.label === "高中 3500"
+      && diagSegments[0]?.todayText === "今日 1/3 · 熟 2 / 生 1"
+      && diagSegments[0]?.cumulativeText === "累计 2/3674"
+      && diagSegments[1]?.label === "纯考研核心"
+      && diagSegments[1]?.todayText === "今日 1/2 · 熟 0 / 生 1"
+      && diagSegments[1]?.cumulativeText === "累计 1/2470"
+      && diagSegments[2]?.label === "拓展词"
+      && diagSegments[2]?.todayText === "今日 1/2"
+      && diagSegments[2]?.cumulativeText === null
+      && diagSegmentsDynamic?.[0]?.cumulativeText === "累计 88/4123"
+      && diagSegmentsDynamic?.[1]?.cumulativeText === "累计 42/1987"
+      && buildDiagnosisLexiconSegments(undefined) === null
+      && diagnosisPanelSourceV160.includes('data-diagnosis-lexicon-strip="true"')
+      && diagnosisPanelSourceV160.includes("词表精准分轨")
+      && !/\b(?:3674|2470|2100)\b/.test(diagnosisPanelSourceV160)
+      && !/window\.(confirm|alert|prompt)\(/.test(diagnosisPanelSourceV160),
+    "MaimemoDiagnosisPanel must render 3-segment single-line lexicon strip dynamically from lexiconTotal and hide cleanly when lexiconBreakdown is absent",
+  )
 }
 
 function assert(condition: unknown, message: string): asserts condition {
