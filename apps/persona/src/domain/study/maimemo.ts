@@ -1,4 +1,6 @@
 import { diagnose } from "./diagnosis.js"
+import { classifyTodayItems, emptyLexiconBreakdown, LEXICON_STATS, type LexiconBreakdown } from "./lexicon.js"
+import { getCumulativeMasteredCounts, recordMasteredLexiconWords } from "./lexicon-store.js"
 import { fetchDiagnosis, StudyUnavailable } from "../../infra/maimemo-diagnosis.js"
 import { maimemoAccount, messages, normalizeMaimemoKey, oidcMessages, readStudy, type Failure, type StudyFetcher } from "../../infra/maimemo.js"
 import { exchangeOidcRefreshToken, MaimemoEncryptionKeyError, protectMaimemoSecret, rawMaimemoEncryptionSecret, unprotectMaimemoSecret } from "../../infra/maimemo-oidc.js"
@@ -465,6 +467,27 @@ export function cachedDiagnosisSnapshot() {
   return { snapshot: session.snapshot, details: session.lastWords, stale }
 }
 
+function withLiveCumulative(account: string, breakdown?: LexiconBreakdown): LexiconBreakdown {
+  const cumulative = getCumulativeMasteredCounts(account)
+  if (!breakdown) return emptyLexiconBreakdown(cumulative)
+  return {
+    highschool3500: {
+      ...breakdown.highschool3500,
+      lexiconTotal: LEXICON_STATS.highschoolTotal,
+      cumulativeMastered: cumulative.highschool3500,
+    },
+    kaoyanCore: {
+      ...breakdown.kaoyanCore,
+      lexiconTotal: LEXICON_STATS.kaoyanCoreTotal,
+      cumulativeMastered: cumulative.kaoyanCore,
+    },
+    extended: {
+      todayTotal: breakdown.extended.todayTotal,
+      todayFinished: breakdown.extended.todayFinished,
+    },
+  }
+}
+
 async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMode, expectedOidcRevision: number) {
   const current = () => owner === session && settings().identity === owner.identity && studyDay() === owner.day
   const failureMessages = authMode === "oidc_refresh" ? oidcMessages : messages
@@ -473,7 +496,8 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
     const data = await fetchDiagnosis(fetcher, current, maimemoSecrets)
     if (!current()) throw new StudyError("configuration_changed", 409)
     const asOf = new Date().toISOString()
-    const result = diagnose(asOf, data.progress, data.words, data.records, data.stickingCount, data.partial)
+    const baseResult = diagnose(asOf, data.progress, data.words, data.records, data.stickingCount, data.partial)
+    const { masteredEntries } = classifyTodayItems(data.words)
     const { total, finished, study_time: studyTimeMs } = data.progress
     const newWords = data.words.filter(w => w.is_new)
     const reviewWords = data.words.filter(w => !w.is_new)
@@ -484,24 +508,32 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
       reviewTotal: reviewWords.length,
       reviewFinished: reviewWords.filter(w => w.is_finished).length,
       reviewUnfinished: reviewWords.filter(w => !w.is_finished).length,
-      screeningDone: result.batches.some(b => b.kind === "screening") &&
-        result.batches.filter(b => b.kind === "screening").every(b => b.finished >= b.total && b.total > 0),
+      screeningDone: baseResult.batches.some(b => b.kind === "screening") &&
+        baseResult.batches.filter(b => b.kind === "screening").every(b => b.finished >= b.total && b.total > 0),
     }
-    withImmediateTransaction(() => {
+    const result = withImmediateTransaction(() => {
       if (!current()) throw new StudyError("configuration_changed", 409)
+      const account = settings().account
+      const date = studyDay(Date.parse(asOf))
       saveSnapshot({ total, finished, remaining: total - finished, studyTimeMs }, asOf)
+      recordMasteredLexiconWords(account, date, masteredEntries, asOf)
+      const enriched: Diagnosis = {
+        ...baseResult,
+        lexiconBreakdown: withLiveCumulative(account, baseResult.lexiconBreakdown),
+      }
       saveVocabPlanSnapshot({
-        account: settings().account,
-        date: studyDay(Date.parse(asOf)),
-        dataStatus: result.partial ? "partial" : "ok",
-        partial: result.partial,
+        account,
+        date,
+        dataStatus: enriched.partial ? "partial" : "ok",
+        partial: enriched.partial,
         asOf,
         maimemoFinished: finished,
         maimemoTotal: total,
         studyTimeMs,
-        diagnosis: result,
+        diagnosis: enriched,
         wordBreakdown: details,
       })
+      return enriched
     })
     owner.snapshot = result.partial ? undefined : result
     owner.lastWords = result.partial ? undefined : details
@@ -512,12 +544,13 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
     if (!current()) throw new StudyError("configuration_changed", 409)
     const status = error instanceof StudyUnavailable ? error.failure : "error"
     const old = owner.snapshot
-    return { configured: true, status, cached: !!old, stale: !!old, errorMessage: failureMessages[status], ...old }
+    const oldEnriched = old ? { ...old, lexiconBreakdown: withLiveCumulative(settings().account, old.lexiconBreakdown) } : undefined
+    return { configured: true, status, cached: !!oldEnriched, stale: !!oldEnriched, errorMessage: failureMessages[status], ...oldEnriched }
   }
 }
 
 export async function getDiagnosis(refresh = false) {
-  const { identity, configured, authMode, row } = settings()
+  const { identity, configured, authMode, row, account } = settings()
   const day = studyDay()
   if (session?.identity !== identity || session.day !== day) session = { identity, day }
   if (!configured) return { configured: false, status: "unconfigured", cached: false, stale: false, errorMessage: "尚未配置墨墨凭据" }
@@ -525,7 +558,15 @@ export async function getDiagnosis(refresh = false) {
   if (owner.pending) return owner.pending
   const old = owner.snapshot
   if (!refresh && old && Date.now() - Date.parse(old.asOf) < 90000) {
-    return { configured: true, status: "ok", cached: true, stale: false, errorMessage: null, ...old }
+    return {
+      configured: true,
+      status: "ok",
+      cached: true,
+      stale: false,
+      errorMessage: null,
+      ...old,
+      lexiconBreakdown: withLiveCumulative(account, old.lexiconBreakdown),
+    }
   }
   owner.pending = refreshDiagnosis(owner, authMode, row.oidc_revision).finally(() => { owner.pending = undefined })
   return owner.pending

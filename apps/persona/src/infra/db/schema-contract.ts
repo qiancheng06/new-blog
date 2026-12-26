@@ -391,6 +391,25 @@ function verifyStudySchema(database: Database.Database) {
     "only one semester may be active")
   assert(!database.prepare("SELECT 1 FROM study_vocab_plan").get(), "schema must not seed study_vocab_plan")
   assert(!database.prepare("SELECT 1 FROM study_vocab_daily_checkins").get(), "schema must not seed checkins")
+  assert(!database.prepare("SELECT 1 FROM study_vocab_mastered_words").get(), "schema must not seed mastered words")
+  assertConstraintRejects(
+    () => database.exec("INSERT INTO study_vocab_mastered_words VALUES ('a','extended','ubiquitous','finished','2026-12-26','2026-12-26','2026-12-26T00:00:00Z')"),
+    "study_vocab_mastered_words must reject extended track",
+  )
+  assertConstraintRejects(
+    () => database.exec("INSERT INTO study_vocab_mastered_words VALUES ('a','highschool_3500','apple','vague','2026-12-26','2026-12-26','2026-12-26T00:00:00Z')"),
+    "study_vocab_mastered_words must reject non-mastered state",
+  )
+  assertConstraintRejects(
+    () => database.exec("INSERT INTO study_vocab_mastered_words VALUES ('a','highschool_3500','','finished','2026-12-26','2026-12-26','2026-12-26T00:00:00Z')"),
+    "study_vocab_mastered_words must reject empty canonical word",
+  )
+  database.exec("INSERT INTO study_vocab_mastered_words VALUES ('a','highschool_3500','apple','familiar','2026-12-26','2026-12-26','2026-12-26T00:00:00Z')")
+  database.exec(schema)
+  assert(
+    database.prepare("SELECT mastery_state FROM study_vocab_mastered_words WHERE account='a' AND track='highschool_3500' AND canonical_word='apple'").pluck().get() === "familiar",
+    "study_vocab_mastered_words must survive idempotent schema initialization",
+  )
   assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id) VALUES (2)"), "study_vocab_plan must remain a singleton")
   assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id,phase) VALUES (1,'bad')"), "invalid vocab plan phase")
   assertConstraintRejects(() => database.exec("INSERT INTO study_vocab_plan(id,true_new_daily_cap) VALUES (1,19)"), "true_new_daily_cap min bound")
