@@ -1143,7 +1143,7 @@ async function handleReleases(
 }
 
 const configReaders = { maimemo: study.maimemoConfig, orca: orcaConfig, telegram: telegramConfig, llm: llmConfig }
-const adminRoute = /^\/(?:integrations\/(?:(?:maimemo|orca|llm|telegram)\/config|(?:maimemo|llm|telegram)\/test)|system\/(?:queues\/(?:failures|[^/]+\/(?:retry|clear-failed))|schedulers(?:\/[^/]+(?:\/run)?)?))$/
+const adminRoute = /^\/(?:integrations\/(?:(?:maimemo|orca|llm|telegram)\/config|(?:maimemo|llm|telegram)\/test|maimemo\/refresh)|system\/(?:queues\/(?:failures|[^/]+\/(?:retry|clear-failed))|schedulers(?:\/[^/]+(?:\/run)?)?))$/
 const desktopOrigin = "http://tauri.localhost"
 
 function desktopPath(path: string) {
@@ -1168,6 +1168,9 @@ async function handleManagement(req: IncomingMessage, res: ServerResponse, url: 
     } else if (method === "POST") {
       const body = await readJsonObject(req, res, true)
       if (!body) return
+      if (name === "maimemo" && action === "refresh") {
+        return json(res, 200, await study.refreshMaimemo(body))
+      }
       if (name !== "maimemo" && Object.keys(body).length) throw new SettingsError()
       return json(res, 200, name === "maimemo" ? await study.testMaimemo(body)
         : name === "telegram" ? await testTelegram() : await testLlm())
@@ -1416,7 +1419,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
         return json(res, 403, { error: "origin not allowed" })
       }
       const suffix = url.replace(/^\/api(?:\/mobile\/v1)?/, "")
-      if ((planner && !planner[1]) || url === "/api/study/timetable" ||
+      if ((planner && !planner[1]) || url === "/api/study/timetable" || suffix === "/study/vocab-plan" ||
           (adminRoute.test(suffix) && /(?:\/config|\/schedulers\/[^/]+)$/.test(suffix))) {
         res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       } else if (desktop && /^\/study\/subjects\/[^/]+\/outline$/.test(suffix)) {
@@ -1590,6 +1593,7 @@ async function handleSharedRoutes(
       if (route === "/study/outline") return json(res, 200, study.getOutline(params))
       if (route === "/study/maimemo/diagnosis") return json(res, 200, await study.getDiagnosis(params.refresh === "1"))
       if (route === "/study/maimemo") return json(res, 200, await study.getMaimemo(params.refresh === "1"))
+      if (route === "/study/vocab-plan") return json(res, 200, await study.getStudyVocabPlan(params.refresh === "1"))
       if (route === "/study/overview") return json(res, 200, {
         ...study.getStudyOverview(params), maimemo: study.cachedMaimemo(),
       })
@@ -1631,6 +1635,7 @@ async function handleSharedRoutes(
         if (route === "/study/schedule/generate") return json(res, 200, study.generateStudySchedule(input))
         if (!device && route === "/study/timetable/overrides") return json(res, 201, { override: study.postOverride(input) })
       }
+      if (method === "PUT" && route === "/study/vocab-plan") return json(res, 200, await study.putStudyVocabPlan(input))
       if (!device && method === "PUT" && route === "/study/timetable") return json(res, 200, study.putTimetable(input))
     }
     return json(res, 404, { error: "not found" })

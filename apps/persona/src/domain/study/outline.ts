@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { query, queryOne, run } from "../../infra/db/pool.js"
 import { StudyError } from "./time.js"
+import { getEnglish1VocabAutoStats, isEnglish1Subject, type VocabAutoProgress } from "./vocab-plan.js"
 
 export const activationState = z.enum(["active", "planned", "completed"])
 export const nodeId = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
@@ -18,9 +19,44 @@ const batch = z.strictObject({
   mode: z.enum(["merge", "replace"]), activationState: activationState.optional(),
   preserveProgress: z.boolean().default(true), nodes: z.array(entry).max(200),
 })
+const DEFAULT_VOCAB_NODE_TITLE = "词汇双轨（墨墨联动）"
+
 type Node = z.infer<typeof editable> & {
   id: string; subjectId: string; parentId: string | null; source: "user" | "default" | "bot"
   sourceAuthor: string | null; createdAt: string; updatedAt: string
+}
+type EnrichedNode = Node & {
+  autoTrackedBy: "maimemo" | null
+  autoProgress: VocabAutoProgress | null
+}
+
+function isAutoTrackedVocabNode(subjectMeta: { key: string; name: string } | null, node: Pick<Node, "parentId" | "title">): boolean {
+  return Boolean(subjectMeta && isEnglish1Subject(subjectMeta) && node.parentId === null && node.title === DEFAULT_VOCAB_NODE_TITLE)
+}
+
+function subjectMeta(subjectId: string) {
+  return queryOne<{ key: string; name: string }>("SELECT key, name FROM study_subjects WHERE id=?", [subjectId])
+}
+
+function enrichNode(node: Node, meta: { key: string; name: string } | null, stats?: ReturnType<typeof getEnglish1VocabAutoStats>): EnrichedNode {
+  if (!isAutoTrackedVocabNode(meta, node)) {
+    return { ...node, autoTrackedBy: null, autoProgress: null }
+  }
+  const s = stats ?? getEnglish1VocabAutoStats()
+  return {
+    ...node,
+    autoTrackedBy: "maimemo",
+    autoProgress: {
+      percent: s.percent,
+      checkedInDays: s.checkedInDays,
+      todayCheckedIn: s.todayCheckedIn,
+      todayCompleted: s.todayCompleted,
+      todayStudyMinutes: s.todayStudyMinutes,
+      totalStudyMinutes: s.totalStudyMinutes,
+      targetDays: s.targetDays,
+      targetTotalWords: s.targetTotalWords,
+    },
+  }
 }
 
 function rows(subjectId: string): Node[] {
@@ -39,22 +75,40 @@ export function outlineProgress(subjectId: string) {
     coalesce(sum(review_done),0) AS reviewDoneCount,coalesce(sum(needs_review),0) AS needsReviewCount
     FROM study_outline_nodes WHERE subject_id=?`, [subjectId])!
   const done = counts.lectureDoneCount + counts.practiceDoneCount + counts.reviewDoneCount
-  return { ...counts, weightedProgressPercent: counts.totalNodes ? Math.round(100 * done / (3 * counts.totalNodes)) : 0 }
+  let weightedProgressPercent = counts.totalNodes ? Math.round(100 * done / (3 * counts.totalNodes)) : 0
+  const meta = subjectMeta(subjectId)
+  if (counts.totalNodes > 0 && meta && isEnglish1Subject(meta)) {
+    const stats = getEnglish1VocabAutoStats()
+    if (stats.enabled && stats.configured && stats.percent > 0) {
+      const all = rows(subjectId)
+      const hasAutoNode = all.some(n => isAutoTrackedVocabNode(meta, n))
+      if (hasAutoNode) {
+        let sumRatios = 0
+        for (const n of all) {
+          const manualRatio = (Number(n.lectureDone) + Number(n.practiceDone) + Number(n.reviewDone)) / 3
+          sumRatios += isAutoTrackedVocabNode(meta, n) ? Math.max(manualRatio, stats.percent / 100) : manualRatio
+        }
+        weightedProgressPercent = Math.min(100, Math.max(1, Math.round(100 * sumRatios / all.length)))
+      }
+    }
+  }
+  return { ...counts, weightedProgressPercent }
 }
 
 function subject(planId: string, subjectId: string) {
-  const s = queryOne<{ activationState: string }>(
-    "SELECT activation_state AS activationState FROM study_subjects WHERE plan_id=? AND id=?", [planId, subjectId])
+  const s = queryOne<{ activationState: string; key: string; name: string }>(
+    "SELECT activation_state AS activationState, key, name FROM study_subjects WHERE plan_id=? AND id=?", [planId, subjectId])
   if (!s) throw new StudyError("subject not found", 404)
   return s
 }
 
 export function outline(planId: string, input: unknown) {
   const { subjectId } = z.strictObject({ subjectId: nodeId }).parse(input)
-  const state = subject(planId, subjectId)
-  const all = rows(subjectId)
+  const meta = subject(planId, subjectId)
+  const stats = isEnglish1Subject(meta) ? getEnglish1VocabAutoStats() : undefined
+  const all = rows(subjectId).map(n => enrichNode(n, meta, stats))
   const nodes = all.filter(n => !n.parentId).map(n => ({ ...n, children: all.filter(c => c.parentId === n.id) }))
-  return { subjectId, ...state, nodes, progress: outlineProgress(subjectId), needsReview: all.filter(n => n.needsReview) }
+  return { subjectId, activationState: meta.activationState, nodes, progress: outlineProgress(subjectId), needsReview: all.filter(n => n.needsReview) }
 }
 
 function store(n: Node) {
@@ -89,7 +143,7 @@ export function patchNode(planId: string, id: string, input: unknown) {
     updated.sourceAuthor = null
   }
   store(updated)
-  return { node: updated }
+  return { node: enrichNode(updated, subjectMeta(updated.subjectId)) }
 }
 
 export function deleteNode(planId: string, id: string) {
@@ -103,7 +157,8 @@ export function addNode(planId: string, input: unknown) {
   const { subjectId, id = randomUUID(), ...fields } = create.parse(input)
   if (queryOne("SELECT 1 FROM study_outline_nodes WHERE id=?", [id])) throw new StudyError("duplicate node", 409)
   importOutline(planId, subjectId, { mode: "merge", nodes: [{ ...fields, id }] })
-  return { node: lookup(planId, id) }
+  const created = lookup(planId, id)
+  return { node: enrichNode(created, subjectMeta(subjectId)) }
 }
 
 export function importOutline(planId: string, subjectId: string, input: unknown, author?: string) {

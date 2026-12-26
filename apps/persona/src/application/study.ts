@@ -8,6 +8,7 @@ import { requireBlock, requirePlan, findPlan, saveSubject, seedPlan, updatePlan 
 import { overview, overviewDates } from "../domain/study/progress.js"
 import { generateInput, generateSchedule, getStudyRange } from "../domain/study/schedule.js"
 import { readTimetable, replaceTimetable, saveOverride } from "../domain/study/timetable.js"
+import { getVocabPlan as loadVocabPlan, writeVocabPlanConfig } from "../domain/study/vocab-plan.js"
 export * from "./maimemo.js"
 import { studyDay, StudyError } from "../domain/study/time.js"
 import { withImmediateTransaction, withTransaction } from "../infra/db/pool.js"
@@ -87,4 +88,11 @@ export function generateStudySchedule(input: unknown) {
   const options = validated(() => generateInput.parse(input))
   const work = () => generateSchedule(options)
   return options.dryRun ? withTransaction(work) : change("schedule_generated", options, work)
+}
+
+export const getStudyVocabPlan = (refresh = false) => loadVocabPlan(refresh)
+
+export async function putStudyVocabPlan(input: unknown) {
+  change("vocab_plan_updated", input, () => writeVocabPlanConfig(input))
+  return loadVocabPlan(false)
 }

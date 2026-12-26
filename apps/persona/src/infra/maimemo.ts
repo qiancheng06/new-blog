@@ -27,7 +27,22 @@ export const messages = {
   rate_limited: "墨墨请求过于频繁，请稍后重试",
   error: "墨墨进度暂时不可用，请稍后重试",
 }
+export const oidcMessages = {
+  unauthorized: "墨墨授权已失效，请重新导入 refresh_token",
+  rate_limited: messages.rate_limited,
+  error: messages.error,
+  decryption_failed: "墨墨加密凭据无法解密，请检查 MAIMEMO_TOKEN_ENCRYPTION_KEY 或重新导入 refresh_token",
+}
 export type Failure = keyof typeof messages
+export type StudyReadResult =
+  | { ok: true; data: unknown }
+  | { ok: false; failure: Failure; httpStatus?: number }
+export type StudyFetcher = (
+  path: "get_study_progress" | "get_today_items" | "query_study_records",
+  signal: AbortSignal,
+  body?: object,
+) => Promise<StudyReadResult>
+
 type Result = {
   configured: boolean
   source: "env" | "db" | "none"
@@ -54,7 +69,9 @@ export class Maimemo {
 
   constructor(private today: () => string, private timeoutMs = 8000,
     private token = process.env.MAIMEMO_API_TOKEN, private source: "env" | "db" = "env",
-    private cacheMs = ttl()) { this.token = normalizeMaimemoKey(token) }
+    private cacheMs = ttl(),
+    private customFetch?: StudyFetcher,
+    private failureMessages: Record<Failure, string> = messages) { this.token = normalizeMaimemoKey(token) }
 
   // Overview never reads files or starts an upstream request.
   cached(): Result | undefined {
@@ -75,8 +92,8 @@ export class Maimemo {
   }
 
   private async load(refresh: boolean): Promise<Result> {
-    const { source, token } = this
-    if (!token) {
+    const { source, token, customFetch, failureMessages } = this
+    if (!token && !customFetch) {
       return this.result = {
         configured: false, source: "none", status: "unconfigured", progress: null, fetchedAt: null,
         cached: false, stale: false, errorMessage: null,
@@ -88,7 +105,10 @@ export class Maimemo {
     const day = this.today()
     let failure: Failure = "error"
     try {
-      const response = await readStudy(token, "get_study_progress", AbortSignal.timeout(this.timeoutMs))
+      const signal = AbortSignal.timeout(this.timeoutMs)
+      const response = customFetch
+        ? await customFetch("get_study_progress", signal)
+        : await readStudy(token ?? "", "get_study_progress", signal)
       if (response.ok) {
         const progress = parse(response.data)
         this.lastAttempt = { at: new Date().toISOString(), status: "ok" }
@@ -108,7 +128,7 @@ export class Maimemo {
     this.lastAttempt = { at: new Date().toISOString(), status: failure }
     this.result = {
       configured: true, status: failure, source, progress: old?.progress ?? null, fetchedAt: old?.fetchedAt ?? null,
-      cached: !!old?.progress, stale: !!old?.progress, errorMessage: messages[failure],
+      cached: !!old?.progress, stale: !!old?.progress, errorMessage: failureMessages[failure],
     }
     return this.result.progress ? this.cached()! : this.result
   }
@@ -117,11 +137,11 @@ export class Maimemo {
 // Reserve before dispatch, including failed attempts. All processes sharing
 // the database compete for the same credential's sliding windows.
 export async function readStudy(credential: string, path: "get_study_progress" | "get_today_items" | "query_study_records",
-  signal: AbortSignal, body: object = {}): Promise<{ ok: true; data: unknown } | { ok: false; failure: Failure }> {
+  signal: AbortSignal, body: object = {}, accountOverride?: string): Promise<StudyReadResult> {
   const token = normalizeMaimemoKey(credential)
   if (!token) return { ok: false, failure: "unauthorized" }
   const { queryOne, run, withImmediateTransaction } = await import("./db/pool.js")
-  const account = maimemoAccount(token)
+  const account = accountOverride || maimemoAccount(token)
   signal.throwIfAborted()
   const reserved = withImmediateTransaction(() => {
     const now = Date.now()
@@ -142,7 +162,11 @@ export async function readStudy(credential: string, path: "get_study_progress" |
   if (!response.ok) {
     await response.body?.cancel()
     const unauthorized = response.status === 401 || response.status === 403
-    return { ok: false, failure: unauthorized ? "unauthorized" : response.status === 429 ? "rate_limited" : "error" }
+    return {
+      ok: false,
+      failure: unauthorized ? "unauthorized" : response.status === 429 ? "rate_limited" : "error",
+      httpStatus: response.status,
+    }
   }
   const json = await response.json()
   const errors = json?.errors

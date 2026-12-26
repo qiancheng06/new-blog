@@ -75,6 +75,14 @@ export function initializeDb(): void {
       run("INSERT INTO maimemo_daily_snapshots SELECT ?, * FROM old_maimemo", [maimemoAccount()])
       _db.exec("DROP TABLE old_maimemo")
     }
+    ensureColumn("maimemo_config", "refresh_token", "TEXT")
+    ensureColumn("maimemo_config", "access_token", "TEXT")
+    ensureColumn("maimemo_config", "access_token_expires_at", "TEXT")
+    ensureColumn("maimemo_config", "refresh_token_expires_at", "TEXT")
+    ensureColumn("maimemo_config", "oidc_account", "TEXT")
+    ensureColumn("maimemo_config", "oidc_revision", "INTEGER NOT NULL DEFAULT 0")
+    ensureColumn("maimemo_config", "last_refresh_at", "TEXT")
+    ensureColumn("maimemo_config", "last_refresh_error", "TEXT")
     migrateProjectionState(sql)
     for (const queue of ["analysis_jobs", "background_jobs", "conversation_jobs"] as const) {
       ensureColumn(queue, "cleared_event_id", "TEXT REFERENCES events(id)")
@@ -230,7 +238,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "study_blocks" | "study_subjects" | "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
+  tableName: "maimemo_config" | "study_blocks" | "study_subjects" | "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
   columnName: string,
   definition: string,
 ): boolean {

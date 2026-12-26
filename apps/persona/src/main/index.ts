@@ -8,6 +8,7 @@ import { backfillTodoProjections } from "../application/todos.js"
 import { backfillProjectProjections } from "../application/projects.js"
 import { setTelegramRuntimeStatus } from "../application/runtime-health.js"
 import { loadSchedulers, startSchedulers, stopSchedulers } from "../application/schedulers.js"
+import { startMaimemoKeepalive, stopMaimemoKeepalive } from "../application/maimemo-keepalive.js"
 import { loadIntegrations, setTelegramReconnect, telegramConfig } from "../application/integrations.js"
 import type { Server } from "http"
 
@@ -71,6 +72,7 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
     onShutdownRequest: () => { void stopRuntime?.() },
   })
   startSchedulers()
+  startMaimemoKeepalive()
   let telegram: TelegramModule | undefined
   let closing = false
   let transition = Promise.resolve()
@@ -134,6 +136,7 @@ async function stopPersonaRuntime(
   stopTelegram: Promise<void>,
 ): Promise<void> {
   stopSchedulers()
+  stopMaimemoKeepalive()
   const stopResults = await Promise.allSettled([stopApiServer(apiServer), stopTelegram])
 
   const drainResult = await drainBackgroundTasks()

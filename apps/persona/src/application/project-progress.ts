@@ -1,4 +1,4 @@
-import { normalizeMaimemoKey } from "../infra/maimemo.js"
+import { maimemoSecrets } from "../domain/study/maimemo.js"
 import { randomUUID, createHash } from "node:crypto"
 import { botIdentities } from "./bot-credentials.js"
 import { z } from "zod"
@@ -97,8 +97,7 @@ export function listProgress(id: string, params: URLSearchParams) {
 }
 
 function rejectSecrets(fields: object) {
-  const secrets = [normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN), normalizeMaimemoKey(queryOne("SELECT api_key FROM maimemo_config WHERE id=1")?.api_key),
-    ...botIdentities().map(bot => bot.token)]
+  const secrets = [...maimemoSecrets(), ...botIdentities().map(bot => bot.token)]
   for (const value of Object.values(fields)) {
     if (typeof value !== "string") continue
     if (secrets.some(secret => secret && value.includes(secret))) throw new ProgressError(400, "invalid_progress")
