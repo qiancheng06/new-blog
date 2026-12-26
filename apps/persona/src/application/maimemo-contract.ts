@@ -172,8 +172,9 @@ try {
     run("INSERT INTO maimemo_daily_snapshots VALUES ((SELECT account FROM maimemo_config), ?, ?, 100, ?, 0, ?)", ["2026-12-" + date, 100 - left, left, first.fetchedAt])
   }
   const { studyDay } = await import("../domain/study/time.js")
-  assert.equal(studyDay(Date.parse("2026-12-24T01:00:00+08:00")), "2026-12-24")
-  mock.timers.tick(1790000)
+  assert.equal(studyDay(Date.parse("2026-12-24T02:59:59.999+08:00")), "2026-12-23")
+  assert.equal(studyDay(Date.parse("2026-12-24T03:00:00+08:00")), "2026-12-24")
+  mock.timers.tick(8990000)
   mode = 200
   await call(path)
   const before = snapshots()

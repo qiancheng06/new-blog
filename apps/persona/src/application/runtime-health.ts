@@ -62,6 +62,8 @@ export interface RuntimeHealthSnapshot {
 
 let telegramRuntimeStatus: TelegramRuntimeStatus = config.telegramToken ? "stopped" : "disabled"
 
+export const getTelegramRuntimeStatus = () => telegramRuntimeStatus
+
 export function setTelegramRuntimeStatus(status: TelegramRuntimeStatus): void {
   telegramRuntimeStatus = status
 }
@@ -132,7 +134,7 @@ export function getRuntimeStatusSnapshot(apiListening: boolean) {
   }
 }
 
-function publicModel(provider: RuntimeHealthComponents["llm"]["provider"]): string | null {
+export function publicModel(provider: string): string | null {
   if (provider === "mock") return "mock"
   if (provider === "unsupported") return null
   const model = provider === "hermes" ? config.hermesModel : config.llmModel
@@ -140,7 +142,7 @@ function publicModel(provider: RuntimeHealthComponents["llm"]["provider"]): stri
   // file paths, credentials or Telegram identities pasted into that field.
   if (!/^[a-z][a-z0-9_.-]{0,63}$/i.test(model) || /^(sk-|bearer|token|api[_-]?key)/i.test(model)) return null
   const privateValues = [
-    config.openaiApiKey, config.hermesApiKey, config.analysisApiKey, config.telegramToken,
+    config.openaiApiKey, config.hermesApiKey, config.analysisApiKey, config.analysisFallbackKey, config.telegramToken, config.orcaSyncToken,
     ...config.telegramAllowedChatIds.map(String),
   ]
   return privateValues.some(value => value && model.includes(value)) ? null : model

@@ -99,7 +99,7 @@ export async function verifyOrcaSnapshot(port: number, marker: string) {
     initializeDb()
     const current = { configured: true, stale: false, staleAfterSeconds: 60, receivedAt, snapshot: sample }
     assert.deepEqual(await request(200, { headers: { Origin: trusted } }), current)
-    assert.deepEqual(await topology(), { status: "fresh", configured: true, lastSyncAt: receivedAt,
+    assert.deepEqual(await topology(), { status: "fresh", enabled: true, configured: true, lastSyncAt: receivedAt,
       staleAfterSeconds: 60, needsYou: 1, inProgress: 0, activeWorkers: 1, errorMessage: null })
     assert.deepEqual(getOrcaSnapshot(received + 59_999), current)
     assert.deepEqual(getOrcaSnapshot(received + 60_000), { ...current, stale: true })

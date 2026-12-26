@@ -38,7 +38,7 @@ export function authorizeBot(supplied: string | undefined, scope: "study" | "pro
   const match = identities.find(bot => timingSafeEqual(digest, createHash("sha256").update(bot.token).digest()))
   if (!match) return null
   if ([config.orcaSyncToken, normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN), config.telegramToken, config.analysisApiKey,
-      config.hermesApiKey, config.openaiApiKey,
+      config.hermesApiKey, config.openaiApiKey, config.analysisFallbackKey,
       normalizeMaimemoKey(queryOne("SELECT api_key FROM maimemo_config WHERE id=1")?.api_key)].includes(supplied)) return null
   const hash = digest.toString("hex")
   if (queryOne(`SELECT 1 FROM mobile_access_tokens WHERE token_hash=?

@@ -1,4 +1,4 @@
-import { diagnose, shanghai } from "./diagnosis.js"
+import { diagnose } from "./diagnosis.js"
 import { fetchDiagnosis, StudyUnavailable } from "../../infra/maimemo-diagnosis.js"
 import { maimemoAccount, messages, normalizeMaimemoKey } from "../../infra/maimemo.js"
 import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
@@ -42,7 +42,7 @@ type Session = { identity: string; day: string; snapshot?: Diagnosis; pending?: 
 let session: Session | undefined
 
 async function refreshDiagnosis(owner: Session, token: string) {
-  const current = () => owner === session && settings().identity === owner.identity && shanghai(new Date().toISOString()) === owner.day
+  const current = () => owner === session && settings().identity === owner.identity && studyDay() === owner.day
   try {
     const data = await fetchDiagnosis(token, current)
     if (!current()) throw new StudyError("configuration_changed", 409)
@@ -66,7 +66,7 @@ async function refreshDiagnosis(owner: Session, token: string) {
 
 export async function getDiagnosis(refresh = false) {
   const { identity, token } = settings()
-  const day = shanghai(new Date().toISOString())
+  const day = studyDay()
   if (session?.identity !== identity || session.day !== day) session = { identity, day }
   if (!token) return { configured: false, status: "unconfigured", cached: false, stale: false, errorMessage: "尚未配置墨墨凭据" }
   const owner = session

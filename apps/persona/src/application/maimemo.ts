@@ -1,3 +1,4 @@
+import { checkCredential, privateText } from "./integrations.js"
 import { z } from "zod"
 import { remainingWords, saveSnapshot, settings } from "../domain/study/maimemo.js"
 import { studyDay, StudyError } from "../domain/study/time.js"
@@ -48,11 +49,12 @@ export function maimemoConfig() {
     configured: !!token, source: token ? source : "none", maskedKey: token ? "********" : null,
     status: !token ? "unconfigured" : errorMessage ? "error" : lastStatus === "ok" ? "ok" : "configured",
     lastSyncAt, lastStatus, errorMessage, today,
-    book: token && row.book?.includes(token) ? null : row.book, dailyGoal: row.daily_goal, cacheSeconds: row.cache_seconds,
+    book: row.book && (privateText(row.book) || /https?:\/\//i.test(row.book)) ? null : row.book,
+    dailyGoal: row.daily_goal, cacheSeconds: row.cache_seconds,
   }
 }
 
-const key = z.string().trim().transform(normalizeMaimemoKey).pipe(z.string().min(1).max(4096).regex(/^[!-~]+$/))
+const key = z.string().trim().transform(normalizeMaimemoKey).pipe(z.string().min(1).max(4096).regex(/^[!-~]+$/).refine(s => !s.includes("*")))
 const configSchema = z.strictObject({
   apiKey: z.union([z.string().trim().length(0), key]).optional(), clearApiKey: z.boolean().optional(),
   book: z.string().trim().min(1).max(100).refine(v => !unsafeDisplayText(v)).nullish(),
@@ -66,6 +68,7 @@ export function updateMaimemo(input: unknown) {
   if (data.clearApiKey && data.apiKey) throw new StudyError("invalid_config")
   return withImmediateTransaction(() => {
     const { row, token } = settings()
+    checkCredential(data.apiKey, token)
     const next = data.clearApiKey || data.apiKey === "" ? null : data.apiKey ?? (normalizeMaimemoKey(row.api_key) || null)
     const book = data.book === undefined ? row.book : data.book
     if ([token, next, normalizeMaimemoKey(process.env.MAIMEMO_API_TOKEN)].some(k => k && book?.includes(k))) {
@@ -84,6 +87,7 @@ let nextTest = 0
 export async function testMaimemo(input: unknown) {
   const parsed = z.strictObject({ apiKey: key.optional() }).safeParse(input)
   if (!parsed.success) throw new StudyError("invalid_config")
+  checkCredential(parsed.data.apiKey, settings().token)
   const token = parsed.data.apiKey ?? settings().token
   if (!token) throw new StudyError("unconfigured")
   if (Date.now() < nextTest) throw new StudyError("rate_limited", 429)

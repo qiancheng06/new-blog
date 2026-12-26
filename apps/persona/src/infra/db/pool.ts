@@ -82,6 +82,7 @@ export function initializeDb(): void {
     ensureColumn("working_state", "pinned", "INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")
     ensureColumn("working_state", "state", "TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','archived','suppressed'))")
     ensureColumn("projects", "allow_bot_auto_progress", "INTEGER NOT NULL DEFAULT 1 CHECK(allow_bot_auto_progress IN (0,1))")
+    ensureColumn("projects", "orca_binding_json", "TEXT")
     ensureColumn("projects", "manual_stage", "TEXT")
     ensureColumn("projects", "manual_percent", "INTEGER")
     ensureColumn("projects", "stage_after", "INTEGER NOT NULL DEFAULT 0")

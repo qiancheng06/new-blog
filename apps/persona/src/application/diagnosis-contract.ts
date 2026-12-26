@@ -83,6 +83,7 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     }
     const body = JSON.parse(raw)
     const send = (value: unknown) => res.end(JSON.stringify(value))
+    if (mode === "rollover") mock.timers.tick(1)
     if (mode === "slow") { start(); await gate }
     if (mode === "burst" && req.url === progress) { startBurst(); await burstGate }
     if (mode === "timeout") return
@@ -198,6 +199,17 @@ export async function verifyDiagnosis(call: Call, bearer: string) {
     mode = "timeout"
     const timedOut = await call(refresh)
     assert(timedOut.stale && timedOut.status === "error" && !JSON.stringify(timedOut).includes(key))
+    mode = "normal"
+    mock.timers.setTime(Date.parse("2027-01-01T02:59:59.999+08:00"))
+    const night = await call(web)
+    assert.equal(night.forecast.next3Days[0].date, "2027-01-01")
+    assert.equal((await call(web)).cached, true)
+    mode = "rollover"
+    await call(refresh, undefined, 409)
+    mode = "normal"
+    const morning = await call(web)
+    assert.equal(morning.cached, false)
+    assert.equal(morning.forecast.next3Days[0].date, "2027-01-02")
     assert.equal(invalid, 0)
     run("UPDATE mobile_access_tokens SET expires_at='2001-01-01'")
     await call(mobile, undefined, 401, bearer)

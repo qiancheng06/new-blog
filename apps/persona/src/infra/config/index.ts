@@ -14,6 +14,7 @@ export interface RuntimeConfig {
   hermesModel: string
   companionEndpoint: string
   analysisEndpoint: string
+  analysisFallbackKey?: string
   analysisApiKey: string
   analysisModel: string
   memoryContextMaxChars: number
@@ -35,6 +36,7 @@ export interface RuntimeConfig {
 export interface RuntimeConfigValidationOptions {
   requireLlm?: boolean
   requireTelegram?: boolean
+  allowClearedLlm?: boolean
 }
 
 function optional(key: string): string {
@@ -124,7 +126,7 @@ export function validateRuntimeConfig(
     if (endpointError) errors.push(`PERSONA_ANALYSIS_ENDPOINT ${endpointError}`)
     if (!isLocalHttpEndpoint(runtimeConfig.analysisEndpoint)
       && isPlaceholderOrEmpty(runtimeConfig.analysisApiKey)
-      && isPlaceholderOrEmpty(runtimeConfig.openaiApiKey)) {
+      && isPlaceholderOrEmpty(runtimeConfig.analysisFallbackKey ?? runtimeConfig.openaiApiKey)) {
       errors.push("PERSONA_ANALYSIS_API_KEY or OPENAI_API_KEY is required for a remote analysis endpoint.")
     }
   }
@@ -132,10 +134,12 @@ export function validateRuntimeConfig(
   if (runtimeConfig.llmProvider === "hermes") {
     const endpointError = validateHermesEndpoint(runtimeConfig.hermesApiEndpoint)
     if (endpointError) errors.push(`HERMES_API_ENDPOINT ${endpointError}`)
-    if (isPlaceholderOrEmpty(runtimeConfig.hermesApiKey) || /replace|placeholder|change-?me/i.test(runtimeConfig.hermesApiKey)) {
-      errors.push("HERMES_API_KEY is required when LLM_PROVIDER=hermes.")
-    } else if (!/^[\x21-\x7E]{16,}$/.test(runtimeConfig.hermesApiKey)) {
-      errors.push("HERMES_API_KEY must have at least 16 printable ASCII characters without whitespace.")
+    if (!options.allowClearedLlm || runtimeConfig.hermesApiKey) {
+      if (isPlaceholderOrEmpty(runtimeConfig.hermesApiKey) || /replace|placeholder|change-?me/i.test(runtimeConfig.hermesApiKey)) {
+        errors.push("HERMES_API_KEY is required when LLM_PROVIDER=hermes.")
+      } else if (!/^[\x21-\x7E]{16,}$/.test(runtimeConfig.hermesApiKey)) {
+        errors.push("HERMES_API_KEY must have at least 16 printable ASCII characters without whitespace.")
+      }
     }
     if (!runtimeConfig.hermesModel) errors.push("HERMES_MODEL must not be empty.")
   }
@@ -205,7 +209,7 @@ export function isSupportedProvider(provider: string): provider is LlmProvider {
   return provider === "deepseek" || provider === "hermes" || provider === "mock"
 }
 
-function isPlaceholderOrEmpty(value: string): boolean {
+export function isPlaceholderOrEmpty(value: string): boolean {
   const normalized = value.trim().toLowerCase()
   return (
     !normalized ||
@@ -216,7 +220,7 @@ function isPlaceholderOrEmpty(value: string): boolean {
   )
 }
 
-function parseOrcaSyncToken(value = ""): string {
+export function parseOrcaSyncToken(value = ""): string {
   if (Buffer.byteLength(value, "utf8") < 16 || /[\s\p{Cc}]/u.test(value)) return ""
   const placeholder = /placeholder|change[-_]?me|replace[-_]|(?:^|[-_])(?:your|example)[-_]|token[-_]here$|^<.*>$/i
   return isPlaceholderOrEmpty(value) || placeholder.test(value) ? "" : value
@@ -245,7 +249,7 @@ function isHttpOrigin(value: string): boolean {
   }
 }
 
-function validateProviderEndpoint(value: string): string | undefined {
+export function validateProviderEndpoint(value: string): string | undefined {
   try {
     const parsed = new URL(value)
     if (parsed.username || parsed.password) return "must not include credentials."
@@ -256,7 +260,7 @@ function validateProviderEndpoint(value: string): string | undefined {
   }
 }
 
-function validateHermesEndpoint(value: string): string | undefined {
+export function validateHermesEndpoint(value: string): string | undefined {
   try {
     const parsed = new URL(value)
     if (parsed.username || parsed.password) return "must not include credentials."

@@ -2,34 +2,68 @@
 
 ## 入口与权限
 
-下表路径追加到对应前缀。W 为受现有工作台网关保护的 Web（含桌面壳）`/api`，M 为已配对设备 `/api/mobile/v1`，B 为无浏览器 Origin 的专用 Bot，使用 `/api` 下的进展 POST，兼容 `/api/bot` 别名。
+下表路径追加到对应前缀。W 为受现有工作台网关保护的 Web`/api`，M 为已配对设备 `/api/mobile/v1`，B 为无浏览器 Origin 的专用 Bot，使用 `/api` 下的进展 POST，兼容 `/api/bot` 别名。
 
 | 能力 | W | M | B |
 | --- | --- | --- | --- |
-| GET /status | 原字段及 topology | 原脱敏视图 | 无 |
+| GET /status | 原字段及 topology | Windows 含 topology，Android 保留脱敏视图 | 无 |
 | GET /study/maimemo | 可读和刷新 | 可读和刷新 | 无 |
-| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test | 管理 | 无 | 无 |
-| GET /system/queues/failures，POST /system/queues/:queue/retry、/clear-failed | 管理 | 无 | 无 |
+| GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test | 管理 | 仅 Windows | 无 |
+| GET /system/queues/failures，POST /system/queues/:queue/retry、/clear-failed | 管理 | 仅 Windows | 无 |
+| GET、PUT /integrations/{orca,telegram,llm}/config，POST /integrations/{telegram,llm}/test | 管理 | 仅 Windows | 无 |
+| GET /system/schedulers，PUT /system/schedulers/:id，POST /system/schedulers/:id/run | 管理 | 仅 Windows | 无 |
 | 四层记忆、项目详情和开关、进展列表、编辑、撤回 | 用户 | 用户 | 无 |
 | POST /projects/:id/progress | 用户 | 用户 | 仅追加 |
 
-W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可信本机请求，不能把裸服务直接暴露出去。带未授权 Origin 的管理、记忆和项目请求或在 W 使用设备凭据返回 403。标准进展 POST 只有不带 Authorization 才按 W 用户处理，带该头时必须通过 B 校验，失败不回退用户身份。状态探针保留原 CORS 行为。M 先验证 Authorization Bearer，缺失、无效或已撤销返回 401，鉴权后未开放的路径返回 404。写请求用 application/json 对象，上限 64 KiB。除标注外成功 200，错误体形如 `{"error":"invalid_progress"}`，非法字段或 JSON 400，目标不存在或不可见 404，冲突 409，超限 413，媒体类型错误 415，内部异常 500。业务写入与审计 Event 在同一事务，原 Event 保留。
+W 沿用网关身份及 PERSONA_ALLOWED_ORIGINS，后端允许无 Origin 的可信本机请求，不能把裸服务直接暴露出去。带未授权 Origin 的管理、记忆和项目请求或在 W 使用设备凭据返回 403。标准进展 POST 只有不带 Authorization 才按 W 用户处理，带该头时必须通过 B 校验，失败不回退用户身份。根探针 /health 和 /ready 保留原 CORS 行为。M 先验证 Authorization Bearer，缺失、无效或已撤销返回 401，鉴权后未开放的路径返回 404。写请求用 application/json 对象，上限 64 KiB。除标注外成功 200，错误体形如 `{"error":"invalid_progress"}`，非法字段或 JSON 400，目标不存在或不可见 404，冲突 409，超限 413，媒体类型错误 415，内部异常 500。业务写入与审计 Event 在同一事务，原 Event 保留。
+
+## 工作台和 Windows 管理契约
+
+下文的“两端”指 W 和 Windows M。M 只使用单个有效 Bearer 对应的设备表 platform，过期等无效会话 401，其他平台访问上述管理入口 403 windows_required。平台头、UA、Origin 和请求体不能提权。配对时用受保护的 W 获取一次性码，须只交给可信设备。M 支持无 Origin 原生请求和精确的 `http://tauri.localhost`，预检见[设备契约](mobile-api-v1.md)。该来源不能直接使用 W。设备管理、进程控制、发布管理均不在本契约中。
+
+`GET /status` 兼容原字段，Windows 仍按设备过滤最近事件。数据库可读时 topology 包含如下六项。maimemo、telegram、llm 同对应配置 GET，orca 见下文，schedulers 同任务数组，queues 同旧顶层 queues，例如 `{"background":{"pending":0,"failed":1},"analysis":{"pending":0,"failed":0},"conversation":{"pending":0,"failed":0}}`。读取不探测外部系统。
+
+### 覆盖规则
+
+新增配置 PUT 使用非空部分对象，成功 200，返回更新后的脱敏配置或单个任务。SQLite runtime_settings 逐字段覆盖启动环境和内置默认值，source 逐项为 db 或 env。省略保留，false 明确停用并保留凭据。syncToken、botToken、allowedChatIds、apiKey（LLM）传 null 写入空值，重启仍屏蔽环境凭据，恢复需重新设置。墨墨继续使用下文独立清除及回退规则。拒绝掩码回填、未知字段及非法值，返回 400 `{"error":"invalid_config"}`。不要存储、打印或回填密码框内容。新增设置审计只记录 scope，凭据可被服务进程读取，SQLite、WAL 和备份须限制访问。使用单一 Persona 进程，重启重新加载，运行时修改归当前进程所有。
+
+### 定时任务
+
+`GET /system/schedulers` 示例
+
+```json
+{"schedulers":[
+  {"id":"daily_summary","enabled":true,"scheduleTime":"00:05","lastRunAt":"2026-12-24 16:05:00","lastStatus":"succeeded","lastError":null,"nextRunAt":"2026-12-25T16:05:00.000Z","source":{"enabled":"env","scheduleTime":"env"}},
+  {"id":"obsidian_snapshot","enabled":false,"scheduleTime":"00:15","lastRunAt":null,"lastStatus":null,"lastError":null,"nextRunAt":null,"source":{"enabled":"db","scheduleTime":"env"}}
+]}
+```
+
+- `PUT /system/schedulers/:id` 传 `{"enabled":true,"scheduleTime":"03:15"}` 或仅一项。HH:mm 按 PERSONA_TIME_ZONE，生效时取消旧计时并重新安排，停用后 nextRunAt 为 null。快照启用需要配置 Vault，缺失为 400 vault_required。未知任务 404 unknown_scheduler，运行中改配置或再触发 409 scheduler_busy。
+- `POST /system/schedulers/:id/run` 传 `{}`，即使停用也立即执行一次，不改开关。200 在任务对象上增加 ok。沿用原任务按日期幂等及补偿逻辑，每日总结目标为前一自然日，快照为最近到期日期，优先处理最早未完成记录，已成功的日期不重复生成。lastRunAt 为最近一次尝试开始的 SQLite UTC 时间，lastStatus 为 running、succeeded、failed 或 null，lastError 为固定错误码或 null，nextRunAt 为 UTC ISO 时间或 null。进程启动时已启用的任务仍补跑。
+
+### 集成配置与连接测试
+
+- `GET /integrations/orca/config`、`PUT /integrations/orca/config`。例 `{"enabled":true,"staleAfterSeconds":900,"syncToken":"<独立随机凭据>"}`。返回 `{"enabled":true,"configured":true,"staleAfterSeconds":900,"maskedToken":"********","source":{"enabled":"db","staleAfterSeconds":"db","syncToken":"db"}}`。阈值为正整数秒，凭据沿用 ORCA_SYNC_TOKEN 校验，至少 16 字节。未设置开关时按凭据存在性启用。仅无 Origin 的专用脚本可用该 Bearer 写 `POST /api/orca/snapshot`，轮换立即失效旧凭据，错误 401，关闭或未配置 503。
+- `GET /integrations/telegram/config`、`PUT /integrations/telegram/config`。例 `{"enabled":true,"botToken":"123456:EXAMPLE_ONLY","allowedChatIds":[-123456]}`。返回 `{"enabled":true,"configured":true,"status":"running","maskedToken":"********","maskedChatIds":["********"],"note":"running","requiresRestart":false,"source":{"enabled":"db","botToken":"db","allowedChatIds":"db"}}`。列表为非零安全整数，最多 500 个。enabled 为希望运行的状态，默认取决于是否有 Token。configured 要求同时具备凭据和非空允许列表。主进程串行停旧再启动，名单即时生效。status 取 disabled、starting、running、failed、stopped。仅单独挂载 API 而未启动轮询管理器时，配置完整并启用后 requiresRestart=true，需启动完整 Persona 运行时。mock 不轮询。
+- `POST /integrations/telegram/test` 传 `{}`，不受开关限制，使用当前凭据 getMe，5 秒超时。成功 `{"ok":true,"username":"example_bot","errorMessage":null}`，失败 200 且 username=null、errorMessage=telegram_test_failed 或 mock，缺 Token 为 400 unconfigured。
+- `GET /integrations/llm/config`、`PUT /integrations/llm/config`。例 `{"model":"deepseek-chat","baseUrl":"https://api.deepseek.com/v1/chat/completions","apiKey":"<新凭据>"}`。返回 `{"provider":"deepseek","model":"deepseek-chat","baseUrl":"https://api.deepseek.com/v1/chat/completions","configured":true,"maskedApiKey":"********","source":{"model":"db","baseUrl":"db","apiKey":"db"}}`。provider 只读，按 provider 分开保存。敏感 URL 或不安全模型名返回 null。模型标识以字母开始，可含数字、点、下划线和连字符，至多 64 位。baseUrl 为完整 POST 端点，限原服务端端点或运维通过 PERSONA_LLM_ALLOWED_ENDPOINTS 预先授权的逗号分隔完整 URL，仍校验 HTTPS、回环及 Hermes 内网规则。换地址须同时提交不同的新密钥，密钥绑定完整地址，禁重定向。更新后新 Companion 调用热生效，独立 Analysis 端点、模型和自选连接保持隔离。清空后服务端默认推理不可用，重启仍可进入管理面补齐配置。
+- `POST /integrations/llm/test` 传 `{}`，只发固定短提示，无历史或会话，7 秒超时。200 `{"ok":true,"status":"ok","latencyMs":82,"model":"deepseek-chat","errorMessage":null}`。失败时 ok=false，status 与 errorMessage 为 llm_test_failed、mock 或 unconfigured。测试不接受目标地址覆盖。
 
 ## 墨墨和 Orca
 
-W GET /integrations/maimemo/config 的空态如下，W GET /status 新增的 topology.maimemo 使用相同结构。状态、配置、学习概览和复盘均不发起同步。设备状态不含 topology。
+W 与 Windows M GET /integrations/maimemo/config 的空态如下，两端 GET /status 新增的 topology.maimemo 使用相同结构。状态、配置、学习概览和复盘均不发起同步。Android 状态不含 topology。
 
 ```json
 {"configured":false,"source":"none","maskedKey":null,"status":"unconfigured","lastSyncAt":null,"lastStatus":null,"errorMessage":null,"today":null,"book":null,"dailyGoal":null,"cacheSeconds":null}
 ```
 
 - 非空 DB Key 优先于 MAIMEMO_API_TOKEN，再回落未配置。source 取 db、env、none。不再读取本机凭据文件。配置后 maskedKey 固定八个星号。status 为 unconfigured、configured（尚无结果）、ok、error。lastSyncAt 是最近完成的上游尝试 UTC ISO 时间，lastStatus 为 null、ok、unauthorized、rate_limited 或 error。错误只用固定提示。today 为当前学习日最近成功的 `{"finished":41,"total":100,"remaining":59,"fetchedAt":"2026-12-24T03:00:00.000Z"}` 或 null，失败时可能保留。状态只表示最近尝试。
-- W PUT /integrations/maimemo/config 传对象，至少一项。保存、临时测试、旧库及环境变量统一去首尾空白并移除重复的 Bearer 前缀（忽略大小写）。仅有前缀的输入返回 400 invalid_config，旧库和环境变量规范化为空时视为未配置。apiKey 规范化后最多 4096 个可打印非空格 ASCII 字符。前端从密码框直接组装 JSON，禁止记录请求体。省略保留，`{"apiKey":""}` 或 `{"clearApiKey":true}` 清除 DB 值并立即回退；同时给非空值和清除标志返回 400 invalid_config。部分更新示例 `{"book":"英语一","dailyGoal":50,"cacheSeconds":90}`。book 为 1–100 字符，dailyGoal 为 1–100000 整数，均仅作本地摘要，不替换上游 total 或改动词书。cacheSeconds 为 15–86400 整数。三者传 null 可清除，TTL 回退 MAIMEMO_CACHE_TTL_SECONDS 或 90 秒。PUT 返回更新后的 GET 结构。保存使旧缓存和在途请求失效，旧请求返回 409 configuration_changed。换钥同时清除同步诊断。按凭据摘要分隔快照，同一凭据恢复时可读取自己的历史。旧库无账户标记的快照在升级时绑定当时环境凭据，缺失则保留在未配置分区，无法推断旧账号。
-- W POST /integrations/maimemo/test 用 `{}` 测有效配置，也可仅传非空 apiKey 作一次性测试。无配置 400 unconfigured，字段非法 400 invalid_config。单进程每 5 秒至多一次，超出 429 rate_limited，5 秒超时，固定服务端地址且禁止重定向。上游成功 `{"ok":true,"status":"ok","errorMessage":null}`，上游 401/403 返回 unauthorized 和“墨墨 API Key 无效或已过期，请检查后重试”，网络故障返回 error。失败仍 200，ok 为 false，status 与同步失败码相同，errorMessage 为固定提示。临时值、进度、错误和测试时间不落库，不替换正式缓存。
+- 两端 PUT /integrations/maimemo/config 传对象，至少一项。保存、临时测试、旧库及环境变量统一去首尾空白并移除重复的 Bearer 前缀（忽略大小写）。仅有前缀的输入返回 400 invalid_config，旧库和环境变量规范化为空时视为未配置。apiKey 规范化后最多 4096 个可打印非空格 ASCII 字符。前端从密码框直接组装 JSON，禁止记录请求体。省略保留，`{"apiKey":""}` 或 `{"clearApiKey":true}` 清除 DB 值并立即回退；同时给非空值和清除标志返回 400 invalid_config。部分更新示例 `{"book":"英语一","dailyGoal":50,"cacheSeconds":90}`。book 为 1–100 字符，dailyGoal 为 1–100000 整数，均仅作本地摘要，不替换上游 total 或改动词书。cacheSeconds 为 15–86400 整数。三者传 null 可清除，TTL 回退 MAIMEMO_CACHE_TTL_SECONDS 或 90 秒。PUT 返回更新后的 GET 结构。保存使旧缓存和在途请求失效，旧请求返回 409 configuration_changed。换钥同时清除同步诊断。按凭据摘要分隔快照，同一凭据恢复时可读取自己的历史。旧库无账户标记的快照在升级时绑定当时环境凭据，缺失则保留在未配置分区，无法推断旧账号。
+- 两端 POST /integrations/maimemo/test 用 `{}` 测有效配置，也可仅传非空 apiKey 作一次性测试。无配置 400 unconfigured，字段非法 400 invalid_config。单进程每 5 秒至多一次，超出 429 rate_limited，5 秒超时，固定服务端地址且禁止重定向。上游成功 `{"ok":true,"status":"ok","errorMessage":null}`，上游 401/403 返回 unauthorized 和“墨墨 API Key 无效或已过期，请检查后重试”，网络故障返回 error。失败仍 200，ok 为 false，status 与同步失败码相同，errorMessage 为固定提示。临时值、进度、错误和测试时间不落库，不替换正式缓存。
 - W/M GET /study/maimemo?refresh=1 沿用[学习日、进度、缓存及昨日余词契约](mobile-api-v1.md#英语一与墨墨今日进度)。进度、诊断及配置测试均由服务端按需调用墨墨 POST JSON RPC。MAIMEMO_API_BASE_URL 默认 `https://open.maimemo.com/open`，可带 /api/v1 和尾斜杠，保留自定义路径前缀。鉴权头仅使用一个 Bearer 前缀。进度读取常规超时 8 秒，强刷仍受 15 秒冷却限制。无新增定时任务。凭据设置不产生业务 Event，也不进入任务或模型。DB Key 在 SQLite 中以可用明文保存；DB、WAL、备份及其恢复副本必须限制访问并加密保管，清空当前值不会擦除备份。
-- W GET /status 的 topology.orca 示例为 `{"configured":true,"status":"fresh","lastSyncAt":"2026-12-24T03:00:00.000Z","staleAfterSeconds":900,"needsYou":1,"inProgress":2,"activeWorkers":3,"errorMessage":null}`。configured 取决于 ORCA_SYNC_TOKEN。未配置 unconfigured，已配置无快照 unsynced，接收后未满阈值 fresh，达到阈值 stale 并提示 snapshot_expired，快照损坏 error 并提示 invalid_snapshot。阈值由 ORCA_SNAPSHOT_STALE_SECONDS 配置，默认 900。lastSyncAt 为服务端接收时间，计数依次为待确认事项、进行中事项和活跃工作进程，缺快照时均为 null。过期或停用仍可保留上次快照的时间和计数。fresh 只表明近期收过快照，不代表实时探活。
+- 两端 GET /status 的 topology.orca 示例为 `{"configured":true,"enabled":true,"status":"fresh","lastSyncAt":"2026-12-24T03:00:00.000Z","staleAfterSeconds":900,"needsYou":1,"inProgress":2,"activeWorkers":3,"errorMessage":null}`。configured 取决于有效同步凭据，已配置且停用为 disabled。未配置 unconfigured，已配置无快照 unsynced，接收后未满阈值 fresh，达到阈值 stale 并提示 snapshot_expired，快照损坏 error 并提示 invalid_snapshot。阈值未覆盖时由 ORCA_SNAPSHOT_STALE_SECONDS 配置，默认 900。lastSyncAt 为服务端接收时间，计数依次为待确认事项、进行中事项和活跃工作进程，缺快照时均为 null。过期或停用仍可保留上次快照的时间和计数。fresh 只表明近期收过快照，不代表实时探活。
 
-## Web 失败队列
+## W 与 Windows M 失败队列
 
 GET /system/queues/failures?queue=all&limit=30 默认全部，queue 可为 background、analysis、conversation 或 all，limit 为 1–100 整数。按更新时间倒序，空态 `{"items":[],"limit":30}`。示例为
 
@@ -69,6 +103,8 @@ L4 始终只有 primary，列表统计有当前项目、非空主题或问题的
 每次写需 reason（1–500 字符）。可改 currentProjectId（null 解除、仅允许 active 或 paused）、activeTopics（最多 12 项，每项 100 字符）、currentQuestions（最多 10 项，每项 500 字符）、mode（仅 S1）、pinned、state。无变化或终态项目 409。项目完成或归档同步解除关联。清空重置 active、取消置顶并移除内容，保留审计。非 active 工作态不用于工作上下文。治理接口不确认聊天动作，不改变默认零业务注入和只读工具边界。
 
 ## W/M 项目与 B 写入
+
+项目另含 orcaBinding，默认 null。绑定仅 Web 和 Windows 可改，查看和三种操作同时支持 Android。同步令牌还用于无 Origin 的队列认领和回执，详见[本机桥接与双端契约](orca-bridge.md)。
 
 GET /projects、GET /projects/:id 的项目增加 `{"allowBotAutoProgress":true,"stage":null,"progressPercent":null,"latestProgress":null}`，新旧项目默认开启。latestProgress 有值时含 id、summary、authorType、authorName、createdAt。PATCH /projects/:id 用 `{"allowBotAutoProgress":false}` 或 `{"stage":"验证","progressPercent":0}`，可合用，可加 reason（1–500 字符），返回 {eventId,project}。原详情和状态 PATCH 仍需 reason，与进展字段分开提交；旧 /details、/state 不变。
 

@@ -7,14 +7,8 @@ import { recoverConversationJobsAtStartup } from "../application/conversation-jo
 import { backfillTodoProjections } from "../application/todos.js"
 import { backfillProjectProjections } from "../application/projects.js"
 import { setTelegramRuntimeStatus } from "../application/runtime-health.js"
-import {
-  startDailySummaryScheduler,
-  type DailySummaryScheduler,
-} from "../application/daily-summary-scheduler.js"
-import {
-  startPersonaSnapshotScheduler,
-  type PersonaSnapshotScheduler,
-} from "../application/obsidian-snapshot-scheduler.js"
+import { loadSchedulers, startSchedulers, stopSchedulers } from "../application/schedulers.js"
+import { loadIntegrations, setTelegramReconnect, telegramConfig } from "../application/integrations.js"
 import type { Server } from "http"
 
 type TelegramModule = typeof import("../interface/telegram/bot.js")
@@ -33,14 +27,19 @@ export interface PersonaRuntime {
 
 export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): PersonaRuntime {
   console.log("persona-os starting...")
-  const shouldStartTelegram = options.telegram ?? Boolean(config.telegramToken)
-  const shouldStartSnapshot = options.obsidianSnapshot ?? config.obsidianSnapshotEnabled ?? false
-  assertRuntimeConfig({ ...config, obsidianSnapshotEnabled: shouldStartSnapshot }, {
-    requireLlm: config.llmProvider !== "mock",
-    requireTelegram: shouldStartTelegram,
+  initializeDb()
+  const { clearedLlm } = loadIntegrations()
+  loadSchedulers()
+  config.dailySummaryEnabled = options.dailySummary ?? config.dailySummaryEnabled
+  config.obsidianSnapshotEnabled = options.obsidianSnapshot ?? config.obsidianSnapshotEnabled
+  const shouldPoll = () => options.telegram !== false && config.llmProvider !== "mock" &&
+    telegramConfig().enabled && telegramConfig().configured
+  assertRuntimeConfig(config, {
+    requireLlm: config.llmProvider !== "mock" && !clearedLlm,
+    allowClearedLlm: clearedLlm,
+    requireTelegram: shouldPoll() || options.telegram === true,
   })
 
-  initializeDb()
   const projectBackfill = backfillProjectProjections()
   if (projectBackfill.created > 0) {
     console.log(`[project migration] restored ${projectBackfill.created} projection(s)`)
@@ -71,36 +70,35 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
     ...options.api,
     onShutdownRequest: () => { void stopRuntime?.() },
   })
-  const dailySummaryScheduler = startDailySummaryScheduler({
-    enabled: options.dailySummary ?? config.dailySummaryEnabled ?? false,
-  })
-  const personaSnapshotScheduler = startPersonaSnapshotScheduler({
-    enabled: shouldStartSnapshot,
-  })
-  let telegramModulePromise: Promise<TelegramModule> | null = null
-
-  if (shouldStartTelegram && config.telegramToken) {
-    setTelegramRuntimeStatus("starting")
-    telegramModulePromise = import("../interface/telegram/bot.js")
-    void telegramModulePromise.then(({ startBot }) => {
-      return startBot()
-    }).catch(() => {
-      setTelegramRuntimeStatus("failed")
-      console.error("[telegram startup error] polling failed")
-    })
-  } else {
-    setTelegramRuntimeStatus("disabled")
-    console.log("telegram disabled")
+  startSchedulers()
+  let telegram: TelegramModule | undefined
+  let closing = false
+  let transition = Promise.resolve()
+  function reconnect() {
+    transition = transition.then(async () => {
+      await telegram?.stopBot()
+      if (closing || !shouldPoll()) {
+        setTelegramRuntimeStatus("disabled")
+        return
+      }
+      setTelegramRuntimeStatus("starting")
+      telegram = await import("../interface/telegram/bot.js")
+      if (!closing && shouldPoll()) {
+        void telegram.startBot().catch(() => console.error("[telegram startup error] polling failed"))
+      }
+    }).catch(() => { setTelegramRuntimeStatus("failed") })
+    return transition
   }
+  if (options.telegram !== false) setTelegramReconnect(reconnect)
+  void reconnect()
 
   let stopPromise: Promise<void> | null = null
   const stop = (): Promise<void> => {
-    stopPromise ??= stopPersonaRuntime(
-      apiServer,
-      telegramModulePromise,
-      dailySummaryScheduler,
-      personaSnapshotScheduler,
-    )
+    if (!stopPromise) {
+      closing = true
+      setTelegramReconnect()
+      stopPromise = stopPersonaRuntime(apiServer, reconnect())
+    }
     return stopPromise
   }
   stopRuntime = stop
@@ -133,18 +131,10 @@ if (process.env.PERSONA_MAIN_AUTOSTART !== "0") {
 
 async function stopPersonaRuntime(
   apiServer: Server,
-  telegramModulePromise: Promise<TelegramModule> | null,
-  dailySummaryScheduler: DailySummaryScheduler,
-  personaSnapshotScheduler: PersonaSnapshotScheduler,
+  stopTelegram: Promise<void>,
 ): Promise<void> {
-  dailySummaryScheduler.stop()
-  personaSnapshotScheduler.stop()
-  const stopResults = await Promise.allSettled([
-    stopApiServer(apiServer),
-    telegramModulePromise
-      ? telegramModulePromise.then(({ stopBot }) => stopBot())
-      : Promise.resolve(),
-  ])
+  stopSchedulers()
+  const stopResults = await Promise.allSettled([stopApiServer(apiServer), stopTelegram])
 
   const drainResult = await drainBackgroundTasks()
   if (!drainResult.completed) {

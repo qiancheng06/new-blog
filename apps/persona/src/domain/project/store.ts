@@ -10,7 +10,15 @@ import {
 
 export type ProjectStatus = "active" | "paused" | "done" | "archived"
 
+export interface OrcaBinding {
+  targetType: "group" | "bot"
+  targetName: string
+  botNames?: string[]
+  autoWriteProgress?: boolean
+}
+
 interface ProjectRow {
+  orca_binding_json: string | null
   allow_bot_auto_progress: number
   manual_stage: string | null
   manual_percent: number | null
@@ -30,7 +38,8 @@ interface ProjectRow {
   archived_at: string | null
 }
 
-export interface ProjectRecord extends Omit<ProjectRow, "topics" | "allow_bot_auto_progress" | "manual_stage" | "manual_percent" | "stage_after" | "percent_after"> {
+export interface ProjectRecord extends Omit<ProjectRow, "orca_binding_json" | "topics" | "allow_bot_auto_progress" | "manual_stage" | "manual_percent" | "stage_after" | "percent_after"> {
+  orcaBinding: OrcaBinding | null
   allowBotAutoProgress: boolean
   stage: string | null
   progressPercent: number | null
@@ -198,7 +207,7 @@ export function buildActiveProjectContextText(limit = 8, allow: (line: string) =
 
 function toProjectRecord(row: ProjectRow | null): ProjectRecord | null {
   if (!row) return null
-  const { allow_bot_auto_progress, manual_stage, manual_percent, stage_after, percent_after, ...project } = row
+  const { orca_binding_json, allow_bot_auto_progress, manual_stage, manual_percent, stage_after, percent_after, ...project } = row
   // Each field has its own manual edit fence. Reverting or editing history
   // never replays a stale snapshot over another writer.
   const active = "FROM project_progress_entries WHERE project_id=? AND status='active'"
@@ -208,7 +217,7 @@ function toProjectRecord(row: ProjectRow | null): ProjectRecord | null {
     AND seq>? ORDER BY seq DESC LIMIT 1`, [row.id, percent_after])?.progress_percent ?? manual_percent
   const latestProgress = queryOne<ProjectRecord["latestProgress"]>(`SELECT id,summary,author_type AS authorType,
     author_name AS authorName,created_at AS createdAt ${active} ORDER BY seq DESC LIMIT 1`, [row.id])
-  return { ...project, topics: parseTopics(row.topics), allowBotAutoProgress: !!allow_bot_auto_progress,
+  return { ...project, orcaBinding: orca_binding_json ? JSON.parse(orca_binding_json) : null, topics: parseTopics(row.topics), allowBotAutoProgress: !!allow_bot_auto_progress,
     stage, progressPercent, latestProgress }
 }
 
