@@ -66,29 +66,64 @@ import {
 } from "../src/features/workspace/runtimeWorkApi.js"
 import {
   formatAnalysisJobErrorCode,
+  formatConfigSourceLabel,
   formatMaimemoSourceLabel,
   formatMaimemoStatusLabel,
   formatOrcaTopologyStatusLabel,
   formatQueueFailureError,
   formatQueueKindLabel,
+  formatSchedulerLabel,
   normalizeFailedAnalysisJobs,
+  normalizeLlmConfig,
   normalizeMaimemoTopology,
+  normalizeOrcaConfig,
   normalizeOrcaSyncStatus,
   normalizeOrcaTopology,
   normalizeQueueActionResult,
   normalizeQueueFailuresResponse,
+  normalizeSchedulerList,
   normalizeSystemStatus,
+  normalizeTelegramConfig,
 } from "../src/features/system/systemStatus.js"
 import {
   clearSystemQueueFailures,
+  describeLlmConfigError,
   describeMaimemoConfigError,
+  describeOrcaConfigError,
   describeQueueActionResult,
+  describeSchedulerError,
+  describeTelegramConfigError,
   fetchSystemQueueFailures,
+  isMaskedSecretPlaceholder,
+  parseTelegramAllowedChatIds,
   retrySystemQueueFailure,
+  runSystemScheduler,
   syncMaimemoNow,
+  testLlmConnection,
   testMaimemoConnection,
+  testTelegramConnection,
+  updateLlmConfig,
   updateMaimemoConfig,
+  updateOrcaConfig,
+  updateSystemScheduler,
+  updateTelegramConfig,
 } from "../src/features/system/systemManagementApi.js"
+import {
+  clearCommandHotkey,
+  filterHotkeyCommands,
+  findHotkeyConflicts,
+  formatHotkeyDisplay,
+  getConflictsForCommand,
+  getEffectiveHotkeys,
+  matchHotkeyCommand,
+  overrideCommandHotkeyResolvingConflicts,
+  readHotkeyOverrides,
+  resetAllHotkeys,
+  resetCommandHotkey,
+  saveHotkeyOverrides,
+  setCommandHotkey,
+  setHotkeyRecordingActive,
+} from "../src/features/hotkeys/hotkeys.js"
 import {
   CAPTURES_CHANGED_EVENT,
   createCaptureRequest,
@@ -175,6 +210,7 @@ import {
   formatStudyBlockStartLabel,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
+  formatStudyCutoffBadge,
   formatStudyMinutes,
   generateStudySchedule,
   getMaimemoReferenceRhythm,
@@ -198,6 +234,7 @@ import {
   patchStudyBlock,
   patchStudyOutlineNode,
   rescheduleStudyCarryoverBatch,
+  resolveEffectiveStudyDate,
   resolveMaimemoDisplay,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
@@ -287,11 +324,16 @@ import {
 import {
   computeEffectiveShellWidths,
   defaultWorkspaceAppearance,
+  moveTodayCard,
+  normalizeCollapsedTodayCards,
+  normalizeSidebarSectionOrder,
+  normalizeTodayColumnCards,
   normalizeWorkspaceBoolean,
   normalizeWorkspaceHomeLayout,
   normalizeWorkspaceTodayCardHeights,
   parseWorkspaceAppearance,
   readWorkspaceAppearance,
+  reorderSidebarItemIds,
   resetWorkspacePaneLayout,
   RIGHT_RAIL_WIDTH_AGENT_DEFAULT,
   RIGHT_RAIL_WIDTH_MAX,
@@ -303,16 +345,24 @@ import {
   SIDEBAR_WIDTH_DEFAULT,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
+  sortWithPinAndOrder,
+  swapSidebarSectionOrder,
   TODAY_CARD_HEIGHT_LIMITS,
   TODAY_SPLIT_PERCENT_DEFAULT,
   TODAY_SPLIT_PERCENT_MAX,
   TODAY_SPLIT_PERCENT_MIN,
   toggleWorkspaceHomeLayoutValue,
+  toggleWorkspaceSidebarPin,
+  toggleWorkspaceTodayCardCollapsed,
   updateWorkspaceHomeLayout,
   updateWorkspacePaneLayout,
   updateWorkspaceSidebarCollapsed,
+  updateWorkspaceSidebarItemOrder,
   updateWorkspaceSidebarProjectsCollapsed,
+  updateWorkspaceSidebarSectionOrder,
+  updateWorkspaceSidebarSessionsCollapsed,
   updateWorkspaceTodayCardHeight,
+  updateWorkspaceTodayColumnCards,
   WORKSPACE_APPEARANCE_CHANGE_EVENT,
   WORKSPACE_APPEARANCE_KEY,
 } from "../src/features/workspace/appearance.js"
@@ -5979,19 +6029,27 @@ assert(
 
 // ===== Item 109: Service Topology (Maimemo + Orca + Manual Key), Queue Troubleshooting, 4-Tier Memory Panorama & Project Bot Progress =====
 {
-  // 1. Web-only admin routes vs Desktop 1:1 /api/mobile/v1/ route mapping
+  // 1. Web-only admin routes vs Desktop 1:1 /api/mobile/v1/ route mapping (updated for Item 119 Windows parity)
   assert(
-    isWebOnlyDesktopApiPath("/api/integrations/maimemo/config")
-      && isWebOnlyDesktopApiPath("/api/integrations/maimemo/test")
-      && isWebOnlyDesktopApiPath("/api/system/queues/failures")
-      && isWebOnlyDesktopApiPath("/api/system/queues/background/retry")
-      && isWebOnlyDesktopApiPath("/api/system/queues/analysis/clear-failed")
+    !isWebOnlyDesktopApiPath("/api/integrations/maimemo/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/maimemo/test")
+      && !isWebOnlyDesktopApiPath("/api/integrations/orca/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/telegram/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/telegram/test")
+      && !isWebOnlyDesktopApiPath("/api/integrations/llm/config")
+      && !isWebOnlyDesktopApiPath("/api/integrations/llm/test")
+      && !isWebOnlyDesktopApiPath("/api/system/schedulers")
+      && !isWebOnlyDesktopApiPath("/api/system/schedulers/daily_summary")
+      && !isWebOnlyDesktopApiPath("/api/system/schedulers/daily_summary/run")
+      && !isWebOnlyDesktopApiPath("/api/system/queues/failures")
+      && !isWebOnlyDesktopApiPath("/api/system/queues/background/retry")
+      && !isWebOnlyDesktopApiPath("/api/system/queues/analysis/clear-failed")
       && !isWebOnlyDesktopApiPath("/api/memory/overview")
       && !isWebOnlyDesktopApiPath("/api/memory/timeline/e1")
       && !isWebOnlyDesktopApiPath("/api/memory/working-state")
       && !isWebOnlyDesktopApiPath("/api/projects/p1/progress")
       && !isWebOnlyDesktopApiPath("/api/projects/p1/progress/e1/revert"),
-    "isWebOnlyDesktopApiPath must classify Maimemo config/test and queue management as Web-only while keeping 4-tier memory & project progress desktop-compatible",
+    "isWebOnlyDesktopApiPath must allow Windows-parity topology/integration/scheduler/queue/memory/project routes on desktop",
   )
 
   const mappedOverview = mapWorkspacePathToDesktopMobilePath("GET", "/api/memory/overview")
@@ -6559,14 +6617,19 @@ assert(
     join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
     "utf-8",
   )
+  const topologyControlPanelSource = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf-8",
+  )
+  const combinedSystemSource = `${systemPage}\n${topologyControlPanelSource}`
   assert(
-    systemPage.includes("data-maimemo-config-panel")
-      && systemPage.includes("clearApiKey: true")
-      && systemPage.includes("testMaimemoConnection")
-      && systemPage.includes("syncMaimemoNow")
-      && systemPage.includes("fetchSystemQueueFailures")
-      && systemPage.includes("retrySystemQueueFailure")
-      && systemPage.includes("clearSystemQueueFailures")
+    combinedSystemSource.includes("data-maimemo-config-panel")
+      && combinedSystemSource.includes("clearApiKey: true")
+      && combinedSystemSource.includes("testMaimemoConnection")
+      && combinedSystemSource.includes("syncMaimemoNow")
+      && combinedSystemSource.includes("fetchSystemQueueFailures")
+      && combinedSystemSource.includes("retrySystemQueueFailure")
+      && combinedSystemSource.includes("clearSystemQueueFailures")
       && aiMemory.includes("MemoryOverviewStrip")
       && aiMemory.includes("updateMemoryTimeline")
       && aiMemory.includes("pinMemoryTimeline")
@@ -6578,7 +6641,7 @@ assert(
       && projectProgressSource.includes("formatProgressAuthorBadge")
       && runtimeProjectsSource.includes("ProjectProgressSection")
       && planPageSource.includes("ProjectProgressSection"),
-    "All Item 109 UI surfaces must wire topology/queues, 4-tier memory panorama, and project bot progress timeline",
+    "All Item 109/119 UI surfaces must wire topology/queues, 4-tier memory panorama, and project bot progress timeline",
   )
   for (const [label, src] of [
     ["SystemWorkspacePage.tsx", systemPage],
@@ -7402,6 +7465,495 @@ assert(
     ["PaneResizeHandle.tsx", paneResizeHandleSource],
     ["appearance.ts", appearance],
     ["ApplicationFrame.tsx", applicationFrame],
+    ["WorkspaceOverview.tsx", overview],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== v1.5.0 Frontend Overhaul: Item 119 (Interactive Topology + Desktop Parity + 03:00 Cutoff) + Item 124 (Obsidian Hotkeys) + Item 126 (Sidebar Sessions + Pin/Drag Reorder + Today Card Reorder) =====
+{
+  // ---- Item 119: Desktop 1:1 /api/mobile/v1 Mapping, Masked Secret Guard, 409 scheduler_busy, Full Topology & 03:00 Study Cutoff ----
+  const parityRoutes: ReadonlyArray<[string, string, string]> = [
+    ["GET", "/api/status", "/api/mobile/v1/status"],
+    ["GET", "/api/integrations/maimemo/config", "/api/mobile/v1/integrations/maimemo/config"],
+    ["PUT", "/api/integrations/maimemo/config", "/api/mobile/v1/integrations/maimemo/config"],
+    ["POST", "/api/integrations/maimemo/test", "/api/mobile/v1/integrations/maimemo/test"],
+    ["GET", "/api/integrations/orca/config", "/api/mobile/v1/integrations/orca/config"],
+    ["PUT", "/api/integrations/orca/config", "/api/mobile/v1/integrations/orca/config"],
+    ["GET", "/api/integrations/telegram/config", "/api/mobile/v1/integrations/telegram/config"],
+    ["PUT", "/api/integrations/telegram/config", "/api/mobile/v1/integrations/telegram/config"],
+    ["POST", "/api/integrations/telegram/test", "/api/mobile/v1/integrations/telegram/test"],
+    ["GET", "/api/integrations/llm/config", "/api/mobile/v1/integrations/llm/config"],
+    ["PUT", "/api/integrations/llm/config", "/api/mobile/v1/integrations/llm/config"],
+    ["POST", "/api/integrations/llm/test", "/api/mobile/v1/integrations/llm/test"],
+    ["GET", "/api/system/schedulers", "/api/mobile/v1/system/schedulers"],
+    ["PUT", "/api/system/schedulers/daily_summary", "/api/mobile/v1/system/schedulers/daily_summary"],
+    ["POST", "/api/system/schedulers/obsidian_snapshot/run", "/api/mobile/v1/system/schedulers/obsidian_snapshot/run"],
+    ["GET", "/api/system/queues/failures?queue=all&limit=30", "/api/mobile/v1/system/queues/failures"],
+    ["POST", "/api/system/queues/background/retry", "/api/mobile/v1/system/queues/background/retry"],
+    ["POST", "/api/system/queues/analysis/clear-failed", "/api/mobile/v1/system/queues/analysis/clear-failed"],
+  ]
+  for (const [method, webPath, expectedMobilePath] of parityRoutes) {
+    const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath)
+    assert(
+      mapped.method === method
+        && mapped.path === expectedMobilePath
+        && !isWebOnlyDesktopApiPath(webPath),
+      `Item 119 desktop parity must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+    )
+  }
+
+  // Masked placeholder secret must NEVER be submitted to backend
+  assert(
+    isMaskedSecretPlaceholder("********")
+      && isMaskedSecretPlaceholder("****")
+      && !isMaskedSecretPlaceholder("real-token-1234567890"),
+    "isMaskedSecretPlaceholder must reject asterisk masks and allow real credentials",
+  )
+
+  let leakedMaskCall = false
+  const failMutator = async <T,>(): Promise<T> => {
+    leakedMaskCall = true
+    return {} as T
+  }
+  const maskedAttempts = [
+    () => updateMaimemoConfig({ apiKey: "********" }, { mutator: failMutator }),
+    () => testMaimemoConnection({ apiKey: "********" }, { mutator: failMutator }),
+    () => updateOrcaConfig({ syncToken: "********" }, { mutator: failMutator }),
+    () => updateTelegramConfig({ botToken: "********" }, { mutator: failMutator }),
+    () => updateLlmConfig({ apiKey: "********" }, { mutator: failMutator }),
+  ]
+  for (const attempt of maskedAttempts) {
+    let rejected = false
+    try {
+      await attempt()
+    } catch (error) {
+      rejected = error instanceof PersonaApiError && error.status === 400
+    }
+    assert(rejected && !leakedMaskCall, "Masked secret placeholder must be rejected client-side before sending HTTP request")
+  }
+
+  // Schedulers, Orca, Telegram, LLM API client contracts & 409 scheduler_busy handling
+  const busyErrText = describeSchedulerError(new PersonaApiError("scheduler_busy", 409), "fallback")
+  const vaultErrText = describeSchedulerError(new PersonaApiError("vault_required", 400), "fallback")
+  const parsedChatIdsOk = parseTelegramAllowedChatIds("-100123456, 789012, -100123456")
+  const parsedChatIdsBad = parseTelegramAllowedChatIds("0, abc")
+  assert(
+    busyErrText.includes("正在运行中")
+      && vaultErrText.includes("Vault")
+      && parsedChatIdsOk.valid
+      && parsedChatIdsOk.ids.length === 2
+      && parsedChatIdsOk.ids[0] === -100123456
+      && !parsedChatIdsBad.valid
+      && formatSchedulerLabel("daily_summary") === "每日总结定时任务"
+      && formatSchedulerLabel("obsidian_snapshot") === "Obsidian 快照定时任务"
+      && formatConfigSourceLabel("db") === "DB 覆盖"
+      && describeOrcaConfigError(new PersonaApiError("invalid_config", 400), "err").includes("16 字节")
+      && describeTelegramConfigError(new PersonaApiError("unconfigured", 400), "err").includes("Bot Token")
+      && describeLlmConfigError(new PersonaApiError("invalid_config", 400), "err").includes("新密钥"),
+    "Item 119 error formatters and Telegram chat ID parser must match management.md rules",
+  )
+
+  const mgmtCalls: Array<{ path: string; body: unknown }> = []
+  const schedUpdated = await updateSystemScheduler("daily_summary", { enabled: true, scheduleTime: "03:15" }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        id: "daily_summary",
+        enabled: true,
+        scheduleTime: "03:15",
+        lastRunAt: "2026-12-24 16:05:00",
+        lastStatus: "succeeded",
+        lastError: null,
+        nextRunAt: "2026-12-25T19:15:00.000Z",
+        source: { enabled: "db", scheduleTime: "db" },
+      } as T
+    },
+  })
+  const schedRun = await runSystemScheduler("obsidian_snapshot", {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        ok: true,
+        id: "obsidian_snapshot",
+        enabled: false,
+        scheduleTime: "00:15",
+        lastRunAt: "2026-12-25 00:00:00",
+        lastStatus: "succeeded",
+        lastError: null,
+        nextRunAt: null,
+        source: { enabled: "db", scheduleTime: "env" },
+      } as T
+    },
+  })
+  const tgTested = await testTelegramConnection({
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return { ok: true, username: "today_helper_bot", errorMessage: null } as T
+    },
+  })
+  const llmTested = await testLlmConnection({
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return { ok: true, status: "ok", latencyMs: 82, model: "deepseek-chat", errorMessage: null } as T
+    },
+  })
+  const orcaSaved = await updateOrcaConfig({ enabled: false, staleAfterSeconds: 600, syncToken: null }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        enabled: false,
+        configured: false,
+        staleAfterSeconds: 600,
+        maskedToken: null,
+        source: { enabled: "db", staleAfterSeconds: "db", syncToken: "db" },
+      } as T
+    },
+  })
+  const tgSaved = await updateTelegramConfig({ enabled: true, allowedChatIds: [-100123] }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        enabled: true,
+        configured: true,
+        status: "running",
+        maskedToken: "********",
+        maskedChatIds: ["********"],
+        note: "running",
+        requiresRestart: true,
+        source: { enabled: "db", botToken: "env", allowedChatIds: "db" },
+      } as T
+    },
+  })
+  const llmSaved = await updateLlmConfig({ model: "deepseek-chat", apiKey: null }, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      mgmtCalls.push({ path, body })
+      return {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        baseUrl: "https://api.deepseek.com/v1/chat/completions",
+        configured: false,
+        maskedApiKey: null,
+        source: { model: "db", baseUrl: "env", apiKey: "db" },
+      } as T
+    },
+  })
+  assert(
+    mgmtCalls[0]?.path === "/api/system/schedulers/daily_summary"
+      && schedUpdated?.scheduleTime === "03:15"
+      && mgmtCalls[1]?.path === "/api/system/schedulers/obsidian_snapshot/run"
+      && schedRun.ok === true
+      && tgTested.ok === true && tgTested.username === "today_helper_bot"
+      && llmTested.ok === true && llmTested.latencyMs === 82
+      && orcaSaved?.staleAfterSeconds === 600 && (mgmtCalls[4]?.body as { syncToken?: unknown })?.syncToken === null
+      && tgSaved?.requiresRestart === true
+      && llmSaved?.provider === "deepseek" && llmSaved.configured === false
+      && normalizeOrcaConfig(orcaSaved)?.enabled === false
+      && normalizeTelegramConfig(tgSaved)?.requiresRestart === true
+      && normalizeLlmConfig(llmSaved)?.model === "deepseek-chat"
+      && normalizeSchedulerList({ schedulers: [schedUpdated] }).length === 1,
+    "Item 119 management API helpers & normalizers must strictly align with management.md",
+  )
+
+  // Full 6-section desktop topology status normalization (zero "未上报")
+  const fullDesktopTopo = normalizeSystemStatus({
+    apiBaseUrl: "https://workbench.knotcloud.me/persona-api/",
+    workspaceUrl: "http://tauri.localhost",
+    statusPayload: {
+      status: "ok",
+      runtime: { apiListening: true, sqliteConnected: true, timeZone: "Asia/Shanghai" },
+      topology: {
+        maimemo: {
+          configured: true,
+          source: "db",
+          maskedKey: "********",
+          status: "ok",
+          lastSyncAt: "2026-12-26T02:30:00.000Z",
+          lastStatus: "ok",
+          errorMessage: null,
+          today: { finished: 45, total: 100, remaining: 55, fetchedAt: "2026-12-26T02:30:00.000Z" },
+          book: "英语一核心",
+          dailyGoal: 100,
+          cacheSeconds: 90,
+        },
+        orca: {
+          configured: true,
+          enabled: true,
+          status: "fresh",
+          lastSyncAt: "2026-12-26T02:40:00.000Z",
+          staleAfterSeconds: 900,
+          needsYou: 1,
+          inProgress: 2,
+          activeWorkers: 2,
+          errorMessage: null,
+        },
+        telegram: {
+          enabled: true,
+          configured: true,
+          status: "running",
+          maskedToken: "********",
+          maskedChatIds: ["********"],
+          note: "running",
+          requiresRestart: false,
+          source: { enabled: "db", botToken: "env", allowedChatIds: "db" },
+        },
+        llm: {
+          provider: "deepseek",
+          model: "deepseek-chat",
+          baseUrl: "https://api.deepseek.com/v1/chat/completions",
+          configured: true,
+          maskedApiKey: "********",
+          source: { model: "db", baseUrl: "env", apiKey: "db" },
+        },
+        schedulers: [
+          {
+            id: "daily_summary",
+            enabled: true,
+            scheduleTime: "00:05",
+            lastRunAt: "2026-12-25 16:05:00",
+            lastStatus: "succeeded",
+            lastError: null,
+            nextRunAt: "2026-12-26T16:05:00.000Z",
+            source: { enabled: "env", scheduleTime: "env" },
+          },
+          {
+            id: "obsidian_snapshot",
+            enabled: false,
+            scheduleTime: "23:30",
+            lastRunAt: null,
+            lastStatus: null,
+            lastError: null,
+            nextRunAt: null,
+            source: { enabled: "db", scheduleTime: "db" },
+          },
+        ],
+        queues: {
+          background: { pending: 0, failed: 1 },
+          analysis: { pending: 0, failed: 0 },
+          conversation: { pending: 0, failed: 0 },
+        },
+      },
+    },
+    readyPayload: null,
+    healthPayload: { ok: true },
+    failedJobs: [],
+  })
+  assert(
+    fullDesktopTopo.nodes.every((n) => n.badge !== "未上报")
+      && fullDesktopTopo.schedulerItems.length === 2
+      && fullDesktopTopo.llmConfig?.model === "deepseek-chat"
+      && fullDesktopTopo.telegramConfig?.status === "running"
+      && fullDesktopTopo.totalFailedQueues === 1,
+    "Full topology payload from Windows /api/mobile/v1/status must hydrate every node without 未上报 placeholders",
+  )
+
+  // 03:00 Study Day Cutoff alignment
+  const cutoffOverview = normalizeStudyOverview({
+    plan: {
+      id: "p1",
+      title: "2028 考研",
+      examYear: 2028,
+      examDate: "2027-12-18",
+      targetSchool: null,
+      targetMajor: null,
+      stage: "foundation",
+      dailyTargetMinutes: 360,
+      createdAt: "2026-12-25T00:00:00.000Z",
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    },
+    dayCutoffHour: 3,
+    currentStudyDate: "2026-12-25",
+    daysUntilExam: 358,
+    subjects: [],
+    activeSemester: null,
+    todayBlocks: [],
+    todayCourses: [],
+    weekSummary: { weekStart: "2026-12-21", weekEnd: "2026-12-27", scheduledBlocks: 0, doneBlocks: 0, scheduledMinutes: 0, doneMinutes: 0 },
+    streakDays: 3,
+  })
+  assert(
+    cutoffOverview !== null
+      && cutoffOverview.dayCutoffHour === 3
+      && cutoffOverview.currentStudyDate === "2026-12-25"
+      && resolveEffectiveStudyDate(cutoffOverview, "2026-12-26") === "2026-12-25"
+      && resolveEffectiveStudyDate(null, "2026-12-26") === "2026-12-26"
+      && formatStudyCutoffBadge(cutoffOverview.dayCutoffHour) === "03:00 切日",
+    "Study overview must honor backend dayCutoffHour=3 and currentStudyDate over local calendar date after midnight",
+  )
+
+  // ---- Item 124: Obsidian Hotkeys, Platform Formatting, Conflict Detection/Resolution, IME & Input Anti-Misfire ----
+  assert(
+    formatHotkeyDisplay("Mod+K", "windows") === "Ctrl K"
+      && formatHotkeyDisplay("Mod+K", "mac") === "⌘ K"
+      && formatHotkeyDisplay("Mod+Shift+L", "windows") === "Ctrl Shift L"
+      && formatHotkeyDisplay("Mod+Shift+L", "mac") === "⌘ ⇧ L"
+      && formatHotkeyDisplay("Alt+N", "windows") === "Alt N"
+      && formatHotkeyDisplay("Alt+N", "mac") === "⌥ N"
+      && formatHotkeyDisplay(null, "windows") === "",
+    "Platform hotkey formatting must render Windows Ctrl/Alt/Shift and macOS ⌘/⌥/⇧ accurately",
+  )
+
+  const hkStore = new Map<string, string>()
+  const hkMockStorage: Pick<Storage, "getItem" | "setItem"> = {
+    getItem: (k) => hkStore.get(k) ?? null,
+    setItem: (k, v) => { hkStore.set(k, v) },
+  }
+  const custom1 = setCommandHotkey({}, "toggle-theme", "Mod+K") // intentional conflict with global-search
+  saveHotkeyOverrides(custom1, hkMockStorage, null)
+  const reloadedHk = readHotkeyOverrides(hkMockStorage)
+  const conflictsAfter = findHotkeyConflicts(reloadedHk)
+  const themeConflicts = getConflictsForCommand(reloadedHk, "toggle-theme")
+  const resolvedHk = overrideCommandHotkeyResolvingConflicts(reloadedHk, "toggle-theme", "Mod+K")
+  const clearedHk = clearCommandHotkey(resolvedHk, "quick-capture")
+  const resetOneHk = resetCommandHotkey(clearedHk, "toggle-theme")
+  const resetAllHk = resetAllHotkeys()
+  assert(
+    reloadedHk["toggle-theme"] === "Mod+K"
+      && (conflictsAfter["Mod+K"]?.length ?? 0) === 2
+      && themeConflicts.includes("global-search")
+      && getEffectiveHotkeys(resolvedHk)["toggle-theme"] === "Mod+K"
+      && getEffectiveHotkeys(resolvedHk)["global-search"] === null
+      && Object.keys(findHotkeyConflicts(resolvedHk)).length === 0
+      && getEffectiveHotkeys(clearedHk)["quick-capture"] === null
+      && getEffectiveHotkeys(resetOneHk)["toggle-theme"] === "Mod+Shift+D"
+      && getEffectiveHotkeys(resetAllHk)["global-search"] === "Mod+K"
+      && filterHotkeyCommands("palette", {}, "windows").some((c) => c.id === "command-palette"),
+    "Hotkey persistence, conflict detection, one-click conflict override, clear, and reset must work deterministically",
+  )
+
+  // IME composing, input anti-misfire, and recording pause
+  assert(
+    matchHotkeyCommand(
+      { key: "k", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: true },
+      {},
+      "windows",
+    ) === null
+      && matchHotkeyCommand(
+        { key: "Process", keyCode: 229, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        {},
+        "windows",
+      ) === null
+      && matchHotkeyCommand(
+        { key: "n", code: "KeyN", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false, target: { tagName: "INPUT" } },
+        {},
+        "windows",
+      ) === null
+      && matchHotkeyCommand(
+        { key: "p", code: "KeyP", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, target: { tagName: "TEXTAREA" } },
+        {},
+        "windows",
+      ) === "command-palette"
+      && matchHotkeyCommand(
+        { key: "k", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, target: { tagName: "INPUT" } },
+        {},
+        "windows",
+      ) === "global-search"
+      && matchHotkeyCommand(
+        { key: "k", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        {},
+        "windows",
+        { recording: true },
+      ) === null,
+    "Hotkey matcher must block IME composing, block non-global shortcuts in inputs, allow global Mod+K/Mod+P in inputs, and pause while recording",
+  )
+  setHotkeyRecordingActive(true)
+  assert(
+    matchHotkeyCommand(
+      { key: "p", code: "KeyP", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      {},
+      "windows",
+    ) === null,
+    "Global recording lock must pause hotkey execution",
+  )
+  setHotkeyRecordingActive(false)
+
+  // ---- Item 126: Sidebar Sessions Restoration, Section Swap, Pin + Drag Reorder, Today Card Reorder & Collapse ----
+  const pinItems = [
+    { id: "a", title: "A" },
+    { id: "b", title: "B" },
+    { id: "c", title: "C" },
+    { id: "d", title: "D" },
+    { id: "e", title: "E (new)" },
+  ]
+  const sortedItems = sortWithPinAndOrder(pinItems, (x) => x.id, ["c", "b"], ["b", "c", "d", "a"])
+  const reorderedSamePinned = reorderSidebarItemIds(["b", "c", "d", "a", "e"], ["c", "b"], "c", "b")
+  const reorderedCrossZone = reorderSidebarItemIds(["b", "c", "d", "a", "e"], ["c", "b"], "d", "b")
+  assert(
+    sortedItems.map((x) => x.id).join(",") === "b,c,d,a,e"
+      && reorderedSamePinned?.join(",") === "c,b,d,a,e"
+      && reorderedCrossZone === null
+      && swapSidebarSectionOrder(["sessions", "projects"]).join(",") === "projects,sessions"
+      && normalizeSidebarSectionOrder(["projects"]).join(",") === "projects,sessions",
+    "sortWithPinAndOrder and reorderSidebarItemIds must keep pinned zone on top, allow independent reordering, preserve new items, and swap sections cleanly",
+  )
+
+  // Today cards same-column reorder, cross-column move, collapse & persistence
+  const colStore = new Map<string, string>()
+  const colMockStorage: Pick<Storage, "getItem" | "setItem"> = {
+    getItem: (k) => colStore.get(k) ?? null,
+    setItem: (k, v) => { colStore.set(k, v) },
+  }
+  const sameColMoved = moveTodayCard(defaultWorkspaceAppearance.todayColumnCards, "followup", "left", 0)
+  const crossColMoved = moveTodayCard(sameColMoved, "calendar", "left", 1)
+  updateWorkspaceTodayColumnCards(crossColMoved, colMockStorage, null)
+  toggleWorkspaceTodayCardCollapsed("summary", colMockStorage, null)
+  updateWorkspaceSidebarSectionOrder(["projects", "sessions"], colMockStorage, null)
+  updateWorkspaceSidebarSessionsCollapsed(true, colMockStorage, null)
+  toggleWorkspaceSidebarPin("sessions", "personal:s2", colMockStorage, null)
+  updateWorkspaceSidebarItemOrder("sessions", ["personal:s2", "personal:main"], colMockStorage, null)
+  const persisted126 = readWorkspaceAppearance(colMockStorage)
+  assert(
+    sameColMoved.left[0] === "followup"
+      && crossColMoved.left.includes("calendar")
+      && !crossColMoved.right.includes("calendar")
+      && (crossColMoved.left.length + crossColMoved.right.length) === 5
+      && normalizeTodayColumnCards({ left: ["todos"], right: [] }).left.length
+        + normalizeTodayColumnCards({ left: ["todos"], right: [] }).right.length === 5
+      && normalizeCollapsedTodayCards(["summary", "summary", "invalid" as never]).join(",") === "summary"
+      && persisted126.todayColumnCards.left.includes("calendar")
+      && persisted126.collapsedTodayCards.includes("summary")
+      && persisted126.sidebarSectionOrder.join(",") === "projects,sessions"
+      && persisted126.sidebarSessionsCollapsed === true
+      && persisted126.pinnedSessionIds.includes("personal:s2")
+      && persisted126.sessionOrder[0] === "personal:s2",
+    "Today card same/cross-column moves, collapse state, and sidebar section/pin/order preferences must persist cleanly",
+  )
+
+  // UI wiring & zero window.confirm / alert / prompt across all v1.5.0 files
+  const hotkeysSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "hotkeys.ts"), "utf-8")
+  const commandPaletteSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "CommandPaletteModal.tsx"), "utf-8")
+  const hotkeysHelpSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "HotkeysHelpModal.tsx"), "utf-8")
+  const hotkeysSettingsSource = readFileSync(join(workspaceRoot, "src", "features", "hotkeys", "HotkeysSettingsPanel.tsx"), "utf-8")
+  const topologyPanelSource = readFileSync(join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"), "utf-8")
+  assert(
+    systemPage.includes('id: "hotkeys"')
+      && systemPage.includes("<HotkeysSettingsPanel")
+      && systemPage.includes("<TopologyControlPanel")
+      && systemPage.includes("data-topology-interactive")
+      && applicationFrame.includes("<CommandPaletteModal")
+      && applicationFrame.includes("<HotkeysHelpModal")
+      && applicationFrame.includes('data-hotkey-badge="global-search"')
+      && workspaceSidebar.includes("sidebar-sessions-section")
+      && !workspaceSidebar.includes("sidebar-devices-section")
+      && workspaceSidebar.includes("sortWithPinAndOrder")
+      && workspaceSidebar.includes("data-pin-toggle")
+      && overview.includes("moveTodayCard")
+      && overview.includes("today-card-drag-grip")
+      && overview.includes("data-move-card-col"),
+    "All v1.5.0 UI surfaces (interactive topology, hotkeys tab, command palette, sidebar sessions+pin+reorder, today card reorder) must be wired cleanly",
+  )
+  for (const [label, src] of [
+    ["hotkeys.ts", hotkeysSource],
+    ["CommandPaletteModal.tsx", commandPaletteSource],
+    ["HotkeysHelpModal.tsx", hotkeysHelpSource],
+    ["HotkeysSettingsPanel.tsx", hotkeysSettingsSource],
+    ["TopologyControlPanel.tsx", topologyPanelSource],
+    ["SystemWorkspacePage.tsx", systemPage],
+    ["WorkspaceSidebar.tsx", workspaceSidebar],
     ["WorkspaceOverview.tsx", overview],
   ] as const) {
     assert(
