@@ -54,7 +54,7 @@ interface ConversationApi {
   suspend fun archiveConversation(@Path("id") id: String): ArchiveReceipt
 }
 
-interface MobileApi : TodoApi, ChatApi, ConversationApi, MemoryApi, StudyApi {
+interface MobileApi : TodoApi, ChatApi, ConversationApi, MemoryApi, StudyApi, ProjectApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit

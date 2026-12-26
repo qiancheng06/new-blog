@@ -5,7 +5,22 @@ import retrofit2.http.*
 
 interface StudyApi {
   @GET("api/mobile/v1/study/overview")
-  suspend fun studyOverview(@Query("date") date: String): StudyOverview
+  suspend fun studyOverview(@Query("date") date: String? = null): StudyOverview
+
+  @GET("api/mobile/v1/study/maimemo/diagnosis")
+  suspend fun diagnosis(@Query("refresh") refresh: Int? = null): Diagnosis
+
+  @GET("api/mobile/v1/study/outline")
+  suspend fun outline(@Query("subjectId") subjectId: String): Outline
+
+  @POST("api/mobile/v1/study/outline/nodes")
+  suspend fun addNode(@Body request: NodeChange)
+
+  @PATCH("api/mobile/v1/study/outline/nodes/{id}")
+  suspend fun patchNode(@Path("id") id: String, @Body request: NodeChange)
+
+  @DELETE("api/mobile/v1/study/outline/nodes/{id}")
+  suspend fun deleteNode(@Path("id") id: String)
 
   @GET("api/mobile/v1/study/maimemo")
   suspend fun maimemo(@Query("refresh") refresh: Int? = null): MaimemoResponse
@@ -20,7 +35,7 @@ interface StudyApi {
   suspend fun patchPlan(@Body change: StageChange): PlanResponse
 
   @PATCH("api/mobile/v1/study/subjects/{id}")
-  suspend fun patchSubject(@Path("id") id: String, @Body change: UnitChange): SubjectResponse
+  suspend fun patchSubject(@Path("id") id: String, @Body change: ActivationChange): SubjectResponse
 
   @GET("api/mobile/v1/study/blocks")
   suspend fun studyBlocks(@Query("startDate") startDate: String, @Query("endDate") endDate: String): StudyDay
@@ -45,7 +60,10 @@ interface StudyApi {
 
 @Serializable data class StudySubject(
   val id: String, val key: String, val name: String, val color: String, val weeklyTargetMinutes: Int,
-  val unitLabel: String, val totalUnits: Int, val completedUnits: Int, val archived: Boolean,
+  val archived: Boolean = false,
+  val activationState: String? = null, val totalNodes: Int? = null,
+  val lectureDoneCount: Int? = null, val practiceDoneCount: Int? = null, val reviewDoneCount: Int? = null,
+  val needsReviewCount: Int? = null, val weightedProgressPercent: Int? = null,
   // The PATCH receipt omits the statistics returned by overview.
   val weekDoneMinutes: Int = 0, val weekScheduledMinutes: Int = 0, val totalDoneMinutes: Int = 0,
 )
@@ -72,7 +90,7 @@ interface StudyApi {
 @Serializable data class StudyOverview(
   val plan: StudyPlan, val daysUntilExam: Int, val subjects: List<StudySubject>,
   val todayBlocks: List<StudyBlock>, val todayCourses: List<StudyCourse>, val weekSummary: StudyWeek,
-  val streakDays: Int,
+  val streakDays: Int, val currentStudyDate: String? = null, val dayCutoffHour: Int? = null,
   val maimemo: OverviewMaimemo? = null, val carryover: BlockCarryover? = null,
 ) {
   val pending get() = carryover?.takeIf { it.unfinishedCount > 0 && it.unfinishedMinutes != null && it.blocks.isNotEmpty() }
@@ -102,7 +120,7 @@ interface StudyApi {
 )
 
 @Serializable data class StageChange(val stage: String)
-@Serializable data class UnitChange(val completedUnits: Int)
+@Serializable data class ActivationChange(val activationState: String)
 @Serializable data class PlanResponse(val plan: StudyPlan)
 @Serializable data class SubjectResponse(val subject: StudySubject)
 @Serializable data class BlockResponse(val block: StudyBlock)
@@ -111,7 +129,7 @@ interface StudyApi {
 @Serializable data class BlockWrite(
   val subjectId: String? = null, val title: String? = null, val date: String? = null,
   val startsAt: String? = null, val endsAt: String? = null, val status: String? = null,
-  val incrementUnits: Int? = null, val allowOverlap: Boolean? = null,
+  val allowOverlap: Boolean? = null,
 )
 
 @Serializable data class StudyConflict(val type: String, val id: String, val startsAt: String, val endsAt: String)
@@ -122,4 +140,23 @@ interface StudyApi {
 @Serializable data class GeneratedSchedule(
   val dryRun: Boolean, val startDate: String, val endDate: String,
   val blocks: List<StudyBlock>, val generatedMinutes: Int,
+)
+
+@Serializable data class Outline(val subjectId: String, val nodes: List<OutlineNode?>? = null) {
+  val roots get() = nodes.orEmpty().filterNotNull().filter { it.valid && it.parentId == null }
+}
+
+@Serializable data class OutlineNode(
+  val id: String? = null, val title: String? = null, val parentId: String? = null,
+  val lectureDone: Boolean? = null, val practiceDone: Boolean? = null, val reviewDone: Boolean? = null,
+  val needsReview: Boolean? = null, val notes: String? = null, val children: List<OutlineNode?>? = null,
+) {
+  val valid get() = !id.isNullOrBlank() && !title.isNullOrBlank()
+  val chapters get() = children.orEmpty().filterNotNull().filter { it.valid && it.parentId == id }
+}
+
+@Serializable data class NodeChange(
+  val subjectId: String? = null, val parentId: String? = null, val title: String? = null,
+  val lectureDone: Boolean? = null, val practiceDone: Boolean? = null, val reviewDone: Boolean? = null,
+  val needsReview: Boolean? = null, val notes: String? = null,
 )

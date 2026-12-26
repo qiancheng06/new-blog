@@ -4,6 +4,8 @@ import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -96,7 +98,7 @@ internal fun StudyCard(item: AgendaItem.Block, subject: StudySubject?, study: St
   }
   if (deleting) AlertDialog(
     onDismissRequest = { deleting = false }, title = { Text("删除学习块？") },
-    text = { Text("「${block.title}」将从计划中移除，已记入的单元数会保留。") },
+    text = { Text("「${block.title}」将从计划中移除。") },
     confirmButton = { TextButton(onClick = { deleting = false; study.delete(block) }, enabled = enabled) {
       Text("删除", color = colors.error)
     } },
@@ -118,7 +120,7 @@ internal fun StudyNotice(study: Study, state: StudyState) {
 
 @Composable
 internal fun MaimemoRow(state: StudyState, retry: () -> Unit) {
-  val day = state.dates?.wordDay ?: return
+  val day = state.current?.today ?: return
   var expanded by rememberSaveable(day) { mutableStateOf(false) }
   Column(Modifier.fillMaxWidth()) {
     state.maimemo?.let { display ->
@@ -168,13 +170,24 @@ internal fun CarryoverCard(pending: BlockCarryover, study: Study, enabled: Boole
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOverview, back: () -> Unit) {
+internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOverview, wide: Boolean, back: () -> Unit) {
+  LaunchedEffect(study) { study.openDetails() }
   val colors = MaterialTheme.colorScheme
-  val dates = state.dates ?: return
+  val dates = state.current ?: return
   val week = overview.weekSummary
-  val first = overview.subjects.firstOrNull { !it.archived }
-  LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+  val first = state.focus
+  val left = rememberLazyListState()
+  val right = rememberLazyListState()
+  val outline: LazyListScope.() -> Unit = {
+    outlineItems(study, state)
+    item { Text("今日计划 · ${overview.plannedMinutes} 分钟", style = MaterialTheme.typography.titleMedium) }
+    items(overview.todayBlocks, key = { "block-${it.id}" }) { block ->
+      StudyCard(block.agendaItem(), overview.subjects.find { it.id == block.subjectId }, study, state.ready)
+    }
+  }
+  val summary: LazyListScope.() -> Unit = {
     item {
       Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回 Today") }
@@ -188,7 +201,7 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("距初试 ${overview.daysUntilExam} 天", style = MaterialTheme.typography.headlineMedium)
           Text("初试 ${overview.plan.examDate} · 连续学习 ${overview.streakDays} 天", style = MaterialTheme.typography.bodyMedium)
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((key, label) in listOf("foundation" to "基础", "reinforcement" to "强化", "sprint" to "冲刺")) {
               val active = overview.plan.stage == key
               FilterChip(active, { if (!active) study.stage(key) }, { Text(label) }, enabled = state.ready,
@@ -201,15 +214,25 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
     }
     item {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Button({ study.preview(false) }, Modifier.weight(1f), enabled = state.ready) { Text("一键排今日") }
-        Button({ study.preview(true) }, Modifier.weight(1f), enabled = state.ready) { Text("一键排本周") }
+        Button({ study.preview(false) }, Modifier.weight(1f), enabled = state.ready) { Text("排今日") }
+        Button({ study.preview(true) }, Modifier.weight(1f), enabled = state.ready) { Text("排本周") }
       }
-      OutlinedButton(onClick = { first?.let { study.edit(BlockDraft(dates.selected, it.id)) } },
+      OutlinedButton(onClick = { first?.let { study.edit(BlockDraft(dates.today, it.id)) } },
         modifier = Modifier.fillMaxWidth(), enabled = state.ready && first != null) {
         Text("＋ 手动新增学习块")
       }
-      if (dates.server != dates.device) Text("排程按 ${dates.server} · 今日 ${dates.today}", style = MaterialTheme.typography.bodyMedium)
+      Text("学习日 ${dates.today} · 上海 ${(overview.dayCutoffHour ?: 3).toString().padStart(2, '0')}:00 切换", style = MaterialTheme.typography.bodyMedium)
     }
+    item {
+      Text("本周学习 · ${week.doneMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
+      Text("${week.weekStart} 至 ${week.weekEnd} · 完成 ${week.doneBlocks}/${week.scheduledBlocks} 块",
+        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+      if (first == null) Text("暂无可排程的科目")
+    }
+    items(overview.subjects.sortedBy { it.activationState != "active" }, key = { "subject-${it.id}" }) {
+      SubjectCard(it, study, state)
+    }
+    if (state.diagnosis != null || state.readingDiagnosis) item { DiagnosisCard(study, state) }
     if (state.showMaimemo) {
       item {
         Card { Box(Modifier.padding(16.dp)) { MaimemoRow(state, study::retryProgress) } }
@@ -218,37 +241,16 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
     overview.pending?.let { pending ->
       item { CarryoverCard(pending, study, state.ready, compact = false) }
     }
-    item { Text("今日计划 · ${overview.plannedMinutes} 分钟", style = MaterialTheme.typography.titleMedium) }
-    items(overview.todayBlocks, key = { "block-${it.id}" }) { block ->
-      StudyCard(block.agendaItem(), overview.subjects.find { it.id == block.subjectId }, study, state.ready)
+  }
+  val inset = PaddingValues(if (wide) 10.dp else 16.dp)
+  val gap = Arrangement.spacedBy(12.dp)
+  Row(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.weight(.48f), state = left, contentPadding = inset, verticalArrangement = gap) {
+      summary()
+      if (!wide) outline()
     }
-    item {
-      Text("本周学习 · ${week.doneMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
-      Text("${week.weekStart} 至 ${week.weekEnd} · 完成 ${week.doneBlocks}/${week.scheduledBlocks} 块",
-        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-      if (first == null) Text("暂无可排程的科目")
-    }
-    items(overview.subjects, key = { it.id }) { subject ->
-      Surface(shape = RoundedCornerShape(16.dp), color = colors.surface) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-          Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Box(Modifier.size(10.dp).background(marker(subject.color), CircleShape))
-              Text(subject.name + if (subject.archived) "（已归档）" else "", Modifier.padding(start = 8.dp),
-                style = MaterialTheme.typography.titleMedium)
-            }
-            Text("本周 ${subject.weekDoneMinutes}/${subject.weeklyTargetMinutes} 分钟 · ${subject.completedUnits}/${subject.totalUnits} ${subject.unitLabel}",
-              style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            LinearProgressIndicator(progress = { subject.completedUnits.toFloat() / subject.totalUnits },
-              Modifier.fillMaxWidth(), color = marker(subject.color), trackColor = colors.surfaceVariant)
-          }
-          FilledTonalButton(onClick = { study.increment(subject) }, contentPadding = PaddingValues(horizontal = 16.dp),
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.primaryContainer,
-              contentColor = colors.onPrimaryContainer),
-            enabled = state.ready && !subject.archived && subject.completedUnits < subject.totalUnits) { Text("+1") }
-        }
-      }
-    }
+    if (wide) LazyColumn(Modifier.weight(.52f), state = right, contentPadding = inset, verticalArrangement = gap,
+      content = outline)
   }
 }
 
@@ -300,8 +302,7 @@ private fun BlockEditor(study: Study, state: StudyState, draft: BlockDraft) {
       } else Text(subject?.name.orEmpty())
       OutlinedTextField(draft.title, { study.edit(draft.copy(title = it)) }, label = { Text("标题（默认科目名）") },
         enabled = state.ready, isError = draft.title.trim().length > 80, maxLines = 3)
-      Text(if (draft.original?.dayOffset == 1) "原时段在次日，调整日期或时间后按所选日保存 · $zone"
-        else "同日时段 · $zone", color = colors.onSurfaceVariant)
+      Text("选择学习日 · 03:00 前开始的时段在次日 · $zone", color = colors.onSurfaceVariant)
       TextButton(onClick = { datePicker = true }, enabled = state.ready) { Text(draft.date.toString()) }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StudyTime("开始", draft.from, state.ready) { study.edit(draft.copy(from = it)) }

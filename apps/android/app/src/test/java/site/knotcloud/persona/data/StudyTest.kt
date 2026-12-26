@@ -19,7 +19,7 @@ class StudyTest {
   private val monday = LocalDate.parse("2027-03-01")
   private val dates = StudyDates(monday, monday, zone, zone)
   private val json = createJson()
-  private val subject = StudySubject("s1", "math1", "数学一", "#4A6349", 900, "讲", 36, 0, false)
+  private val subject = StudySubject("s1", "math1", "数学一", "#4A6349", 900, false)
   private val block = StudyBlock("b", "s1", "数学一", monday.toString(),
     "2027-03-01T08:00:00+08:00", "2027-03-01T09:00:00+08:00", 60, "scheduled", "manual")
   private val course = StudyCourse("demo:2027-02-26", "demo", "控制原理", "教室 101", monday.toString(),
@@ -50,6 +50,24 @@ class StudyTest {
       respond(json.encodeToString(overview))
       assertEquals(overview, api.studyOverview("2027-03-01"))
       check("GET", "overview?date=2027-03-01")
+      respond(json.encodeToString(overview))
+      api.studyOverview()
+      check("GET", "overview")
+      respond("""{"subjectId":"s1","nodes":[]}""")
+      api.outline("s1")
+      check("GET", "outline?subjectId=s1")
+      respond("{}", 201)
+      api.addNode(NodeChange(subjectId = "s1", parentId = "m", title = "章节"))
+      check("POST", "outline/nodes", """{"subjectId":"s1","parentId":"m","title":"章节"}""")
+      respond("{}")
+      api.patchNode("n", NodeChange(reviewDone = false))
+      check("PATCH", "outline/nodes/n", """{"reviewDone":false}""")
+      respond("{}")
+      api.deleteNode("n")
+      check("DELETE", "outline/nodes/n")
+      respond("""{"status":"unconfigured"}""")
+      api.diagnosis(1)
+      check("GET", "maimemo/diagnosis?refresh=1")
       respond(progressBody)
       assertEquals(41, api.maimemo().progress!!.finished)
       check("GET", "maimemo")
@@ -79,9 +97,9 @@ class StudyTest {
       api.patchPlan(StageChange("reinforcement"))
       check("PATCH", "plan", """{"stage":"reinforcement"}""")
       respond("""{"subject":{"id":"s1","planId":"p","key":"math1","name":"数学一","color":"#4A6349",
-        "weeklyTargetMinutes":900,"unitLabel":"讲","totalUnits":36,"completedUnits":1,"archived":false}}""")
-      assertEquals(1, api.patchSubject("s1", UnitChange(1)).subject.completedUnits)
-      check("PATCH", "subjects/s1", """{"completedUnits":1}""")
+        "weeklyTargetMinutes":900,"activationState":"active","archived":false}}""")
+      assertEquals("active", api.patchSubject("s1", ActivationChange("active")).subject.activationState)
+      check("PATCH", "subjects/s1", """{"activationState":"active"}""")
       respond("""{"blocks":[${json.encodeToString(block)}],"courses":[${json.encodeToString(course)}],"freeSlots":[]}""")
       assertEquals(course, api.studyBlocks("2027-03-01", "2027-03-01").courses.single())
       check("GET", "blocks?startDate=2027-03-01&endDate=2027-03-01")
@@ -89,8 +107,8 @@ class StudyTest {
       api.createBlock(BlockDraft(monday, "s1").request(zone)!!)
       check("POST", "blocks", """{"subjectId":"s1","date":"2027-03-01","startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}""")
       respond(json.encodeToString(BlockResponse(block)))
-      api.patchBlock("b", BlockWrite(status = "done", incrementUnits = 1))
-      check("PATCH", "blocks/b", """{"status":"done","incrementUnits":1}""")
+      api.patchBlock("b", BlockWrite(status = "done"))
+      check("PATCH", "blocks/b", """{"status":"done"}""")
       respond("""{"deleted":true,"id":"b"}""")
       assertTrue(api.deleteBlock("b").deleted)
       check("DELETE", "blocks/b")
@@ -141,10 +159,19 @@ class StudyTest {
     assertEquals(CalendarRange(monday, monday.plusDays(1)), dates.copy(device = ZoneOffset.UTC).range)
     assertEquals("08:00–09:00", agenda(monday, ZoneOffset.UTC, emptyList(), StudyDay(listOf(block), emptyList())).single().label)
     assertNull(BlockDraft(monday, "s1", to = LocalTime.of(7, 30)).request(zone))
-    assertNull(BlockDraft(LocalDate.parse("2027-03-14"), "s1", from = LocalTime.of(2, 30)).request(ZoneId.of("America/New_York")))
+    val early = BlockDraft(monday, "s1", from = LocalTime.of(2, 30), to = LocalTime.of(3, 30)).request(zone)
+    assertEquals("2027-03-01", early?.date)
+    assertEquals("2027-03-02T02:30:00+08:00", early?.startsAt)
+    // The 02:30 slot of the March 13 study day falls in the March 14 DST gap.
+    assertNull(BlockDraft(LocalDate.parse("2027-03-13"), "s1", from = LocalTime.of(2, 30)).request(ZoneId.of("America/New_York")))
   }
 
   private open inner class Api : StudyApi {
+    override suspend fun diagnosis(refresh: Int?): Diagnosis = throw error(404)
+    override suspend fun outline(subjectId: String): Outline = throw error(404)
+    override suspend fun addNode(request: NodeChange): Unit = throw error(404)
+    override suspend fun patchNode(id: String, request: NodeChange): Unit = throw error(404)
+    override suspend fun deleteNode(id: String): Unit = throw error(404)
     val requests = mutableListOf<GenerateRequest>()
     val changes = mutableListOf<BlockWrite>()
     override suspend fun maimemo(refresh: Int?): MaimemoResponse = throw error(404)
@@ -155,7 +182,7 @@ class StudyTest {
     var plan = overview.plan
     var math = subject
 
-    override suspend fun studyOverview(date: String): StudyOverview {
+    override suspend fun studyOverview(date: String?): StudyOverview {
       reads++
       return overview.copy(plan = plan, todayBlocks = listOf(current),
         subjects = listOf(math.copy(weekDoneMinutes = if (current.status == "done") 60 else 0)))
@@ -166,8 +193,8 @@ class StudyTest {
       plan = plan.copy(stage = change.stage)
       return PlanResponse(plan)
     }
-    override suspend fun patchSubject(id: String, change: UnitChange): SubjectResponse {
-      math = math.copy(completedUnits = change.completedUnits)
+    override suspend fun patchSubject(id: String, change: ActivationChange): SubjectResponse {
+      math = math.copy(activationState = change.activationState)
       return SubjectResponse(math)
     }
     override suspend fun createBlock(value: BlockWrite): BlockResponse {
@@ -205,7 +232,7 @@ class StudyTest {
     for (action in CarryAction.entries) {
       val writes = mutableListOf<CarryRequest>()
       val api = object : Api() {
-        override suspend fun studyOverview(date: String) = super.studyOverview(date)
+        override suspend fun studyOverview(date: String?) = super.studyOverview(date)
           .copy(carryover = pending.takeIf { writes.isEmpty() })
         override suspend fun carryBlock(id: String, request: CarryRequest): CarryReceipt {
           assertEquals("a", id)
@@ -230,7 +257,7 @@ class StudyTest {
 
   @Test fun batchKeepsUnplacedReasonAndReloadsTodayOnce() = runTest {
     val api = object : Api() {
-      override suspend fun studyOverview(date: String) = super.studyOverview(date).copy(
+      override suspend fun studyOverview(date: String?) = super.studyOverview(date).copy(
         carryover = if (reads == 1) pending else BlockCarryover(1, 40, pending.blocks.drop(1)))
       override suspend fun carryBatch(request: BatchRequest): BatchReceipt {
         assertEquals(BatchRequest("2027-03-01", listOf("a", "c")), request)
@@ -260,7 +287,7 @@ class StudyTest {
       java.io.IOException() to "结果未知",
     )) {
       val api = object : Api() {
-        override suspend fun studyOverview(date: String) = super.studyOverview(date).copy(carryover = pending)
+        override suspend fun studyOverview(date: String?) = super.studyOverview(date).copy(carryover = pending)
         override suspend fun carryBlock(id: String, request: CarryRequest): CarryReceipt = throw failure
       }
       val study = Study(this, api)
@@ -336,7 +363,7 @@ class StudyTest {
     val gate = CompletableDeferred<Unit>()
     val api = object : Api() {
       var remaining = 0
-      override suspend fun studyOverview(date: String): StudyOverview {
+      override suspend fun studyOverview(date: String?): StudyOverview {
         if (remaining > 0) gate.await()
         return cold
       }
@@ -393,8 +420,8 @@ class StudyTest {
     assertTrue(study.state.value.maimemo!!.text.contains("41/100"))
   }
 
-  @Test fun rhythmUsesOneAmBoundaryAndNeverAddsTimeBoxes() {
-    val midnight = monday.atTime(0, 59).atZone(zone)
+  @Test fun rhythmUsesThreeAmBoundaryAndNeverAddsTimeBoxes() {
+    val midnight = monday.atTime(2, 59).atZone(zone)
     val sunday = referenceRhythm(midnight.wordDay())
     assertEquals("周日纯复习 · 3 段共 95 分钟", sunday.first())
     assertEquals(4, sunday.size)
@@ -417,7 +444,7 @@ class StudyTest {
         """{"configured":true,"status":"$status","errorMessage":"private detail"}""").display()
       assertTrue(failure.retry && failure.text.contains(expected))
       assertFalse(failure.text.contains("private") || failure.text.contains("0/0"))
-      assertEquals("${ok.display().text} · 缓存 12-24 17:54", ok.copy(status = status, stale = true).display(zone).text)
+      assertEquals("${ok.display().text} · 过期缓存（可能非今日） 12-24 17:54", ok.copy(status = status, stale = true).display(zone).text)
     }
   }
 
@@ -458,11 +485,11 @@ class StudyTest {
     assertEquals(listOf("done", "scheduled", "skipped", "scheduled").map { BlockWrite(status = it) }, api.changes)
     study.stage("sprint")
     runCurrent()
-    study.increment(subject)
-    study.increment(subject)
+    study.activate(subject, "active")
+    study.activate(subject, "active")
     runCurrent()
     assertEquals("sprint", study.state.value.overview!!.plan.stage)
-    assertEquals(1, study.state.value.overview!!.subjects.single().completedUnits)
+    assertEquals("active", study.state.value.overview!!.subjects.single().activationState)
     assertEquals(7, api.reads)
   }
 
@@ -560,7 +587,7 @@ class StudyTest {
     assertEquals(StudyState(), demo.state.value)
     val api = object : Api() {
       var available = false
-      override suspend fun studyOverview(date: String): StudyOverview {
+      override suspend fun studyOverview(date: String?): StudyOverview {
         if (!available) throw error(404)
         return super.studyOverview(date)
       }
@@ -618,5 +645,121 @@ class StudyTest {
     study.show(dates)
     delay(150)
     assertEquals(StudyState(), study.state.value)
+  }
+
+  @Test fun threeStepsAndMissingNodesStayIndependent() {
+    val tree = json.decodeFromString<Outline>("""{"subjectId":"s1","nodes":[null,{},{
+      "id":"a","title":"模块","lectureDone":true,"children":[null,{"id":"n","parentId":"a","title":"章",
+      "lectureDone":false,"practiceDone":true,"reviewDone":true,"needsReview":true}]}]}""")
+    val root = tree.roots.single()
+    assertEquals(true, root.lectureDone)
+    assertNull(root.reviewDone)
+    val child = root.chapters.single()
+    assertEquals(listOf(false, true, true, true),
+      listOf(child.lectureDone, child.practiceDone, child.reviewDone, child.needsReview))
+    assertTrue(json.decodeFromString<Outline>("""{"subjectId":"s1","nodes":null}""").roots.isEmpty())
+  }
+
+  @Test fun diagnosisDiscardsOnConflictAndOnlyReReadsOnce() = runTest {
+    val calls = mutableListOf<Int?>()
+    var invalidated = false
+    val api = object : Api() {
+      override suspend fun diagnosis(refresh: Int?): Diagnosis {
+        if (calls.isNotEmpty()) assertTrue(invalidated)
+        calls.add(refresh)
+        throw error(409, """{"error":"configuration_changed"}""")
+      }
+    }
+    assertEquals("error", api.fetchDiagnosis(true) { invalidated = true }?.status)
+    assertEquals(listOf(1, null), calls)
+    assertNull(Api().fetchDiagnosis(false) { fail() })
+  }
+
+  @Test fun diagnosisUnknownRatesStaleAndUnconfiguredAreNeverSafe() {
+    val value = json.decodeFromString<Diagnosis>("""{"status":"ok","summary":{"total":0},
+      "forecast":{"riskLevel":"safe","next3Days":[{"date":"2028-01-02"}]}}""")
+    assertNull(value.summary?.knownRate)
+    assertNull(value.summary?.trueNewCount)
+    assertNull(value.forecast?.next3Days?.first()?.due)
+    assertEquals(0, value.summary?.total)
+    assertEquals("安全", value.risk)
+    assertEquals("控速警戒", value.copy(partial = true).risk)
+    assertEquals("雪崩红线", value.copy(forecast = Forecast("avalanche_risk")).risk)
+    assertNull(value.copy(stale = true).risk)
+    for (status in listOf("error", "unauthorized", "rate_limited", "unconfigured", "stale")) {
+      assertNull(value.copy(status = status).risk)
+      assertNotNull(value.copy(status = status).notice)
+    }
+    assertTrue(json.decodeFromString<Diagnosis>("""{"configured":false,"status":"unconfigured"}""").unconfigured)
+  }
+
+  @Test fun serverDateOverridesClockAndSelectionWhileWeekTracksShanghaiCutoff() = runTest {
+    val boundary = LocalDate.parse("2029-01-01").atTime(3, 0).atZone(zone)
+    assertEquals("2028-12-31", boundary.minusNanos(1).wordDay().toString())
+    assertEquals("2029-01-01", boundary.wordDay().toString())
+    val api = object : Api() {
+      override suspend fun studyOverview(date: String?): StudyOverview {
+        assertNull(date)
+        return super.studyOverview(date).copy(currentStudyDate = "2028-12-31", dayCutoffHour = 3,
+          subjects = listOf(subject.copy(activationState = "planned"),
+            subject.copy(id = "english", activationState = "active")))
+      }
+    }
+    val study = Study(this, api)
+    study.show(dates)
+    runCurrent()
+    val state = study.state.value
+    assertEquals("english", state.focus?.id)
+    assertEquals(monday, state.current?.selected)
+    assertEquals("2028-12-25", state.current?.preview(true)?.startDate)
+    assertEquals("2028-12-31", state.current?.preview(true)?.endDate)
+    assertEquals(monday, dates.resolved(overview).today)
+    study.show(dates)
+    runCurrent()
+    assertEquals(1, api.reads)
+  }
+
+  @Test fun diagnosis409ThenUnconfiguredClearsVisibleSnapshotAndDoesNotLoop() = runTest {
+    var calls = 0
+    val api = object : Api() {
+      override suspend fun diagnosis(refresh: Int?): Diagnosis = when (++calls) {
+        1 -> Diagnosis("ok", summary = WordSummary(total = 45))
+        2 -> throw error(409, """{"error":"configuration_changed"}""")
+        else -> { delay(10); Diagnosis("unconfigured", configured = false) }
+      }
+    }
+    val study = Study(this, api)
+    study.show(dates)
+    runCurrent()
+    study.openDetails()
+    study.openDetails()
+    runCurrent()
+    assertEquals(45, study.state.value.diagnosis?.summary?.total)
+    study.diagnose(true)
+    runCurrent()
+    assertNull(study.state.value.diagnosis)
+    delay(11)
+    assertTrue(study.state.value.diagnosis!!.unconfigured)
+    assertEquals(3, calls)
+    study.clear()
+    assertEquals(StudyState(), study.state.value)
+  }
+
+  @Test fun oldServerEarlyMorningUsesPreviousStudyDateAndRefreshesAtThree() = runTest {
+    val calls = mutableListOf<String?>()
+    val study = Study(this, object : Api() {
+      override suspend fun studyOverview(date: String?): StudyOverview {
+        calls.add(date)
+        return super.studyOverview(date)
+      }
+    })
+    val early = dates.copy(today = monday.minusDays(1))
+    study.show(early)
+    runCurrent()
+    assertEquals(monday.minusWeeks(1), study.state.value.current?.monday)
+    study.show(dates)
+    runCurrent()
+    assertEquals(monday, study.state.value.current?.monday)
+    assertEquals(listOf(null, "2027-02-28", null), calls)
   }
 }

@@ -14,7 +14,7 @@ import java.time.format.DateTimeFormatter
   val hint get() = if (yesterdayRemaining > 0) "昨日余 $yesterdayRemaining 词可弹性补学" else null
 }
 
-internal fun ZonedDateTime.wordDay(): LocalDate = if (hour == 0) toLocalDate().minusDays(1) else toLocalDate()
+internal fun ZonedDateTime.wordDay(): LocalDate = minusHours(3).toLocalDate()
 
 internal fun referenceRhythm(day: LocalDate) = buildList {
   if (day.dayOfWeek == DayOfWeek.SUNDAY) {
@@ -55,5 +55,6 @@ internal fun MaimemoResponse.display(zone: ZoneId = ZoneId.systemDefault()): Mai
   val time = runCatching {
     Instant.parse(fetchedAt).atZone(zone).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
   }.getOrNull()
-  return MaimemoDisplay("$summary · 缓存" + (time?.let { " $it" } ?: ""), retry = true)
+  val label = if (status == "stale" || stale) "过期缓存（可能非今日）" else "缓存"
+  return MaimemoDisplay("$summary · $label" + (time?.let { " $it" } ?: ""), retry = true)
 }
