@@ -78,6 +78,7 @@ apps/workspace/
   src/shared/
     api/personaApi.ts          Persona Application API 客户端（Web 态直连 no-store，默认 127.0.0.1:3001；桌面态经 desktop_api_request 走 Rust Bearer 代理，全部 `/api/...` 1:1 透传至 `/api/mobile/v1/...`，`/health` 与 `/ready` 映射至 `/api/mobile/v1/health`）
     desktop/desktopBridge.ts   桌面端统一 Tauri IPC 桥接层（isLocalDesktopOrigin、isDesktopBundle、isLegacyRemoteDesktopShell、7 个锁定 IPC 命令、desktop-update-progress 事件监听与 401 失效广播，JS 零接触明文 Token）
+    runtime/workspaceRuntime.ts 双构建态与运行态隔离模块（resolveWorkspaceRuntimeMode、getBuildWorkspaceRuntimeMode、detectClientWorkspaceRuntimeMode，严格隔离桌面本地包 `"desktop"` 完整工作台与 Web SSR 默认 `"web-portal"` 极简门户）
     navigation/pathname.ts     normalizeWorkspacePathname（trailingSlash 静态导出路径归一化）
     data/workspaceData.ts      保留给冻结期知识索引与博客读模型
     data/workspaceSources.ts   内容站 URL 与来源说明
@@ -179,6 +180,16 @@ apps/workspace/scripts/sync-projects.js
 13. **v1.5.0 收官：项目详情页接入 Orca 群组/Bot 绑定、Needs you 交互回复与派单 UI（item 125，`feat/workspace-project-orca-bridge`，基线 `8c88b61`）**：严格对齐后端权威契约（`ed7dd273:docs/04-application/orca-bridge.md`），纯前端改造、Web SSR 与 Windows 桌面本地静态包（`export:desktop`）100% 平权透传、延续 Plan B 温润鼠尾草紧凑风、全站零 `window.confirm` / `alert` / `prompt`：
    - **API 与类型平权适配（`runtimeWorkApi.ts` + `projectOrcaApi.ts`）**：`GET /api/projects`、`GET /api/projects/:id` 与 `PATCH /api/projects/:id` 完整支持 `orcaBinding`（`{ targetType: "group" | "bot", targetName, botNames?, autoWriteProgress? } | null`）；`GET /api/projects/:id/orca`、`GET /api/projects/:id/orca/commands` 与 `POST /api/projects/:id/orca/commands`（`answer_needs_you`、`dispatch_task`、`request_sync` 三类白名单动作）在桌面本地包自动 1:1 映射至 `/api/mobile/v1/*`，旧服务端 `404` 或离线静默降级不崩溃。
    - **项目详情页 Orca 协同交互面板（`ProjectOrcaBridgeSection.tsx`）**：集成至项目卡片（`RuntimeProjectsPanel`、`PlanWorkspacePage`）与项目详情区（`ProjectProgressSection`），提供绑定徽标（`Orca 群组 · ...` / `Orca Bot · ...`）、内联绑定配置与成员范围筛选、结项自动回写开关与页内二次确认解绑、高亮 `Needs you` 决策卡（含 `askOptions` 快捷回复按钮与自定义回复表单，提交后即时入队反馈并刷新）、页内直接派单表单与「请求 Orca 同步」按钮，以及 5 态命令回执列表（文案铁律：`succeeded` 一律展示为 **「已投递」**，绝不写成「已完成」，实际状态以刷新后的 `matchedItems` 为准）。
+
+14. **多端架构分工定案：Web SSR 收缩为极简下载/配对/急救门户，桌面本地包完整保留主工作台（item 121，`feat/web-minimal-portal`，基线 `41284fe4`）**：
+   - **三端职责定案**：
+     - **Web SSR（`:5173` / 生产域名）**：收缩为清爽克制的 **Today 设备与急救门户（`WebMinimalPortal.tsx`）**，仅承担 3 项不可替代的高价值职能——① 客户端分发（Windows 桌面端 & Android 手机/平板统一包，版本号/构建号/SHA-256 一键复制/更新说明/直链下载）、② 扫码配对与设备安全中心（5 分钟配对码 + 100% 本地 SVG 二维码 `today://pair?v=1&...` + 已配对设备 Windows/Android 徽标清单、就地重命名与页内二次确认立即吊销令牌）、③ 服务健康底线与系统急救控制面（8 项核心服务状态卡片一览，点击节点或「展开急救控制面」完整复用 `TopologyControlPanel`、`SchedulersControlPanel` 与后台队列失败明细重试/清理，作为桌面端失联时的最后后门）；访问 `/` 或任何旧日常路由（`/plan`、`/study`、`/calendar`、`/ai*`、`/system` 等）均干净落入极简门户（`/system` 与 `#rescue` 自动展开急救控制面），顶部保留 `isLegacyRemoteDesktopShell()` 旧版远程 Tauri 桌面壳升级引导条（item 77 兼容不破）。
+     - **Windows 桌面本地静态包（`export:desktop`）**：完整保留全功能主工作台（首页双模式、多栏拉伸、快捷键、左栏对话/项目、计划/日历/考研/复盘记忆/项目 Orca 协同/系统控制面），零裁减、零误伤。
+     - **Android 客户端**：统一 APK，手机与平板大屏自适应客户端。
+   - **构建期 + 运行期双保险严格隔离（`next.config.mjs` + `src/shared/runtime/workspaceRuntime.ts` + `ApplicationFrame.tsx`）**：
+     - `next.config.mjs` 在 `NEXT_EXPORT === "1"` 时强制注入 `env: { NEXT_PUBLIC_WORKSPACE_RUNTIME: "desktop", NEXT_PUBLIC_DESKTOP_BUNDLE: "1" }`（`export-desktop-static.mjs` 同步注入）；默认 Web SSR 构建注入 `"web-portal"` 并支持外部显式传 `NEXT_PUBLIC_WORKSPACE_RUNTIME=desktop` 覆盖；
+     - `resolveWorkspaceRuntimeMode({ envRuntime, isDesktopBundleEnv, isLocalDesktopOrigin })` 保证凡满足本地 Tauri 源（`tauri.localhost` / `tauri:`）、静态桌面包标记或显式 `desktop` 环境变量一律返回 `"desktop"`，否则返回 `"web-portal"`；
+     - `ApplicationFrame.tsx` 首帧仅消费编译期 `getBuildWorkspaceRuntimeMode()` 并于客户端 `useEffect` 同步 `detectClientWorkspaceRuntimeMode()`，确保零 React SSR hydration mismatch、全站零 `window.confirm` / `alert` / `prompt`。
 
 ## 验证
 

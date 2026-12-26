@@ -285,6 +285,12 @@ import {
   type DesktopUpdateProgress,
   type TauriDesktopHostLike,
 } from "../src/shared/desktop/desktopBridge.js"
+import {
+  detectClientWorkspaceRuntimeMode,
+  getBuildWorkspaceRuntimeMode,
+  normalizeEnvWorkspaceRuntime,
+  resolveWorkspaceRuntimeMode,
+} from "../src/shared/runtime/workspaceRuntime.js"
 import { normalizeWorkspacePathname } from "../src/shared/navigation/pathname.js"
 import {
   applyPairingInputValue,
@@ -8302,6 +8308,151 @@ assert(
     ["ProjectProgressSection.tsx", projectProgressSource125],
     ["RuntimeProjectsPanel.tsx", runtimeProjectsSource125],
     ["PlanWorkspacePage.tsx", planPageSource125],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== Item 121: Dual Build/Runtime Isolation & Web SSR Minimal Portal =====
+{
+  // 1. Pure runtime mode resolver strict isolation
+  assert(
+    normalizeEnvWorkspaceRuntime("desktop") === "desktop"
+      && normalizeEnvWorkspaceRuntime("  DESKTOP ") === "desktop"
+      && normalizeEnvWorkspaceRuntime("web-portal") === "web-portal"
+      && normalizeEnvWorkspaceRuntime("unknown") === null
+      && normalizeEnvWorkspaceRuntime("") === null,
+    "normalizeEnvWorkspaceRuntime must strictly recognize desktop and web-portal values",
+  )
+
+  assert(
+    resolveWorkspaceRuntimeMode({}) === "web-portal"
+      && resolveWorkspaceRuntimeMode({ envRuntime: "web-portal", isDesktopBundleEnv: false, isLocalDesktopOrigin: false }) === "web-portal"
+      && resolveWorkspaceRuntimeMode({ envRuntime: undefined, isDesktopBundleEnv: false, isLocalDesktopOrigin: false }) === "web-portal"
+      && resolveWorkspaceRuntimeMode({ envRuntime: "invalid", isDesktopBundleEnv: false, isLocalDesktopOrigin: false }) === "web-portal",
+    "Default Web SSR runtime must resolve to web-portal",
+  )
+
+  assert(
+    resolveWorkspaceRuntimeMode({ envRuntime: "desktop", isDesktopBundleEnv: false, isLocalDesktopOrigin: false }) === "desktop"
+      && resolveWorkspaceRuntimeMode({ envRuntime: "web-portal", isDesktopBundleEnv: true, isLocalDesktopOrigin: false }) === "desktop"
+      && resolveWorkspaceRuntimeMode({ envRuntime: "web-portal", isDesktopBundleEnv: false, isLocalDesktopOrigin: true }) === "desktop"
+      && resolveWorkspaceRuntimeMode({ isDesktopBundleEnv: true }) === "desktop"
+      && resolveWorkspaceRuntimeMode({ isLocalDesktopOrigin: true }) === "desktop",
+    "Desktop bundle flag, explicit desktop env, and local Tauri desktop origin must always resolve to desktop",
+  )
+
+  assert(
+    detectClientWorkspaceRuntimeMode({ protocol: "http:", hostname: "tauri.localhost" }) === "desktop"
+      && detectClientWorkspaceRuntimeMode({ protocol: "https:", hostname: "app.tauri.localhost" }) === "desktop"
+      && detectClientWorkspaceRuntimeMode({ protocol: "tauri:", hostname: "localhost" }) === "desktop"
+      && detectClientWorkspaceRuntimeMode({ protocol: "https:", hostname: "workbench.knotcloud.me" }) === getBuildWorkspaceRuntimeMode()
+      && detectClientWorkspaceRuntimeMode({ protocol: "http:", hostname: "127.0.0.1" }) === getBuildWorkspaceRuntimeMode(),
+    "detectClientWorkspaceRuntimeMode must lock local Tauri origins to desktop while respecting build mode on Web origins",
+  )
+
+  // 2. Build-time isolation in next.config.mjs & export-desktop-static.mjs
+  assert(
+    nextConfig.includes('NEXT_PUBLIC_WORKSPACE_RUNTIME: "desktop"')
+      && nextConfig.includes('NEXT_PUBLIC_DESKTOP_BUNDLE: "1"')
+      && nextConfig.includes('process.env.NEXT_PUBLIC_WORKSPACE_RUNTIME === "desktop"')
+      && nextConfig.includes('"web-portal"')
+      && exportScriptSource.includes('NEXT_PUBLIC_WORKSPACE_RUNTIME: "desktop"'),
+    "next.config.mjs and export-desktop-static.mjs must lock NEXT_EXPORT=1 to desktop while defaulting Web SSR to web-portal",
+  )
+
+  // 3. ApplicationFrame dispatch & desktop full workbench zero-regression
+  const workspaceRuntimeSource = readFileSync(
+    join(workspaceRoot, "src", "shared", "runtime", "workspaceRuntime.ts"),
+    "utf-8",
+  )
+  const webPortalSource = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "WebMinimalPortal.tsx"),
+    "utf-8",
+  )
+  const workspaceRootLayoutSource = readFileSync(
+    join(workspaceRoot, "app", "(workspace)", "layout.tsx"),
+    "utf-8",
+  )
+
+  assert(
+    applicationFrame.includes("getBuildWorkspaceRuntimeMode")
+      && applicationFrame.includes("detectClientWorkspaceRuntimeMode")
+      && applicationFrame.includes('if (runtimeMode === "web-portal")')
+      && applicationFrame.includes("<WebMinimalPortal />")
+      && applicationFrame.includes("<DesktopPairingGate>")
+      && applicationFrame.includes("<WorkspaceFrame {...props} />"),
+    "ApplicationFrame must route web-portal to WebMinimalPortal and keep full DesktopPairingGate + WorkspaceFrame for desktop",
+  )
+
+  assert(
+    workspaceRootLayoutSource.includes('import "../ai-console.css"')
+      && workspaceRootLayoutSource.includes('import "../modules.css"')
+      && workspaceRootLayoutSource.includes('import "../demo-workspace.css"'),
+    "app/(workspace)/layout.tsx must load shared portal/system/pairing stylesheets before Plan B demo-workspace.css",
+  )
+
+  // 4. WebMinimalPortal 3 core areas + legacy remote Tauri banner + zero daily workbench exposure
+  assert(
+    webPortalSource.includes("设备与急救门户")
+      && webPortalSource.includes("isLegacyRemoteDesktopShell")
+      && webPortalSource.includes("legacy-desktop-upgrade-banner")
+      && webPortalSource.includes("fetchLatestReleases")
+      && webPortalSource.includes("CLIENT_DOWNLOADS_ANCHOR")
+      && webPortalSource.includes("Windows 桌面端")
+      && webPortalSource.includes("Android 端")
+      && webPortalSource.includes("手机 + 平板自适应")
+      && webPortalSource.includes("Build #")
+      && webPortalSource.includes("复制 SHA256")
+      && webPortalSource.includes("下载安装包")
+      && webPortalSource.includes("<MobileDevicesPanel")
+      && webPortalSource.includes("服务健康与系统急救")
+      && webPortalSource.includes("展开急救控制面")
+      && webPortalSource.includes("收起急救控制面")
+      && webPortalSource.includes("<TopologyControlPanel")
+      && webPortalSource.includes("<SchedulersControlPanel")
+      && webPortalSource.includes("fetchSystemQueueFailures")
+      && webPortalSource.includes("retrySystemQueueFailure")
+      && webPortalSource.includes("clearSystemQueueFailures")
+      && webPortalSource.includes('data-workspace-runtime="web-portal"')
+      && webPortalSource.includes("data-rescue-toggle")
+      && webPortalSource.includes("data-rescue-expanded"),
+    "WebMinimalPortal must provide topbar, legacy Tauri banner, client downloads, QR pairing/device center, and collapsible rescue control plane",
+  )
+
+  for (const forbiddenWorkbenchSymbol of [
+    "WorkspaceSidebar",
+    "TodayAgentCanvas",
+    "CommandPaletteModal",
+    "StudyOutlinePanel",
+    "RuntimeTodosPanel",
+    "GlobalQuickCapture",
+  ]) {
+    assert(
+      !webPortalSource.includes(forbiddenWorkbenchSymbol),
+      `WebMinimalPortal must not mount daily workbench component ${forbiddenWorkbenchSymbol}`,
+    )
+  }
+
+  // 5. Device list platform badges (Windows / Android) + Plan B portal CSS + zero native dialogs
+  assert(
+    devicePanel.includes("mobile-device-platform-badge")
+      && devicePanel.includes('"Windows"')
+      && devicePanel.includes('"Android"')
+      && compactStyles.includes(".demo-shell.web-portal-shell[class]")
+      && compactStyles.includes(".demo-shell.web-portal-shell .web-portal-health-grid")
+      && compactStyles.includes(".demo-shell .mobile-device-platform-badge"),
+    "MobileDevicesPanel must display Windows/Android platform badges and demo-workspace.css must define Plan B web portal styles",
+  )
+
+  for (const [label, src] of [
+    ["workspaceRuntime.ts", workspaceRuntimeSource],
+    ["WebMinimalPortal.tsx", webPortalSource],
+    ["ApplicationFrame.tsx", applicationFrame],
+    ["MobileDevicesPanel.tsx", devicePanel],
   ] as const) {
     assert(
       !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
