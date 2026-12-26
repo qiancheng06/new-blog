@@ -56,14 +56,33 @@ import {
   buildTodoStatusReason,
   fetchAllRuntimePages,
   formatProgressAuthorBadge,
+  formatProjectOrcaBindingBadge,
   listProjectProgress,
   MAX_RUNTIME_REASON_LENGTH,
+  normalizeProjectOrcaBinding,
   normalizeProjectProgressEntry,
   normalizeRuntimeProject,
   patchRuntimeProjectProgressSettings,
   revertProjectProgressEntry,
   updateProjectProgressEntry,
 } from "../src/features/workspace/runtimeWorkApi.js"
+import {
+  buildAnswerNeedsYouCommand,
+  buildDispatchTaskCommand,
+  buildProjectOrcaBindingPatch,
+  buildRequestSyncCommand,
+  describeProjectOrcaError,
+  fetchProjectOrcaCommands,
+  fetchProjectOrcaOverview,
+  formatOrcaCommandActionLabel,
+  formatOrcaCommandStatus,
+  formatOrcaRequestedByLabel,
+  formatProjectOrcaStatusBadge,
+  normalizeProjectOrcaOverview,
+  resolveGroupBotCandidates,
+  sendProjectOrcaCommand,
+  updateProjectOrcaBinding,
+} from "../src/features/projects/projectOrcaApi.js"
 import {
   formatAnalysisJobErrorCode,
   formatConfigSourceLabel,
@@ -7955,6 +7974,334 @@ assert(
     ["SystemWorkspacePage.tsx", systemPage],
     ["WorkspaceSidebar.tsx", workspaceSidebar],
     ["WorkspaceOverview.tsx", overview],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// ===== v1.5.0 Finale: Item 125 (Project Orca Group/Bot Binding, Interactive Needs you & Command Dispatch) =====
+{
+  // 1. Desktop local bundle 1:1 /api/mobile/v1 parity for project Orca endpoints
+  const orcaParityRoutes: ReadonlyArray<[string, string, string, Record<string, string>?]> = [
+    ["GET", "/api/projects", "/api/mobile/v1/projects"],
+    ["GET", "/api/projects/proj-125", "/api/mobile/v1/projects/proj-125"],
+    ["PATCH", "/api/projects/proj-125", "/api/mobile/v1/projects/proj-125"],
+    ["GET", "/api/projects/proj-125/orca", "/api/mobile/v1/projects/proj-125/orca"],
+    ["GET", "/api/projects/proj-125/orca/commands?limit=20", "/api/mobile/v1/projects/proj-125/orca/commands", { limit: "20" }],
+    ["POST", "/api/projects/proj-125/orca/commands", "/api/mobile/v1/projects/proj-125/orca/commands"],
+  ]
+  for (const [method, webPath, expectedMobilePath, expectedQuery] of orcaParityRoutes) {
+    const mapped = mapWorkspacePathToDesktopMobilePath(method, webPath, method === "POST" ? { action: "request_sync", payload: {} } : undefined)
+    assert(
+      mapped.method === method
+        && mapped.path === expectedMobilePath
+        && !isWebOnlyDesktopApiPath(webPath)
+        && (!expectedQuery || mapped.query?.limit === expectedQuery.limit),
+      `Item 125 desktop parity must map ${method} ${webPath} 1:1 to ${expectedMobilePath}`,
+    )
+  }
+
+  // 2. orcaBinding normalization & badge formatting
+  const groupProject = normalizeRuntimeProject({
+    id: "proj-125",
+    name: "Persona OS",
+    status: "active",
+    topics: ["orca"],
+    summary: "项目协同",
+    created_at: "2026-12-26 08:00:00",
+    updated_at: "2026-12-26 08:30:00",
+    completed_at: null,
+    archived_at: null,
+    orcaBinding: {
+      targetType: "group",
+      targetName: "person agent",
+      botNames: ["架构师", "核心后端", "架构师"],
+      autoWriteProgress: true,
+    },
+  })
+  const botBinding = normalizeProjectOrcaBinding({
+    targetType: "bot",
+    targetName: "泽矩官网开发",
+  })
+  const unboundProject = normalizeRuntimeProject({
+    id: "proj-unbound",
+    name: "未绑定项目",
+    status: "active",
+    topics: [],
+    summary: "",
+    created_at: "2026-12-26 08:00:00",
+    updated_at: "2026-12-26 08:00:00",
+    completed_at: null,
+    archived_at: null,
+    orcaBinding: null,
+  })
+  assert(
+    groupProject.orcaBinding?.targetType === "group"
+      && groupProject.orcaBinding.targetName === "person agent"
+      && groupProject.orcaBinding.botNames?.length === 2
+      && groupProject.orcaBinding.autoWriteProgress === true
+      && formatProjectOrcaBindingBadge(groupProject.orcaBinding) === "Orca 群组 · person agent"
+      && formatProjectOrcaBindingBadge(botBinding) === "Orca Bot · 泽矩官网开发"
+      && unboundProject.orcaBinding === null
+      && formatProjectOrcaBindingBadge(null) === null,
+    "orcaBinding normalization and badge formatting must strictly match orca-bridge.md",
+  )
+
+  // 3. Overview normalization (needs_you first), binding patch, 3 whitelisted commands & 404/offline graceful degradation
+  const overview = normalizeProjectOrcaOverview({
+    binding: { targetType: "group", targetName: "person agent", autoWriteProgress: true },
+    orcaStatus: {
+      configured: true,
+      enabled: true,
+      connected: true,
+      status: "fresh",
+      lastSyncAt: "2026-12-26T08:00:00Z",
+      staleAfterSeconds: 900,
+      activeWorkers: 1,
+      needsYou: 1,
+      inProgress: 1,
+      errorMessage: null,
+    },
+    availableGroups: [{ name: "person agent", botNames: ["架构师", "核心后端", "前台与内容"], controller: "架构师" }],
+    availableBots: [
+      { name: "架构师", role: "codex" },
+      { name: "核心后端", role: "codex" },
+      { name: "泽矩官网开发", role: "codex" },
+    ],
+    matchedItems: [
+      {
+        number: 12,
+        botName: "架构师",
+        title: "整理发布说明",
+        status: "in_progress",
+        chatTitle: "person agent",
+        updatedAt: "2026-12-26T08:10:00Z",
+      },
+      {
+        number: 7,
+        botName: "核心后端",
+        title: "确认 v1.5.0 范围",
+        status: "needs_you",
+        needsDecision: true,
+        chatTitle: "person agent",
+        askQuestion: "是否包含桌面端同步测试？",
+        askOptions: ["包含，按方案推进", "暂不包含"],
+        waitsOn: "主人确认范围",
+        updatedAt: "2026-12-26T07:59:00Z",
+      },
+    ],
+    recentCommands: [
+      {
+        id: "cmd-1",
+        projectId: "proj-125",
+        action: "dispatch_task",
+        targetType: "group",
+        targetName: "person agent",
+        payload: { subject: "核对范围", body: "请核对并回报", botName: "核心后端" },
+        status: "succeeded",
+        requestedBy: "web",
+        createdAt: "2026-12-26T08:00:00.000Z",
+        expiresAt: "2026-12-26T08:15:00.000Z",
+        claimedAt: "2026-12-26T08:00:10.000Z",
+        completedAt: "2026-12-26T08:00:14.000Z",
+        resultSummary: "已投递",
+        errorMessage: null,
+      },
+    ],
+  })
+  const groupCandidates = resolveGroupBotCandidates(overview.binding, overview.availableGroups)
+  assert(
+    overview.available
+      && overview.orcaStatus.connected
+      && formatProjectOrcaStatusBadge(overview.orcaStatus).label === "在线 · 新鲜"
+      && overview.matchedItems[0]?.number === 7
+      && overview.matchedItems[0]?.askOptions.length === 2
+      && overview.matchedItems[1]?.number === 12
+      && groupCandidates.controller === "架构师"
+      && groupCandidates.botNames.length === 3,
+    "Project Orca overview normalization must sort needs_you first and resolve group controller/roster",
+  )
+
+  // Silent degradation on 404 (older server) and offline error
+  const degraded404 = await fetchProjectOrcaOverview("proj-125", {
+    fetcher: async () => {
+      throw new PersonaApiError("not_found", 404, { error: "not_found" })
+    },
+  })
+  const degradedOffline = await fetchProjectOrcaOverview("proj-125", {
+    fetcher: async () => {
+      throw new TypeError("Failed to fetch")
+    },
+  })
+  const degradedCmds = await fetchProjectOrcaCommands("proj-125", {
+    fetcher: async () => {
+      throw new PersonaApiError("not_found", 404)
+    },
+  })
+  assert(
+    !degraded404.available
+      && degraded404.degradedReason === "unsupported"
+      && !degradedOffline.available
+      && degradedOffline.degradedReason === "offline"
+      && degradedCmds.items.length === 0,
+    "Project Orca API reads must gracefully degrade on 404 or offline without throwing",
+  )
+
+  // Whitelisted 3 command payloads + binding patch payloads
+  const answerCmd = buildAnswerNeedsYouCommand({ itemNumber: 7, answerText: "包含，按方案推进" })
+  const dispatchWithBotCmd = buildDispatchTaskCommand({
+    subject: "核对范围",
+    body: "请核对并回报",
+    botName: "核心后端",
+  })
+  const dispatchDefaultCmd = buildDispatchTaskCommand({
+    subject: "同步状态",
+    body: "请回报当前进度",
+    botName: "",
+  })
+  const syncCmd = buildRequestSyncCommand()
+  const unbindPatch = buildProjectOrcaBindingPatch(null)
+  const botPatch = buildProjectOrcaBindingPatch({ targetType: "bot", targetName: "泽矩官网开发", botNames: ["不应传"] })
+  assert(
+    answerCmd.action === "answer_needs_you"
+      && answerCmd.payload.itemNumber === 7
+      && answerCmd.payload.answerText === "包含，按方案推进"
+      && dispatchWithBotCmd.action === "dispatch_task"
+      && dispatchWithBotCmd.payload.botName === "核心后端"
+      && !("botName" in dispatchDefaultCmd.payload)
+      && syncCmd.action === "request_sync"
+      && Object.keys(syncCmd.payload).length === 0
+      && unbindPatch.orcaBinding === null
+      && botPatch.orcaBinding?.targetType === "bot"
+      && !("botNames" in (botPatch.orcaBinding ?? {})),
+    "3 whitelisted Orca command builders and binding patches must match strict backend schema",
+  )
+
+  // Client validation rejects multiline / CLI flags / shell operators before HTTP
+  let rejectedBadCmd = false
+  try {
+    buildDispatchTaskCommand({ subject: "ok", body: "bad && rm" })
+  } catch (err) {
+    rejectedBadCmd = err instanceof PersonaApiError && err.status === 400
+  }
+  assert(rejectedBadCmd, "Orca command builder must reject shell operators and invalid text")
+
+  // Mutators invoke exact routes
+  const orcaMutCalls: Array<{ path: string; body: unknown }> = []
+  const bindRes = await updateProjectOrcaBinding(
+    "proj-125",
+    { targetType: "group", targetName: "person agent", botNames: ["架构师", "核心后端"], autoWriteProgress: true },
+    {
+      mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+        orcaMutCalls.push({ path, body })
+        return { eventId: "ev-b1", project: groupProject } as T
+      },
+    },
+  )
+  const cmdRes = await sendProjectOrcaCommand("proj-125", answerCmd, {
+    mutator: async <T,>(path: string, body: unknown): Promise<T> => {
+      orcaMutCalls.push({ path, body })
+      return {
+        eventId: "ev-c1",
+        command: {
+          id: "cmd-2",
+          projectId: "proj-125",
+          action: "answer_needs_you",
+          targetType: "group",
+          targetName: "person agent",
+          payload: answerCmd.payload,
+          status: "pending",
+          requestedBy: "web",
+          createdAt: "2026-12-26T08:05:00.000Z",
+          expiresAt: "2026-12-26T08:20:00.000Z",
+          claimedAt: null,
+          completedAt: null,
+          resultSummary: null,
+          errorMessage: null,
+        },
+      } as T
+    },
+  })
+  assert(
+    orcaMutCalls[0]?.path === "/api/projects/proj-125"
+      && bindRes.project.orcaBinding?.targetName === "person agent"
+      && orcaMutCalls[1]?.path === "/api/projects/proj-125/orca/commands"
+      && cmdRes.command?.status === "pending",
+    "updateProjectOrcaBinding and sendProjectOrcaCommand must hit exact PATCH /projects/:id and POST /projects/:id/orca/commands",
+  )
+
+  // 4. Copywriting iron law: succeeded MUST map to 「已投递」, NEVER 「已完成」
+  const stPending = formatOrcaCommandStatus("pending")
+  const stClaimed = formatOrcaCommandStatus("claimed")
+  const stSucceeded = formatOrcaCommandStatus("succeeded")
+  const stFailed = formatOrcaCommandStatus("failed")
+  const stExpired = formatOrcaCommandStatus("expired")
+  assert(
+    stPending.label === "排队中"
+      && stClaimed.label === "执行中"
+      && stSucceeded.label === "已投递"
+      && stSucceeded.label !== "已完成"
+      && stFailed.label === "失败"
+      && stExpired.label === "已过期"
+      && formatOrcaCommandActionLabel("answer_needs_you") === "答复待确认"
+      && formatOrcaCommandActionLabel("dispatch_task") === "派发任务"
+      && formatOrcaCommandActionLabel("request_sync") === "请求同步"
+      && formatOrcaRequestedByLabel("windows") === "桌面"
+      && formatOrcaRequestedByLabel("android") === "手机"
+      && describeProjectOrcaError(new PersonaApiError("windows_required", 403), "e").includes("Windows")
+      && describeProjectOrcaError(new PersonaApiError("already_answered", 409), "e").includes("已提交")
+      && describeProjectOrcaError(new PersonaApiError("orca_sync_disabled", 503), "e").includes("停用"),
+    "Item 125 command status mapping (succeeded -> 已投递, never 已完成) and error descriptions must match orca-bridge.md",
+  )
+
+  // 5. UI integration, zero native dialogs & Plan B styling contract
+  const projectOrcaApiSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "projectOrcaApi.ts"),
+    "utf-8",
+  )
+  const projectOrcaSectionSource = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "ProjectOrcaBridgeSection.tsx"),
+    "utf-8",
+  )
+  const projectProgressSource125 = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "ProjectProgressSection.tsx"),
+    "utf-8",
+  )
+  const runtimeProjectsSource125 = readFileSync(
+    join(workspaceRoot, "src", "features", "projects", "RuntimeProjectsPanel.tsx"),
+    "utf-8",
+  )
+  const planPageSource125 = readFileSync(
+    join(workspaceRoot, "src", "features", "plan", "PlanWorkspacePage.tsx"),
+    "utf-8",
+  )
+  assert(
+    projectProgressSource125.includes("<ProjectOrcaBridgeSection")
+      && projectProgressSource125.includes("formatProjectOrcaBindingBadge")
+      && runtimeProjectsSource125.includes("formatProjectOrcaBindingBadge")
+      && runtimeProjectsSource125.includes("data-open-project-orca")
+      && planPageSource125.includes("formatProjectOrcaBindingBadge")
+      && projectOrcaSectionSource.includes("data-orca-needs-you-card")
+      && projectOrcaSectionSource.includes("data-orca-dispatch-form")
+      && projectOrcaSectionSource.includes("data-orca-unbind-confirm")
+      && projectOrcaSectionSource.includes("data-orca-request-sync")
+      && projectOrcaSectionSource.includes("已投递")
+      && projectOrcaApiSource.includes('label: "已投递"')
+      && !projectOrcaApiSource.includes('label: "已完成"')
+      && compactStyles.includes(".demo-shell .project-orca-section")
+      && compactStyles.includes(".demo-shell .project-orca-needs-card")
+      && compactStyles.includes(".demo-shell .project-orca-cmd-status.tone-succeeded"),
+    "ProjectOrcaBridgeSection must be integrated into project cards/details with Plan B styles and copywriting iron law",
+  )
+  for (const [label, src] of [
+    ["projectOrcaApi.ts", projectOrcaApiSource],
+    ["ProjectOrcaBridgeSection.tsx", projectOrcaSectionSource],
+    ["ProjectProgressSection.tsx", projectProgressSource125],
+    ["RuntimeProjectsPanel.tsx", runtimeProjectsSource125],
+    ["PlanWorkspacePage.tsx", planPageSource125],
   ] as const) {
     assert(
       !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),

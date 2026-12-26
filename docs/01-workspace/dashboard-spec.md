@@ -839,6 +839,32 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 - **分组与条目全可排/可置顶**：`appearance.ts` 持久化 `sidebarSectionOrder`（「对话」↔「项目」支持拖拽与按钮互换）、`pinnedSessionIds` / `sessionOrder` / `pinnedProjectIds` / `projectOrder`；`sortWithPinAndOrder()` 确保已置顶条目固定在顶部，置顶区与普通区各自支持拖拽调序且新条目自然追加不丢失。
 - **首页「今日居中」卡片拖拽换位与折叠**：持久化 `todayColumnCards`（默认左列 `todos / study / followup`，右列 `calendar / summary`）与 `collapsedTodayCards`，全部 5 张卡片支持同列/跨列拖放换位、键盘「移至左/右列」兜底与折叠态记忆，并与列内纵向高度拉伸无缝协同；`/system?tab=settings`「恢复外观默认」同步重置。
 
+## v1.5.0 收官：项目详情页 Orca 群组/Bot 绑定、Needs you 回复与派单（Item 125）
+
+基于基线 `8c88b61` 在独立纯前端分支 `feat/workspace-project-orca-bridge` 交付，严格对齐核心后端契约 `ed7dd273:docs/04-application/orca-bridge.md`（不合并后端提交），延续 Plan B 温润鼠尾草紧凑风格（浅 `#F2EDE4` / `#FCFAF6` / `#4A6349`，深 `#191816` / `#21201D` / `#7DA17B`），全站零 `window.confirm` / `alert` / `prompt`，Web SSR 与 Windows 桌面本地静态包（`export:desktop`）100% 平权：
+
+### 1. API 映射与类型契约（`runtimeWorkApi.ts` + `projectOrcaApi.ts` + `personaApi.ts`）
+- **Web / Windows 桌面端 1:1 平权透传**：`GET /api/projects`、`GET /api/projects/:id`、`PATCH /api/projects/:id`、`GET /api/projects/:id/orca`、`GET /api/projects/:id/orca/commands`、`POST /api/projects/:id/orca/commands` 在桌面打包态经 `mapWorkspacePathToDesktopMobilePath` 1:1 映射至 `/api/mobile/v1/*` 且绝不划为 Web-only。
+- **绑定与白名单动作**：
+  - `RuntimeProject.orcaBinding` 归一化 `{ targetType: "group" | "bot", targetName, botNames?, autoWriteProgress? } | null`，通过 `PATCH /api/projects/:id` 保存、更新或解绑（`{ orcaBinding: null }`）；
+  - `POST /api/projects/:id/orca/commands` 严格构造并校验 3 类白名单动作：`answer_needs_you`（`{ itemNumber, answerText }`）、`dispatch_task`（`{ subject, body, botName? }`）与 `request_sync`（`{}`），客户端先行拦截换行、路径斜杠、CLI 开关与命令连接符。
+- **优雅降级**：旧服务端 `404`、离线或未配置/过期 Orca 快照时静默降级展示柔和提示，零崩溃、零控制台报错。
+
+### 2. 项目卡片与详情页交互面板（`ProjectOrcaBridgeSection.tsx`）
+- **绑定徽标与内联配置条**：项目卡片（`RuntimeProjectsPanel`、`PlanWorkspacePage`）与项目详情头（`ProjectProgressSection`）统一展示紧凑徽标（如 `Orca 群组 · person agent`、`Orca Bot · 泽矩官网开发`）；点击「绑定 / 调整 Orca」展开内联配置区，支持切换 `Orca 群组` / `单个 Bot`、从快照列表下拉或手动输入目标名、群组成员范围多选、`结项自动回写项目进展`（`autoWriteProgress`）勾选、保存及**页内二次确认解绑**。
+- **实时 Orca 任务与可交互 `Needs you` 决策卡**：展示连接状态（在线/新鲜度/同步时间）与 `matchedItems`（`Needs you` 优先置顶），每张 `Needs you` 卡片展示所属 Bot、编号、`waitsOn`、`askQuestion`、`askOptions` 快捷回复按钮与自定义回复表单，提交后立即展示入队反馈并刷新 `GET /projects/:id/orca`。
+- **页内派单、请求同步与回执文案铁律**：
+  - 紧凑派单表单支持标题 `subject`、单行正文 `body` 与绑定群组可选成员 `botName`（留空默认群主控）；提供「请求 Orca 同步」按钮（`request_sync`）；
+  - `recentCommands` 明确区分 5 态徽标：`pending`（排队中）/ `claimed`（执行中）/ `succeeded`（**已投递**，绝不写作「已完成」，真实状态以刷新后 `matchedItems` 为准）/ `failed`（失败）/ `expired`（已过期），展示来源端、脱敏 `resultSummary` / `errorMessage` 与时间戳。
+
+### 3. Headless Chrome `1440×900` 实测结果（Item 125）
+
+| 主题 / 场景 | 关键实测验证 | `overflowX` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| 浅色 `1440×900`（`rgb(242, 237, 228)`） | 项目详情头与 Orca 协同条均显示 `Orca 群组 · person agent`；2 张 `Needs you` 决策卡含 5 个快捷选项按钮与自定义回复框；派单表单与 `已投递` / `执行中` 命令回执完整渲染 | `0` | `0 / 0` |
+| 实时交互闭环（浅色） | 依次触发快捷选项回复（`#7`）、自定义回复（`#11`）、派单提交（清空标题/内容）与「请求 Orca 同步」（4 条 `POST /api/projects/:id/orca/commands` 均命中精确契约），并验证页内二次确认解绑条（零 `window.confirm`） | `0` | `0 / 0` |
+| 深色 `1440×900`（`rgb(25, 24, 22)`） | 深色温润鼠尾草对比清晰、`Orca 群组 · person agent` 与 `已投递` 回执完整无裁切 | `0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
