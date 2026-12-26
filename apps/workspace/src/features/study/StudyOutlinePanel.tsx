@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Flag,
   Pencil,
   Plus,
@@ -14,6 +15,8 @@ import {
   Trash2,
   X,
 } from "lucide-react"
+import { writeClipboardText } from "@/features/workspace/clipboardUtils"
+import { useWorkspaceContextMenu } from "@/features/workspace/WorkspaceContextMenu"
 import {
   createStudyOutlineNode,
   deleteStudyOutlineNode,
@@ -50,6 +53,7 @@ export function StudyOutlinePanel({
   onChangeActivationState,
   onMutated,
 }: StudyOutlinePanelProps) {
+  const { openContextMenu } = useWorkspaceContextMenu()
   const [collapsedModuleIds, setCollapsedModuleIds] = useState<Set<string>>(() => new Set())
   const [addingRoot, setAddingRoot] = useState(false)
   const [rootTitle, setRootTitle] = useState("")
@@ -261,6 +265,59 @@ export function StudyOutlinePanel({
         data-outline-node-id={node.id}
         data-outline-depth={isRoot ? "0" : "1"}
         data-outline-auto-tracked={isAutoMaimemo ? "maimemo" : undefined}
+        onContextMenu={(event) => {
+          if (isEditing) return
+          openContextMenu(
+            event,
+            [
+              ...(isRoot
+                ? [
+                    {
+                      id: "outline-add-child",
+                      label: "新增子节点",
+                      icon: <Plus size={12.5} />,
+                      disabled: isBusy,
+                      onSelect: () => {
+                        setAddingParentId(node.id)
+                        setChildTitle("")
+                        setChildNotes("")
+                        setConfirmDeleteId(null)
+                      },
+                    },
+                  ]
+                : []),
+              {
+                id: "outline-edit",
+                label: "编辑节点",
+                icon: <Pencil size={12.5} />,
+                disabled: isBusy,
+                onSelect: () => {
+                  setEditDraft({ id: node.id, title: node.title, notes: node.notes ?? "" })
+                  setConfirmDeleteId(null)
+                },
+              },
+              {
+                id: "outline-copy-title",
+                label: "复制标题",
+                icon: <Copy size={12.5} />,
+                onSelect: () => writeClipboardText(node.title),
+              },
+              { type: "separator", id: "outline-sep-1" },
+              {
+                id: "outline-delete",
+                label: "删除节点",
+                icon: <Trash2 size={12.5} />,
+                danger: true,
+                disabled: isBusy,
+                onSelect: () => {
+                  setConfirmDeleteId(node.id)
+                  setNodeError(null)
+                },
+              },
+            ],
+            { label: `大纲节点：${node.title}` },
+          )
+        }}
       >
         {isEditing && editDraft ? (
           <form className="study-outline-inline-edit" onSubmit={(event) => void handleSaveEdit(event)}>

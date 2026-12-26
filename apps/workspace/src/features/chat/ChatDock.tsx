@@ -2,8 +2,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import ReactMarkdown from "react-markdown"
-import { BookOpen, Check, ChevronDown, FolderKanban, History, Layers3, MessageCircle, PanelRightClose, Plus, Send, X } from "lucide-react"
+import { BookOpen, Check, ChevronDown, Copy, FolderKanban, History, Layers3, MessageCircle, PanelRightClose, Plus, Send, X } from "lucide-react"
 import Link from "next/link"
+import { writeClipboardText } from "@/features/workspace/clipboardUtils"
+import { useWorkspaceContextMenu } from "@/features/workspace/WorkspaceContextMenu"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { HOTKEY_FOCUS_AGENT_EVENT } from "../hotkeys/hotkeys"
 import { defaultAiSettings, type AiSettingsConfig } from "./aiSettings"
@@ -31,6 +33,7 @@ export function ChatDock({
 }) {
   const [open, setOpen] = useState(false)
   const [online, setOnline] = useState(false)
+  const { openContextMenu } = useWorkspaceContextMenu()
   const {
     input,
     setInput,
@@ -290,7 +293,39 @@ export function ChatDock({
           </div>
         ) : null}
         {messages.map((message) => (
-          <div key={message.id} className={`message ${message.role}${message.error ? " is-error" : ""}`} role={message.error ? "alert" : undefined}>
+          <div
+            key={message.id}
+            className={`message ${message.role}${message.error ? " is-error" : ""}`}
+            role={message.error ? "alert" : undefined}
+            onContextMenu={(event) => {
+              const selected = window.getSelection()?.toString() ?? ""
+              const items = selected.trim().length > 0
+                ? [
+                    {
+                      id: "chat-copy-selection",
+                      label: "复制选中文本",
+                      shortcut: "Ctrl+C",
+                      icon: <Copy size={12.5} />,
+                      onSelect: () => writeClipboardText(selected),
+                    },
+                    {
+                      id: "chat-copy-message",
+                      label: "复制整条消息",
+                      icon: <Copy size={12.5} />,
+                      onSelect: () => writeClipboardText(message.text),
+                    },
+                  ]
+                : [
+                    {
+                      id: "chat-copy-message",
+                      label: "复制消息文本",
+                      icon: <Copy size={12.5} />,
+                      onSelect: () => writeClipboardText(message.text),
+                    },
+                  ]
+              openContextMenu(event, items, { label: "消息操作" })
+            }}
+          >
             {message.role === "user" ? (
               <div className="dock-user-bubble">
                 <p>{message.text}</p>
@@ -410,7 +445,39 @@ export function ChatDock({
           </div>
         ) : null}
         {messages.map((message) => (
-          <div key={message.id} className={`chat-message ${message.role}`} role={message.error ? "alert" : undefined}>
+          <div
+            key={message.id}
+            className={`chat-message ${message.role}`}
+            role={message.error ? "alert" : undefined}
+            onContextMenu={(event) => {
+              const selected = window.getSelection()?.toString() ?? ""
+              const items = selected.trim().length > 0
+                ? [
+                    {
+                      id: "chat-copy-selection",
+                      label: "复制选中文本",
+                      shortcut: "Ctrl+C",
+                      icon: <Copy size={12.5} />,
+                      onSelect: () => writeClipboardText(selected),
+                    },
+                    {
+                      id: "chat-copy-message",
+                      label: "复制整条消息",
+                      icon: <Copy size={12.5} />,
+                      onSelect: () => writeClipboardText(message.text),
+                    },
+                  ]
+                : [
+                    {
+                      id: "chat-copy-message",
+                      label: "复制消息文本",
+                      icon: <Copy size={12.5} />,
+                      onSelect: () => writeClipboardText(message.text),
+                    },
+                  ]
+              openContextMenu(event, items, { label: "消息操作" })
+            }}
+          >
             {message.text}
             {message.role === "assistant" && !message.error ? <InjectedMemoriesBadge memories={message.injectedMemories} compact /> : null}
             {message.role === "assistant" && !message.error ? <ChatActionCards actions={message.actions} compact /> : null}

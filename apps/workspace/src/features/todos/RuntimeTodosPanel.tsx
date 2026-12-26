@@ -1,7 +1,9 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
-import { Check, Circle, CirclePause, CircleX, Plus, RefreshCw, RotateCcw } from "lucide-react"
+import { Check, Circle, CirclePause, CircleX, Copy, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react"
+import { writeClipboardText } from "@/features/workspace/clipboardUtils"
+import { useWorkspaceContextMenu } from "@/features/workspace/WorkspaceContextMenu"
 import { Panel } from "@/shared/ui/Panel"
 import { SkeletonRows, StateBlock } from "@/shared/ui/StateBlock"
 import {
@@ -32,6 +34,7 @@ export function RuntimeTodosPanel({
   searchQuery?: string
   projectId?: string
 }) {
+  const { openContextMenu } = useWorkspaceContextMenu()
   const [todos, setTodos] = useState<RuntimeTodo[]>([])
   const [todosTotal, setTodosTotal] = useState(0)
   const [todosTruncated, setTodosTruncated] = useState(false)
@@ -177,7 +180,43 @@ export function RuntimeTodosPanel({
     {todosTruncated && <p className="runtime-notice" role="status">已加载前 {todos.length}/{todosTotal} 条，请筛选查看。</p>}
     {loading && todos.length === 0 ? <SkeletonRows rows={3} /> : null}
     {!loading && !error && visibleTodos.length === 0 ? <StateBlock title={`暂无${filterLabels[filter]}行动`} message={normalizedQuery ? `未找到「${searchQuery}」` : ""} /> : null}
-    {!error && visibleTodos.length > 0 && <div className="runtime-record-list">{visibleTodos.map(todo => <article className="runtime-todo-card" key={todo.id}>
+    {!error && visibleTodos.length > 0 && <div className="runtime-record-list">{visibleTodos.map(todo => <article
+      className="runtime-todo-card"
+      key={todo.id}
+      data-runtime-todo-id={todo.id}
+      onContextMenu={(event) => {
+        if (waitingEditorId === todo.id) return
+        const isDone = todo.status === "done"
+        openContextMenu(
+          event,
+          [
+            {
+              id: "todo-toggle-done",
+              label: isDone ? "重新打开" : "标记完成",
+              icon: isDone ? <RotateCcw size={12.5} /> : <Check size={12.5} />,
+              disabled: busyId !== null,
+              onSelect: () => void handleStatus(todo, isDone ? "open" : "done"),
+            },
+            {
+              id: "todo-copy",
+              label: "复制内容",
+              icon: <Copy size={12.5} />,
+              onSelect: () => writeClipboardText(todo.title),
+            },
+            { type: "separator", id: "todo-sep-1" },
+            {
+              id: "todo-cancel",
+              label: "取消待办",
+              icon: <Trash2 size={12.5} />,
+              danger: true,
+              disabled: busyId !== null || todo.status === "cancelled",
+              onSelect: () => void handleStatus(todo, "cancelled"),
+            },
+          ],
+          { label: `待办操作：${todo.title}` },
+        )
+      }}
+    >
       <div className="runtime-todo-main"><span className={`runtime-todo-mark ${todo.status}`} aria-hidden="true">{todo.status === "done" ? <Check size={12} /> : todo.status === "waiting" ? <CirclePause size={13} /> : todo.status === "cancelled" ? <CircleX size={13} /> : <Circle size={14} />}</span><div><h3>{todo.title}</h3>{(todo.due_date || todo.project_id) ? <p className="runtime-card-meta">{[todo.due_date ? `截止 ${formatDueDate(todo.due_date)}` : "", todo.project_id ? (projectNames.get(todo.project_id) ?? "已归档") : ""].filter(Boolean).join(" · ")}</p> : null}</div></div>
       <div className="runtime-todo-controls"><label><span className="sr-only">为“{todo.title}”关联项目</span><select aria-label={`为${todo.title}关联项目`} value={todo.project_id ?? ""} disabled={busyId !== null} onChange={event => void handleAssign(todo, event.target.value)}><option value="">未关联项目</option>{projects.map(project => <option key={project.id} value={project.id} disabled={project.status === "done" || project.status === "archived"}>{project.name}{project.status === "archived" || project.status === "done" ? "（已结束）" : ""}</option>)}</select></label>
         {todo.status === "open" ? <><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => { setWaitingEditorId(todo.id); setWaitingReason("") }}><CirclePause size={13} />等待中</button><button type="button" className="runtime-text-button primary" disabled={busyId !== null} onClick={() => void handleStatus(todo, "done")}><Check size={13} />完成</button><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "cancelled")}><CircleX size={13} />取消</button></> : todo.status === "waiting" ? <><button type="button" className="runtime-text-button primary" disabled={busyId !== null} onClick={() => void handleStatus(todo, "open")}><RotateCcw size={13} />恢复处理</button><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "done")}><Check size={13} />完成</button><button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "cancelled")}><CircleX size={13} />取消</button></> : <button type="button" className="runtime-text-button" disabled={busyId !== null} onClick={() => void handleStatus(todo, "open")}><RotateCcw size={13} />重新打开</button>}

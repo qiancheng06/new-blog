@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 import Link from "next/link"
-import { Archive, Bot, Check, CirclePause, CirclePlay, History, ListTodo, Pencil, Plus, Radio, RefreshCw, Users } from "lucide-react"
+import { Archive, Bot, Check, CirclePause, CirclePlay, Copy, ExternalLink, History, ListTodo, Pencil, Pin, PinOff, Plus, Radio, RefreshCw, Users } from "lucide-react"
+import { useWorkspaceShellControls } from "@/features/workspace/ApplicationFrame"
+import { writeClipboardText } from "@/features/workspace/clipboardUtils"
+import { useWorkspaceContextMenu } from "@/features/workspace/WorkspaceContextMenu"
 import { Panel } from "@/shared/ui/Panel"
 import { SkeletonRows, StateBlock } from "@/shared/ui/StateBlock"
 import {
@@ -39,6 +42,8 @@ export function RuntimeProjectsPanel({
   defaultCreateOpen?: boolean
   selectedProjectId?: string
 }) {
+  const { pinnedProjectIds, togglePinnedProject } = useWorkspaceShellControls()
+  const { openContextMenu } = useWorkspaceContextMenu()
   const [projects, setProjects] = useState<RuntimeProject[]>([])
   const [projectsTotal, setProjectsTotal] = useState(0)
   const [projectsTruncated, setProjectsTruncated] = useState(false)
@@ -231,12 +236,65 @@ export function RuntimeProjectsPanel({
               const botEnabled = project.allowBotAutoProgress !== false
               const orcaBadge = formatProjectOrcaBindingBadge(project.orcaBinding)
               const selectedForProgress = activeProgressProjectId === project.id
+              const isPinned = pinnedProjectIds.includes(project.id)
 
               return (
                 <article
                   className={`runtime-project-card${selectedForProgress ? " is-selected" : ""}`}
                   key={project.id}
                   data-project-card-id={project.id}
+                  onContextMenu={(event) => {
+                    if (editingId === project.id) return
+                    openContextMenu(
+                      event,
+                      [
+                        {
+                          id: "runtime-project-open",
+                          label: "打开详情",
+                          icon: <ExternalLink size={12.5} />,
+                          onSelect: () => {
+                            setOpenOrcaConfigOnSelect(false)
+                            setActiveProgressProjectId(project.id)
+                          },
+                        },
+                        {
+                          id: "runtime-project-pin",
+                          label: isPinned ? "取消置顶" : "置顶项目",
+                          icon: isPinned ? <PinOff size={12.5} /> : <Pin size={12.5} />,
+                          onSelect: () => togglePinnedProject(project.id),
+                        },
+                        {
+                          id: "runtime-project-copy",
+                          label: "复制名称",
+                          icon: <Copy size={12.5} />,
+                          onSelect: () => writeClipboardText(project.name),
+                        },
+                        { type: "separator", id: "runtime-project-sep-1" },
+                        {
+                          id: "runtime-project-active",
+                          label: "设为进行中",
+                          icon: <CirclePlay size={12.5} />,
+                          disabled: busyId !== null || project.status === "active",
+                          onSelect: () => void handleStatus(project, "active"),
+                        },
+                        {
+                          id: "runtime-project-paused",
+                          label: "暂停项目",
+                          icon: <CirclePause size={12.5} />,
+                          disabled: busyId !== null || project.status === "paused",
+                          onSelect: () => void handleStatus(project, "paused"),
+                        },
+                        {
+                          id: "runtime-project-done",
+                          label: openCount > 0 ? `标记完成（尚有 ${openCount} 项待办）` : "标记完成",
+                          icon: <Check size={12.5} />,
+                          disabled: busyId !== null || project.status === "done" || openCount > 0,
+                          onSelect: () => void handleStatus(project, "done"),
+                        },
+                      ],
+                      { label: `项目操作：${project.name}` },
+                    )
+                  }}
                 >
                   {editingId === project.id && editDraft ? (
                     <form className="runtime-edit-form" onSubmit={(event) => void handleEdit(event, project)}>

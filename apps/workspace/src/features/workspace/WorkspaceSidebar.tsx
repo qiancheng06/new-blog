@@ -10,13 +10,21 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react"
 import {
+  Archive,
   ArrowUpDown,
   BrainCircuit,
   CalendarDays,
+  Check,
   ChevronRight,
+  CirclePause,
+  CirclePlay,
+  Copy,
+  ExternalLink,
   FolderKanban,
   GraduationCap,
   GripVertical,
@@ -26,13 +34,21 @@ import {
   ListTodo,
   MessageSquare,
   PanelLeftClose,
+  Pencil,
   Pin,
+  PinOff,
   Plus,
   RotateCcw,
   Settings,
+  X,
 } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import {
+  isProtectedDefaultConversation,
+  validateConversationTitle,
+  type ChatConversationSummary,
+} from "@/features/chat/chatSyncApi"
 import { useWorkspaceChat } from "@/features/chat/useWorkspaceChat"
 import { getPersonaJson } from "@/shared/api/personaApi"
 import { DESKTOP_UPDATE_FOCUS_EVENT, DESKTOP_UPDATE_HREF } from "@/shared/desktop/desktopBridge"
@@ -52,6 +68,7 @@ import {
   type SectionSwapDropTarget,
 } from "./usePointerReorder"
 import { useWorkspaceShellControls } from "./ApplicationFrame"
+import { writeClipboardText } from "./clipboardUtils"
 import { useDesktopSession } from "./DesktopPairingGate"
 import {
   fetchProfileAvatar,
@@ -61,6 +78,13 @@ import {
   subscribeProfileAvatarChanges,
   uploadProfileAvatar,
 } from "./profileAvatarApi"
+import {
+  buildProjectStatusReason,
+  changeRuntimeProjectStatus,
+  type RuntimeProject,
+  type RuntimeProjectStatus,
+} from "./runtimeWorkApi"
+import { useWorkspaceContextMenu } from "./WorkspaceContextMenu"
 import { useWorkspaceSnapshot } from "./WorkspaceDataProvider"
 
 export interface PrimaryNavItem {
@@ -222,9 +246,13 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     activeConversationId,
     selectConversation,
     createConversation,
+    renameConversation,
+    archiveConversation,
+    restoreConversation,
     openHistoryModal,
     conversationMutating,
   } = useWorkspaceChat(aiSettings)
+  const { openContextMenu } = useWorkspaceContextMenu()
   const collapsed = !forceExpanded && sidebarCollapsed
   const { isDesktop, updateCheck } = useDesktopSession()
   const {
@@ -233,12 +261,16 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
     pendingProposalsCount,
     runtimeLoading,
     runtimeErrors,
+    refreshRuntime,
   } = useWorkspaceSnapshot()
   const [apiOnline, setApiOnline] = useState<boolean | null>(null)
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(null)
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [avatarFeedback, setAvatarFeedback] = useState<{ tone: "info" | "error"; text: string } | null>(null)
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
+  const [renameSessionDraft, setRenameSessionDraft] = useState("")
+  const renameSessionInputRef = useRef<HTMLInputElement>(null)
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null)
   const avatarSectionRef = useRef<HTMLDivElement>(null)
@@ -335,6 +367,148 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
       window.removeEventListener("keydown", onKeyDown)
     }
   }, [avatarMenuOpen])
+
+  useEffect(() => {
+    if (!renamingSessionId) return
+    const frame = window.requestAnimationFrame(() => {
+      renameSessionInputRef.current?.focus()
+      renameSessionInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [renamingSessionId])
+
+  async function submitSidebarSessionRename(event: FormEvent, conversationId: string) {
+    event.preventDefault()
+    const validation = validateConversationTitle(renameSessionDraft)
+    if (!validation.valid) {
+      setRenamingSessionId(null)
+      return
+    }
+    await renameConversation(conversationId, validation.title)
+    setRenamingSessionId(null)
+  }
+
+  function handleSessionContextMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    conv: ChatConversationSummary,
+    isPinned: boolean,
+  ) {
+    const isProtected = isProtectedDefaultConversation(conv.conversationId, conv)
+    const isArchived = Boolean(conv.archivedAt)
+    openContextMenu(
+      event,
+      [
+        {
+          id: "session-pin",
+          label: isPinned ? "取消置顶" : "置顶对话",
+          icon: isPinned ? <PinOff size={12.5} /> : <Pin size={12.5} />,
+          onSelect: () => togglePinnedSession(conv.conversationId),
+        },
+        {
+          id: "session-rename",
+          label: "重命名",
+          icon: <Pencil size={12.5} />,
+          onSelect: () => {
+            setRenamingSessionId(conv.conversationId)
+            setRenameSessionDraft(conv.title)
+          },
+        },
+        {
+          id: "session-copy-title",
+          label: "复制标题",
+          icon: <Copy size={12.5} />,
+          onSelect: () => writeClipboardText(conv.title),
+        },
+        { type: "separator", id: "session-sep-1" },
+        isArchived
+          ? {
+              id: "session-restore",
+              label: "恢复对话",
+              icon: <RotateCcw size={12.5} />,
+              disabled: conversationMutating,
+              onSelect: () => void restoreConversation(conv.conversationId),
+            }
+          : {
+              id: "session-archive",
+              label: isProtected ? "默认对话不可归档" : "归档对话",
+              icon: <Archive size={12.5} />,
+              danger: !isProtected,
+              disabled: isProtected || conversationMutating,
+              onSelect: () => void archiveConversation(conv.conversationId, { switchIfActive: true }),
+            },
+      ],
+      { label: `对话操作：${conv.title}` },
+    )
+  }
+
+  async function handleSidebarProjectStatus(project: RuntimeProject, status: RuntimeProjectStatus) {
+    try {
+      await changeRuntimeProjectStatus({
+        id: project.id,
+        status,
+        reason: buildProjectStatusReason(project.name, status),
+      })
+      await refreshRuntime()
+    } catch {
+      /* Keep sidebar quiet if status transition is blocked (e.g. open todos). */
+    }
+  }
+
+  function handleProjectContextMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    project: RuntimeProject,
+    isPinned: boolean,
+  ) {
+    const openCount = runtimeTodos.filter(
+      (todo) => todo.project_id === project.id && (todo.status === "open" || todo.status === "waiting"),
+    ).length
+    openContextMenu(
+      event,
+      [
+        {
+          id: "project-open",
+          label: "打开详情",
+          icon: <ExternalLink size={12.5} />,
+          onSelect: () => router.push(`/plan?project=${encodeURIComponent(project.id)}`),
+        },
+        {
+          id: "project-pin",
+          label: isPinned ? "取消置顶" : "置顶项目",
+          icon: isPinned ? <PinOff size={12.5} /> : <Pin size={12.5} />,
+          onSelect: () => togglePinnedProject(project.id),
+        },
+        {
+          id: "project-copy-name",
+          label: "复制名称",
+          icon: <Copy size={12.5} />,
+          onSelect: () => writeClipboardText(project.name),
+        },
+        { type: "separator", id: "project-sep-1" },
+        {
+          id: "project-status-active",
+          label: "设为进行中",
+          icon: <CirclePlay size={12.5} />,
+          disabled: project.status === "active",
+          onSelect: () => handleSidebarProjectStatus(project, "active"),
+        },
+        {
+          id: "project-status-paused",
+          label: "暂停项目",
+          icon: <CirclePause size={12.5} />,
+          disabled: project.status === "paused",
+          onSelect: () => handleSidebarProjectStatus(project, "paused"),
+        },
+        {
+          id: "project-status-done",
+          label: openCount > 0 ? `标记完成（尚有 ${openCount} 项待办）` : "标记完成",
+          icon: <Check size={12.5} />,
+          disabled: project.status === "done" || openCount > 0,
+          onSelect: () => handleSidebarProjectStatus(project, "done"),
+        },
+      ],
+      { label: `项目操作：${project.name}` },
+    )
+  }
 
   const effectiveOnline = apiOnline !== null ? apiOnline : !(runtimeErrors.todos && runtimeErrors.projects)
   const systemActive = isSystemRoute(pathname)
@@ -620,41 +794,81 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
                   && itemDrag.activeDrag.target.edge !== "empty"
                     ? itemDrag.activeDrag.target.edge
                     : null
+                const isRenaming = renamingSessionId === conv.conversationId
                 return (
                   <div
                     key={conv.conversationId}
                     data-sidebar-session-id={conv.conversationId}
                     data-pinned={isPinned ? "true" : "false"}
                     className={`sidebar-sortable-row${isActive ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDraggingRow ? " is-pointer-dragging" : ""}${rowDropEdge ? ` is-drop-${rowDropEdge}` : ""}`}
+                    onContextMenu={(event) => {
+                      if (isRenaming) return
+                      handleSessionContextMenu(event, conv, isPinned)
+                    }}
                   >
-                    {renderItemDragGrip("sessions", conv.conversationId, conv.title, isPinned)}
-                    <button
-                      type="button"
-                      className={`nav-item sidebar-session-item${isActive ? " active" : ""}`}
-                      title={conv.title}
-                      aria-current={isActive ? "page" : undefined}
-                      onClick={() => {
-                        selectConversation(conv.conversationId, conv)
-                        if (!chatRouteActive) router.push("/")
-                      }}
-                    >
-                      <MessageSquare size={12.5} strokeWidth={1.7} aria-hidden="true" />
-                      <span className="sidebar-item-ellipsis">{conv.title}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`sidebar-pin-btn${isPinned ? " is-pinned" : ""}`}
-                      data-pin-toggle="session"
-                      aria-pressed={isPinned}
-                      title={isPinned ? "取消置顶" : "置顶对话"}
-                      aria-label={isPinned ? `取消置顶对话：${conv.title}` : `置顶对话：${conv.title}`}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        togglePinnedSession(conv.conversationId)
-                      }}
-                    >
-                      <Pin size={10.5} strokeWidth={1.9} aria-hidden="true" />
-                    </button>
+                    {isRenaming ? (
+                      <form
+                        className="sidebar-inline-rename-form"
+                        onSubmit={(event) => void submitSidebarSessionRename(event, conv.conversationId)}
+                      >
+                        <input
+                          ref={renameSessionInputRef}
+                          type="text"
+                          maxLength={60}
+                          value={renameSessionDraft}
+                          aria-label="重命名对话"
+                          onChange={(event) => setRenameSessionDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              event.preventDefault()
+                              setRenamingSessionId(null)
+                            }
+                          }}
+                        />
+                        <button type="submit" className="sidebar-inline-rename-btn" aria-label="保存标题">
+                          <Check size={10.5} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="sidebar-inline-rename-btn"
+                          aria-label="取消重命名"
+                          onClick={() => setRenamingSessionId(null)}
+                        >
+                          <X size={10.5} aria-hidden="true" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        {renderItemDragGrip("sessions", conv.conversationId, conv.title, isPinned)}
+                        <button
+                          type="button"
+                          className={`nav-item sidebar-session-item${isActive ? " active" : ""}`}
+                          title={conv.title}
+                          aria-current={isActive ? "page" : undefined}
+                          onClick={() => {
+                            selectConversation(conv.conversationId, conv)
+                            if (!chatRouteActive) router.push("/")
+                          }}
+                        >
+                          <MessageSquare size={12.5} strokeWidth={1.7} aria-hidden="true" />
+                          <span className="sidebar-item-ellipsis">{conv.title}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-pin-btn${isPinned ? " is-pinned" : ""}`}
+                          data-pin-toggle="session"
+                          aria-pressed={isPinned}
+                          title={isPinned ? "取消置顶" : "置顶对话"}
+                          aria-label={isPinned ? `取消置顶对话：${conv.title}` : `置顶对话：${conv.title}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            togglePinnedSession(conv.conversationId)
+                          }}
+                        >
+                          <Pin size={10.5} strokeWidth={1.9} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 )
               })
@@ -771,6 +985,7 @@ function SidebarContent({ activeProjectId }: { activeProjectId: string }) {
                     data-sidebar-project-id={project.id}
                     data-pinned={isPinned ? "true" : "false"}
                     className={`sidebar-sortable-row${selected ? " active" : ""}${isPinned ? " is-pinned" : ""}${isDraggingRow ? " is-pointer-dragging" : ""}${rowDropEdge ? ` is-drop-${rowDropEdge}` : ""}`}
+                    onContextMenu={(event) => handleProjectContextMenu(event, project, isPinned)}
                   >
                     {renderItemDragGrip("projects", project.id, project.name, isPinned)}
                     <Link
