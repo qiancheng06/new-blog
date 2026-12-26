@@ -288,7 +288,7 @@ export function WebMinimalPortal() {
       document
         .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
         .forEach((meta) => {
-          meta.content = resolved ? "#191816" : "#F2EDE4"
+          meta.content = resolved ? "#111214" : "#F2EDE4"
         })
       setDark(resolved)
     }

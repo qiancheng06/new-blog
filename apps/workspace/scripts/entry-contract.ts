@@ -987,21 +987,45 @@ assert(
     && compactStyles.includes("--accent-ink: #2D422C"),
   "Plan B stylesheet must define warm sage light theme tokens",
 )
+const compactStylesLower = compactStyles.toLowerCase()
+const workspaceStylesLower = workspaceStyles.toLowerCase()
 assert(
-  compactStyles.includes("--shell-bg: #191816")
-    && compactStyles.includes("--canvas-bg: #21201D")
-    && compactStyles.includes("--surface-2: #272521")
-    && compactStyles.includes("--surface-3: #2E2C27")
-    && compactStyles.includes("--ink: #EFEAE1")
-    && compactStyles.includes("--accent: #7DA17B")
-    && compactStyles.includes("--accent-soft: rgba(125, 161, 123, 0.16)"),
-  "Plan B stylesheet must define warm sage dark theme tokens",
+  compactStylesLower.includes("--canvas-bg: #111214")
+    && compactStylesLower.includes("--shell-bg: #16171a")
+    && compactStylesLower.includes("--surface: #1b1d21")
+    && compactStylesLower.includes("--surface-2: #22252b")
+    && compactStylesLower.includes("--popover-bg: #202227")
+    && compactStylesLower.includes("--line: #2a2d35")
+    && compactStylesLower.includes("--line-strong: #373b46")
+    && compactStylesLower.includes("--ink: #f3f4f6")
+    && compactStylesLower.includes("--muted: #a1a7b3")
+    && compactStylesLower.includes("--faint: #707785")
+    && compactStylesLower.includes("--accent: #10b981")
+    && compactStylesLower.includes("--accent-ink: #34d399")
+    && compactStylesLower.includes("--accent-soft: rgba(16, 185, 129, 0.14)")
+    && compactStylesLower.includes("--accent-on: #091310")
+    && compactStylesLower.includes("--info: #60a5fa")
+    && compactStylesLower.includes("--amber: #f59e0b")
+    && compactStylesLower.includes("--red: #f87171")
+    && workspaceStylesLower.includes("--bg: #111214")
+    && workspaceStylesLower.includes("--panel: #1b1d21")
+    && workspaceStylesLower.includes("--green: #10b981"),
+  "Item 148: stylesheets must define Neutral Charcoal Minimalist dark theme tokens (Linear/Cursor palette)",
 )
 assert(
-  !compactStyles.includes("#155eef")
-    && !compactStyles.includes("#397bf6")
-    && !compactStyles.includes("#0d1116"),
-  "Plan B stylesheet must not retain legacy high-saturation blue or cold dark slate tokens",
+  !compactStylesLower.includes("#191816")
+    && !compactStylesLower.includes("#21201d")
+    && !compactStylesLower.includes("#272521")
+    && !compactStylesLower.includes("#2e2c27")
+    && !compactStylesLower.includes("#7da17b")
+    && !compactStylesLower.includes("rgba(125, 161, 123")
+    && !workspaceStylesLower.includes("#191816")
+    && !workspaceStylesLower.includes("#21201d")
+    && !workspaceStylesLower.includes("#7da17b")
+    && !compactStylesLower.includes("#155eef")
+    && !compactStylesLower.includes("#397bf6")
+    && !compactStylesLower.includes("#0d1116"),
+  "Item 148: stylesheets must not retain legacy warm/brown dark tokens (#191816/#21201d/#7da17b) or legacy cold slate/blue tokens",
 )
 assert(
   compactStyles.includes("--left-width: 180px")
@@ -9749,6 +9773,32 @@ assert(
       && !/\b(?:3674|2470|2100)\b/.test(diagnosisPanelSourceV160)
       && !/window\.(confirm|alert|prompt)\(/.test(diagnosisPanelSourceV160),
     "MaimemoDiagnosisPanel must render 3-segment single-line lexicon strip dynamically from lexiconTotal and hide cleanly when lexiconBreakdown is absent",
+  )
+
+  // Item 148: First-paint scripts, PWA metadata, ApplicationFrame & WebMinimalPortal dark theme-color alignment
+  const wsLayout148 = readFileSync(join(workspaceRoot, "app", "(workspace)", "layout.tsx"), "utf-8")
+  const modLayout148 = readFileSync(join(workspaceRoot, "app", "(modules)", "layout.tsx"), "utf-8")
+  const aiLayout148 = readFileSync(join(workspaceRoot, "app", "(ai)", "layout.tsx"), "utf-8")
+  const pwaMeta148 = readFileSync(join(workspaceRoot, "src", "features", "pwa", "pwaMetadata.ts"), "utf-8")
+  const appFrame148 = readFileSync(join(workspaceRoot, "src", "features", "workspace", "ApplicationFrame.tsx"), "utf-8")
+  const webPortal148 = readFileSync(join(workspaceRoot, "src", "features", "workspace", "WebMinimalPortal.tsx"), "utf-8")
+  assert(
+    !wsLayout148.includes("#191816")
+      && !modLayout148.includes("#191816")
+      && !aiLayout148.includes("#191816")
+      && !appFrame148.includes("#191816")
+      && !webPortal148.includes("#191816")
+      && !pwaMeta148.includes("#0d1116")
+      && wsLayout148.includes("#111214")
+      && modLayout148.includes("#111214")
+      && aiLayout148.includes("#111214")
+      && appFrame148.includes("#111214")
+      && webPortal148.includes("#111214")
+      && pwaMeta148.includes("#111214")
+      && wsLayout148.includes("#F2EDE4")
+      && modLayout148.includes("#F2EDE4")
+      && aiLayout148.includes("#F2EDE4"),
+    "Item 148: all 3 route-group layouts, pwaMetadata, ApplicationFrame & WebMinimalPortal must align dark theme-color to #111214 while preserving light #F2EDE4",
   )
 }
 
