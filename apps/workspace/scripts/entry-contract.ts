@@ -285,16 +285,34 @@ import {
   type TauriWindowHostLike,
 } from "../src/features/workspace/desktopWindowControls.js"
 import {
+  computeEffectiveShellWidths,
   defaultWorkspaceAppearance,
   normalizeWorkspaceBoolean,
   normalizeWorkspaceHomeLayout,
+  normalizeWorkspaceTodayCardHeights,
   parseWorkspaceAppearance,
   readWorkspaceAppearance,
+  resetWorkspacePaneLayout,
+  RIGHT_RAIL_WIDTH_AGENT_DEFAULT,
+  RIGHT_RAIL_WIDTH_MAX,
+  RIGHT_RAIL_WIDTH_MIN,
+  RIGHT_RAIL_WIDTH_TODAY_DEFAULT,
   saveWorkspaceAppearance,
+  SHELL_MIN_CENTER_WIDTH,
+  SIDEBAR_WIDTH_COLLAPSED,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  TODAY_CARD_HEIGHT_LIMITS,
+  TODAY_SPLIT_PERCENT_DEFAULT,
+  TODAY_SPLIT_PERCENT_MAX,
+  TODAY_SPLIT_PERCENT_MIN,
   toggleWorkspaceHomeLayoutValue,
   updateWorkspaceHomeLayout,
+  updateWorkspacePaneLayout,
   updateWorkspaceSidebarCollapsed,
   updateWorkspaceSidebarProjectsCollapsed,
+  updateWorkspaceTodayCardHeight,
   WORKSPACE_APPEARANCE_CHANGE_EVENT,
   WORKSPACE_APPEARANCE_KEY,
 } from "../src/features/workspace/appearance.js"
@@ -417,7 +435,14 @@ assert(
     && applicationFrame.includes("todayRailOpen"),
   "ApplicationFrame must default-collapse non-home desktop ChatDock, avoid duplicate chat on / and /ai, and expose Today rail toggle",
 )
-assert(applicationFrame.includes('role="separator"'), "Workspace columns must expose accessible resize controls")
+const paneResizeHandleSource = readFileSync(
+  join(workspaceRoot, "src", "features", "workspace", "PaneResizeHandle.tsx"),
+  "utf-8",
+)
+assert(
+  applicationFrame.includes("<PaneResizeHandle") && paneResizeHandleSource.includes('role="separator"'),
+  "Workspace columns must expose accessible resize controls via PaneResizeHandle",
+)
 const compactStyles = readFileSync(join(workspaceRoot, "app", "demo-workspace.css"), "utf-8")
 assert(compactStyles.includes("--right-width"), "Shared frame must support adjustable Companion width")
 assert(compactStyles.includes('.assistant-shell.mobile-open'), "Narrow screens must have an explicit Companion toggle")
@@ -7042,6 +7067,342 @@ assert(
     ["MaimemoDiagnosisPanel.tsx", maimemoDiagnosisPanelSource],
     ["MaimemoProgressStrip.tsx", maimemoStripSource],
     ["studyApi.ts", studyApiSource],
+  ] as const) {
+    assert(
+      !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),
+      `${label} must never call native window.confirm/alert/prompt dialogs`,
+    )
+  }
+}
+
+// Item 122: Resizable Multi-Pane Layout, Narrow-Viewport Clamping & Adaptive Empty-Todo Space Allocation
+{
+  // 1. appearance.ts defaults, clamping, legacy fallback, auto card-height omission, and reset
+  assert(
+    defaultWorkspaceAppearance.sidebarWidth === SIDEBAR_WIDTH_DEFAULT
+      && SIDEBAR_WIDTH_DEFAULT === 180
+      && SIDEBAR_WIDTH_MIN === 156
+      && SIDEBAR_WIDTH_MAX === 280
+      && SIDEBAR_WIDTH_COLLAPSED === 56
+      && defaultWorkspaceAppearance.rightRailWidthToday === RIGHT_RAIL_WIDTH_TODAY_DEFAULT
+      && RIGHT_RAIL_WIDTH_TODAY_DEFAULT === 364
+      && defaultWorkspaceAppearance.rightRailWidthAgent === RIGHT_RAIL_WIDTH_AGENT_DEFAULT
+      && RIGHT_RAIL_WIDTH_AGENT_DEFAULT === 324
+      && RIGHT_RAIL_WIDTH_MIN === 260
+      && RIGHT_RAIL_WIDTH_MAX === 560
+      && defaultWorkspaceAppearance.todayCenterSplitPercent === TODAY_SPLIT_PERCENT_DEFAULT
+      && TODAY_SPLIT_PERCENT_DEFAULT === 50
+      && TODAY_SPLIT_PERCENT_MIN === 35
+      && TODAY_SPLIT_PERCENT_MAX === 65
+      && Object.keys(defaultWorkspaceAppearance.todayCardHeights).length === 0,
+    "Item 122 appearance defaults and bounds must match exact Plan B resizable pane specification",
+  )
+
+  const legacyPaneFallback = parseWorkspaceAppearance(
+    JSON.stringify({ theme: "dark", homeLayout: "today-center", sidebarCollapsed: false }),
+  )
+  assert(
+    legacyPaneFallback.sidebarWidth === 180
+      && legacyPaneFallback.rightRailWidthToday === 364
+      && legacyPaneFallback.rightRailWidthAgent === 324
+      && legacyPaneFallback.todayCenterSplitPercent === 50
+      && Object.keys(legacyPaneFallback.todayCardHeights).length === 0,
+    "Legacy appearance payload without pane dimensions must safely fall back to defaults",
+  )
+
+  const clampedOutOfBounds = parseWorkspaceAppearance(
+    JSON.stringify({
+      sidebarWidth: 999,
+      rightRailWidthToday: 120,
+      rightRailWidthAgent: 900,
+      todayCenterSplitPercent: 12,
+      todayCardHeights: { todos: 10, study: 999, calendar: -50, unknown: 200 },
+    }),
+  )
+  assert(
+    clampedOutOfBounds.sidebarWidth === 280
+      && clampedOutOfBounds.rightRailWidthToday === 260
+      && clampedOutOfBounds.rightRailWidthAgent === 560
+      && clampedOutOfBounds.todayCenterSplitPercent === 35
+      && clampedOutOfBounds.todayCardHeights.todos === TODAY_CARD_HEIGHT_LIMITS.todos.min
+      && clampedOutOfBounds.todayCardHeights.study === TODAY_CARD_HEIGHT_LIMITS.study.max
+      && clampedOutOfBounds.todayCardHeights.calendar === undefined
+      && !("calendar" in clampedOutOfBounds.todayCardHeights)
+      && !("unknown" in clampedOutOfBounds.todayCardHeights),
+    "Out-of-range pane widths, split percent, and card heights must be strictly clamped and invalid keys dropped",
+  )
+
+  const malformedPanePayload = parseWorkspaceAppearance(
+    JSON.stringify({
+      sidebarWidth: "wide",
+      rightRailWidthToday: null,
+      rightRailWidthAgent: Number.NaN,
+      todayCenterSplitPercent: "60%",
+      todayCardHeights: ["not-an-object"],
+    }),
+  )
+  assert(
+    malformedPanePayload.sidebarWidth === 180
+      && malformedPanePayload.rightRailWidthToday === 364
+      && malformedPanePayload.rightRailWidthAgent === 324
+      && malformedPanePayload.todayCenterSplitPercent === 50
+      && Object.keys(normalizeWorkspaceTodayCardHeights(["bad"])).length === 0
+      && Object.keys(malformedPanePayload.todayCardHeights).length === 0,
+    "Malformed non-numeric pane fields must cleanly fall back to defaults",
+  )
+
+  const paneStore = new Map<string, string>()
+  const paneEvents: string[] = []
+  const paneStorage = {
+    getItem: (key: string) => paneStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      paneStore.set(key, value)
+    },
+  }
+  const paneEventTarget = {
+    dispatchEvent: (event: Event) => {
+      paneEvents.push(event.type)
+      return true
+    },
+  }
+
+  const resized = updateWorkspacePaneLayout(
+    {
+      sidebarWidth: 232,
+      rightRailWidthToday: 448,
+      rightRailWidthAgent: 390,
+      todayCenterSplitPercent: 58,
+    },
+    paneStorage,
+    paneEventTarget,
+  )
+  assert(
+    resized.sidebarWidth === 232
+      && resized.rightRailWidthToday === 448
+      && resized.rightRailWidthAgent === 390
+      && resized.todayCenterSplitPercent === 58
+      && readWorkspaceAppearance(paneStorage).rightRailWidthToday === 448
+      && paneEvents.at(-1) === WORKSPACE_APPEARANCE_CHANGE_EVENT,
+    "updateWorkspacePaneLayout must persist clamped dimensions and emit WORKSPACE_APPEARANCE_CHANGE_EVENT",
+  )
+
+  const withTodosHeight = updateWorkspaceTodayCardHeight("todos", 184, paneStorage, paneEventTarget)
+  const withStudyHeight = updateWorkspaceTodayCardHeight("study", 310, paneStorage, paneEventTarget)
+  assert(
+    withTodosHeight.todayCardHeights.todos === 184
+      && withStudyHeight.todayCardHeights.todos === 184
+      && withStudyHeight.todayCardHeights.study === 310,
+    "updateWorkspaceTodayCardHeight must persist per-card heights without clobbering sibling cards",
+  )
+  const clearedTodosAuto = updateWorkspaceTodayCardHeight("todos", null, paneStorage, paneEventTarget)
+  assert(
+    clearedTodosAuto.todayCardHeights.todos === undefined
+      && !("todos" in clearedTodosAuto.todayCardHeights)
+      && clearedTodosAuto.todayCardHeights.study === 310,
+    "Resetting a card height to null must omit the key so auto adaptive mode writes zero hardcoded pixels",
+  )
+
+  const resetPaneOnly = resetWorkspacePaneLayout(paneStorage, paneEventTarget)
+  assert(
+    resetPaneOnly.sidebarWidth === 180
+      && resetPaneOnly.rightRailWidthToday === 364
+      && resetPaneOnly.rightRailWidthAgent === 324
+      && resetPaneOnly.todayCenterSplitPercent === 50
+      && Object.keys(resetPaneOnly.todayCardHeights).length === 0,
+    "resetWorkspacePaneLayout must reset all pane widths, split ratio, and card heights",
+  )
+
+  // /system?tab=settings reset button saves defaultWorkspaceAppearance and must clear customized dimensions
+  updateWorkspacePaneLayout({ sidebarWidth: 260, rightRailWidthToday: 520, todayCenterSplitPercent: 62 }, paneStorage, paneEventTarget)
+  updateWorkspaceTodayCardHeight("calendar", 360, paneStorage, paneEventTarget)
+  const fullReset = saveWorkspaceAppearance(defaultWorkspaceAppearance, paneStorage, paneEventTarget)
+  assert(
+    fullReset.sidebarWidth === 180
+      && fullReset.rightRailWidthToday === 364
+      && fullReset.rightRailWidthAgent === 324
+      && fullReset.todayCenterSplitPercent === 50
+      && Object.keys(fullReset.todayCardHeights).length === 0
+      && aiSettings.includes("updateAppearance(defaultWorkspaceAppearance)"),
+    "Settings '恢复外观默认' must reset all persisted pane widths, split ratio, and custom card heights",
+  )
+
+  // 2. Deterministic multi-viewport clamping tests across 1024 / 1180 / 1280 / 1366 / 1440
+  for (const vw of [1024, 1180, 1280, 1366, 1440]) {
+    // Case A: Extreme wide preferences (left=280, right=560) with right pane open
+    const extreme = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 280,
+      requestedRightWidth: 560,
+      sidebarCollapsed: false,
+      hasRightPane: true,
+    })
+    assert(
+      extreme.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && extreme.leftWidth >= SIDEBAR_WIDTH_MIN
+        && extreme.leftWidth <= SIDEBAR_WIDTH_MAX
+        && extreme.rightWidth >= RIGHT_RAIL_WIDTH_MIN
+        && extreme.rightWidth <= RIGHT_RAIL_WIDTH_MAX
+        && extreme.leftWidth + extreme.rightWidth + extreme.centerWidth + extreme.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, max sides) must preserve center >= 420px and zero horizontal overflow`,
+    )
+
+    // Case B: Default widths (left=180, right=364)
+    const defaults = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 180,
+      requestedRightWidth: 364,
+      sidebarCollapsed: false,
+      hasRightPane: true,
+    })
+    assert(
+      defaults.leftWidth === 180
+        && defaults.rightWidth === 364
+        && defaults.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && !defaults.clamped
+        && defaults.leftWidth + defaults.rightWidth + defaults.centerWidth + defaults.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, defaults) must fit without clamping and keep center >= 420px`,
+    )
+
+    // Case C: Collapsed sidebar (56px) + wide right rail (560px)
+    const collapsedWideRight = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 280,
+      requestedRightWidth: 560,
+      sidebarCollapsed: true,
+      hasRightPane: true,
+    })
+    assert(
+      collapsedWideRight.leftWidth === SIDEBAR_WIDTH_COLLAPSED
+        && collapsedWideRight.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && collapsedWideRight.rightWidth >= RIGHT_RAIL_WIDTH_MIN
+        && collapsedWideRight.leftWidth + collapsedWideRight.rightWidth + collapsedWideRight.centerWidth + collapsedWideRight.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, collapsed sidebar) must lock left to 56px and prevent overflow`,
+    )
+
+    // Case D: Right pane closed
+    const noRight = computeEffectiveShellWidths({
+      viewportWidth: vw,
+      requestedLeftWidth: 280,
+      requestedRightWidth: 560,
+      sidebarCollapsed: false,
+      hasRightPane: false,
+    })
+    assert(
+      noRight.rightWidth === 0
+        && noRight.leftWidth === 280
+        && noRight.centerWidth >= SHELL_MIN_CENTER_WIDTH
+        && noRight.leftWidth + noRight.centerWidth + noRight.chromeOverhead <= vw,
+      `computeEffectiveShellWidths(${vw}px, no right pane) must zero rightWidth and avoid overflow`,
+    )
+  }
+
+  // Verify 1024px & 1180px actually clamp maxed sides while 1366px & 1440px do not
+  const clamp1024 = computeEffectiveShellWidths({
+    viewportWidth: 1024,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  const clamp1180 = computeEffectiveShellWidths({
+    viewportWidth: 1180,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  const wide1366 = computeEffectiveShellWidths({
+    viewportWidth: 1366,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  const ultraNarrow720 = computeEffectiveShellWidths({
+    viewportWidth: 720,
+    requestedLeftWidth: 280,
+    requestedRightWidth: 560,
+    sidebarCollapsed: false,
+    hasRightPane: true,
+  })
+  assert(
+    clamp1024.clamped
+      && clamp1024.centerWidth >= 420
+      && clamp1180.clamped
+      && clamp1180.centerWidth >= 420
+      && !wide1366.clamped
+      && wide1366.leftWidth === 280
+      && wide1366.rightWidth === 560
+      && ultraNarrow720.clamped
+      && ultraNarrow720.leftWidth + ultraNarrow720.rightWidth + ultraNarrow720.centerWidth + ultraNarrow720.chromeOverhead <= 720,
+    "computeEffectiveShellWidths must smoothly clamp narrow windows while preserving exact user sizes on wide screens and never overflowing even at 720px",
+  )
+
+  // 3. Component & CSS contracts: PaneResizeHandle accessibility, sidebar-collapsed handle hiding,
+  //    adaptive empty-todo layout, export:desktop safety, and zero native dialogs
+  assert(
+    paneResizeHandleSource.includes('role="separator"')
+      && paneResizeHandleSource.includes("aria-orientation={orientation}")
+      && paneResizeHandleSource.includes("aria-label={label}")
+      && paneResizeHandleSource.includes("aria-valuemin={min}")
+      && paneResizeHandleSource.includes("aria-valuemax={max}")
+      && paneResizeHandleSource.includes("aria-valuenow={roundedValue}")
+      && paneResizeHandleSource.includes("tabIndex={0}")
+      && paneResizeHandleSource.includes("ArrowLeft")
+      && paneResizeHandleSource.includes("ArrowRight")
+      && paneResizeHandleSource.includes("ArrowUp")
+      && paneResizeHandleSource.includes("ArrowDown")
+      && paneResizeHandleSource.includes('"Home"')
+      && paneResizeHandleSource.includes("onDoubleClick")
+      && paneResizeHandleSource.includes("setPointerCapture")
+      && paneResizeHandleSource.includes("requestAnimationFrame")
+      && paneResizeHandleSource.includes("workspace-pane-resizing"),
+    "PaneResizeHandle must implement full ARIA separator semantics, keyboard step/Home reset, double-click reset, pointer capture, and rAF throttling",
+  )
+
+  assert(
+    applicationFrame.includes("computeEffectiveShellWidths")
+      && applicationFrame.includes("ResizeObserver")
+      && applicationFrame.includes("left-handle-spacer")
+      && applicationFrame.includes('dataHandleId="shell-left"')
+      && applicationFrame.includes('dataHandleId="shell-right-dock"')
+      && applicationFrame.includes("--today-right-width")
+      && !applicationFrame.includes("WIDTHS_STORAGE_KEY"),
+    "ApplicationFrame must hide left resize handle when sidebar is collapsed, observe viewport width, and persist all widths through appearance.ts",
+  )
+
+  assert(
+    overview.includes("<PaneResizeHandle")
+      && overview.includes('dataHandleId="today-center-split"')
+      && overview.includes('dataHandleId="today-card-todos"')
+      && overview.includes('dataHandleId="today-card-study"')
+      && overview.includes('dataHandleId="today-card-calendar"')
+      && overview.includes("home-right-agent")
+      && overview.includes("home-right-today")
+      && overview.includes("data-todo-density={todoDensity}")
+      && overview.includes("is-${todoDensity}")
+      && overview.includes("--today-split-left")
+      && overview.includes("--card-custom-height"),
+    "WorkspaceOverview must mount center/rail, column-split, and adjacent-card resize handles plus empty/sparse todo density classes",
+  )
+
+  assert(
+    compactStyles.includes("body.workspace-pane-resizing")
+      && compactStyles.includes(".demo-shell .pane-resize-handle.is-vertical")
+      && compactStyles.includes(".demo-shell .pane-resize-handle.is-horizontal")
+      && compactStyles.includes(".demo-shell .today-stage-todos.is-empty")
+      && compactStyles.includes(".demo-shell .today-stage-todos.is-sparse")
+      && compactStyles.includes(".demo-shell .today-stage-todos.has-custom-height")
+      && compactStyles.includes("var(--today-right-width")
+      && compactStyles.includes("var(--today-split-left"),
+    "demo-workspace.css must style resizable handles, adaptive empty/sparse todos, custom card heights, and narrow-window anti-clipping",
+  )
+
+  for (const [label, src] of [
+    ["PaneResizeHandle.tsx", paneResizeHandleSource],
+    ["appearance.ts", appearance],
+    ["ApplicationFrame.tsx", applicationFrame],
+    ["WorkspaceOverview.tsx", overview],
   ] as const) {
     assert(
       !/window\.(?:confirm|alert|prompt)\s*\(/.test(src),

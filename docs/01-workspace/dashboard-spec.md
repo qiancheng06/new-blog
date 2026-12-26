@@ -779,6 +779,37 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | `/study` 浅色（墨墨深度诊断展开态） | 4 块诊断视图完整渲染（真生词 48 / 熟词率 63% / 3 批次胶囊 / D+1–D+3 负载条与 `控速警戒` / 可展开同根词芯片 + 3 条控速建议）；实测 `409 configuration_changed` 单次自动重拉恢复（`refreshCalls = 2`）与删父节点 `409` 页内中文冲突提示 | `0` | `0 / 0` |
 | `/study` 深色（`data-theme="dark"`） | 深色鼠尾草对比清晰、大纲与 4 块诊断视图完整无裁切；首页 `/`、`/calendar`、`/ai/review` 跨页回归均零错误 | `0` | `0 / 0` |
 
+## 多栏可拖拽自由拉伸、窄窗防裁切与今日卡片空间自适应（Item 122）
+
+基于基线 `fcb3065a` 在独立纯前端话题分支 `feat/workspace-resizable-panes` 交付，严格延续 Plan B 温润鼠尾草风格、零 SSR hydration mismatch、全站零 `window.confirm` / `alert` / `prompt`，Web SSR 与 Windows 桌面本地静态包（`export:desktop`）双通：
+
+### 1. 可持久化尺寸模型与拖拽交互规范（`appearance.ts` + `PaneResizeHandle.tsx`）
+
+| 拖拽区域 | 方向 | 持久化字段 | 范围 | 默认值 | 重置方式 |
+| --- | --- | --- | --- | --- | --- |
+| 左栏 ↔ 中栏（左栏展开态显示，收起 `56px` 时隐藏） | `vertical`（`col-resize`） | `sidebarWidth` | `156px – 280px` | `180px` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 中栏 ↔ 右栏（`today-center` Agent 栏） | `vertical`（`col-resize`） | `rightRailWidthToday` | `260px – 560px` | `364px` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 中栏 ↔ 右栏（`agent-center` 今日栏 & 非首页 Companion Dock） | `vertical`（`col-resize`） | `rightRailWidthAgent` | `260px – 560px` | `324px` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 「今日居中」左列 ↔ 右列 | `vertical`（`col-resize`） | `todayCenterSplitPercent` | `35% – 65%` | `50%` | 双击 / `Home` / 设置页「恢复外观默认」 |
+| 「今日居中」列内相邻卡片（待办 / 28 考研 / 日程） | `horizontal`（`row-resize`） | `todayCardHeights.{todos,study,calendar}` | `todos 56–460` / `study 96–540` / `calendar 176–560` | `auto`（省略键，不写硬编码 px） | 双击 / `Home` 恢复 `auto` / 设置页「恢复外观默认」 |
+
+- **交互与无障碍**：默认隐形热区（`6–10px`），hover 或拖拽时平滑浮现 `2px` 鼠尾草细线；拖拽中通过 `requestAnimationFrame` 直写 CSS 变量并在 `body` 添加 `workspace-pane-resizing` 锁定光标与禁止文字误选，`pointerup` 一次性落盘到 `WORKSPACE_APPEARANCE_KEY`；完整暴露 `role="separator"`、`aria-orientation`、`aria-label`、`aria-valuemin/max/now`、`tabIndex={0}` 与方向键步进（`8px` / `2%` / `12px`）。
+- **空待办自适应空间分配**：`今日待办` 按未完成条目数自动标记 `data-todo-density="empty | sparse | normal"`——为空（`0` 条）时自动收紧至内容贴合高度（`~62px`），极少条目（`1–3` 条）时按需紧凑占位，将纵向空间自然让给下方 `28 考研` 卡片。
+
+### 2. 窄桌面窗口动态夹紧防裁切（`computeEffectiveShellWidths`）
+
+- 客户端挂载后由 `ResizeObserver` + `window.resize` 追踪实时容器宽度（SSR 首帧使用默认尺寸，零 hydration mismatch），经纯函数 `computeEffectiveShellWidths` 动态计算生效左右栏宽，确保中栏在 `1024 / 1180 / 1280 / 1366 / 1440px` 任意桌面宽度下均保有 `>= 420px` 且总宽不超视口。
+- `.demo-shell` 改用 `width: 100%; max-width: 100%`，并全面约束主区、右侧 Agent 栏、输入框与发送按钮的 `min-width: 0; max-width: 100%; box-sizing: border-box`，彻底消除右栏与输入框被裁出视口的问题；窄列内卡片标题同步启用 `flex-wrap: wrap` + `white-space: nowrap` 防止竖排折行。
+
+### 3. Headless Chrome 真机指针拖拽与多视口实测结果（Item 122）
+
+| 场景 / 视口 | 关键实测数值 | `overflowX / overflowY` | `console / page` 错误 |
+| --- | --- | --- | --- |
+| `1440×900` 默认态（空待办 + 6 条 28 考研块） | 左栏 `180px`、中栏 `874px`（左/右列 `419px / 419px` = `50/50`）、右 Agent 栏 `364px`；空 `今日待办` 紧缩为 `61.8px`，`28 考研` 舒展至 `408.2px` 且 `studyScrollOverflowY = 0` | `0 / 0` | `0 / 0` |
+| `1440×900` 真实指针拖拽 + `reload()` 持久化态 | 右 Agent 栏 `364px → 468px → 刷新后 468px`；左/右列 `419px/419px (50%) → 440.4px/293.6px (60%) → 刷新后 440.4px/293.6px (60%)`；纵向拖拽待办卡 `61.8px → 162px`，双击复位 `61.8px`（`todayCardHeights: {}`）；左栏收起 `56px` 后左分割线彻底隐藏 | `0 / 0` | `0 / 0` |
+| `1180×820` 偏窄窗（保留拉宽后 `468px` 持久化偏好） | 中栏 `510px`、右 Agent 栏 `468px`（`right = 1172 <= 1180`）、输入框 `right = 1161 <= 1180`、发送按钮 `right = 1153 <= 1180` 全部完整可见 | `0 / 0` | `0 / 0` |
+| `1024×768` 极限窄窗压力态（`sidebarWidth=260` + `rightRailWidthToday=540`） | 自动动态夹紧至左栏 `201px`、中栏 `420px`、右 Agent 栏 `381px`（`right = 1016 <= 1024`）、输入框 `right = 1005 <= 1024`、发送按钮 `right = 997 <= 1024` | `0` | `0 / 0` |
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：
