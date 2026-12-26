@@ -38,6 +38,7 @@ internal val vocabPhases = mapOf(
   val checkedInToday: Boolean? = null, val degraded: Boolean? = null,
   val autoCompletion: VocabCompletion? = null, val tracks: List<VocabTrack?>? = null,
   val riskBanner: VocabRisk? = null, val partial: Boolean? = null,
+  val lexiconBreakdown: LexiconBreakdown? = null,
 ) {
   val warning: String? get() {
     val risk = riskBanner
@@ -69,6 +70,32 @@ internal val vocabPhases = mapOf(
   }
 }
 
+@Serializable data class LexiconBreakdown(
+  val highschool3500: LexiconStats? = null, val kaoyanCore: LexiconStats? = null,
+  val extended: LexiconStats? = null,
+) {
+  val line: String? get() = listOfNotNull(
+    highschool3500?.summary("高中"),
+    kaoyanCore?.summary("考研核心"),
+    extended?.todayTotal?.let { "拓展 $it" },
+  ).takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "词表分轨：")
+}
+
+@Serializable data class LexiconStats(
+  val lexiconTotal: Int? = null, val cumulativeMastered: Int? = null,
+  val todayTotal: Int? = null, val todayFinished: Int? = null,
+  val todayKnown: Int? = null, val todayTrueNew: Int? = null,
+) {
+  internal fun summary(name: String): String? {
+    val progress = when {
+      cumulativeMastered != null && lexiconTotal != null -> "$cumulativeMastered/$lexiconTotal"
+      cumulativeMastered != null -> "已掌握 $cumulativeMastered"
+      lexiconTotal != null -> "共 $lexiconTotal"
+      else -> return todayTotal?.let { "$name 今日 $it" }
+    }
+    return "$name $progress" + (todayTotal?.let { "（今日 $it）" } ?: "")
+  }
+}
 @Serializable data class VocabCompletion(
   val percent: Int? = null, val finishedWords: Int? = null, val totalPlannedWords: Int? = null,
   val trueNewCount: Int? = null, val trueNewCap: Int? = null, val estimatedRemainingMinutes: Int? = null,
@@ -82,6 +109,8 @@ internal val vocabPhases = mapOf(
 @Serializable data class VocabTrack(
   val title: String? = null, val status: String? = null, val detail: String? = null,
   val recommendedWords: Int? = null, val recommendedMinutes: Int? = null,
+  val todayTotal: Int? = null, val completedWords: Int? = null, val knownCount: Int? = null,
+  val trueNewCount: Int? = null, val cumulativeMastered: Int? = null, val lexiconTotal: Int? = null,
 ) {
   val label get() = when (status) {
     "auto_done" -> "自动完成"

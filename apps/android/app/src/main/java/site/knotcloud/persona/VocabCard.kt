@@ -1,5 +1,6 @@
 package site.knotcloud.persona
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,6 +53,10 @@ internal fun VocabCard(study: Study, state: StudyState) {
         }
         Text(listOfNotNull("预计剩余 ${progress?.estimatedRemainingMinutes ?: "—"} 分钟", checkIn)
           .joinToString(" · "), style = type.bodySmall)
+        today.lexiconBreakdown?.line?.let {
+          Text(it, Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), style = type.bodySmall,
+            maxLines = 1, softWrap = false)
+        }
         val tracks = today.tracks.orEmpty().filterNotNull()
         if (tracks.isNotEmpty()) {
           HorizontalDivider()

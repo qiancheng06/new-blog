@@ -35,6 +35,49 @@ class StudyTest {
     "startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}]}"""
   private fun error(code: Int, body: String = "{}") = HttpException(Response.error<Unit>(code, body.toResponseBody()))
 
+  @Test fun lexiconAcrossStudyResponsesAndTracks() {
+    val breakdown = """{"highschool3500":{"lexiconTotal":3674,"todayTotal":3,"todayFinished":1,
+      "todayKnown":2,"todayTrueNew":1,"cumulativeMastered":2},"kaoyanCore":{"lexiconTotal":2470,
+      "todayTotal":2,"todayFinished":1,"todayKnown":0,"todayTrueNew":1,"cumulativeMastered":1},
+      "extended":{"todayTotal":2,"todayFinished":1}}"""
+    val today = """{"lexiconBreakdown":$breakdown,"tracks":[{"todayTotal":3,"completedWords":1,
+      "knownCount":0,"trueNewCount":2,"cumulativeMastered":6,"lexiconTotal":800}]}"""
+    val plan = json.decodeFromString<VocabPlan>("""{"todayPlan":$today}""").todayPlan!!
+    val overviewBody = json.encodeToString(overview).dropLast(1) + ""","vocabPlan":$today}"""
+    assertEquals(plan, json.decodeFromString<StudyOverview>(overviewBody).vocabPlan)
+    val diagnosis = json.decodeFromString<Diagnosis>("""{"status":"ok","lexiconBreakdown":$breakdown}""")
+    val stats = plan.lexiconBreakdown!!
+    assertEquals(stats, diagnosis.lexiconBreakdown)
+    assertEquals(LexiconStats(3674, 2, 3, 1, 2, 1), stats.highschool3500)
+    assertEquals(0, stats.kaoyanCore!!.todayKnown)
+    assertEquals(1, stats.extended!!.todayFinished)
+    assertEquals(VocabTrack(todayTotal = 3, completedWords = 1, knownCount = 0, trueNewCount = 2,
+      cumulativeMastered = 6, lexiconTotal = 800), plan.tracks!!.single())
+    assertEquals("词表分轨：高中 2/3674（今日 3） · 考研核心 1/2470（今日 2） · 拓展 2", stats.line)
+  }
+
+  @Test fun lexiconLineUsesOnlyAvailableCounts() {
+    val stats = json.decodeFromString<LexiconBreakdown>("""{"highschool3500":{"cumulativeMastered":0,
+      "lexiconTotal":901,"todayTotal":0},"kaoyanCore":{"todayTotal":4,"lexiconTotal":null},
+      "extended":{"todayTotal":0}}""")
+    assertEquals("词表分轨：高中 0/901（今日 0） · 考研核心 今日 4 · 拓展 0", stats.line)
+    assertEquals("词表分轨：高中 已掌握 5 · 考研核心 共 77",
+      LexiconBreakdown(LexiconStats(cumulativeMastered = 5), LexiconStats(lexiconTotal = 77)).line)
+    assertNull(json.decodeFromString<LexiconBreakdown>(
+      """{"highschool3500":null,"kaoyanCore":{},"extended":{"todayFinished":1}}""").line)
+  }
+
+  @Test fun lexiconMissingOrNullOnOlderServers() {
+    for (fields in listOf("", ""","lexiconBreakdown":null""")) {
+      val today = """{"tracks":[{"todayTotal":null,"knownCount":null}]$fields}"""
+      val plan = json.decodeFromString<VocabPlan>("""{"todayPlan":$today}""").todayPlan!!
+      assertNull(plan.lexiconBreakdown)
+      assertEquals(VocabTrack(), plan.tracks!!.single())
+      val body = json.encodeToString(overview).dropLast(1) + ""","vocabPlan":$today}"""
+      assertNull(json.decodeFromString<StudyOverview>(body).vocabPlan!!.lexiconBreakdown)
+      assertNull(json.decodeFromString<Diagnosis>("""{"status":"ok"$fields}""").lexiconBreakdown)
+    }
+  }
   @Test fun vocabModesUseServerDecisionAndSeparateDisabled() {
     for ((mode, label) in mapOf("normal_dual_track" to "双轨推进", "sunday_review_only" to "周日纯复习",
       "avalanche_protect" to "雪崩保护", "goal_completed" to "今日已达标", "unconfigured" to "未配置")) {
