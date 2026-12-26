@@ -22,6 +22,7 @@ internal data class StudyState(
   val preview: GeneratedSchedule? = null,
   val focusId: String? = null,
   val outline: Outline? = null, val outlineError: String? = null, val readingTree: Boolean = false,
+  val vocab: VocabPlan? = null, val vocabError: String? = null, val readingVocab: Boolean = false,
   val diagnosis: Diagnosis? = null, val readingDiagnosis: Boolean = false,
 ) {
   val current get() = dates?.resolved(overview)
@@ -38,6 +39,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   private var read: Job? = null
   private var progressRead: Job? = null
   private var treeRead: Job? = null
+  private var vocabRead: Job? = null
   private var diagnosisRead: Job? = null
   private var detailsOpened = false
   private var wordRevision = 0
@@ -54,6 +56,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     progressRead?.cancel()
     action?.cancel()
     treeRead?.cancel()
+    vocabRead?.cancel()
     diagnosisRead?.cancel()
     detailsOpened = false
     overlapping = null
@@ -72,6 +75,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     val sameCalendar = previous.dates?.naturalDay == dates.naturalDay
     val revision = wordRevision
     ui.value = previous.copy(
+      vocab = previous.vocab.takeIf { sameToday },
       diagnosis = previous.diagnosis.takeIf { sameToday },
       dates = dates, overview = previous.overview.takeIf { sameToday },
       maimemo = previous.maimemo.takeIf { sameToday },
@@ -82,7 +86,10 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     )
     if (!sameToday || manual) {
       loadProgress(manual)
-      if (detailsOpened) diagnose(manual)
+      if (detailsOpened) {
+        diagnose(manual)
+        if (!previous.writing) readVocab(manual)
+      }
     }
     // A write refreshes the latest selection, even if the user changed days in flight.
     if (previous.writing) return
@@ -186,6 +193,39 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     detailsOpened = true
     readTree()
     diagnose(false)
+    readVocab()
+  }
+
+  fun readVocab(force: Boolean = false) {
+    val client = api ?: return
+    vocabRead?.cancel()
+    ui.value = ui.value.copy(readingVocab = true, vocabError = null)
+    vocabRead = scope.launch {
+      try {
+        val result = client.vocabPlan(if (force) 1 else null)
+        ensureActive()
+        ui.value = ui.value.copy(
+          vocab = result.takeIf { it.config != null || it.todayPlan != null }, readingVocab = false,
+        )
+        // Settlement can change today's check-in and the outline after the first overview.
+        if (result.todayPlan != null && !ui.value.writing) reloadPlan()
+      } catch (error: Exception) {
+        ensureActive()
+        val message = if ((error as? HttpException)?.code() == 404) null else error.apiMessage()
+        ui.value = ui.value.copy(vocab = null, readingVocab = false, vocabError = message)
+      }
+    }
+  }
+
+  fun saveVocab(change: VocabChange) {
+    if (ui.value.readingVocab || ui.value.vocab?.config == null) return
+    perform(vocab = true) {
+      val receipt = updateVocabPlan(change)
+      currentCoroutineContext().ensureActive()
+      ui.value = ui.value.copy(vocab = receipt, vocabError = null)
+      if (receipt.config == null || receipt.todayPlan == null) readVocab()
+      "已提交词汇设置"
+    }
   }
 
   fun diagnose(force: Boolean) {
@@ -313,7 +353,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
   }
 
   private fun perform(
-    tree: Boolean = false, record: Boolean = false, preview: Boolean = false, carryover: Boolean = false,
+    vocab: Boolean = false, tree: Boolean = false, record: Boolean = false, preview: Boolean = false, carryover: Boolean = false,
     draft: BlockDraft? = null, request: BlockWrite? = null,
     work: suspend StudyApi.() -> String?,
   ) {
@@ -331,7 +371,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         ensureActive()
         val code = (error as? HttpException)?.code()
         // Shared Mobile router's missing route, distinct from an individual record disappearing.
-        if (!tree && !carryover && error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
+        if (!vocab && !tree && !carryover && error is HttpException && code == 404 && (!record || error.apiErrorCode() == "not found")) {
           reset(unsupported = true)
           return@launch
         }
@@ -339,7 +379,9 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
           request.allowOverlap != true) error.overlaps() else emptyList()
         if (conflicts.isNotEmpty()) overlapping = request
         val uncertain = !preview && error.uncertainWrite()
+        if (vocab && (uncertain || code == 404)) readVocab()
         val message = when {
+          vocab && code == 404 -> "服务暂不支持修改词汇计划。"
           tree && code == 409 -> "大纲已变更，删除模块前请先删除章节。"
           tree && code == 404 -> "大纲记录或接口不可用，请核对刷新结果。"
           carryover && code == 404 -> "服务暂不支持弹性补学或记录已不存在，已请求刷新。"
@@ -357,6 +399,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
         }
         ui.value = ui.value.copy(
           writing = false, conflicts = conflicts, message = message,
+          vocabError = if (vocab) message else ui.value.vocabError,
           draft = when {
             conflicts.isNotEmpty() -> draft
             code == 404 || uncertain -> null

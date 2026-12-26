@@ -35,6 +35,136 @@ class StudyTest {
     "startsAt":"2027-03-01T08:00:00+08:00","endsAt":"2027-03-01T09:00:00+08:00"}]}"""
   private fun error(code: Int, body: String = "{}") = HttpException(Response.error<Unit>(code, body.toResponseBody()))
 
+  @Test fun vocabModesUseServerDecisionAndSeparateDisabled() {
+    for ((mode, label) in mapOf("normal_dual_track" to "双轨推进", "sunday_review_only" to "周日纯复习",
+      "avalanche_protect" to "雪崩保护", "goal_completed" to "今日已达标", "unconfigured" to "未配置")) {
+      assertEquals(label, VocabToday(mode = mode).modeLabel())
+    }
+    val missing = VocabToday(mode = "unconfigured")
+    assertEquals("已停用", missing.modeLabel(VocabConfig(enabled = false)))
+    assertEquals("已停用", missing.copy(enabled = false).modeLabel())
+    assertEquals("已停用", missing.copy(dataStatus = "disabled").modeLabel())
+    assertEquals(listOf("自动完成", "进行中", "待开始", "已暂停"),
+      listOf("auto_done", "in_progress", "pending", "paused_by_risk").map { VocabTrack(status = it).label })
+  }
+
+  @Test fun vocabChangesAreStrictAndPartial() {
+    val config = VocabConfig(true, "custom", 90)
+    for (input in listOf("", "19", "201", "90", "1.5")) assertNull(config.change("custom", input))
+    assertNull(config.change("1B", "90"))
+    for (cap in listOf(20, 200)) {
+      assertEquals("""{"trueNewDailyCap":$cap}""", json.encodeToString(config.change("custom", "$cap")!!))
+    }
+    assertEquals("""{"phase":"1A_screening_and_start"}""",
+      json.encodeToString(config.change("1A_screening_and_start", "90")!!))
+  }
+
+  @Test fun vocabWireAndNullableProgress() = runBlocking {
+    MockWebServer().use { server ->
+      val api = Session(AppUpdatesTest.TestTokens().apply { base = "http://localhost:${server.port}/" }).client().api
+      fun reply(body: String) { server.enqueue(MockResponse().setBody(body)) }
+      fun check(route: String, body: String = "") {
+        val request = server.takeRequest()
+        assertEquals("Bearer test-access", request.getHeader("Authorization"))
+        assertEquals("/api/mobile/v1/study/$route", request.path)
+        assertEquals(if (body.isEmpty()) "GET" else "PUT", request.method)
+        assertEquals(body, request.body.readUtf8())
+      }
+      reply("""{"config":{"phase":"custom","trueNewDailyCap":90,"examTrackNewTarget":42},
+        "todayPlan":{"autoCompletion":{"percent":null,"trueNewCount":0},"tracks":[null],"riskBanner":null}}""")
+      val result = api.vocabPlan()
+      check("vocab-plan")
+      assertNull(result.todayPlan!!.autoCompletion!!.percent)
+      assertEquals(0, result.todayPlan.autoCompletion.trueNewCount)
+      val change = result.config!!.change("1B_maintain_and_boost", "80")!!
+      val body = """{"phase":"1B_maintain_and_boost","trueNewDailyCap":80}"""
+      reply("""{"config":$body,"todayPlan":{"headline":"服务端回执","tracks":[{"status":"pending"}],
+        "riskBanner":{"title":"注意","reasons":[null,"复习"]}}}""")
+      val receipt = api.updateVocabPlan(change)
+      check("vocab-plan", body)
+      assertEquals("服务端回执", receipt.todayPlan!!.headline)
+      assertEquals(80, receipt.config!!.trueNewDailyCap)
+      assertEquals("复习", receipt.todayPlan.riskBanner!!.reasons!!.last())
+      reply(json.encodeToString(overview).dropLast(1) + ""","vocabPlan":{"checkedInToday":true,"mode":"normal_dual_track"}}""")
+      assertEquals(true, api.studyOverview().vocabPlan!!.checkedInToday)
+      check("overview")
+      reply("""{"subjectId":"s1","nodes":[{"id":"a","title":"模拟","autoTrackedBy":"maimemo",
+        "autoProgress":{"percent":45},"children":[{"id":"c","parentId":"a","title":"章节",
+        "autoTrackedBy":"maimemo","autoProgress":null}]},{"id":"b","title":"词汇双轨","autoTrackedBy":null}]}""")
+      val nodes = api.outline("s1").roots
+      check("outline?subjectId=s1")
+      assertTrue(nodes.first().tracked)
+      assertEquals(45, nodes.first().autoProgress!!.percent)
+      assertTrue(nodes.first().chapters.single().tracked)
+      assertNull(nodes.first().chapters.single().autoProgress)
+      assertFalse(nodes.last().tracked)
+      assertFalse(OutlineNode(autoTrackedBy = "other").tracked)
+      reply("""{"config":null,"todayPlan":null}""")
+      assertEquals(VocabPlan(), api.vocabPlan(1))
+      check("vocab-plan?refresh=1")
+    }
+  }
+
+  @Test fun missingVocabRouteDoesNotDisableStudy() = runTest {
+    val study = Study(this, Api())
+    study.show(dates)
+    runCurrent()
+    study.openDetails()
+    runCurrent()
+    assertTrue(study.state.value.ready)
+    assertNull(study.state.value.vocabError)
+    assertNull(study.state.value.vocab)
+  }
+
+  @Test fun vocabWriteFailureRereadsWithoutReplayingOrLosingStudy() = runTest {
+    var attempts = 0
+    var fetches = 0
+    val api = object : Api() {
+      override suspend fun vocabPlan(refresh: Int?): VocabPlan {
+        fetches++
+        return VocabPlan(VocabConfig(true, "custom", 90), VocabToday())
+      }
+      override suspend fun updateVocabPlan(change: VocabChange): VocabPlan {
+        attempts++
+        throw error(if (attempts == 1) 503 else 404)
+      }
+    }
+    val study = Study(this, api)
+    study.show(dates)
+    runCurrent()
+    study.openDetails()
+    runCurrent()
+    for (attempt in 1..2) {
+      study.saveVocab(VocabChange(trueNewDailyCap = 80))
+      runCurrent()
+      assertEquals(attempt, attempts)
+      assertEquals(attempt + 1, fetches)
+      assertTrue(study.state.value.ready)
+      assertNotNull(study.state.value.vocabError)
+      assertEquals(90, study.state.value.vocab!!.config!!.trueNewDailyCap)
+    }
+  }
+
+  @Test fun vocabReceiptAndDeviceReset() = runTest {
+    val sample = VocabPlan(VocabConfig(true, "custom", 90), VocabToday(mode = "normal_dual_track"))
+    val api = object : Api() {
+      override suspend fun vocabPlan(refresh: Int?) = sample
+      override suspend fun updateVocabPlan(change: VocabChange) = sample.copy(config = sample.config!!.copy(trueNewDailyCap = 83))
+    }
+    val study = Study(this, api)
+    study.show(dates)
+    runCurrent()
+    study.openDetails()
+    runCurrent()
+    study.saveVocab(VocabChange(trueNewDailyCap = 83))
+    runCurrent()
+    assertEquals(83, study.state.value.vocab!!.config!!.trueNewDailyCap)
+    study.readVocab()
+    study.clear()
+    runCurrent()
+    assertEquals(StudyState(), study.state.value)
+  }
+
   @Test fun mobileWireUsesPairedBaseAndMinimalWrites() = runBlocking {
     MockWebServer().use { server ->
       val api = Session(AppUpdatesTest.TestTokens().apply { base = "http://localhost:${server.port}/edge/" }).client().api
@@ -167,6 +297,8 @@ class StudyTest {
   }
 
   private open inner class Api : StudyApi {
+    override suspend fun vocabPlan(refresh: Int?): VocabPlan = throw error(404)
+    override suspend fun updateVocabPlan(change: VocabChange): VocabPlan = throw error(404)
     override suspend fun diagnosis(refresh: Int?): Diagnosis = throw error(404)
     override suspend fun outline(subjectId: String): Outline = throw error(404)
     override suspend fun addNode(request: NodeChange): Unit = throw error(404)

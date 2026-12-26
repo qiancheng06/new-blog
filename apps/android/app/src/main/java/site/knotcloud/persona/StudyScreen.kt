@@ -223,6 +223,9 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
       }
       Text("学习日 ${dates.today} · 上海 ${(overview.dayCutoffHour ?: 3).toString().padStart(2, '0')}:00 切换", style = MaterialTheme.typography.bodyMedium)
     }
+    if (state.vocab != null || overview.vocabPlan != null || state.vocabError != null || state.readingVocab) {
+      item("vocab") { VocabCard(study, state) }
+    }
     item {
       Text("本周学习 · ${week.doneMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
       Text("${week.weekStart} 至 ${week.weekEnd} · 完成 ${week.doneBlocks}/${week.scheduledBlocks} 块",
