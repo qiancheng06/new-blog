@@ -164,6 +164,14 @@ export function HotkeysSettingsPanel() {
       } else {
         setDesktopNotice({ tone: "ok", text: okText })
       }
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : typeof error === "string" && error.trim()
+            ? error.trim()
+            : "保存系统全局快捷键失败，请更换组合键后重试。"
+      setDesktopNotice({ tone: "error", text: message })
     } finally {
       setDesktopSaving(false)
     }
@@ -452,6 +460,7 @@ export function HotkeysSettingsPanel() {
                 <p
                   className={`system-inline-feedback hotkeys-notice${desktopNotice.tone === "error" ? " is-error" : ""}`}
                   role={desktopNotice.tone === "error" ? "alert" : "status"}
+                  data-desktop-hotkey-notice="true"
                 >
                   {desktopNotice.text}
                 </p>

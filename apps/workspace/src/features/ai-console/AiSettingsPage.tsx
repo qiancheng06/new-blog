@@ -175,6 +175,15 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
           ? "已开启：关闭主窗口时将最小化到系统托盘继续运行。"
           : "已关闭：点击窗口关闭按钮将直接退出应用。",
       })
+    } catch (error) {
+      setDesktopPrefs(previous)
+      const message =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : typeof error === "string" && error.trim()
+            ? error.trim()
+            : "保存托盘设置失败，请稍后重试。"
+      setTrayFeedback({ tone: "error", text: message })
     } finally {
       setTraySaving(false)
     }
