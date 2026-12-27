@@ -4,6 +4,7 @@ use crate::{
     update::Release,
     Result,
 };
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -86,10 +87,10 @@ impl Session {
         }
     }
 
-    async fn rotate(&mut self, client: &Client) -> Result<()> {
+    async fn rotate(&mut self, client: &Client, version: &str) -> Result<()> {
         let response = client
             .post(endpoint(self.base(), "/api/mobile/v1/token/refresh")?)
-            .json(&json!({"refreshToken": self.saved.refresh_token}))
+            .json(&json!({"refreshToken": self.saved.refresh_token, "appVersion": version}))
             .timeout(Duration::from_secs(12))
             .send()
             .await
@@ -109,9 +110,9 @@ impl Session {
     }
 
     // Local state is already detached. A rotated token here must never be persisted.
-    async fn revoke(mut self, client: &Client) -> Result<()> {
+    async fn revoke(mut self, client: &Client, version: &str) -> Result<()> {
         if self.access.is_none() {
-            self.rotate(client).await?;
+            self.rotate(client, version).await?;
         }
         for attempt in 0..2 {
             let response = client
@@ -123,7 +124,7 @@ impl Session {
             if attempt != 0 || response.status() != StatusCode::UNAUTHORIZED {
                 break;
             }
-            self.rotate(client).await?;
+            self.rotate(client, version).await?;
         }
         Ok(())
     }
@@ -143,6 +144,7 @@ impl Authorized {
 
 pub struct Bridge {
     client: Client,
+    version: String,
     store: Store,
     session: Mutex<Option<Session>>,
     paired: AtomicBool,
@@ -153,8 +155,15 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn new(local: PathBuf, cache: PathBuf) -> Result<Self> {
+    pub fn new(local: PathBuf, cache: PathBuf, version: String) -> Result<Self> {
+        // All mobile endpoints share this client. The WebView cannot supply this header.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-persona-app-version",
+            HeaderValue::from_str(&version).map_err(|_| "客户端版本无效")?,
+        );
         let client = Client::builder()
+            .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(10))
@@ -170,6 +179,7 @@ impl Bridge {
         });
         Ok(Self {
             client,
+            version,
             store,
             paired: AtomicBool::new(session.is_some()),
             session: Mutex::new(session),
@@ -216,7 +226,7 @@ impl Bridge {
             .unwrap_or_default()
     }
 
-    pub async fn pair(&self, base: &str, code: &str, name: &str, version: &str) -> Result<Status> {
+    pub async fn pair(&self, base: &str, code: &str, name: &str) -> Result<Status> {
         let base = normalize_base(base)?;
         let name = name.trim();
         let code = code.trim();
@@ -234,7 +244,7 @@ impl Bridge {
             .post(endpoint(base.as_str(), "/api/mobile/v1/pair")?)
             .timeout(Duration::from_secs(20))
             .json(
-                &json!({"code": code, "name": name, "platform": "windows", "appVersion": version}),
+                &json!({"code": code, "name": name, "platform": "windows", "appVersion": self.version}),
             )
             .send()
             .await
@@ -279,7 +289,11 @@ impl Bridge {
         let cleared = self.detach(&mut slot);
         drop(slot);
         if let Some(old) = old {
-            let _ = tokio::time::timeout(Duration::from_secs(5), old.revoke(&self.client)).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                old.revoke(&self.client, &self.version),
+            )
+            .await;
         }
         cleared
     }
@@ -297,7 +311,7 @@ impl Bridge {
             self.ensure_current(generation)?;
             let session = slot.as_mut().ok_or(UNPAIRED)?;
             if session.access.is_none() || session.access == failed {
-                if let Err(err) = session.rotate(&self.client).await {
+                if let Err(err) = session.rotate(&self.client, &self.version).await {
                     if err == UNPAIRED {
                         self.detach(&mut slot)?;
                     }

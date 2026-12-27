@@ -178,6 +178,7 @@ fn bridge_rejects_unsafe_routes_headers_and_bodies_before_network() {
             "ORIGIN",
             "Host",
             "Proxy-Authorization",
+            "X-Persona-App-Version",
             "X-Forwarded-Host",
             "Connection",
             "Content-Length",
@@ -236,7 +237,7 @@ impl Sandbox {
     }
 
     fn bridge(&self) -> Bridge {
-        Bridge::new(self.0.clone(), self.0.clone()).unwrap()
+        Bridge::new(self.0.clone(), self.0.clone(), "1.0.9".into()).unwrap()
     }
 }
 impl Drop for Sandbox {
@@ -315,10 +316,7 @@ mod windows {
     }
 
     async fn pair(bridge: &Bridge, base: &str) {
-        let status = bridge
-            .pair(base, "ABCDEFGHJKLM", "test", "1.0.9")
-            .await
-            .unwrap();
+        let status = bridge.pair(base, "ABCDEFGHJKLM", "test").await.unwrap();
         assert_eq!(
             serde_json::to_value(status).unwrap(),
             json!({
@@ -377,7 +375,10 @@ mod windows {
                     && !stored.contains(&base)
             );
             assert!(serde_json::from_str::<Value>(&stored).unwrap()["dpapi"].is_array());
-            let bridge = Arc::new(dir.bridge());
+            // Restart after an in-place upgrade with the original DPAPI session.
+            let bridge = Arc::new(
+                Bridge::new(dir.0.clone(), dir.0.clone(), "1.1.0".into()).unwrap(),
+            );
             let mut jobs = Vec::new();
             for _ in 0..2 {
                 let shared = Arc::clone(&bridge);
@@ -398,6 +399,20 @@ mod windows {
             assert_eq!(request(&bridge).await.unwrap()["status"], 401);
             assert!(bridge.ensure_current(generation).is_err());
             let sent = server.join().unwrap();
+            for (index, request) in sent.iter().enumerate() {
+                let version = if index == 0 { "1.0.9" } else { "1.1.0" };
+                let headers = request.to_ascii_lowercase();
+                let mut values = headers
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("x-persona-app-version: "));
+                assert_eq!(values.next(), Some(version));
+                assert_eq!(values.next(), None);
+            }
+            let refresh = sent[1].split_once("\r\n\r\n").unwrap().1;
+            assert_eq!(
+                serde_json::from_str::<Value>(refresh).unwrap()["appVersion"],
+                "1.1.0"
+            );
             assert!(sent[0].starts_with("POST /persona-api/api/mobile/v1/pair "));
             assert_eq!(
                 serde_json::from_str::<Value>(sent[0].split_once("\r\n\r\n").unwrap().1).unwrap(),
@@ -492,7 +507,7 @@ mod windows {
             let before = fs::read(&file).unwrap();
             fs::create_dir(dir.0.join("session.json.tmp")).unwrap();
             assert!(bridge
-                .pair(&base, "ABCDEFGHJKLM", "other", "1.0.9")
+                .pair(&base, "ABCDEFGHJKLM", "other")
                 .await
                 .is_err());
             assert_eq!(fs::read(&file).unwrap(), before);

@@ -7,6 +7,9 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
+import site.knotcloud.persona.BuildConfig
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 import java.net.URLEncoder
 
@@ -21,6 +24,34 @@ class PairingTest {
   """
   private fun url(base: String) = "$link&api=" + URLEncoder.encode(base, "UTF-8")
   private suspend fun Pairing.done() = withTimeout(10000) { step.first { it != PairingStep.Working } }
+
+  @Test fun installedVersionSurvivesRotationAndRetry() = runBlocking {
+    MockWebServer().use { server ->
+      tokens.base = "http://localhost:${server.port}/gateway/"
+      server.enqueue(MockResponse().setResponseCode(401))
+      server.enqueue(MockResponse().setBody(success))
+      server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+      session.client().api.captures()
+
+      val first = server.takeRequest()
+      val refresh = server.takeRequest()
+      val retry = server.takeRequest()
+      val version = BuildConfig.VERSION_NAME
+      assertTrue(version.isNotBlank())
+      for (request in listOf(first, refresh, retry)) {
+        assertEquals(listOf(version), request.headers.values("X-Persona-App-Version"))
+      }
+      assertEquals("/gateway/api/mobile/v1/captures?limit=20&offset=0", first.path)
+      assertEquals(first.path, retry.path)
+      assertEquals("Bearer test-access", first.getHeader("Authorization"))
+      assertEquals("Bearer new-access", retry.getHeader("Authorization"))
+      assertEquals("/gateway/api/mobile/v1/token/refresh", refresh.path)
+      assertNull(refresh.getHeader("Authorization"))
+      val body = createJson().decodeFromString<JsonObject>(refresh.body.readUtf8())
+      assertEquals("test-refresh", body.getValue("refreshToken").jsonPrimitive.content)
+      assertEquals(version, body.getValue("appVersion").jsonPrimitive.content)
+    }
+  }
 
   @Test fun anyChangeRequiresExplicitConfirmationAndCancelDiscardsIt() = runBlocking {
     tokens.base = "https://api.example/edge/"
@@ -119,6 +150,8 @@ class PairingTest {
           assertNull(request.getHeader("Cookie"))
           val body = createJson().decodeFromString<PairRequest>(request.body.readUtf8())
           assertEquals(code, body.code)
+          assertEquals(BuildConfig.VERSION_NAME, body.appVersion)
+          assertEquals(listOf(BuildConfig.VERSION_NAME), request.headers.values("X-Persona-App-Version"))
           if (index < 3) {
             assertTrue(step is PairingStep.Failed)
             if (index == 0) assertTrue((step as PairingStep.Failed).message.contains("已过期"))

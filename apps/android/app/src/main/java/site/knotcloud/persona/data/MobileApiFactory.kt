@@ -71,7 +71,7 @@ class TokenAuthenticator(private val session: Session, private val refreshApi: M
     }
     val refreshed = try {
       // Authenticator is blocking; call the suspend endpoint via runBlocking.
-      kotlinx.coroutines.runBlocking { refreshApi.refresh(RefreshRequest(refresh)) }
+      kotlinx.coroutines.runBlocking { refreshApi.refresh(RefreshRequest(refresh, BuildConfig.VERSION_NAME)) }
     } catch (error: HttpException) {
       if (error.code() != 401 && error.code() != 403) throw IOException("Token refresh failed", error)
       null
@@ -117,7 +117,15 @@ internal fun clientBuilder() = OkHttpClient.Builder()
 // LAN destination. Neither a system proxy nor DNS can reroute the request.
 private fun transport(baseUrl: String): OkHttpClient.Builder {
   val base = requireNotNull(PairingQrParser.normalizeBase(baseUrl)).toHttpUrl()
-  val builder = clientBuilder()
+  // Check the paired origin before the LAN alias rewrite, also for direct APK reads.
+  val builder = clientBuilder().addInterceptor { chain ->
+    val request = chain.request()
+    val url = request.url
+    if (url.scheme != base.scheme || url.host != base.host || url.port != base.port) {
+      throw IOException("Unexpected destination")
+    }
+    chain.proceed(request.newBuilder().header("X-Persona-App-Version", BuildConfig.VERSION_NAME).build())
+  }
   if (base.isHttps) return builder
   val alias = "lan.today.invalid"
   val address = if (base.host == "localhost") "127.0.0.1" else base.host
@@ -131,7 +139,6 @@ private fun transport(baseUrl: String): OkHttpClient.Builder {
   }).addInterceptor { chain ->
     val request = chain.request()
     val url = request.url
-    if (url.host != base.host || url.port != base.port || url.isHttps) throw IOException("Unexpected destination")
     chain.proceed(request.newBuilder().url(url.newBuilder().host(alias).build()).header("Host", host).build())
   }
 }
