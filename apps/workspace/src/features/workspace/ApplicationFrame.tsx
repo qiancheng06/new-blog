@@ -54,7 +54,11 @@ import {
   type AiSettingsConfig,
 } from "@/features/chat/aiSettings"
 import { CLIENT_DOWNLOADS_FOCUS_EVENT, CLIENT_DOWNLOADS_HREF } from "@/features/releases/releasesApi"
-import { isDesktopBundleBuild, isLegacyRemoteDesktopShell } from "@/shared/desktop/desktopBridge"
+import {
+  isDesktopBundleBuild,
+  isLegacyRemoteDesktopShell,
+  listenDesktopQuickCapture,
+} from "@/shared/desktop/desktopBridge"
 import { normalizeWorkspacePathname } from "@/shared/navigation/pathname"
 import {
   detectClientWorkspaceRuntimeMode,
@@ -801,6 +805,26 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
     window.addEventListener("keydown", onGlobalKeyDown)
     return () => window.removeEventListener("keydown", onGlobalKeyDown)
   }, [executeHotkeyCommand, hotkeyOverrides, hotkeyPlatform])
+
+  useEffect(() => {
+    if (!isDesktop && !tauriDesktop) return
+    let active = true
+    let unlisten: (() => void) | null = null
+    void listenDesktopQuickCapture(() => {
+      if (!active) return
+      window.dispatchEvent(new Event(HOTKEY_QUICK_CAPTURE_EVENT))
+    }).then((fn) => {
+      if (!active) {
+        fn()
+      } else {
+        unlisten = fn
+      }
+    })
+    return () => {
+      active = false
+      if (unlisten) unlisten()
+    }
+  }, [isDesktop, tauriDesktop])
 
   const effectiveHotkeys = useMemo(() => getEffectiveHotkeys(hotkeyOverrides), [hotkeyOverrides])
   const searchShortcutBadge = formatHotkeyDisplay(effectiveHotkeys["global-search"], hotkeyPlatform, " ")

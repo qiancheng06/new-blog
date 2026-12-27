@@ -4,7 +4,11 @@ import {
 } from "../../features/workspace/desktopWindowControls"
 
 export const DEFAULT_DESKTOP_API_BASE_URL = "https://workbench.knotcloud.me/persona-api/"
+export const DEFAULT_DESKTOP_SUMMON_HOTKEY = "Alt+Space"
 export const DESKTOP_UPDATE_PROGRESS_EVENT = "desktop-update-progress"
+export const DESKTOP_QUICK_CAPTURE_EVENT = "desktop-quick-capture"
+export const DESKTOP_REMINDERS_UPDATED_EVENT = "desktop-reminders-updated"
+export const DESKTOP_REMINDER_NOTIFY_EVENT = "desktop-reminder-notify"
 export const DESKTOP_AUTH_INVALIDATED_EVENT = "persona-desktop-auth-invalidated"
 export const DESKTOP_UPDATE_ANCHOR = "desktop-update"
 export const DESKTOP_UPDATE_HREF = `/system#${DESKTOP_UPDATE_ANCHOR}`
@@ -64,6 +68,54 @@ export interface DesktopUpdateCheckResult {
   changelog?: string
   fileName?: string
   publishedAt?: string
+  message?: string
+}
+
+export type DesktopHotkeyRegistrationState =
+  | "active"
+  | "fallback"
+  | "conflict"
+  | "disabled"
+  | "unknown"
+
+export interface DesktopHotkeyStatus {
+  state: DesktopHotkeyRegistrationState
+  registeredHotkey: string | null
+  requestedHotkey: string | null
+  fallbackHotkey: string | null
+  message?: string
+}
+
+export interface DesktopPreferences {
+  closeToTray: boolean
+  globalSummonHotkey: string | null
+  globalQuickCaptureHotkey?: string | null
+  hotkeyStatus: DesktopHotkeyStatus
+}
+
+export interface DesktopPreferencesPatch {
+  closeToTray?: boolean
+  globalSummonHotkey?: string | null
+  globalQuickCaptureHotkey?: string | null
+}
+
+export interface DesktopRemindersUpdatedPayload {
+  unreadCount?: number
+  muted?: boolean
+  mutedUntil?: string | null
+  reason?: string
+  now?: string
+}
+
+export interface DesktopReminderNotifyPayload {
+  key?: string
+  source?: string
+  title?: string
+  body?: string
+  targetRoute?: string
+  triggerAt?: string
+  navigate?: boolean
+  clicked?: boolean
 }
 
 export type DesktopUpdateProgressPhase =
@@ -354,11 +406,57 @@ export async function desktopDownloadAndInstallUpdate(
 }
 
 /**
- * Subscribes to Rust `desktop-update-progress` Tauri events.
- * Safely returns a no-op unsubscribe function in SSR or non-Tauri browsers.
+ * Reads Windows desktop native preferences (close-to-tray, global summon hotkey & registration status).
+ * Gracefully returns `null` in Web browsers, SSR, or older desktop shells without this IPC command.
  */
-export async function listenDesktopUpdateProgress(
-  handler: (progress: DesktopUpdateProgress) => void,
+export async function desktopGetPreferences(
+  win?: TauriDesktopHostLike | null,
+): Promise<DesktopPreferences | null> {
+  const invoke = getTauriInvoke(win)
+  if (!invoke) return null
+  try {
+    const raw = await invoke<unknown>("desktop_get_preferences")
+    return normalizeDesktopPreferences(raw)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Updates Windows desktop native preferences using top-level camelCase IPC arguments.
+ * Gracefully returns `null` in Web browsers, SSR, or older desktop shells without this IPC command.
+ */
+export async function desktopUpdatePreferences(
+  patch: DesktopPreferencesPatch,
+  win?: TauriDesktopHostLike | null,
+): Promise<DesktopPreferences | null> {
+  const invoke = getTauriInvoke(win)
+  if (!invoke) return null
+  const args: Record<string, unknown> = {}
+  if (typeof patch.closeToTray === "boolean") {
+    args.closeToTray = patch.closeToTray
+  }
+  if (patch.globalSummonHotkey !== undefined) {
+    args.globalSummonHotkey = patch.globalSummonHotkey === null
+      ? null
+      : patch.globalSummonHotkey.trim() || null
+  }
+  if (patch.globalQuickCaptureHotkey !== undefined) {
+    args.globalQuickCaptureHotkey = patch.globalQuickCaptureHotkey === null
+      ? null
+      : patch.globalQuickCaptureHotkey.trim() || null
+  }
+  try {
+    const raw = await invoke<unknown>("desktop_update_preferences", args)
+    return normalizeDesktopPreferences(raw)
+  } catch {
+    return null
+  }
+}
+
+async function listenTauriEvent(
+  eventName: string,
+  handler: (payload: unknown) => void,
   win?: TauriDesktopHostLike | null,
 ): Promise<() => void> {
   const host = resolveHost(win)
@@ -367,15 +465,13 @@ export async function listenDesktopUpdateProgress(
     return () => {}
   }
   try {
-    const unlisten = await listen<unknown>(DESKTOP_UPDATE_PROGRESS_EVENT, (event) => {
+    const unlisten = await listen<unknown>(eventName, (event) => {
       const candidate =
         isPlainObject(event) && "payload" in event
           ? (event as TauriEventLike).payload
           : event
-      const normalized = normalizeUpdateProgress(candidate)
-      if (!normalized) return
       try {
-        handler(normalized)
+        handler(candidate)
       } catch {
         // Keep listener resilient against consumer exceptions.
       }
@@ -384,6 +480,73 @@ export async function listenDesktopUpdateProgress(
   } catch {
     return () => {}
   }
+}
+
+/**
+ * Subscribes to Rust `desktop-update-progress` Tauri events.
+ * Safely returns a no-op unsubscribe function in SSR or non-Tauri browsers.
+ */
+export async function listenDesktopUpdateProgress(
+  handler: (progress: DesktopUpdateProgress) => void,
+  win?: TauriDesktopHostLike | null,
+): Promise<() => void> {
+  return listenTauriEvent(
+    DESKTOP_UPDATE_PROGRESS_EVENT,
+    (candidate) => {
+      const normalized = normalizeUpdateProgress(candidate)
+      if (!normalized) return
+      handler(normalized)
+    },
+    win,
+  )
+}
+
+/**
+ * Subscribes to Rust `desktop-quick-capture` events emitted from tray menu or system global hotkey.
+ */
+export async function listenDesktopQuickCapture(
+  handler: () => void,
+  win?: TauriDesktopHostLike | null,
+): Promise<() => void> {
+  return listenTauriEvent(
+    DESKTOP_QUICK_CAPTURE_EVENT,
+    () => {
+      handler()
+    },
+    win,
+  )
+}
+
+/**
+ * Subscribes to Rust `desktop-reminders-updated` events so the topbar bell refreshes immediately.
+ */
+export async function listenDesktopRemindersUpdated(
+  handler: (payload: DesktopRemindersUpdatedPayload) => void,
+  win?: TauriDesktopHostLike | null,
+): Promise<() => void> {
+  return listenTauriEvent(
+    DESKTOP_REMINDERS_UPDATED_EVENT,
+    (candidate) => {
+      handler(normalizeRemindersUpdatedPayload(candidate))
+    },
+    win,
+  )
+}
+
+/**
+ * Subscribes to Rust `desktop-reminder-notify` events for native notification click/focus sync.
+ */
+export async function listenDesktopReminderNotify(
+  handler: (payload: DesktopReminderNotifyPayload) => void,
+  win?: TauriDesktopHostLike | null,
+): Promise<() => void> {
+  return listenTauriEvent(
+    DESKTOP_REMINDER_NOTIFY_EVENT,
+    (candidate) => {
+      handler(normalizeReminderNotifyPayload(candidate))
+    },
+    win,
+  )
 }
 
 export function normalizeDesktopApiBaseInput(raw: string | null | undefined): string {
@@ -482,11 +645,12 @@ function normalizeApiResponse(raw: unknown): DesktopApiResponse {
   return { status, contentType, bodyText, headers }
 }
 
-function normalizeUpdateCheckResult(raw: unknown): DesktopUpdateCheckResult | null {
+export function normalizeUpdateCheckResult(raw: unknown): DesktopUpdateCheckResult | null {
   if (!isPlainObject(raw)) return null
   const available = raw.available === true
+  const message = toCleanString(raw.message) || undefined
   if (!available) {
-    return { available: false }
+    return message ? { available: false, message } : { available: false }
   }
   return {
     available: true,
@@ -503,7 +667,139 @@ function normalizeUpdateCheckResult(raw: unknown): DesktopUpdateCheckResult | nu
     changelog: typeof raw.changelog === "string" ? raw.changelog.trim() : undefined,
     fileName: toCleanString(raw.fileName) || undefined,
     publishedAt: toCleanString(raw.publishedAt) || undefined,
+    ...(message ? { message } : {}),
   }
+}
+
+export function normalizeDesktopHotkeyStatus(
+  raw: unknown,
+  requestedFallback: string | null = null,
+): DesktopHotkeyStatus {
+  if (!isPlainObject(raw)) {
+    return {
+      state: requestedFallback ? "active" : "disabled",
+      registeredHotkey: requestedFallback,
+      requestedHotkey: requestedFallback,
+      fallbackHotkey: null,
+    }
+  }
+  const rawState = toCleanString(raw.state ?? raw.status).toLowerCase()
+  const registeredHotkey =
+    toCleanString(raw.registeredHotkey ?? raw.activeHotkey ?? raw.effectiveHotkey) || null
+  const requestedHotkey =
+    toCleanString(raw.requestedHotkey ?? raw.configuredHotkey) || requestedFallback
+  const fallbackHotkey = toCleanString(raw.fallbackHotkey) || null
+  const message = toCleanString(raw.message ?? raw.error ?? raw.reason) || undefined
+
+  let state: DesktopHotkeyRegistrationState
+  if (rawState === "active" || rawState === "registered" || rawState === "ok") {
+    state = "active"
+  } else if (rawState === "fallback" || rawState === "auto_fallback" || rawState === "degraded") {
+    state = "fallback"
+  } else if (rawState === "conflict" || rawState === "occupied" || rawState === "failed" || rawState === "error") {
+    state = "conflict"
+  } else if (rawState === "disabled" || rawState === "none" || rawState === "off") {
+    state = "disabled"
+  } else if (!requestedHotkey && !registeredHotkey) {
+    state = "disabled"
+  } else if (fallbackHotkey && registeredHotkey === fallbackHotkey && requestedHotkey && requestedHotkey !== fallbackHotkey) {
+    state = "fallback"
+  } else if (registeredHotkey) {
+    state = "active"
+  } else {
+    state = "unknown"
+  }
+
+  return {
+    state,
+    registeredHotkey: state === "disabled" ? null : registeredHotkey,
+    requestedHotkey,
+    fallbackHotkey,
+    ...(message ? { message } : {}),
+  }
+}
+
+export function normalizeDesktopPreferences(raw: unknown): DesktopPreferences | null {
+  if (!isPlainObject(raw)) return null
+  const closeToTray = raw.closeToTray === true
+  const rawSummon = raw.globalSummonHotkey
+  const globalSummonHotkey =
+    rawSummon === null
+      ? null
+      : typeof rawSummon === "string"
+        ? (rawSummon.trim() || null)
+        : DEFAULT_DESKTOP_SUMMON_HOTKEY
+
+  const hasQuickCapture = Object.prototype.hasOwnProperty.call(raw, "globalQuickCaptureHotkey")
+  const rawQuickCapture = raw.globalQuickCaptureHotkey
+  const globalQuickCaptureHotkey =
+    rawQuickCapture === null
+      ? null
+      : typeof rawQuickCapture === "string"
+        ? (rawQuickCapture.trim() || null)
+        : undefined
+
+  const statusSource = isPlainObject(raw.hotkeyStatus)
+    ? raw.hotkeyStatus
+    : isPlainObject(raw.summonHotkeyStatus)
+      ? raw.summonHotkeyStatus
+      : (raw.hotkeyState || raw.registeredHotkey || raw.fallbackHotkey || raw.hotkeyMessage)
+        ? {
+            state: raw.hotkeyState,
+            registeredHotkey: raw.registeredHotkey,
+            requestedHotkey: raw.requestedHotkey ?? globalSummonHotkey,
+            fallbackHotkey: raw.fallbackHotkey,
+            message: raw.hotkeyMessage,
+          }
+        : null
+
+  const hotkeyStatus = normalizeDesktopHotkeyStatus(statusSource, globalSummonHotkey)
+
+  return {
+    closeToTray,
+    globalSummonHotkey,
+    ...(hasQuickCapture ? { globalQuickCaptureHotkey } : {}),
+    hotkeyStatus,
+  }
+}
+
+function normalizeRemindersUpdatedPayload(raw: unknown): DesktopRemindersUpdatedPayload {
+  if (!isPlainObject(raw)) return {}
+  const out: DesktopRemindersUpdatedPayload = {}
+  if (typeof raw.unreadCount === "number" && Number.isFinite(raw.unreadCount) && raw.unreadCount >= 0) {
+    out.unreadCount = Math.floor(raw.unreadCount)
+  }
+  if (typeof raw.muted === "boolean") {
+    out.muted = raw.muted
+  }
+  if (raw.mutedUntil === null || typeof raw.mutedUntil === "string") {
+    out.mutedUntil = typeof raw.mutedUntil === "string" ? (raw.mutedUntil.trim() || null) : null
+  }
+  const reason = toCleanString(raw.reason)
+  if (reason) out.reason = reason
+  const now = toCleanString(raw.now)
+  if (now) out.now = now
+  return out
+}
+
+function normalizeReminderNotifyPayload(raw: unknown): DesktopReminderNotifyPayload {
+  if (!isPlainObject(raw)) return {}
+  const out: DesktopReminderNotifyPayload = {}
+  const key = toCleanString(raw.key)
+  if (key) out.key = key
+  const source = toCleanString(raw.source)
+  if (source) out.source = source
+  const title = toCleanString(raw.title)
+  if (title) out.title = title
+  const body = toCleanString(raw.body ?? raw.summary)
+  if (body) out.body = body
+  const targetRoute = toCleanString(raw.targetRoute)
+  if (targetRoute) out.targetRoute = targetRoute
+  const triggerAt = toCleanString(raw.triggerAt)
+  if (triggerAt) out.triggerAt = triggerAt
+  if (typeof raw.navigate === "boolean") out.navigate = raw.navigate
+  if (typeof raw.clicked === "boolean") out.clicked = raw.clicked
+  return out
 }
 
 function normalizeUpdateProgress(raw: unknown): DesktopUpdateProgress | null {

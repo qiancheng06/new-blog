@@ -5345,6 +5345,19 @@ body {
 .demo-shell .desktop-update-feedback.is-error {
   color: var(--red);
 }
+.demo-shell .desktop-update-feedback.is-warning {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--amber, #a66e1e) 30%, var(--line));
+  background: color-mix(in srgb, var(--amber, #a66e1e) 8%, var(--canvas-bg));
+  color: var(--amber, #a66e1e);
+  line-height: 1.45;
+}
+.demo-shell .desktop-update-notice-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .demo-shell .desktop-update-progress-box {
   display: flex;
   flex-direction: column;
@@ -5407,7 +5420,25 @@ body {
   gap: 8px;
 }
 
-/* /system?tab=settings desktop connection & unpair panel */
+/* /system?tab=settings desktop connection, tray & unpair panel */
+.demo-shell .desktop-settings-top-grid {
+  margin-bottom: 12px;
+}
+.demo-shell .desktop-settings-top-grid .desktop-connection-panel,
+.demo-shell .desktop-settings-top-grid .desktop-tray-panel {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+}
+.demo-shell .desktop-tray-panel .ai-setting-switch {
+  margin-top: 8px;
+}
+.demo-shell .desktop-tray-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
 .demo-shell .desktop-connection-panel {
   margin-bottom: 12px;
 }
@@ -12724,6 +12755,105 @@ body.workspace-pane-resizing-row * {
   font-weight: 500;
 }
 
+/* Item 152: Desktop system-level global summon hotkey card inside /system?tab=hotkeys */
+.demo-shell .desktop-global-hotkey-card {
+  margin: 10px 12px 4px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.demo-shell .desktop-global-hotkey-card.is-recording {
+  border-color: var(--accent, #4A6349);
+  background: color-mix(in srgb, var(--accent, #4A6349) 8%, var(--surface-2));
+}
+.demo-shell .desktop-global-hotkey-card.is-conflict {
+  border-color: color-mix(in srgb, var(--red, #B84A42) 45%, var(--line));
+}
+.demo-shell .desktop-global-hotkey-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.demo-shell .desktop-global-hotkey-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.demo-shell .desktop-global-hotkey-title > svg {
+  color: var(--accent, #4A6349);
+  flex-shrink: 0;
+}
+.demo-shell .desktop-global-hotkey-title > strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.demo-shell .desktop-global-hotkey-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.demo-shell .desktop-global-hotkey-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.demo-shell .desktop-global-hotkey-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.demo-shell .desktop-global-hotkey-binding {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.demo-shell .desktop-global-hotkey-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.demo-shell .desktop-global-hotkey-loading,
+.demo-shell .desktop-global-hotkey-fallback {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.demo-shell .desktop-global-hotkey-hint {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.demo-shell .desktop-global-hotkey-hint.is-warn {
+  border: 1px solid color-mix(in srgb, var(--amber, #A66E1E) 30%, var(--line));
+  background: color-mix(in srgb, var(--amber, #A66E1E) 8%, var(--canvas-bg));
+  color: var(--amber, #A66E1E);
+}
+.demo-shell .desktop-global-hotkey-hint.is-error {
+  border: 1px solid color-mix(in srgb, var(--red, #B84A42) 34%, var(--line));
+  background: color-mix(in srgb, var(--red, #B84A42) 8%, var(--canvas-bg));
+  color: var(--red, #B84A42);
+}
+
 /* ===== Item 126 + Item 133: Pointer Events Reorder, Unified 6-Dot Grips, Drop Lines & Floating Preview ===== */
 body.workspace-pointer-reordering,
 body.workspace-pointer-reordering * {
@@ -15381,4 +15511,47 @@ body.workspace-pointer-reordering * {
 :root[data-theme="dark"] .demo-shell.web-portal-shell .web-portal-status-pill.tone-error {
   border-color: rgba(248, 113, 113, 0.32);
   color: #F87171;
+}
+
+/* Item 152: Neutral Charcoal Dark Theme for Desktop Global Hotkey, Tray & Update Notice */
+:root[data-theme="dark"] .demo-shell .desktop-global-hotkey-card {
+  background: #22252B;
+  border-color: #2A2D35;
+}
+:root[data-theme="dark"] .demo-shell .desktop-global-hotkey-card.is-recording {
+  border-color: #10B981;
+  background: color-mix(in srgb, #10B981 9%, #22252B);
+}
+:root[data-theme="dark"] .demo-shell .desktop-global-hotkey-card.is-conflict {
+  border-color: rgba(248, 113, 113, 0.42);
+}
+:root[data-theme="dark"] .demo-shell .desktop-global-hotkey-title > svg {
+  color: #34D399;
+}
+:root[data-theme="dark"] .demo-shell .desktop-global-hotkey-hint.is-warn,
+:root[data-theme="dark"] .demo-shell .desktop-update-feedback.is-warning {
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(245, 158, 11, 0.12);
+  color: #FBBF24;
+}
+:root[data-theme="dark"] .demo-shell .desktop-global-hotkey-hint.is-error {
+  border-color: rgba(248, 113, 113, 0.34);
+  background: rgba(248, 113, 113, 0.12);
+  color: #F87171;
+}
+:root[data-theme="dark"] .demo-shell .hotkeys-recording-pill {
+  background: #10B981;
+  color: #091310;
+}
+:root[data-theme="dark"] .demo-shell .hotkeys-row {
+  background: #22252B;
+  border-color: #2A2D35;
+}
+:root[data-theme="dark"] .demo-shell .hotkeys-row.is-recording {
+  border-color: #10B981;
+  background: color-mix(in srgb, #10B981 9%, #22252B);
+}
+:root[data-theme="dark"] .demo-shell .hotkeys-search-box {
+  background: #22252B;
+  border-color: #2A2D35;
 }

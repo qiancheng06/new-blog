@@ -1,6 +1,22 @@
 "use client"
 
-import { BrainCircuit, Laptop, LayoutPanelLeft, LoaderCircle, MessageSquare, Monitor, Moon, Palette, PlugZap, Power, PowerOff, RotateCcw, Sun, Unlink } from "lucide-react"
+import {
+  AppWindow,
+  BrainCircuit,
+  Laptop,
+  LayoutPanelLeft,
+  LoaderCircle,
+  MessageSquare,
+  Monitor,
+  Moon,
+  Palette,
+  PlugZap,
+  Power,
+  PowerOff,
+  RotateCcw,
+  Sun,
+  Unlink,
+} from "lucide-react"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { defaultAiSettings } from "@/features/chat/aiSettings"
@@ -14,6 +30,11 @@ import {
   type WorkspaceTheme,
 } from "@/features/workspace/appearance"
 import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
+import {
+  desktopGetPreferences,
+  desktopUpdatePreferences,
+  type DesktopPreferences,
+} from "@/shared/desktop/desktopBridge"
 import { MobileDevicesPanel } from "./MobileDevicesPanel"
 import { useAiConsole } from "./AiConsoleShell"
 
@@ -39,6 +60,51 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
   const [confirmUnpairOpen, setConfirmUnpairOpen] = useState(false)
   const [unpairing, setUnpairing] = useState(false)
   const [unpairError, setUnpairError] = useState("")
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPreferences | null>(null)
+  const [desktopPrefsLoaded, setDesktopPrefsLoaded] = useState(false)
+  const [traySaving, setTraySaving] = useState(false)
+  const [trayFeedback, setTrayFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
+
+  useEffect(() => {
+    if (!isDesktop) return
+    let active = true
+    void desktopGetPreferences()
+      .then((prefs) => {
+        if (!active) return
+        setDesktopPrefs(prefs)
+      })
+      .finally(() => {
+        if (active) setDesktopPrefsLoaded(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [isDesktop])
+
+  async function handleToggleCloseToTray(nextValue: boolean) {
+    if (traySaving || !desktopPrefs) return
+    const previous = desktopPrefs
+    setDesktopPrefs({ ...previous, closeToTray: nextValue })
+    setTraySaving(true)
+    setTrayFeedback(null)
+    try {
+      const updated = await desktopUpdatePreferences({ closeToTray: nextValue })
+      if (!updated) {
+        setDesktopPrefs(previous)
+        setTrayFeedback({ tone: "error", text: "当前桌面客户端暂不支持保存托盘设置，请更新桌面客户端。" })
+        return
+      }
+      setDesktopPrefs(updated)
+      setTrayFeedback({
+        tone: "ok",
+        text: updated.closeToTray
+          ? "已开启：关闭主窗口时将最小化到系统托盘继续运行。"
+          : "已关闭：点击窗口关闭按钮将直接退出应用。",
+      })
+    } finally {
+      setTraySaving(false)
+    }
+  }
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -153,62 +219,103 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
       </section>
 
       {isDesktop ? (
-        <section className="ai-settings-panel desktop-connection-panel" aria-label="本机连接信息">
-          <header>
-            <Laptop size={15} aria-hidden="true" />
-            <div><strong>本机连接</strong></div>
-          </header>
-          <div className="desktop-connection-rows">
-            <div className="desktop-connection-row">
-              <span>设备名</span>
-              <strong>{session?.deviceName || "Windows Desktop"}</strong>
+        <div className="ai-settings-page-grid desktop-settings-top-grid">
+          <section className="ai-settings-panel desktop-connection-panel" aria-label="本机连接信息">
+            <header>
+              <Laptop size={15} aria-hidden="true" />
+              <div><strong>本机连接</strong></div>
+            </header>
+            <div className="desktop-connection-rows">
+              <div className="desktop-connection-row">
+                <span>设备名</span>
+                <strong>{session?.deviceName || "Windows Desktop"}</strong>
+              </div>
+              <div className="desktop-connection-row">
+                <span>服务端地址</span>
+                <code>{session?.apiBaseUrl || "未连接"}</code>
+              </div>
             </div>
-            <div className="desktop-connection-row">
-              <span>服务端地址</span>
-              <code>{session?.apiBaseUrl || "未连接"}</code>
-            </div>
-          </div>
-          {unpairError ? <p className="ai-runtime-message error" role="alert">{unpairError}</p> : null}
-          <div className="desktop-connection-actions">
-            {confirmUnpairOpen ? (
-              <div className="desktop-unpair-confirm" role="group" aria-label="确认解除本机配对">
-                <span>确认解除本机配对？</span>
+            {unpairError ? <p className="ai-runtime-message error" role="alert">{unpairError}</p> : null}
+            <div className="desktop-connection-actions">
+              {confirmUnpairOpen ? (
+                <div className="desktop-unpair-confirm" role="group" aria-label="确认解除本机配对">
+                  <span>确认解除本机配对？</span>
+                  <button
+                    type="button"
+                    className="ai-danger-button"
+                    disabled={unpairing}
+                    onClick={() => void handleConfirmUnpair()}
+                  >
+                    {unpairing ? <LoaderCircle className="spinning" size={13} aria-hidden="true" /> : <Unlink size={13} aria-hidden="true" />}
+                    <span>{unpairing ? "解除中…" : "确认解除"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ai-secondary-button"
+                    disabled={unpairing}
+                    onClick={() => {
+                      setConfirmUnpairOpen(false)
+                      setUnpairError("")
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
                   className="ai-danger-button"
-                  disabled={unpairing}
-                  onClick={() => void handleConfirmUnpair()}
-                >
-                  {unpairing ? <LoaderCircle className="spinning" size={13} aria-hidden="true" /> : <Unlink size={13} aria-hidden="true" />}
-                  <span>{unpairing ? "解除中…" : "确认解除"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="ai-secondary-button"
-                  disabled={unpairing}
                   onClick={() => {
-                    setConfirmUnpairOpen(false)
                     setUnpairError("")
+                    setConfirmUnpairOpen(true)
                   }}
                 >
-                  取消
+                  <Unlink size={13} aria-hidden="true" />
+                  <span>解除本机配对</span>
                 </button>
-              </div>
+              )}
+            </div>
+          </section>
+
+          <section
+            className="ai-settings-panel desktop-tray-panel"
+            aria-label="桌面端托盘与窗口行为"
+            data-desktop-tray-panel="true"
+          >
+            <header>
+              <AppWindow size={15} aria-hidden="true" />
+              <div><strong>桌面端窗口与托盘</strong></div>
+            </header>
+            {!desktopPrefsLoaded ? (
+              <p className="desktop-tray-note" role="status">正在读取桌面端偏好…</p>
+            ) : !desktopPrefs ? (
+              <p className="desktop-tray-note" role="status">
+                当前桌面客户端暂未启用系统托盘控制，请更新至新版 Windows 客户端。
+              </p>
             ) : (
-              <button
-                type="button"
-                className="ai-danger-button"
-                onClick={() => {
-                  setUnpairError("")
-                  setConfirmUnpairOpen(true)
-                }}
-              >
-                <Unlink size={13} aria-hidden="true" />
-                <span>解除本机配对</span>
-              </button>
+              <>
+                <SettingSwitch
+                  label="关闭窗口时最小化到系统托盘"
+                  checked={desktopPrefs.closeToTray}
+                  disabled={traySaving}
+                  onChange={(checked) => void handleToggleCloseToTray(checked)}
+                />
+                <p className="desktop-tray-note">
+                  开启后点击右上角关闭按钮会隐藏至托盘驻留后台，持续响应全局唤起快捷键与提醒；右键托盘图标可随时彻底退出。
+                </p>
+                {trayFeedback ? (
+                  <p
+                    className={`ai-runtime-message ${trayFeedback.tone === "error" ? "error" : "success"}`}
+                    role={trayFeedback.tone === "error" ? "alert" : "status"}
+                    data-desktop-tray-feedback="true"
+                  >
+                    {trayFeedback.text}
+                  </p>
+                ) : null}
+              </>
             )}
-          </div>
-        </section>
+          </section>
+        </div>
       ) : (
         online && <MobileDevicesPanel />
       )}
@@ -281,11 +388,31 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
   )
 }
 
-function SettingSwitch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
+function SettingSwitch({
+  label,
+  checked,
+  disabled = false,
+  onChange,
+}: {
+  label: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (value: boolean) => void
+}) {
   return (
-    <div className="ai-setting-switch">
+    <div className={`ai-setting-switch${disabled ? " is-disabled" : ""}`}>
       <b>{label}</b>
-      <button type="button" role="switch" aria-label={label} aria-checked={checked} className={checked ? "on" : ""} onClick={() => onChange(!checked)}><span /></button>
+      <button
+        type="button"
+        role="switch"
+        aria-label={label}
+        aria-checked={checked}
+        disabled={disabled}
+        className={checked ? "on" : ""}
+        onClick={() => onChange(!checked)}
+      >
+        <span />
+      </button>
     </div>
   )
 }
