@@ -292,7 +292,9 @@ import {
   desktopSessionStatus,
   desktopUnpair,
   desktopUpdatePreferences,
+  extractDesktopInvokeErrorMessage,
   isDesktopBundle,
+  isLegacyMissingDesktopCommandError,
   isLegacyRemoteDesktopShell,
   isLocalDesktopOrigin,
   listenDesktopQuickCapture,
@@ -10024,10 +10026,86 @@ assert(
       },
     },
   }
+  const legacyMissingUpdateHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw new Error("Command desktop_update_preferences not found")
+        },
+      },
+    },
+  }
+  const legacyDisallowedUpdateHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw "desktop_update_preferences not allowed. Command not found"
+        },
+      },
+    },
+  }
+  const legacyUnknownCmdUpdateHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw new Error("unknown command: desktop_update_preferences")
+        },
+      },
+    },
+  }
   assert(
     (await desktopGetPreferences(legacyShellHost)) === null
-      && (await desktopUpdatePreferences({ closeToTray: false }, legacyShellHost)) === null,
-    "Item 152: desktopGetPreferences & desktopUpdatePreferences must gracefully catch and return null on legacy desktop shells",
+      && (await desktopUpdatePreferences({ closeToTray: false }, legacyShellHost)) === null
+      && (await desktopUpdatePreferences({ globalSummonHotkey: "Ctrl+Alt+Space" }, legacyMissingUpdateHost)) === null
+      && (await desktopUpdatePreferences({ closeToTray: true }, legacyDisallowedUpdateHost)) === null
+      && (await desktopUpdatePreferences({ closeToTray: true }, legacyUnknownCmdUpdateHost)) === null
+      && isLegacyMissingDesktopCommandError(new Error("Command desktop_update_preferences not found"), "desktop_update_preferences")
+      && isLegacyMissingDesktopCommandError("desktop_update_preferences not allowed", "desktop_update_preferences")
+      && isLegacyMissingDesktopCommandError(new Error("unknown command"), "desktop_update_preferences")
+      && !isLegacyMissingDesktopCommandError("该全局快捷键已被其他程序占用，请更换组合键", "desktop_update_preferences")
+      && extractDesktopInvokeErrorMessage("该全局快捷键已被其他程序占用，请更换组合键") === "该全局快捷键已被其他程序占用，请更换组合键",
+    "Item 152: desktopGetPreferences & desktopUpdatePreferences must gracefully return null on legacy missing/disallowed commands",
+  )
+
+  // Real runtime validation / global hotkey conflict errors MUST surface instead of collapsing to null
+  const conflictMessage = "该全局快捷键已被其他程序占用，请更换组合键"
+  const validationMessage = "快捷键格式无效，请至少包含一个修饰键"
+  const conflictHotkeyHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw conflictMessage
+        },
+      },
+    },
+  }
+  const validationErrorHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw new Error(validationMessage)
+        },
+      },
+    },
+  }
+  let surfacedConflictError: Error | null = null
+  try {
+    await desktopUpdatePreferences({ globalSummonHotkey: "Alt+Space" }, conflictHotkeyHost)
+  } catch (err) {
+    surfacedConflictError = err instanceof Error ? err : null
+  }
+  let surfacedValidationError: Error | null = null
+  try {
+    await desktopUpdatePreferences({ globalSummonHotkey: "A" }, validationErrorHost)
+  } catch (err) {
+    surfacedValidationError = err instanceof Error ? err : null
+  }
+  assert(
+    surfacedConflictError instanceof Error
+      && surfacedConflictError.message === conflictMessage
+      && surfacedValidationError instanceof Error
+      && surfacedValidationError.message === validationMessage,
+    "Item 152: desktopUpdatePreferences must rethrow real runtime validation & hotkey conflict Chinese errors instead of returning null",
   )
 
   const invokedDesktopCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
@@ -10209,6 +10287,10 @@ assert(
       && calendarV170.includes("notifyRemindersChanged"),
     "Item 153: CalendarWorkspace must support timed & all-day reminder picker, persist reminder field, show agenda badge and notify reminder center",
   )
+  const saveDesktopGlobalHotkeyBlock = hotkeysPanelV170.slice(
+    hotkeysPanelV170.indexOf("async function saveDesktopGlobalHotkey"),
+    hotkeysPanelV170.indexOf("// Record system-level desktop summon hotkey."),
+  )
   assert(
     hotkeysPanelV170.includes('data-desktop-global-hotkey="true"')
       && hotkeysPanelV170.includes("桌面端全局唤起快捷键（系统级）")
@@ -10217,14 +10299,27 @@ assert(
       && hotkeysPanelV170.includes("已生效")
       && hotkeysPanelV170.includes("已自动回退至")
       && hotkeysPanelV170.includes("已被其他程序占用")
-      && hotkeysPanelV170.includes("已禁用"),
-    "Item 152: HotkeysSettingsPanel must expose desktop system-level global summon hotkey section with active/fallback/conflict/disabled states",
+      && hotkeysPanelV170.includes("已禁用")
+      && saveDesktopGlobalHotkeyBlock.includes("catch (error)")
+      && saveDesktopGlobalHotkeyBlock.includes("error.message.trim()")
+      && saveDesktopGlobalHotkeyBlock.includes('setDesktopNotice({ tone: "error", text: message })')
+      && saveDesktopGlobalHotkeyBlock.includes("当前桌面壳暂不支持保存全局快捷键")
+      && saveDesktopGlobalHotkeyBlock.indexOf("setDesktopPrefs(updated)")
+        > saveDesktopGlobalHotkeyBlock.indexOf("await desktopUpdatePreferences("),
+    "Item 152: HotkeysSettingsPanel must expose desktop global summon hotkey states, catch surfaced conflict errors inline, and keep active hotkey display untouched on failure",
+  )
+  const handleToggleCloseToTrayBlock = aiSettingsV170.slice(
+    aiSettingsV170.indexOf("async function handleToggleCloseToTray"),
+    aiSettingsV170.indexOf("const syncAppearance = () =>"),
   )
   assert(
     aiSettingsV170.includes('data-desktop-tray-panel="true"')
       && aiSettingsV170.includes("关闭窗口时最小化到系统托盘")
       && aiSettingsV170.includes("desktopGetPreferences")
       && aiSettingsV170.includes("desktopUpdatePreferences")
+      && handleToggleCloseToTrayBlock.includes("catch (error)")
+      && handleToggleCloseToTrayBlock.indexOf("setDesktopPrefs(previous)", handleToggleCloseToTrayBlock.indexOf("catch (error)")) !== -1
+      && handleToggleCloseToTrayBlock.indexOf('setTrayFeedback({ tone: "error", text: message })', handleToggleCloseToTrayBlock.indexOf("catch (error)")) !== -1
       && aiSettingsV170.includes('data-reminder-preferences-panel="true"')
       && aiSettingsV170.includes("智能提醒偏好")
       && aiSettingsV170.includes("calendarEnabled")
@@ -10235,7 +10330,7 @@ assert(
       && aiSettingsV170.includes("sleepCutoffEnabled")
       && aiSettingsV170.includes("orcaNeedsYouEnabled")
       && desktopUpdateV170.includes('data-desktop-update-message="true"'),
-    "Item 152+153: AiSettingsPage must include close-to-tray switch & all 7 smart reminder preferences, and DesktopUpdateSection must render available=false message",
+    "Item 152+153: AiSettingsPage must include close-to-tray switch with catch/rollback inline error handling & all 7 smart reminder preferences, and DesktopUpdateSection must render available=false message",
   )
   for (const [label, src] of [
     ["remindersApi.ts", remindersApiSource],

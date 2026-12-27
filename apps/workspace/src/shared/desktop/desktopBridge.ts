@@ -422,9 +422,66 @@ export async function desktopGetPreferences(
   }
 }
 
+export function extractDesktopInvokeErrorMessage(err: unknown): string {
+  if (typeof err === "string") {
+    return err.trim()
+  }
+  if (err instanceof Error) {
+    return err.message.trim()
+  }
+  if (isPlainObject(err)) {
+    const candidate = toCleanString(err.message ?? err.error ?? err.reason)
+    if (candidate) return candidate
+  }
+  return ""
+}
+
+/**
+ * Classifies whether a Tauri `invoke` rejection indicates an older desktop shell that
+ * lacks the IPC command or ACL permission (and should gracefully degrade to `null`),
+ * rather than a real runtime validation or global hotkey conflict error.
+ */
+export function isLegacyMissingDesktopCommandError(
+  err: unknown,
+  commandName?: string,
+): boolean {
+  const message = extractDesktopInvokeErrorMessage(err)
+  if (!message) {
+    return false
+  }
+  const lower = message.toLowerCase()
+  const cmdLower = commandName ? commandName.trim().toLowerCase() : ""
+
+  if (
+    cmdLower
+    && (
+      lower.includes(`command ${cmdLower} not found`)
+      || lower.includes(`${cmdLower} not allowed`)
+      || lower.includes(`${cmdLower} is not allowed`)
+      || lower.includes(`unknown command ${cmdLower}`)
+      || lower.includes(`unknown command: ${cmdLower}`)
+    )
+  ) {
+    return true
+  }
+
+  return (
+    lower.includes("not found")
+    || lower.includes("not allowed")
+    || lower.includes("unknown command")
+    || lower.includes("unsupported command")
+    || lower.includes("no such command")
+    || lower.includes("not a valid command")
+    || lower.includes("not registered")
+    || lower.includes("not implemented")
+    || /\bacl\b/.test(lower)
+  )
+}
+
 /**
  * Updates Windows desktop native preferences using top-level camelCase IPC arguments.
  * Gracefully returns `null` in Web browsers, SSR, or older desktop shells without this IPC command.
+ * Surfaces real runtime validation / global hotkey conflict errors by throwing `Error`.
  */
 export async function desktopUpdatePreferences(
   patch: DesktopPreferencesPatch,
@@ -449,8 +506,12 @@ export async function desktopUpdatePreferences(
   try {
     const raw = await invoke<unknown>("desktop_update_preferences", args)
     return normalizeDesktopPreferences(raw)
-  } catch {
-    return null
+  } catch (err) {
+    if (isLegacyMissingDesktopCommandError(err, "desktop_update_preferences")) {
+      return null
+    }
+    const message = extractDesktopInvokeErrorMessage(err)
+    throw new Error(message || "桌面端偏好更新失败，请稍后重试")
   }
 }
 
