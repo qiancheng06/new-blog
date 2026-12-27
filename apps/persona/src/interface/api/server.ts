@@ -1,5 +1,13 @@
 import { effectiveOrcaSyncToken, orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
 import { schedulers, runScheduler, updateScheduler } from "../../application/schedulers.js"
+import {
+  applyReminderAction,
+  getReminders,
+  parseReminderWindowHours,
+  ReminderNotFoundError,
+  ReminderValidationError,
+  updatePreferences as updateReminderPreferences,
+} from "../../application/reminders.js"
 import { SettingsError } from "../../application/runtime-settings.js"
 import { createServer, IncomingMessage, ServerResponse, type Server } from "http"
 import { createHash, timingSafeEqual } from "node:crypto"
@@ -1147,7 +1155,8 @@ function desktopPath(path: string) {
   if (!path.startsWith("/api/mobile/v1/")) return false
   const route = path.slice("/api/mobile/v1".length)
   return /^\/projects(?:\/[^/]+(?:\/(?:orca(?:\/commands)?|details|state|progress(?:\/[^/]+(?:\/revert)?)?))?)?$/.test(route) ||
-    adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route)
+    adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route) ||
+    route === "/reminders" || route === "/reminders/preferences" || /^\/reminders\/[^/]+\/action$/.test(route)
 }
 
 async function handleManagement(req: IncomingMessage, res: ServerResponse, url: URL, route: string) {
@@ -1402,7 +1411,10 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       return json(res, 404, { error: "not found" })
     }
     const desktop = req.headers.origin === desktopOrigin
-    if (desktop && !url.startsWith("/api/mobile/v1/")) return json(res, 403, { error: "origin not allowed" })
+    if (desktop && !url.startsWith("/api/mobile/v1/")) {
+      if (url === "/api/reminders" || url.startsWith("/api/reminders/")) res.setHeader("Cache-Control", "no-store")
+      return json(res, 403, { error: "origin not allowed" })
+    }
     if (desktopPath(url) && (desktop || !req.headers.origin || config.allowedOrigins.includes(req.headers.origin))) {
       if (desktop) res.setHeader("Access-Control-Allow-Origin", desktopOrigin)
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key")
@@ -1424,6 +1436,12 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
         res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       } else if (desktop && /^\/study\/subjects\/[^/]+\/outline$/.test(suffix)) {
         res.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS")
+      } else if (suffix === "/reminders/preferences") {
+        res.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS")
+      } else if (suffix === "/reminders") {
+        res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS")
+      } else if (/^\/reminders\/[^/]+\/action$/.test(suffix)) {
+        res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS")
       }
       res.writeHead(204)
       res.end()
@@ -1551,6 +1569,14 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       res.setHeader("Cache-Control", "no-store")
       return json(res, err.status, { error: err.message })
     }
+    if (err instanceof ReminderValidationError) {
+      res.setHeader("Cache-Control", "no-store")
+      return json(res, 400, { error: err.message })
+    }
+    if (err instanceof ReminderNotFoundError) {
+      res.setHeader("Cache-Control", "no-store")
+      return json(res, 404, { error: err.message })
+    }
     console.error("[api error] request failed")
     json(res, 500, { error: "internal error" })
   }
@@ -1584,6 +1610,35 @@ async function handleSharedRoutes(
         : json(res, 201, progress.writeProgress(id, body))
       return
     }
+  }
+  if (route === "/reminders" || route.startsWith("/reminders/")) {
+    res.setHeader("Cache-Control", "no-store")
+    if (!device && req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
+      return json(res, 403, { error: "origin not allowed" })
+    }
+    if (route === "/reminders" && method === "GET") {
+      const windowHours = parseReminderWindowHours(url.searchParams)
+      return json(res, 200, getReminders({ windowHours }))
+    }
+    if (route === "/reminders/preferences" && method === "PUT") {
+      const body = await readJsonObject(req, res)
+      if (body) return json(res, 200, updateReminderPreferences({ input: body }))
+      return
+    }
+    const reminderAction = /^\/reminders\/([^/]+)\/action$/.exec(route)
+    if (reminderAction && method === "POST") {
+      let reminderKey: string
+      try {
+        reminderKey = decodeURIComponent(reminderAction[1])
+      } catch {
+        return json(res, 400, { error: "invalid_reminder_key" })
+      }
+      if (!reminderKey.trim()) return json(res, 400, { error: "invalid_reminder_key" })
+      const body = await readJsonObject(req, res)
+      if (body) return json(res, 200, applyReminderAction({ reminderKey, input: body }))
+      return
+    }
+    return json(res, 404, { error: "not found" })
   }
   if (route.startsWith("/study/")) {
     res.setHeader("Cache-Control", "no-store")

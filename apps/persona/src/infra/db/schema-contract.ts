@@ -13,6 +13,7 @@ try {
   db.pragma("foreign_keys = ON")
   db.exec(schema)
   verifyStudySchema(db)
+  verifyReminderStatesSchema(db)
   verifyChatConversations(db)
   verifyOrcaSnapshotSchema(db)
   verifyAvatarSchema(db)
@@ -363,6 +364,50 @@ function verifyChatActions(database: Database.Database): void {
     "undo must retain confirmation")
 }
 
+function verifyReminderStatesSchema(database: Database.Database): void {
+  const fields = database.pragma("table_info(reminder_states)") as Array<{
+    name: string; type: string; pk: number; notnull: number
+  }>
+  deepStrictEqual(fields.map(f => [f.name, f.type, f.notnull, f.pk]), [
+    ["reminder_key", "TEXT", 0, 1],
+    ["source_kind", "TEXT", 1, 0],
+    ["source_id", "TEXT", 1, 0],
+    ["occurrence_key", "TEXT", 1, 0],
+    ["effective_fire_at", "TEXT", 1, 0],
+    ["status", "TEXT", 1, 0],
+    ["snoozed_until", "TEXT", 0, 0],
+    ["muted_until", "TEXT", 0, 0],
+    ["dismissed_at", "TEXT", 0, 0],
+    ["updated_at", "TEXT", 1, 0],
+  ])
+  assert(!database.prepare("SELECT 1 FROM reminder_states").get(), "reminder_states must start empty")
+  const insert = database.prepare(
+    `INSERT INTO reminder_states
+     (reminder_key, source_kind, source_id, occurrence_key, effective_fire_at, status, snoozed_until, muted_until, dismissed_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  assertConstraintRejects(
+    () => insert.run("bad:1", "unknown_kind", "1", "2026-12-27", "2026-12-27T01:00:00.000Z", "active", null, null, null, "2026-12-27T01:00:00.000Z"),
+    "reminder_states must reject unknown source_kind",
+  )
+  assertConstraintRejects(
+    () => insert.run("todo:bad", "todo", "1", "2026-12-27", "2026-12-27T01:00:00.000Z", "invalid_status", null, null, null, "2026-12-27T01:00:00.000Z"),
+    "reminder_states must reject unknown status",
+  )
+  for (const kind of ["calendar", "todo", "study_block", "timetable", "vocab_checkin", "sleep_cutoff", "orca_needs_you"]) {
+    insert.run(`${kind}:sample`, kind, "sample", "occ", "2026-12-27T01:00:00.000Z", "active", null, null, null, "2026-12-27T01:00:00.000Z")
+  }
+  for (const status of ["active", "snoozed", "dismissed", "muted"]) {
+    database.prepare("UPDATE reminder_states SET status = ? WHERE reminder_key = 'todo:sample'").run(status)
+  }
+  database.exec(schema)
+  assert(
+    database.prepare("SELECT COUNT(*) AS n FROM reminder_states").pluck().get() === 7,
+    "reminder_states must survive repeated schema initialization",
+  )
+  database.exec("DELETE FROM reminder_states")
+}
+
 function verifyStudySchema(database: Database.Database) {
   const fields = {
     study_plans: "id title exam_year exam_date target_school target_major stage daily_target_minutes created_at updated_at",
@@ -429,6 +474,7 @@ async function verifyLegacyChatMigration() {
   try {
     legacy.exec(schema)
     legacy.exec(`
+      DROP TABLE reminder_states;
       DROP TABLE timetable_overrides;
       DROP TABLE timetable_courses;
       DROP TABLE semesters;
@@ -493,9 +539,17 @@ async function verifyLegacyChatMigration() {
   }
   const { initializeDb, queryOne, run } = await import("./pool.js")
   initializeDb()
-  for (const table of ["study_plans","study_subjects","study_blocks","semesters","timetable_courses","timetable_overrides"]) {
-    assert(!queryOne(`SELECT * FROM ${table}`), "migration must create empty study tables")
+  for (const table of ["reminder_states","study_plans","study_subjects","study_blocks","semesters","timetable_courses","timetable_overrides"]) {
+    assert(!queryOne(`SELECT * FROM ${table}`), "migration must create empty study/reminder tables")
   }
+  run(`INSERT INTO reminder_states
+    (reminder_key, source_kind, source_id, occurrence_key, effective_fire_at, status, dismissed_at, updated_at)
+    VALUES ('todo:t1:2026-12-27', 'todo', 't1', '2026-12-27', '2026-12-27T01:00:00.000Z', 'dismissed', '2026-12-27T01:05:00.000Z', '2026-12-27T01:05:00.000Z')`)
+  initializeDb()
+  assert(
+    queryOne("SELECT status FROM reminder_states WHERE reminder_key = 'todo:t1:2026-12-27'")?.status === "dismissed",
+    "reminder_states rows must survive idempotent initialization",
+  )
   run("INSERT INTO study_plans (id,target_school) VALUES ('retained','custom')")
   // Recreate the pre-outline columns with an existing plan, credit and history.
   run("ALTER TABLE study_blocks DROP COLUMN outline_step")

@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | GET /status | 原字段及 topology | Windows 含 topology，Android 保留脱敏视图 | 无 |
 | GET /study/maimemo · GET /study/maimemo/diagnosis · GET、PUT /study/vocab-plan | 可读和写词汇规划 | 可读和写词汇规划 | 无 |
+| GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | 用户读写提醒与偏好 | Windows 与 Android 均可读写 | 无 |
 | GET、PUT /integrations/maimemo/config，POST /integrations/maimemo/test、/refresh | 管理 | 仅 Windows | 无 |
 | GET /system/queues/failures，POST /system/queues/:queue/retry、/clear-failed | 管理 | 仅 Windows | 无 |
 | GET、PUT /integrations/{orca,telegram,llm}/config，POST /integrations/{telegram,llm}/test | 管理 | 仅 Windows | 无 |
@@ -243,6 +244,86 @@ Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'applica
 {"id":"p1","projectId":"project1","summary":"完成联调","stage":"验证","progressPercent":80,"nextStep":null,"authorType":"bot","authorName":"架构师","sourceRef":"orca:item:106","status":"active","previousProjectSnapshot":{"stage":null,"progressPercent":0},"createdAt":"2026-12-24T03:00:00.000Z","updatedAt":"2026-12-24T03:00:00.000Z"}
 ```
 
+## 统一智能提醒（W/M 共享）
+
+统一提醒采用确定性读取投影（无服务端新外呼、无新后台定时器、无 OS 推送），基于现有本地 SQLite 读模型与 `reminder_states` 表、`runtime_settings`（`scope="reminders"`）实时计算并同时挂载于 `W = /api` 与 `M = /api/mobile/v1`。
+
+- **鉴权与来源边界**：W 沿用工作台网关与 `PERSONA_ALLOWED_ORIGINS`，允许无 Origin 的可信本机请求，拒绝未授权 Origin（含 `http://tauri.localhost`）及任何设备 Bearer（返回 `403`）。M 要求单个有效已配对设备 Bearer（缺失/错误/过期/吊销返回 `401`），**Windows 与 Android 均可读写全部提醒动作与偏好**（不属于仅 Windows 的管理面）。Tauri 来源 `http://tauri.localhost` 仅允许访问 M 侧 `/reminders`、`/reminders/preferences` 及 `/reminders/:key/action`；对应 `OPTIONS` 预检返回 `204` 与最小 `Access-Control-Allow-Methods`（分别为 `GET, OPTIONS`、`PUT, OPTIONS`、`POST, OPTIONS`）。全部响应统一返回 `Cache-Control: no-store`。
+- **时间口径与窗口**：全部提醒计算以 `Asia/Shanghai` 与单次获取的 `now` 为准；响应时间字段统一输出 ISO 8601 UTC（`Z`），`reminderKey` 保留各来源规定的原始时间格式。`windowHours` 默认 `48`（整数 `1..168`，非法返回 `400 invalid_reminder_query`）。`due` 包含 `effectiveFireAt <= now` 的活跃项，按 `effectiveFireAt` 降序、`reminderKey` 升序稳定排序，最多 `100` 条；`upcoming` 包含 `now < effectiveFireAt <= now + windowHours` 的活跃项，按 `effectiveFireAt` 升序、`reminderKey` 升序稳定排序，最多 `100` 条；`unreadCount = due.length`。
+- **过期与无幽灵规则**：时间窗类来源（`calendar`、`study_block`、`timetable`）在 `effectiveFireAt` 超过 `now - 24h`（且事件已结束、无 24h 内刚到期的逐条静音）后自然过期不再滞留 `due`；未解决的逾期 `todo` 与未解决的 `orca_needs_you` 在完成/取消/解决/忽略/静音前持续留在 `due`；`vocab_checkin` 与 `sleep_cutoff` 按上海 `03:00` 切日的当前学习日生成，跨 `03:00` 自动滚动至新学习日。已完成、已删除、已归档（含已归档科目的学习块）、不可见（`visibility != 'user'`）、已取消、已调出、已打卡或已解决的来源一律跳过，`reminder_states` 历史行绝不独立生成幽灵提醒。
+- **七类 `sourceKind` 规则**：
+  - `calendar`：未删除未完成且 `reminder.kind !== 'none'` 的日程；定时按 `before.minutes` 提前，全天按上海 `allDayAt`；`key = calendar:<id>:<startIso>`（定时为原 `start_at`，全天为 `start_date`），`targetRoute = /calendar`，`severity = normal`。
+  - `todo`：`status IN ('open','waiting')` 且有 `due_date` 且源事件可见；按 `due_date` 的上海 `todoReminderTime` 触发；`key = todo:<id>:<dueDate>`，`targetRoute = /plan?tab=actions`，`severity = normal`。
+  - `study_block`：活跃计划中 `status='scheduled'` 且所属科目未归档的学习块；按 `starts_at` 提前 `studyBlockLeadMinutes`（支持跨日）；`key = study_block:<id>:<date>`，`targetRoute = /study`，`severity = normal`。
+  - `timetable`：当前激活学期真实课次（含周次、单双周及 `timetable_overrides` 取消/调课的调入调出）；按实际课次提前 `timetableLeadMinutes`（支持跨日）；`key = timetable:<courseId>:<date>:<startTime>`，`targetRoute = /study`，`severity = normal`。
+  - `vocab_checkin`：仅当 `study_vocab_plan.enabled !== false` 且当前上海学习日（03:00 切日）本地有效打卡未达成（`!checkedInToday`，零上游请求）时，于 `vocabCheckinTime` 提醒「墨墨今日还未打卡」，打卡后立即消失；`key = vocab_checkin:<studyDate>`，`targetRoute = /study`，`severity = normal`。
+  - `sleep_cutoff`：仅当 `study_vocab_plan.enabled !== false` 时，按 `study_vocab_plan.sleep_cutoff`（默认 `01:00`，`00:00..02:59` 归当前学习日次日凌晨）提醒「到达停笔就寝时间，收尾薄弱词准备休息」；`key = sleep_cutoff:<studyDate>`，`targetRoute = /study`，`severity = high`。
+  - `orca_needs_you`：`orca_snapshot` 中 `status === 'needs_you'` 条目立即触发，`fireAt = item.updatedAt || snapshot.generatedAt`（缺失 `item.updatedAt` 时稳定回退至 `snapshot.generatedAt`，不随轮询飘移）；`key = orca_needs_you:<itemNumber>:<updatedAt>`，`targetRoute = /plan?tab=projects`，`severity = high`；状态离开 `needs_you` 立即消失，产生新 `updatedAt` 时以新 key 再次触发。
+- **去重、静音与跨端同步取消**：每条活跃项附带 `deliveryKey = "${reminderKey}@${effectiveFireAt}"`。稍后提醒（`snooze`）将 `effectiveFireAt` 置为 `snoozed_until` 并生成新的 `deliveryKey`（即使原 `fireAt` 已在窗外仍按新 `effectiveFireAt` 归类），到达 `snoozed_until` 后进入 `due`。`dismiss` 与未过期的逐条 `mute`（`muted_until > now`）移出 `due`/`upcoming`，静音到期（`muted_until <= now`）自动恢复。全局 `preferences.mutedUntil > now` 时顶层 `muted: true` 且每条 `muted: true`，铃铛列表仍可见并计入 `unreadCount`，客户端应静默 OS 弹窗。客户端按 `deliveryKey` 本地去重投递，并在每次拉取快照后对不再出现在 `due`/`upcoming` 中的旧 `deliveryKey` 取消本地已排程闹钟/通知。
+
+`GET /reminders?windowHours=48` 响应示例（`200`）：
+
+```json
+{
+  "now": "2026-12-27T01:50:00.000Z",
+  "windowHours": 48,
+  "muted": false,
+  "mutedUntil": null,
+  "preferences": {
+    "enabled": true,
+    "mutedUntil": null,
+    "calendarEnabled": true,
+    "todoEnabled": true,
+    "todoReminderTime": "09:00",
+    "studyBlockEnabled": true,
+    "studyBlockLeadMinutes": 10,
+    "timetableEnabled": true,
+    "timetableLeadMinutes": 15,
+    "vocabCheckinEnabled": true,
+    "vocabCheckinTime": "22:00",
+    "sleepCutoffEnabled": true,
+    "orcaNeedsYouEnabled": true
+  },
+  "unreadCount": 1,
+  "due": [{
+    "reminderKey": "calendar:evt-1:2026-12-27T10:00:00+08:00",
+    "deliveryKey": "calendar:evt-1:2026-12-27T10:00:00+08:00@2026-12-27T01:45:00.000Z",
+    "sourceKind": "calendar",
+    "sourceId": "evt-1",
+    "title": "架构对齐会",
+    "body": "同步提醒契约",
+    "scheduledAt": "2026-12-27T02:00:00.000Z",
+    "fireAt": "2026-12-27T01:45:00.000Z",
+    "effectiveFireAt": "2026-12-27T01:45:00.000Z",
+    "status": "active",
+    "targetRoute": "/calendar",
+    "severity": "normal",
+    "muted": false
+  }],
+  "upcoming": []
+}
+```
+
+- `POST /reminders/:key/action`：`:key` 路径段服务端准确执行一次 `decodeURIComponent`（兼容冒号、编码斜线 `%2F`、`+08:00` 与 `%2B08%3A00`，非法百分号编码返回 `400 invalid_reminder_key`），并按真实可见来源核对，不存在/已删除/不可见/已解决返回 `404 reminder_not_found`，绝不写入伪造状态。请求体仅支持 `{"action":"dismiss"}`、`{"action":"snooze","snoozeMinutes":15}`（整数 `1..1440`，默认 `15`）或 `{"action":"mute","muteHours":24}`（整数 `1..168`，默认 `24`），非法参数返回 `400 invalid_reminder_action`。写入与私密审计 Event `reminder_state_updated` 在同一事务中提交，成功返回 `200`：
+
+```json
+{
+  "ok": true,
+  "state": {
+    "reminderKey": "calendar:evt-1:2026-12-27T10:00:00+08:00",
+    "status": "snoozed",
+    "effectiveFireAt": "2026-12-27T02:05:00.000Z",
+    "deliveryKey": "calendar:evt-1:2026-12-27T10:00:00+08:00@2026-12-27T02:05:00.000Z",
+    "snoozedUntil": "2026-12-27T02:05:00.000Z",
+    "mutedUntil": null,
+    "dismissedAt": null,
+    "updatedAt": "2026-12-27T01:50:00.000Z"
+  }
+}
+```
+
+- `PUT /reminders/preferences`：严格校验非空部分对象（拒绝未知字段；`mutedUntil` 为带偏移有效 ISO 时间或 `null`，规范化为 UTC ISO；开关字段布尔；时间字段 `HH:MM`；提前分钟整数 `0..1440`），非法返回 `400 invalid_reminder_preferences`。持久化至 `runtime_settings(scope='reminders')` 并写私密审计 Event，成功返回 `200 {"ok":true,"preferences":{...},"muted":false,"mutedUntil":null}`。
+
 ## 离线验证
 
 `npm.cmd run verify:ci` 和 `npm.cmd run verify:local` 在 API 契约后运行以下专项。均使用临时 SQLite、模拟模型、合成配置和回环 HTTP。
@@ -251,5 +332,6 @@ Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'applica
 node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts
 node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts
 node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts
+node apps/persona/scripts/run-contract.mjs apps/persona/src/application/reminders-contract.ts
 node apps/persona/scripts/run-contract.mjs apps/persona/src/application/management-contract.ts
 ```
