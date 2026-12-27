@@ -1205,6 +1205,15 @@ async function handleManagement(req: IncomingMessage, res: ServerResponse, url: 
   return json(res, 404, { error: "not found" })
 }
 
+function mobileVersion(req: IncomingMessage, fallback?: unknown) {
+  const values = req.headersDistinct["x-persona-app-version"]
+  for (const value of [values?.length === 1 ? values[0] : undefined, fallback]) {
+    if (typeof value !== "string" || /\p{Cc}/u.test(value)) continue
+    const version = value.trim()
+    if (/^[0-9A-Za-z._+-]{1,64}$/.test(version)) return version
+  }
+}
+
 async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL, apiListening: boolean) {
   res.setHeader("Cache-Control", "no-store")
   const path = url.pathname
@@ -1242,24 +1251,28 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       }
       const input = await readJsonObject(req, res)
       if (!input) return
-      const issued = pairMobileDevice(input)
+      const issued = pairMobileDevice({ ...input, appVersion: mobileVersion(req, input.appVersion) })
       if (!issued) return json(res, 401, { error: "pairing code is invalid or expired" })
       return json(res, 201, issued)
     }
     if (route === "/token/refresh" && method === "POST") {
       const input = await readJsonObject(req, res)
       if (!input) return
-      const issued = rotateMobileTokens(input.refreshToken)
+      const issued = rotateMobileTokens(input.refreshToken, mobileVersion(req, input.appVersion))
       if (!issued) return json(res, 401, { error: "refresh token is invalid or expired" })
       return json(res, 200, issued)
     }
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
-    const recordActivity = route !== "/reviews/daily" && !route.startsWith("/study/")
-    const device = token && req.headersDistinct.authorization?.length === 1 && authenticateMobileDevice(token, recordActivity)
+    // Daily reviews and study previews assert zero SQLite changes, including heartbeats.
+    const management = adminRoute.test(route)
+    const recordActivity = !forbiddenOrigin && route !== "/reviews/daily" && !route.startsWith("/study/") &&
+      (management ? "windows" : true)
+    const device = token && req.headersDistinct.authorization?.length === 1 &&
+      authenticateMobileDevice(token, recordActivity, mobileVersion(req))
     if (!device) return json(res, 401, { error: "valid mobile bearer token is required" })
     const deviceId = device.id
     if (forbiddenOrigin) return json(res, 403, { error: "origin not allowed" })
-    if (adminRoute.test(route)) {
+    if (management) {
       if (device.platform !== "windows") return json(res, 403, { error: "windows_required" })
       return await handleManagement(req, res, url, route)
     }
@@ -1400,6 +1413,10 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
 
   try {
     const requestUrl = new URL(req.url || "/", "http://localhost")
+    if ((req.method === "POST" || req.method === "OPTIONS") &&
+        /^\/api\/mobile\/(?:v1\/)?auth\/refresh$/.test(requestUrl.pathname)) {
+      requestUrl.pathname = "/api/mobile/v1/token/refresh"
+    }
     const url = requestUrl.pathname
     if (url.startsWith("/api/orca/commands/")) {
       res.setHeader("Cache-Control", "no-store")
@@ -1417,7 +1434,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     }
     if (desktopPath(url) && (desktop || !req.headers.origin || config.allowedOrigins.includes(req.headers.origin))) {
       if (desktop) res.setHeader("Access-Control-Allow-Origin", desktopOrigin)
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key")
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Persona-App-Version")
       res.setHeader("Vary", "Origin")
     }
     const avatar = url === "/api/profile/avatar"

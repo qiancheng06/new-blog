@@ -190,6 +190,19 @@ async function verifyWorkspaceBoundary(port: number, providerPort: number) {
   const { code } = await (await post("/mobile/pairing-code", {})).json() as { code: string }
   const { accessToken } = await (await post("/mobile/v1/pair", { code, platform: "windows" })).json() as { accessToken: string }
   assert(Boolean(accessToken), "expected paired Windows token")
+  for (const path of ["/v1/status", "/v1/reminders", "/v1/token/refresh", "/v1/auth/refresh", "/auth/refresh"]) {
+    const preflight = await fetch(api + "/mobile" + path, {
+      method: "OPTIONS", headers: { Origin: "http://tauri.localhost", "Access-Control-Request-Headers": "X-Persona-App-Version" },
+    })
+    assert(preflight.status === 204 && preflight.headers.get("access-control-allow-origin") === "http://tauri.localhost" &&
+      preflight.headers.get("access-control-allow-headers")?.includes("X-Persona-App-Version"), "device version preflight " + path)
+  }
+  const status = await fetch(api + "/mobile/v1/status", {
+    headers: { Authorization: "Bearer " + accessToken, "x-PeRsOnA-App-Version": " 1.7.1-rc_1+win " },
+  })
+  assert(status.ok, "Windows status accepts version")
+  const { devices } = await (await fetch(api + "/mobile/devices")).json() as { devices: { appVersion: string }[] }
+  assert(devices.some(device => device.appVersion === "1.7.1-rc_1+win"), "Workspace sees the upgraded version immediately")
   const ai = { endpoint: `http://127.0.0.1:${providerPort}/v1/chat/completions`, model: "fixture", apiKey: contractTag }
   const rejected = await post("/mobile/v1/ai/test", { ai }, accessToken)
   assert(rejected.status === 400 && !(await rejected.text()).includes(contractTag), "device cannot redirect or echo probe")
