@@ -61,6 +61,8 @@ Tauri 的 NSIS 模板用产品名生成默认安装目录、卸载注册表项�
 
 ### 配对与会话
 
+启动时 Bridge 从 Tauri `package_info().version` 获取当前安装版本。配对、令牌刷新、业务及其鉴权重试、提醒、更新清单、安装包下载和撤销共用原生 HTTP 客户端，统一附加 `X-Persona-App-Version`。配对与 `POST /api/mobile/v1/token/refresh` 的 JSON 也发送同值的 `appVersion`。版本不从保存的设备会话读取，覆盖升级后首次刷新即使用新版本。页面不能覆盖该请求头，原有端点限制、更新可信源和禁用重定向策略保持不变。
+
 先向用户展示完整基址并确认。允许绝对 HTTPS，HTTP 仅接受 `localhost`、`127.0.0.1`、`10/8`、`192.168/16` 或 `172.16/12` 的标准 IPv4。HTTP 会明文传送设备凭据，仅在可信隔离网络使用。拒绝用户信息、非规范数字 IP、查询、片段、编码或歧义路径。保留端口及路径前缀，统一默认端口和末尾斜杠。下文路径都拼接在基址之后，例如 `https://workbench.knotcloud.me/persona-api/api/mobile/v1/bootstrap`。网关须允许 Mobile v1 设备认证，浏览器登录页重定向不可用。
 
 1. 匿名 `POST api/mobile/v1/pair` 发送 JSON `{code:pairingCode, name:deviceName, platform:"windows", appVersion:version}`，名称去首尾空白后为 1–80 个 UTF-16 单元。201 后读取服务端的 `deviceId`、`accessToken` 和 `refreshToken`，401 或 429 分别提示配对码失效或限流。换绑成功前保留旧会话。切换成功后前台应清空旧账号的业务状态，旧服务器上的设备可在设备管理中撤销。

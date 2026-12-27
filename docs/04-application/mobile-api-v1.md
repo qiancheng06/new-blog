@@ -19,10 +19,18 @@ Workspace 的设备管理和 Android、Windows 配对设备数据同步使用两
 
 1. `POST /pair` 提交 `{code, name?, appVersion?, platform?}`。平台仅接受小写 `android`、`windows`，省略沿用 Android，非法值含 null 返回 400 且不消费配对码。每个连接来源在 5 分钟内最多尝试 10 次。成功后返回 `deviceId`、`accessToken`、`accessExpiresAt`、`refreshToken` 和 `refreshExpiresAt`。
 2. 数据接口使用 `Authorization: Bearer <accessToken>`。访问令牌有效期 15 分钟。
-3. `POST /token/refresh` 通过 `{refreshToken}` 更新会话。刷新令牌有效期 90 天，轮换成功后前一对令牌均失效。客户端应串行刷新，并保存整体响应。
+3. `POST /token/refresh` 通过 `{refreshToken, appVersion?}` 更新会话。完整路径别名为 `/api/mobile/v1/auth/refresh` 和 `/api/mobile/auth/refresh`，共用相同的来源校验和轮换逻辑。刷新令牌有效期 90 天，轮换成功后前一对令牌均失效。客户端应串行刷新，并保存整体响应。
 4. `POST /session/revoke` 使用访问令牌撤销本机。已过期、已使用或已撤销的凭据返回 401。
 
 服务端只在 SQLite 持久化凭据的 SHA-256 哈希。一次性配对码的消费、设备创建与令牌签发在同一事务中完成。令牌轮换与撤销也分别在事务内执行。
+
+### 设备版本与活跃时间
+
+配对、刷新和常规 Bearer 请求可发送单个 `X-Persona-App-Version`（头名不区分大小写）。已有设备跨域预检允许此头。配对和刷新在头缺失、重复或无效时回退到 JSON 的 `appVersion`。只接受无控制字符的字符串，去除首尾空白后须匹配 `^[0-9A-Za-z._+-]{1,64}$`。省略或非法值不影响鉴权和刷新，保留已有版本。版本仅供展示，不能决定权限。
+
+成功签发或轮换立即记录 UTC `lastSeenAt`。常规鉴权（如 `GET /status`、`/reminders`、`/todos`）按凭据绑定的设备在进程内每 60 秒更新一次。版本变化立即同时更新 `appVersion` 和 `lastSeenAt`，工作台可从 `GET /api/mobile/devices` 读回。进程重启或缓存淘汰后可提前记录。元数据写入失败仅记录固定告警，下一次请求可重试，不影响已成功的鉴权或令牌事务。
+
+`/reviews/daily` 与整个 `/study/*` 路由组的鉴权不写设备信息，也不占用心跳窗口，以保留日报、课表查询和排程预演的零写入契约。学习业务自身的写入规则不变。仅调用这些路径时，版本等到下一次普通请求或刷新时再上报。
 
 `mobile_devices.platform` 随配对持久化，旧库缺列时默认补为 Android。认证直接读取设备 ID 和平台，后续请求中的自报身份不改平台或权限。聊天输入仍经现有 Web Event 管道，服务端以设备平台写入 page，`mobile:<deviceId>` 记录拥有者，`chat_scope` 独立记录所选个人会话。Web 拒绝设备 page、platform、deviceId、mobileDeviceId 和外部 metadata。工作台网页和加载网页的 WebView 仍使用 Web 来源。
 

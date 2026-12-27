@@ -61,8 +61,34 @@ function issueTokens(deviceId: string) {
     [hash(accessToken), deviceId, accessExpiresAt])
   run("INSERT INTO mobile_refresh_tokens (id, device_id, token_hash, expires_at) VALUES (?, ?, ?, ?)",
     [randomUUID(), deviceId, hash(refreshToken), refreshExpiresAt])
-  run("UPDATE mobile_devices SET last_seen_at = datetime('now') WHERE id = ?", [deviceId])
   return { deviceId, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt }
+}
+
+const lastActivity = new Map<string, number>()
+const HEARTBEAT_MS = 60_000
+const MAX_DEVICES = 4096
+
+// Synchronous SQLite calls keep the throttle check and successful write together.
+// Run after token transactions so metadata failures cannot roll back credentials.
+function recordActivity(id: string, appVersion?: string, force = false) {
+  const now = Date.now()
+  const last = lastActivity.get(id)
+  try {
+    const changed = appVersion && run(
+      `UPDATE mobile_devices SET app_version = ?, last_seen_at = datetime('now')
+       WHERE id = ? AND revoked_at IS NULL AND app_version IS NOT ?`, [appVersion, id, appVersion],
+    ).changes
+    if (!changed) {
+      if (!force && last !== undefined && now >= last && now - last < HEARTBEAT_MS) return
+      if (!run("UPDATE mobile_devices SET last_seen_at = datetime('now') WHERE id = ? AND revoked_at IS NULL", [id]).changes) return
+    }
+    lastActivity.delete(id)
+    if (lastActivity.size >= MAX_DEVICES) lastActivity.delete(lastActivity.keys().next().value!)
+    lastActivity.set(id, now)
+  } catch {
+    lastActivity.delete(id)
+    console.warn("Mobile device metadata update failed")
+  }
 }
 
 export interface AuthenticatedDevice {
@@ -78,8 +104,8 @@ export function pairMobileDevice(input: Record<string, unknown>) {
   const code = typeof input.code === "string" ? input.code.trim().toUpperCase() : ""
   if (code.length < 8) throw new MobileDeviceValidationError("code is required")
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 80) : ""
-  const version = typeof input.appVersion === "string" ? input.appVersion.trim().slice(0, 40) : ""
-  return withImmediateTransaction(() => {
+  const version = typeof input.appVersion === "string" ? input.appVersion.trim().slice(0, 64) : ""
+  const issued = withImmediateTransaction(() => {
     const claimed = run(
       `UPDATE mobile_pairing_codes SET used_at = datetime('now')
        WHERE code_hash = ? AND used_at IS NULL AND julianday(expires_at) > julianday('now')`,
@@ -91,11 +117,13 @@ export function pairMobileDevice(input: Record<string, unknown>) {
       [deviceId, name || (platform === "windows" ? "Windows device" : "Android device"), version, platform])
     return issueTokens(deviceId)
   })
+  if (issued) recordActivity(issued.deviceId, undefined, true)
+  return issued
 }
 
-export function rotateMobileTokens(token: unknown) {
+export function rotateMobileTokens(token: unknown, appVersion?: string) {
   if (typeof token !== "string" || !token) return null
-  return withImmediateTransaction(() => {
+  const issued = withImmediateTransaction(() => {
     const rotated = queryOne<{ device_id: string }>(
       `UPDATE mobile_refresh_tokens SET rotated_at = datetime('now')
        WHERE token_hash = ? AND rotated_at IS NULL AND revoked_at IS NULL
@@ -108,15 +136,21 @@ export function rotateMobileTokens(token: unknown) {
     run("DELETE FROM mobile_access_tokens WHERE device_id = ?", [rotated.device_id])
     return issueTokens(rotated.device_id)
   })
+  if (issued) recordActivity(issued.deviceId, appVersion, true)
+  return issued
 }
 
-export function authenticateMobileDevice(token: string, recordActivity = true): AuthenticatedDevice | null {
+export function authenticateMobileDevice(token: string, track: boolean | "windows" = true, appVersion?: string): AuthenticatedDevice | null {
   if (!token) return null
   const active = `WHERE revoked_at IS NULL AND id = (
        SELECT device_id FROM mobile_access_tokens
        WHERE token_hash = ? AND julianday(expires_at) > julianday('now')
      ) AND platform IN ('android', 'windows')`
-  return queryOne<AuthenticatedDevice>(recordActivity
-    ? `UPDATE mobile_devices SET last_seen_at = datetime('now') ${active} RETURNING id, platform`
-    : `SELECT id, platform FROM mobile_devices ${active}`, [hash(token)])
+  const device = queryOne<AuthenticatedDevice & { app_version: string | null }>(
+    `SELECT id, platform, app_version FROM mobile_devices ${active}`, [hash(token)])
+  if (!device) return null
+  if (track === true || track === device.platform) {
+    recordActivity(device.id, appVersion === device.app_version ? undefined : appVersion)
+  }
+  return { id: device.id, platform: device.platform }
 }

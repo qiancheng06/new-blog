@@ -5,7 +5,7 @@ import retrofit2.http.*
 
 @Serializable data class TokenResponse(val deviceId: String, val accessToken: String, val accessExpiresAt: String, val refreshToken: String, val refreshExpiresAt: String)
 @Serializable data class PairRequest(val code: String, val name: String = "Android device", val appVersion: String = "")
-@Serializable data class RefreshRequest(val refreshToken: String)
+@Serializable data class RefreshRequest(val refreshToken: String, val appVersion: String)
 @Serializable data class BootstrapResponse(val deviceId: String, val calendar: CalendarResponse, val captures: CapturePage)
 @Serializable data class CalendarResponse(val events: List<CalendarEvent>, val tags: List<CalendarTag>, val timeZone: String)
 @Serializable data class CalendarTag(val id: String, val label: String, val tone: String, val sortOrder: Int, val version: Int, val createdAt: String, val updatedAt: String)

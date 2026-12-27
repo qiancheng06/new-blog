@@ -45,14 +45,15 @@ const address = server.address()
 assert(address && typeof address === "object")
 const api = "http://127.0.0.1:" + address.port + "/api/mobile"
 type Tokens = { deviceId: string; accessToken: string; refreshToken: string }
-type Device = { platform: string; id: string; name: string; revokedAt: string | null }
-type Options = { method?: string; body?: unknown; token?: string; expected?: number; origin?: string }
+type Device = { platform: string; id: string; name: string; revokedAt: string | null; appVersion: string; lastSeenAt: string }
+type Options = { method?: string; body?: unknown; token?: string; expected?: number; origin?: string; version?: string }
 
 async function request<T = unknown>(path: string, options: Options = {}): Promise<T> {
   const response = await fetch(path.startsWith("/api/") ? new URL(path, api) : api + path, {
     method: options.method ?? (options.body !== undefined ? "POST" : "GET"),
     headers: {
       "Content-Type": "application/json",
+      ...(options.version !== undefined ? { "X-Persona-App-Version": options.version } : {}),
       ...(options.token ? { Authorization: "Bearer " + options.token } : {}),
       ...(options.origin ? { Origin: options.origin } : {}),
     },
@@ -73,6 +74,64 @@ const refresh = (refreshToken: string, expected = 200) => request<Tokens>("/v1/t
   body: { refreshToken }, expected,
 })
 
+async function deviceInfo(id: string) {
+  const { devices } = await request<{ devices: Device[] }>("/devices")
+  const device = devices.find(d => d.id === id)
+  assert(device)
+  return device
+}
+
+async function verifyVersions(session: Tokens) {
+  const { deviceId, accessToken: token } = session
+  run("UPDATE mobile_devices SET last_seen_at = '2000-01-01 00:00:00' WHERE id = ?", [deviceId])
+  const before = Date.now() - 1000
+  for (const path of ["/status", "/reminders", "/todos"]) {
+    const version = "1.7.1+" + path.slice(1)
+    await Promise.all([1, 2].map(() => request("/v1" + path, { token, version })))
+    const device = await deviceInfo(deviceId)
+    assert.equal(device.appVersion, version)
+    const seen = Date.parse(device.lastSeenAt.replace(" ", "T") + "Z")
+    assert(seen >= before && seen <= Date.now())
+  }
+  const unchanged = await deviceInfo(deviceId)
+  for (const version of [undefined, " ", "bad/version", "x".repeat(65), "a,b"]) {
+    await request("/v1/status", { token, version })
+  }
+  const changes = () => queryOne("SELECT total_changes() AS n").n
+  const initial = changes()
+  await request("/v1/reviews/daily", { token, version: "ignored" })
+  await request("/v1/study/timetable", { token, version: "ignored" })
+  await request("/v1/status", { token, version: "ignored", origin: "https://untrusted.example", expected: 403 })
+  await request("/v1/status", { token: "invalid", version: "ignored", expected: 401 })
+  await request("/v1/system/schedulers", { token, version: "ignored", expected: 403 })
+  assert.equal(changes(), initial)
+  assert.deepEqual(await deviceInfo(deviceId), unchanged)
+}
+
+async function verifyRefresh(session: Tokens) {
+  const { deviceId } = session
+  const max = "a".repeat(64)
+  const cases: [string, string | undefined, unknown, string][] = [
+    ["/auth/refresh", "1.7.1", "ignored", "1.7.1"],
+    ["/v1/auth/refresh", "bad/version", " 1.7.2 ", "1.7.2"],
+    ["/v1/token/refresh", undefined, max, max],
+    ["/v1/token/refresh", " ", "fallback", "fallback"],
+    ...[null, undefined, " ", "bad\n", 12, ["bad"], max + "a"].map(
+      (value): [string, string, unknown, string] => ["/auth/refresh", "a,b", value, "fallback"]),
+  ]
+  for (const [path, version, appVersion, expected] of cases) {
+    const body = { refreshToken: session.refreshToken, appVersion, deviceId: "spoof" }
+    await request(path, { body, version: "blocked", origin: "https://untrusted.example", expected: 403 })
+    run("UPDATE mobile_devices SET last_seen_at = NULL WHERE id = ?", [deviceId])
+    session = await request<Tokens>(path, { version, body })
+    await request(path, { body, version: "replayed", expected: 401 })
+    const device = await deviceInfo(deviceId)
+    assert.equal(device.appVersion, expected)
+    assert(device.lastSeenAt)
+  }
+  return session
+}
+
 try {
   await request("/pairing-code", { method: "POST", origin: "https://untrusted.example", expected: 403 })
   await request("/v1/calendar", { expected: 401 })
@@ -84,6 +143,7 @@ try {
   const session = await pair(code)
   await pair(code, 401)
   const token = session.accessToken
+  await verifyVersions(session)
   await verifyClientReleases(address.port, token)
   await request("/devices", { token, expected: 403 })
   const { devices } = await request<{ devices: Device[] }>("/devices")
@@ -146,6 +206,8 @@ try {
   const replay = await request<{ eventId: string }>("/v1/chat", { token, body: chat })
   assert.equal(first.eventId, replay.eventId)
   const peer = await request<Tokens>("/v1/pair", { body: { code: (await pairingCode()).code, platform: "android" }, expected: 201 })
+  const { verifyMobileSessions } = await import("../../application/mobile-sessions-contract.js")
+  verifyMobileSessions(session.accessToken, peer.accessToken)
   await verifyMobileActions(session, peer)
   await verifyMobileTodos(token)
   await verifyMobileSync(session, peer)
@@ -179,7 +241,9 @@ try {
   run("UPDATE mobile_access_tokens SET expires_at = ?", [past])
   await verifyDeviceAuth(renewed.accessToken)
   await verifyConversationAuthentication(token)
-  await request("/v1/calendar", { token, expected: 401 })
+  const expiredDevice = await deviceInfo(session.deviceId)
+  await request("/v1/calendar", { token, version: "expired", expected: 401 })
+  assert.deepEqual(await deviceInfo(session.deviceId), expiredDevice)
   const refreshed = await refresh(session.refreshToken)
   await refresh(session.refreshToken, 401)
   const rotated = await refresh(refreshed.refreshToken)
@@ -192,9 +256,12 @@ try {
   await request("/v1/chat/actions/unknown/dismiss", { token: rotated.accessToken, body: {}, expected: 401 })
   await request("/v1/releases/latest", { token: rotated.accessToken, expected: 401 })
   await request("/v1/calendar", { token: rotated.accessToken, expected: 401 })
-  await refresh(rotated.refreshToken, 401)
+  const revoked = await deviceInfo(session.deviceId)
+  await request("/v1/token/refresh", { body: { refreshToken: rotated.refreshToken }, version: "revoked", expected: 401 })
+  await request("/v1/status", { token: rotated.accessToken, version: "revoked", expected: 401 })
+  assert.deepEqual(await deviceInfo(session.deviceId), revoked)
   await request(devicePath, { method: "DELETE", expected: 404 })
-  const second = await pair((await pairingCode()).code)
+  const second = await verifyRefresh(await pair((await pairingCode()).code))
   const other = await request<{ eventId: string }>("/v1/chat", { token: second.accessToken, body: chat })
   assert.notEqual(other.eventId, first.eventId)
   assert.equal(chatScope(other.eventId), `mobile:${second.deviceId}`)
