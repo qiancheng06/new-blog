@@ -57,7 +57,6 @@ import {
   resolveStudyWeekTargetMinutes,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_OUTLINE_STEP_OPTIONS,
-  STUDY_STAGE_OPTIONS,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
   type CarryoverBatchRescheduleResponse,
@@ -75,11 +74,12 @@ import {
   type StudyOutlineStep,
   type StudyOverviewResponse,
   type StudyScheduleGenerateResponse,
-  type StudyStage,
+  type PatchStudyPlanInput,
   type StudySubject,
   type StudySubjectActivationState,
   type VocabPlanResponse,
 } from "./studyApi"
+import { StageNavigation } from "./StageNavigation"
 import { MaimemoDiagnosisPanel } from "./MaimemoDiagnosisPanel"
 import { SmartVocabPlanCard } from "./SmartVocabPlanCard"
 import { StudyOutlinePanel } from "./StudyOutlinePanel"
@@ -670,15 +670,17 @@ export function StudyWorkspacePage() {
     setPlanEditing(true)
   }
 
-  async function handleSwitchStage(stage: StudyStage) {
-    if (!overview || savingPlan || overview.plan.stage === stage) return
+  async function saveStages(change: PatchStudyPlanInput) {
+    if (!overview || savingPlan) return false
     setSavingPlan(true)
     setBanner(null)
     try {
-      await patchStudyPlan({ stage })
-      setBanner({ tone: "ok", text: "已切换阶段" })
+      const plan = await patchStudyPlan(change)
+      setOverview(previous => previous && { ...previous, plan })
+      return true
     } catch {
-      setBanner({ tone: "error", text: "阶段更新失败，请确认服务在线" })
+      setBanner({ tone: "error", text: "阶段更新失败，请刷新后重试" })
+      return false
     } finally {
       setSavingPlan(false)
     }
@@ -1056,23 +1058,7 @@ export function StudyWorkspacePage() {
             </span>
           ) : null}
 
-          <div className="study-stage-pills" role="group" aria-label="备考阶段">
-            {STUDY_STAGE_OPTIONS.map((option) => {
-              const active = overview?.plan.stage === option.value
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`study-stage-pill${active ? " active" : ""}`}
-                  aria-pressed={active}
-                  disabled={!overview || savingPlan}
-                  onClick={() => void handleSwitchStage(option.value)}
-                >
-                  {option.label}
-                </button>
-              )
-            })}
-          </div>
+          {overview && <StageNavigation plan={overview.plan} saving={savingPlan} save={saveStages} />}
 
           <span className="study-header-divider" aria-hidden="true" />
 

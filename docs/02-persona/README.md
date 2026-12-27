@@ -1,5 +1,7 @@
 # Persona
 
+考研计划通过 `study_plans.stage_schedule` 可空列兼容旧三阶段，读取时按学习日解析自动定位。详见[共享阶段导航](../04-application/study-plan.md#共享阶段导航)。
+
 Persona 是认知表达域，负责系统如何理解、分析和回应用户。
 
 ## 真实模式质量门禁

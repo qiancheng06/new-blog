@@ -1,5 +1,7 @@
 # Workspace
 
+考研页顶部按顺序显示节点与可点击阶段名，铅笔打开日期与阶段编辑器。桌面和 Android 使用同一计划，详见[共享阶段导航](../04-application/study-plan.md#共享阶段导航)。
+
 Workspace 是用户面对的工作台域，负责可见交互、仪表盘以及与 Persona OS 的前端桥接。
 
 ## 当前状态（Sprint 1 工作台精简版）

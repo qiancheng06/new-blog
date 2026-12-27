@@ -20,7 +20,12 @@ export type StudySubjectActivationState = "active" | "planned" | "completed"
 export type StudyOutlineStep = "lecture" | "practice" | "review"
 export type StudyOutlineNodeSource = "default" | "user" | "bot"
 
+export interface StudyStageItem { id: string; name: string; startDate?: string }
+
 export interface StudyPlan {
+  stages?: StudyStageItem[]
+  stageId?: string
+  autoStage?: boolean
   id: string
   title: string
   examYear: number
@@ -637,6 +642,9 @@ export interface StudyScheduleGenerateResponse {
 }
 
 export interface PatchStudyPlanInput {
+  stages?: StudyStageItem[]
+  stageId?: string
+  autoStage?: boolean
   targetSchool?: string | null
   targetMajor?: string | null
   examDate?: string
@@ -1125,6 +1133,11 @@ export function normalizeStudyPlan(raw: unknown): StudyPlan | null {
     targetSchool: readNullableString(row.targetSchool),
     targetMajor: readNullableString(row.targetMajor),
     stage: readStage(row.stage),
+    ...(Array.isArray(row.stages) && row.stages.length && row.stages.every(s =>
+      s && readString(s.id) && readString(s.name) && (!s.startDate || readString(s.startDate)))
+      ? { stages: row.stages.map(s => ({ id: s.id, name: s.name, startDate: s.startDate })),
+          stageId: readString(row.stageId), autoStage: row.autoStage === true }
+      : {}),
     dailyTargetMinutes: readNonNegativeInt(row.dailyTargetMinutes, 360),
     createdAt: readString(row.createdAt),
     updatedAt: readString(row.updatedAt),

@@ -3,14 +3,31 @@ import { z } from "zod"
 import { query, queryOne, run } from "../../infra/db/pool.js"
 import { seedSubject } from "../../infra/db/study-defaults.js"
 import { activationState, outlineProgress } from "./outline.js"
-import { colorField, dateField, nameField, StudyError } from "./time.js"
+import { colorField, dateField, nameField, studyDay, StudyError } from "./time.js"
 
-const planPatch = z.strictObject({
+const legacyStages = ["foundation", "reinforcement", "sprint"] as const
+const stageId = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+const stagesField = z.array(z.strictObject({
+  id: stageId, name: z.string().trim().min(1).max(24), startDate: dateField.optional(),
+})).min(1).max(24).refine(rows => {
+  let previous = ""
+  for (const row of rows) {
+    if (!row.startDate) continue
+    if (row.startDate <= previous) return false
+    previous = row.startDate
+  }
+  return new Set(rows.map(row => row.id)).size === rows.length
+})
+type Schedule = { stages: z.infer<typeof stagesField>; stageId: string; autoStage: boolean }
+
+const planFields = z.strictObject({
   targetSchool: nameField.nullable(), targetMajor: nameField.nullable(), examDate: dateField,
-  stage: z.enum(["foundation", "reinforcement", "sprint"]), dailyTargetMinutes: z.int().min(0).max(1440),
-}).partial().refine(value => Object.keys(value).length > 0)
+  stage: z.enum(legacyStages), dailyTargetMinutes: z.int().min(0).max(1440),
+})
+const planPatch = planFields.extend({ stages: stagesField, stageId, autoStage: z.boolean() })
+  .partial().refine(value => Object.keys(value).length > 0)
 
-type Plan = Required<z.infer<typeof planPatch>> & {
+type Plan = z.infer<typeof planFields> & {
   id: string; title: string; examYear: number; createdAt: string; updatedAt: string
 }
 
@@ -24,10 +41,26 @@ const subjectFields = z.strictObject({
 const subjectPatch = subjectFields.partial().refine(value => Object.keys(value).length > 0)
 type Subject = z.infer<typeof subjectFields> & { id: string; planId: string; updatedAt: string }
 
+function legacyStage(stages: Schedule["stages"], selected: Schedule["stages"][number]) {
+  return legacyStages.find(id => id === selected.id) ?? legacyStages[Math.min(stages.indexOf(selected), 2)]
+}
+
 export function findPlan() {
-  return queryOne<Plan>(`SELECT id,title,exam_year AS examYear,exam_date AS examDate,target_school AS targetSchool,
+  const row = queryOne<Plan & { schedule: string | null }>(`SELECT stage_schedule AS schedule, id,title,exam_year AS examYear,exam_date AS examDate,target_school AS targetSchool,
     target_major AS targetMajor,stage,daily_target_minutes AS dailyTargetMinutes,created_at AS createdAt,
     updated_at AS updatedAt FROM study_plans ORDER BY created_at,id LIMIT 1`)
+  if (!row) return null
+  const { schedule, ...plan } = row
+  const data: Schedule = schedule ? JSON.parse(schedule) : {
+    stages: legacyStages.map((id, i) => ({ id, name: ["基础", "强化", "冲刺"][i] })),
+    stageId: plan.stage, autoStage: false,
+  }
+  // Resolve against the current study day, never the day browsed in the calendar.
+  const day = studyDay()
+  const current = data.autoStage
+    ? data.stages.filter(s => s.startDate && s.startDate <= day).at(-1) ?? data.stages[0]
+    : data.stages.find(s => s.id === data.stageId) ?? data.stages[0]
+  return { ...plan, ...data, stageId: current.id, stage: legacyStage(data.stages, current) }
 }
 
 export function requirePlan() {
@@ -56,9 +89,25 @@ export function seedPlan() {
 }
 
 export function updatePlan(input: unknown) {
-  const p = { ...requirePlan(), ...planPatch.parse(input) }
-  run(`UPDATE study_plans SET target_school=?,target_major=?,exam_date=?,stage=?,daily_target_minutes=?,
-    updated_at=? WHERE id=?`, [p.targetSchool, p.targetMajor, p.examDate, p.stage, p.dailyTargetMinutes,
+  const previous = requirePlan()
+  const patch = planPatch.parse(input)
+  const p = { ...previous, ...patch }
+  const { stages } = p
+  if ((patch.stage && patch.stageId) || (patch.autoStage && (patch.stage || patch.stageId))) {
+    throw new StudyError("ambiguous stage selection")
+  }
+  const requested = patch.stageId ?? patch.stage
+  let selected = stages.find(s => s.id === (requested ?? previous.stageId))
+  if (!selected && patch.stageId) throw new StudyError("unknown stage")
+  // A legacy client may still select a default that has since been removed.
+  const fallback = patch.stage ? legacyStages.indexOf(patch.stage)
+    : previous.stages.findIndex(s => s.id === previous.stageId)
+  selected ??= stages[Math.min(fallback, stages.length - 1)]
+  const autoStage = !requested && p.autoStage && stages.some(s => s.startDate)
+  const schedule: Schedule = { stages, stageId: selected.id, autoStage }
+  const stage = legacyStage(stages, selected)
+  run(`UPDATE study_plans SET target_school=?,target_major=?,exam_date=?,stage=?,stage_schedule=?,daily_target_minutes=?,
+    updated_at=? WHERE id=?`, [p.targetSchool, p.targetMajor, p.examDate, stage, JSON.stringify(schedule), p.dailyTargetMinutes,
     new Date().toISOString(), p.id])
   return requirePlan()
 }

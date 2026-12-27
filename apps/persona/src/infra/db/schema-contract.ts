@@ -410,7 +410,7 @@ function verifyReminderStatesSchema(database: Database.Database): void {
 
 function verifyStudySchema(database: Database.Database) {
   const fields = {
-    study_plans: "id title exam_year exam_date target_school target_major stage daily_target_minutes created_at updated_at",
+    study_plans: "id title exam_year exam_date target_school target_major stage daily_target_minutes created_at updated_at stage_schedule",
     study_subjects: "id plan_id key name color weekly_target_minutes preferred_slot unit_label total_units completed_units current_focus sort_order archived updated_at activation_state",
     study_outline_nodes: "id subject_id parent_id title sort_order lecture_done practice_done review_done needs_review notes source source_author created_at updated_at",
     study_blocks: "id plan_id subject_id title date starts_at ends_at duration_minutes status notes source completed_at credited_units created_at updated_at outline_node_id outline_step",
@@ -555,6 +555,7 @@ async function verifyLegacyChatMigration() {
   run("ALTER TABLE study_blocks DROP COLUMN outline_step")
   run("ALTER TABLE study_blocks DROP COLUMN outline_node_id")
   run("DROP TABLE study_outline_nodes")
+  run("ALTER TABLE study_plans DROP COLUMN stage_schedule")
   run("ALTER TABLE study_subjects DROP COLUMN activation_state")
   for (const [key, name] of [["math1","数学一"],["control","控制工程"],["english1","英语一"],["math","自选"]]) {
     run(`INSERT INTO study_subjects(id,plan_id,key,name,color,weekly_target_minutes,preferred_slot,unit_label,total_units,completed_units)
@@ -610,7 +611,7 @@ async function verifyLegacyChatMigration() {
   assert(queryOne("SELECT source_event_id FROM memory_search WHERE entity_id='new-topic'").source_event_id === "input", "topic FTS origin")
   assert(queryOne("SELECT injected_memories FROM conversation_jobs WHERE id='job'").injected_memories === null, "no invented references")
   assert(initial > 0 && seq() === initial, "migration should assign a stable initial sequence")
-  deepStrictEqual(queryOne("SELECT id,target_school FROM study_plans"), { id: "retained", target_school: "custom" })
+  deepStrictEqual(queryOne("SELECT id,target_school,stage_schedule FROM study_plans"), { id: "retained", target_school: "custom", stage_schedule: null })
   deepStrictEqual(readPersonalTurns(main, 100), history)
   deepStrictEqual(queryOne("SELECT * FROM chat_conversations WHERE id = ?", [created.conversationId]), stored)
   assert(queryOne("SELECT metadata FROM events WHERE id='desktop'").metadata ===

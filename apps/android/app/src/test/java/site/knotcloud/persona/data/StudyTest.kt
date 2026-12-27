@@ -319,6 +319,14 @@ class StudyTest {
       respond("""{"plan":${json.encodeToString(overview.plan)},"ignored":null}""")
       api.patchPlan(StageChange("reinforcement"))
       check("PATCH", "plan", """{"stage":"reinforcement"}""")
+      val custom = listOf(StudyStage("x", "复盘", "2027-01-01"))
+      val updated = overview.plan.copy(stages = custom, stageId = "x", autoStage = true)
+      respond("""{"plan":${json.encodeToString(updated)}}""")
+      assertEquals(updated, api.patchPlan(StageChange(stages = custom, autoStage = true)).plan)
+      check("PATCH", "plan", """{"stages":[{"id":"x","name":"复盘","startDate":"2027-01-01"}],"autoStage":true}""")
+      respond("""{"plan":${json.encodeToString(updated)}}""")
+      api.patchPlan(StageChange(stageId = "x"))
+      check("PATCH", "plan", """{"stageId":"x"}""")
       respond("""{"subject":{"id":"s1","planId":"p","key":"math1","name":"数学一","color":"#4A6349",
         "weeklyTargetMinutes":900,"activationState":"active","archived":false}}""")
       assertEquals("active", api.patchSubject("s1", ActivationChange("active")).subject.activationState)
@@ -415,7 +423,7 @@ class StudyTest {
 
     override suspend fun studyBlocks(startDate: String, endDate: String) = StudyDay(listOf(current), listOf(course))
     override suspend fun patchPlan(change: StageChange): PlanResponse {
-      plan = plan.copy(stage = change.stage)
+      plan = plan.copy(stage = change.stage ?: plan.stage, stageId = change.stageId, stages = change.stages ?: plan.stages)
       return PlanResponse(plan)
     }
     override suspend fun patchSubject(id: String, change: ActivationChange): SubjectResponse {
@@ -708,7 +716,7 @@ class StudyTest {
       assertEquals("28 考研 · 292 天 · 今日 $counts 块", state.overview!!.capsule)
     }
     assertEquals(listOf("done", "scheduled", "skipped", "scheduled").map { BlockWrite(status = it) }, api.changes)
-    study.stage("sprint")
+    study.stage(StageChange("sprint"))
     runCurrent()
     study.activate(subject, "active")
     study.activate(subject, "active")
