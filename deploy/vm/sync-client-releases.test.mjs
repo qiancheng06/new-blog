@@ -315,3 +315,82 @@ test("rejects missing binary, size mismatch, platform mismatch, and empty stagin
 
   assert.equal(fs.existsSync(targetDir), false)
 })
+
+test("client requests isolate platforms, preserve newer versions on joint tags and restore original downloads", t => {
+  const root = makeTempDir(t)
+  const live = path.join(root, "live")
+  function stage(name, android, windows) {
+    const dir = path.join(root, name)
+    fs.mkdirSync(dir)
+    for (const [platform, patch] of Object.entries({ android, windows })) {
+      if (patch) writePlatformArtifact(dir, {
+        platform, version: "1.0." + patch, versionCode: 10000 + patch,
+        bytes: platform + name, manifestOverrides: { changelog: name + " " + platform },
+      })
+    }
+    return dir
+  }
+  function publish(dir, operation, android, windows, success = true) {
+    const result = runSync([dir, live, "--request", operation, android, windows])
+    assert.equal(result.status === 0, success, result.stderr + result.stdout)
+  }
+  function check(platform, name) {
+    const actual = path.join(live, platform)
+    const expected = path.join(root, name, platform)
+    assert.deepEqual(fs.readdirSync(actual).sort(), fs.readdirSync(expected).sort())
+    for (const file of fs.readdirSync(expected)) {
+      assert.deepEqual(fs.readFileSync(path.join(actual, file)), fs.readFileSync(path.join(expected, file)))
+    }
+  }
+  const initial = stage("initial", 3, 3)
+  publish(initial, "joint", "1.0.3", "1.0.3")
+  const android = stage("phone", 8)
+  publish(android, "publish", "1.0.8", "")
+  check("android", "phone")
+  check("windows", "initial")
+  publish(stage("pc", null, 5), "publish", "", "1.0.5")
+  check("android", "phone")
+  check("windows", "pc")
+  publish(initial, "publish", "1.0.3", "", false)
+  publish(android, "publish", "1.0.9", "", false)
+  publish(stage("joint", 6, 6), "joint", "1.0.6", "1.0.6")
+  check("android", "phone")
+  check("windows", "joint")
+  const empty = stage("empty")
+  publish(empty, "rollback", "", "1.0.5")
+  check("android", "phone")
+  check("windows", "pc")
+  publish(empty, "rollback", "1.0.3", "")
+  check("android", "initial")
+  check("windows", "pc")
+  publish(android, "publish", "1.0.8", "", false)
+  publish(stage("old-tag", 6, 6), "joint", "1.0.6", "1.0.6")
+  check("android", "initial")
+  check("windows", "pc")
+  publish(stage("both", 9, 10), "publish", "1.0.9", "1.0.10")
+  publish(empty, "rollback", "1.0.8", "1.0.7", false)
+  check("android", "both")
+  check("windows", "both")
+})
+
+test("dispatch metadata keeps notes out of environment commands and limits builds to master and selected platforms", t => {
+  const root = makeTempDir(t)
+  const envFile = path.join(root, "env")
+  const input = { operation: "publish", android_version: "2.1.0", android_notes: "手机\nINJECT=1" }
+  function run(platform, request, ref = "refs/heads/master") {
+    return spawnSync(process.execPath, [path.join(__dirname, "client-metadata.mjs"), platform], {
+      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: root, GITHUB_ENV: envFile,
+        GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: ref, CLIENT_INPUTS: JSON.stringify(request) },
+    }).status
+  }
+  assert.equal(run("android", input), 0)
+  assert.match(fs.readFileSync(envFile, "utf8"), /^APP_VERSION_NAME=2\.1\.0\nAPP_VERSION_CODE=20100\nPUBLISHED_AT=[^\n]+\n$/)
+  assert.equal(fs.readFileSync(path.join(root, "release-changelog.txt"), "utf8"), input.android_notes)
+  assert.notEqual(run("windows", input), 0)
+  assert.notEqual(run("validate", input, "refs/tags/v1.0.0"), 0)
+  assert.notEqual(run("validate", { ...input, android_version: "1.100.0" }), 0)
+  assert.notEqual(run("validate", { operation: "publish" }), 0)
+  assert.equal(run("windows", { ...input, windows_version: "3.2.1", windows_notes: "桌面" }), 0)
+  assert.equal(fs.readFileSync(path.join(root, "release-changelog.txt"), "utf8"), "桌面")
+  assert.equal(run("validate", { operation: "rollback", windows_version: "1.0.3" }), 0)
+})

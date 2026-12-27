@@ -95,7 +95,7 @@ for (const protectedPath of [".env", "**/.env", "**/.env.*", "data", "apps/works
 const workflow = read(".github/workflows/ci.yml")
 const verifyJob = workflow.split("\n  verify:")[1]?.split("\n  nas-image:")[0] ?? ""
 const imageJob = workflow.split("\n  nas-image:")[1]?.split("\n  deploy-vm:")[0] ?? ""
-const deployJob = workflow.split("\n  deploy-vm:")[1] ?? ""
+const deployJob = workflow.split("\n  deploy-vm:")[1]?.split("\n  deploy-clients:")[0] ?? ""
 const releaseCheck = imageJob.indexOf("git merge-base --is-ancestor HEAD refs/remotes/origin/master")
 assert(verifyJob.includes("npm run verify:ci"), "CI verify job must run npm run verify:ci")
 assert(workflow.includes("actions/checkout@v7") && !workflow.includes("actions/checkout@v4"), "ci.yml must use Node 24 actions/checkout@v7")
@@ -114,7 +114,23 @@ assert(
 )
 assert(imageJob.includes("fetch-depth: 0") && imageJob.includes("if: startsWith(github.ref, 'refs/tags/')"), "Release verification needs tag history")
 assert(releaseCheck >= 0 && releaseCheck < imageJob.indexOf("docker/build-push-action"), "Only commits from master may publish release images")
-assert(deployJob.includes("if: startsWith(github.ref, 'refs/tags/v')") && deployJob.includes("needs: nas-image"), "Deployment must require the verified master release image")
+assert(deployJob.includes("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')") &&
+  deployJob.includes("needs: [nas-image, build-android-release, build-windows-release]"), "Joint deployment requires verified image and both builds")
+const clientsJob = workflow.split("\n  deploy-clients:")[1]?.split("\n  build-android-release:")[0] ?? ""
+assert(imageJob.includes("if: github.event_name != 'workflow_dispatch'"), "Manual releases must skip image builds")
+assert(clientsJob.includes("github.ref == 'refs/heads/master'") && clientsJob.includes("needs.verify.result == 'success'") &&
+  clientsJob.includes("--clients-only") && !clientsJob.includes("docker/"), "Client-only deployment requires verified master")
+for (const platform of ["android", "windows"]) {
+  const build = workflow.split("\n  build-" + platform + "-release:")[1]?.split("\n  build-")[0] ?? ""
+  assert(build.includes("needs.nas-image.result == 'success'") && build.includes("github.ref == 'refs/heads/master'") &&
+    build.includes("inputs.operation == 'publish' && inputs." + platform + "_version != ''") &&
+    clientsJob.includes("needs.build-" + platform + "-release.result == 'success'") &&
+    clientsJob.includes("if: inputs.operation == 'publish' && inputs." + platform + "_version != ''"),
+    "Only selected, verified client builds may reach production: " + platform)
+}
+for (const job of [clientsJob, deployJob]) {
+  assert(job.includes("environment: production") && job.includes("group: persona-production"), "Production approval and serialization required")
+}
 
 const androidWorkflow = read(".github/workflows/android.yml")
 assert(androidWorkflow.includes('paths: ["apps/android/**"]'), "Android workflow must stay scoped to apps/android/**")

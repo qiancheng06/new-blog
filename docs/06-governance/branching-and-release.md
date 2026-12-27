@@ -78,7 +78,7 @@ git merge master
   - **安卓交付不打服务器 `v*` tag**；不打 tag 就不会部署。
 - 改安卓的 PR 只需关心 Android 工作流；发服务器才关心 `CI` / 镜像 / tag。
 - Windows 桌面话题命名 **`feat/desktop-<topic>`**，仍走「合入 `develop` → 阶段性 PR `master`」，不设长期旁路分支。
-- Windows 桌面安装包通过 `npm.cmd run desktop:build` 在具备 Windows、Rust/MSVC 和 WebView2 开发条件的主机上构建。当前 `ci.yml` 不构建或发布 NSIS 安装包，也没有桌面自动更新、签名或分发工作流；一般 CI 通过不能替代 Windows 安装包验收。
+- 正式客户端交付在 CI → Run workflow 选择 master，按端填写版本与说明，沿用 production 审批。详见[独立发布与回退](../05-infra/client-releases-cicd.md)。
 - 纯桌面客户端交付**不打服务器 `v*` tag**。`ci.yml` 的服务器生产部署由 `v*` tag 触发，tag 指向的整仓快照会部署服务端版本。
 
 ## 发版
@@ -86,8 +86,9 @@ git merge master
 | 目标 | 动作 |
 |------|------|
 | 服务器 / NAS 生产 | 在 **`master`** 上打符合 `vX.Y.Z` 的 tag 并推送 → 触发 `deploy-vm` |
-| Android 客户端 | 在包含 `apps/android` 的提交上本地/CI 产出 APK；**不**为纯客户端交付打服务器 tag |
-| Windows 桌面客户端 | 在包含 `apps/desktop` 的提交上运行 `npm.cmd run desktop:build` 生成 NSIS 安装包；当前需本地 Windows/MSVC 环境，**不**为纯客户端交付打服务器 tag |
+| Android 客户端 | 手动 publish 填 android_version 和 android_notes，构建签名 APK |
+| Windows 桌面客户端 | 手动 publish 填 windows_version 和 windows_notes，构建 NSIS |
+| 两端联合 | 同时填写两端，或随服务器 vX.Y.Z 联合发布。手动 rollback 按端恢复归档 |
 
 Tag 格式与部署细节见 Infra 域部署文档及 `.github/workflows/ci.yml`。
 

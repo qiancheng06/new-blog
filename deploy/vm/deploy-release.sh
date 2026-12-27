@@ -2,10 +2,16 @@
 set -euo pipefail
 
 release_tag=""
+client_request=()
 releases_staging_dir=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --clients-only)
+      [[ $# -ge 4 && ( "$2" == publish || "$2" == rollback ) ]] || exit 2
+      client_request=(--request "$2" "$3" "$4")
+      shift 4
+      ;;
     --releases-staging-dir)
       if [[ $# -lt 2 || -z "$2" ]]; then
         echo "--releases-staging-dir requires a directory path" >&2
@@ -38,7 +44,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [[ ${#client_request[@]} -gt 0 ]]; then
+  [[ -z "$release_tag" && -n "$releases_staging_dir" ]] || exit 2
+elif [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "release tag must match vMAJOR.MINOR.PATCH" >&2
   exit 2
 fi
@@ -118,6 +126,27 @@ if [[ -z "$persona_data_dir" ]]; then
   persona_data_dir="$repository_root/deploy/nas/runtime/data"
 elif [[ "$persona_data_dir" != /* ]]; then
   persona_data_dir="$repository_root/deploy/nas/$persona_data_dir"
+fi
+
+if [[ ${#client_request[@]} -gt 0 ]]; then
+  # Only inspect running services. No image pull, SQLite backup or container restart.
+  "${compose[@]}" exec -T gateway wget -q -O /dev/null http://127.0.0.1/persona-api/api/releases/latest
+  bash "$sync_releases_script" --staging-dir "$releases_staging_dir" \
+    --target-dir "$persona_data_dir/releases" "${client_request[@]}"
+  "${compose[@]}" exec -T persona-api node -e '
+    (async () => {
+      const base = "http://127.0.0.1:3001/api/releases"
+      const catalog = await (await fetch(base + "/latest")).json()
+      for (const [platform, version] of Object.entries({android: process.argv[1], windows: process.argv[2]})) {
+        if (!version) continue
+        const item = catalog[platform]
+        const download = await fetch(base + "/" + platform + "/download", {method: "HEAD"})
+        if (!item?.available || item.version !== version || download.status !== 200 ||
+            download.headers.get("x-release-version") !== version ||
+            download.headers.get("x-release-sha256") !== item.sha256) throw new Error("Release probe failed: " + platform)
+      }
+    })()' "${client_request[2]}" "${client_request[3]}"
+  exit 0
 fi
 
 prev_container_id="$("${compose[@]}" ps -q persona-api 2>/dev/null || true)"
@@ -209,7 +238,7 @@ if [[ -n "$releases_staging_dir" ]]; then
   echo "Publishing client releases atomically to ${persona_data_dir}/releases"
   bash "$sync_releases_script" \
     --staging-dir "$releases_staging_dir" \
-    --target-dir "${persona_data_dir}/releases"
+    --target-dir "${persona_data_dir}/releases" --request joint "$version" "$version"
 fi
 
 check_http_ok() {

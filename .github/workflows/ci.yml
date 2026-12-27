@@ -1,6 +1,25 @@
 name: CI
 
 on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Client releases only (master)
+        type: choice
+        options: [publish, rollback]
+        required: true
+      android_version:
+        description: Android X.Y.Z (blank skips Android)
+        type: string
+      android_notes:
+        description: Android changelog (required for publish)
+        type: string
+      windows_version:
+        description: Windows X.Y.Z (blank skips Windows)
+        type: string
+      windows_notes:
+        description: Windows changelog (required for publish)
+        type: string
   pull_request:
   push:
     branches:
@@ -31,16 +50,27 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Validate client-only request
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CLIENT_INPUTS: ${{ toJSON(inputs) }}
+        run: node deploy/vm/client-metadata.mjs validate
+
       - name: Install dependencies
         run: npm ci
 
       - name: Run portable verification
         run: npm run verify:ci
 
+      - name: Verify client publication and rollback offline
+        if: runner.os == 'Linux'
+        run: node --test deploy/vm/sync-client-releases.test.mjs
+
       - name: Ensure builds do not rewrite tracked files
         run: git diff --exit-code
 
   nas-image:
+    if: github.event_name != 'workflow_dispatch'
     name: Build NAS image
     runs-on: ubuntu-latest
     needs: verify
@@ -111,7 +141,7 @@ jobs:
 
   deploy-vm:
     name: Deploy production VM
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [nas-image, build-android-release, build-windows-release]
     runs-on: [self-hosted, linux, x64, persona-vm-production]
     environment: production
@@ -163,12 +193,62 @@ jobs:
         shell: bash
         run: rm -rf "${{ runner.temp }}/client-releases"
 
-  # Client release jobs depend on nas-image so they inherit its origin/master ancestry gate
-  # before accessing release signing secrets or publishing installers to deploy-vm.
+  deploy-clients:
+    name: ${{ inputs.operation }} Android ${{ inputs.android_version }} / Windows ${{ inputs.windows_version }}
+    needs: [verify, build-android-release, build-windows-release]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      needs.verify.result == 'success' &&
+      (inputs.operation == 'rollback' ||
+       ((inputs.android_version == '' || needs.build-android-release.result == 'success') &&
+        (inputs.windows_version == '' || needs.build-windows-release.result == 'success')))
+    runs-on: [self-hosted, linux, x64, persona-vm-production]
+    environment: production
+    timeout-minutes: 15
+    concurrency:
+      group: persona-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Create isolated staging directory
+        shell: bash
+        run: |
+          staging="$(mktemp -d "$RUNNER_TEMP/clients.XXXXXXXX")"
+          echo "CLIENT_STAGING=$staging" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        if: inputs.operation == 'publish' && inputs.android_version != ''
+        with:
+          name: client-release-android
+          path: ${{ env.CLIENT_STAGING }}/android
+      - uses: actions/download-artifact@v8
+        if: inputs.operation == 'publish' && inputs.windows_version != ''
+        with:
+          name: client-release-windows
+          path: ${{ env.CLIENT_STAGING }}/windows
+      - name: Update selected clients only
+        shell: bash
+        env:
+          PERSONA_RUNTIME_ENV_FILE: /opt/persona/deploy/nas/.env
+          OPERATION: ${{ inputs.operation }}
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          WINDOWS_VERSION: ${{ inputs.windows_version }}
+        run: |
+          bash deploy/vm/deploy-release.sh --clients-only "$OPERATION" "$ANDROID_VERSION" "$WINDOWS_VERSION" \
+            --releases-staging-dir "$CLIENT_STAGING"
+      - if: always() && env.CLIENT_STAGING != ''
+        shell: bash
+        run: rm -rf -- "$CLIENT_STAGING"
+
   build-android-release:
     name: Build Android release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: nas-image
+    needs: [verify, nas-image]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.nas-image.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+        inputs.operation == 'publish' && inputs.android_version != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -180,64 +260,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Parse release version and changelog
-        shell: bash
-        run: |
-          set -euo pipefail
-          node - <<'NODE'
-          const { execFileSync } = require("node:child_process")
-          const fs = require("node:fs")
-          const path = require("node:path")
-
-          const tag = process.env.GITHUB_REF_NAME || ""
-          const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)
-          if (!match) throw new Error(`Invalid release tag (expected vMAJOR.MINOR.PATCH): ${tag}`)
-          const major = Number(match[1])
-          const minor = Number(match[2])
-          const patch = Number(match[3])
-          if (minor >= 100 || patch >= 100) {
-            throw new Error(`Minor and patch versions must be < 100 for monotonic versionCode: ${tag}`)
-          }
-          const versionName = `${major}.${minor}.${patch}`
-          const versionCode = major * 10000 + minor * 100 + patch
-          if (!Number.isSafeInteger(versionCode) || versionCode <= 2) {
-            throw new Error(`Computed versionCode must be > 2, got ${versionCode}`)
-          }
-
-          const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
-          let changelog = ""
-          try {
-            if (git("for-each-ref", `refs/tags/${tag}`, "--format=%(objecttype)") === "tag") {
-              changelog = git("tag", "-l", "--format=%(contents)", tag)
-            }
-          } catch {}
-          if (!changelog) {
-            let prevTag = ""
-            try {
-              prevTag = git("describe", "--tags", "--abbrev=0", "--match", "v*", `${tag}^`)
-            } catch {}
-            const range = prevTag ? `${prevTag}..HEAD` : "HEAD"
-            try {
-              changelog = git("log", "--no-merges", "-n", "30", "--pretty=format:- %s", range)
-            } catch {}
-            if (!changelog) {
-              try {
-                changelog = git("log", "-n", "20", "--pretty=format:- %s", range)
-              } catch {}
-            }
-          }
-          changelog = (changelog || `Release ${tag}`).replace(/\r\n/g, "\n").trim()
-          if (changelog.length > 2000) changelog = `${changelog.slice(0, 1997)}...`
-
-          const publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
-          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-changelog.txt"), changelog, "utf8")
-          fs.appendFileSync(
-            process.env.GITHUB_ENV,
-            `APP_VERSION_NAME=${versionName}\nAPP_VERSION_CODE=${versionCode}\nPUBLISHED_AT=${publishedAt}\n`,
-            "utf8",
-          )
-          console.log(`Parsed Android release metadata: version=${versionName} versionCode=${versionCode}`)
-          NODE
+      - name: Prepare android version and changelog
+        env:
+          CLIENT_INPUTS: ${{ toJSON(inputs) }}
+        run: node deploy/vm/client-metadata.mjs android
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -366,8 +392,12 @@ jobs:
 
   build-windows-release:
     name: Build Windows release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: nas-image
+    needs: [verify, nas-image]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.nas-image.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+        inputs.operation == 'publish' && inputs.windows_version != ''))
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -391,63 +421,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Parse release version, changelog, and sync desktop versions
+      - name: Prepare windows version and changelog
+        env:
+          CLIENT_INPUTS: ${{ toJSON(inputs) }}
+        run: node deploy/vm/client-metadata.mjs windows
+
+      - name: Sync desktop versions
         shell: bash
         run: |
-          set -euo pipefail
           node - <<'NODE'
-          const { execFileSync } = require("node:child_process")
           const fs = require("node:fs")
           const path = require("node:path")
-
-          const tag = process.env.GITHUB_REF_NAME || ""
-          const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)
-          if (!match) throw new Error(`Invalid release tag (expected vMAJOR.MINOR.PATCH): ${tag}`)
-          const major = Number(match[1])
-          const minor = Number(match[2])
-          const patch = Number(match[3])
-          if (minor >= 100 || patch >= 100) {
-            throw new Error(`Minor and patch versions must be < 100 for monotonic versionCode: ${tag}`)
-          }
-          const versionName = `${major}.${minor}.${patch}`
-          const versionCode = major * 10000 + minor * 100 + patch
-          if (!Number.isSafeInteger(versionCode) || versionCode <= 2) {
-            throw new Error(`Computed versionCode must be > 2, got ${versionCode}`)
-          }
-
-          const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
-          let changelog = ""
-          try {
-            if (git("for-each-ref", `refs/tags/${tag}`, "--format=%(objecttype)") === "tag") {
-              changelog = git("tag", "-l", "--format=%(contents)", tag)
-            }
-          } catch {}
-          if (!changelog) {
-            let prevTag = ""
-            try {
-              prevTag = git("describe", "--tags", "--abbrev=0", "--match", "v*", `${tag}^`)
-            } catch {}
-            const range = prevTag ? `${prevTag}..HEAD` : "HEAD"
-            try {
-              changelog = git("log", "--no-merges", "-n", "30", "--pretty=format:- %s", range)
-            } catch {}
-            if (!changelog) {
-              try {
-                changelog = git("log", "-n", "20", "--pretty=format:- %s", range)
-              } catch {}
-            }
-          }
-          changelog = (changelog || `Release ${tag}`).replace(/\r\n/g, "\n").trim()
-          if (changelog.length > 2000) changelog = `${changelog.slice(0, 1997)}...`
-
-          const publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
-          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-changelog.txt"), changelog, "utf8")
-          fs.appendFileSync(
-            process.env.GITHUB_ENV,
-            `APP_VERSION_NAME=${versionName}\nAPP_VERSION_CODE=${versionCode}\nPUBLISHED_AT=${publishedAt}\n`,
-            "utf8",
-          )
-
+          const versionName = process.env.APP_VERSION_NAME
           const tauriConfPath = path.join("apps", "desktop", "src-tauri", "tauri.conf.json")
           const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"))
           tauriConf.version = versionName
@@ -470,7 +455,7 @@ jobs:
             desktopPkg.version = versionName
             fs.writeFileSync(desktopPkgPath, JSON.stringify(desktopPkg, null, 2) + "\n", "utf8")
           }
-          console.log(`Synced Windows desktop release metadata: version=${versionName} versionCode=${versionCode}`)
+          console.log(`Synced Windows desktop release metadata: version=${versionName}`)
           NODE
 
       - name: Export workspace static frontend for desktop bundle
@@ -547,15 +532,9 @@ jobs:
             return path.join(dir, matches[0])
           }
 
-          let sourceInstaller = findSingle("nsis", ".exe")
-          let fileName = `today-windows-v${versionName}-setup.exe`
-          if (!sourceInstaller) {
-            sourceInstaller = findSingle("msi", ".msi")
-            fileName = `today-windows-v${versionName}.msi`
-          }
-          if (!sourceInstaller) {
-            throw new Error(`No Windows NSIS (.exe) or MSI (.msi) installer found under ${bundleRoot}`)
-          }
+          const sourceInstaller = findSingle("nsis", ".exe")
+          const fileName = `today-windows-v${versionName}-setup.exe`
+          if (!sourceInstaller) throw new Error("Missing Windows NSIS installer")
 
           const outDir = path.join(runnerTemp, "windows-release-artifact")
           fs.rmSync(outDir, { recursive: true, force: true })

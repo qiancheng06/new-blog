@@ -50,12 +50,12 @@ export async function verifyClientReleases(port: number, token?: string) {
   function release(platform: Platform) {
     const android = platform === "android"
     return {
-      platform, appName: "today", version: "1.0.9", versionCode: 10009,
-      fileName: android ? "today-android-v1.0.9.apk" : "today_windows-1.0.9.exe",
+      platform, appName: "today", version: android ? "1.0.9" : "2.1.0", versionCode: android ? 10009 : 20100,
+      fileName: android ? "today-android-v1.0.9.apk" : "today-windows-v2.1.0-setup.exe",
       contentType: android ? androidType : windowsType,
       sizeBytes: bytes[platform].length,
       sha256: createHash("sha256").update(bytes[platform]).digest("hex"),
-      publishedAt: "2026-12-19T00:00:00Z", changelog: "更新说明", minSupportedVersionCode: 1,
+      publishedAt: "2026-12-19T00:00:00Z", changelog: platform + " 更新说明", minSupportedVersionCode: 1,
     }
   }
   const android = release("android")
