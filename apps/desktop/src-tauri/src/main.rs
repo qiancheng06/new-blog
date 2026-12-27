@@ -1,10 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+#[cfg(windows)]
+mod balloons;
+#[cfg(windows)]
+mod native;
+mod prefs;
+mod reminders;
 mod session;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod tray;
 mod update;
 
 use api::{ApiResponse, Headers, Query};
@@ -92,7 +99,14 @@ async fn desktop_api_request(
     headers: Option<Headers>,
     body: Option<Value>,
 ) -> Result<ApiResponse> {
-    api::request(&bridge, &method, &path, query, headers, body).await
+    let reply = api::request(&bridge, &method, &path, query, headers, body).await?;
+    if method != "GET"
+        && path.starts_with("/api/mobile/v1/reminders/")
+        && (200..300).contains(&reply.status)
+    {
+        bridge.reminders_changed.notify_one();
+    }
+    Ok(reply)
 }
 
 #[tauri::command]
@@ -141,7 +155,9 @@ fn restrict_webview(view: tauri::webview::PlatformWebview) -> windows_core::Resu
         let mut token = 0;
         webview.Settings()?.SetAreHostObjectsAllowed(false)?;
         #[cfg(not(debug_assertions))]
-        webview.Settings()?.SetAreDefaultContextMenusEnabled(false)?;
+        webview
+            .Settings()?
+            .SetAreDefaultContextMenusEnabled(false)?;
         webview
             .Settings()?
             .SetAreDefaultScriptDialogsEnabled(false)?;
@@ -180,13 +196,57 @@ fn restrict_webview(view: tauri::webview::PlatformWebview) -> windows_core::Resu
     }
 }
 
+#[tauri::command]
+fn desktop_get_preferences(_app: AppHandle) -> Result<Value> {
+    #[cfg(windows)]
+    return _app.state::<native::Native>().snapshot().response();
+    #[cfg(not(windows))]
+    Err("仅支持 Windows")
+}
+
+#[tauri::command]
+async fn desktop_update_preferences(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value> {
+    let tauri::ipc::InvokeBody::Json(body) = request.body() else {
+        return Err("桌面设置需要 JSON");
+    };
+    let patch = body.get("patch").unwrap_or(body).clone();
+    #[cfg(windows)]
+    return app
+        .state::<native::Native>()
+        .update(patch)
+        .await?
+        .response();
+    #[cfg(not(windows))]
+    {
+        let _ = (app, patch);
+        Err("仅支持 Windows")
+    }
+}
+
 fn main() {
-    tauri::Builder::default()
-        .setup(|app| {
+    #[cfg(windows)]
+    let instance = native::single_instance().expect("无法初始化 Today 单实例服务");
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.on_window_event(tray::window_event);
+    builder
+        .setup(move |app| {
             app.manage(Bridge::new(
                 app.path().app_local_data_dir()?,
                 app.path().app_cache_dir()?,
             )?);
+            update::cleanup(&app.state::<Bridge>().updates);
+            #[cfg(windows)]
+            {
+                app.manage(native::Native::start(
+                    app.handle().clone(),
+                    instance,
+                    app.path().app_local_data_dir()?,
+                )?);
+            }
             let main = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
             #[cfg(windows)]
             let main = main.enable_clipboard_access();
@@ -197,6 +257,9 @@ fn main() {
                 .build()?;
             #[cfg(windows)]
             {
+                // A failed tray must never strand a hidden window.
+                let _ = tray::setup(app.handle());
+                reminders::start(app.handle().clone());
                 let handle = app.handle().clone();
                 _main.with_webview(move |view| {
                     if restrict_webview(view).is_err() {
@@ -208,6 +271,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop_get_app_info,
+            desktop_get_preferences,
+            desktop_update_preferences,
             desktop_session_status,
             desktop_pair,
             desktop_unpair,

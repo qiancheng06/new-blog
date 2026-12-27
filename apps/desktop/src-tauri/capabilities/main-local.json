@@ -14,6 +14,8 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-desktop-get-app-info",
+    "allow-desktop-get-preferences",
+    "allow-desktop-update-preferences",
     "allow-desktop-session-status",
     "allow-desktop-pair",
     "allow-desktop-unpair",

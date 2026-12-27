@@ -1,6 +1,11 @@
 package site.knotcloud.persona
 
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import site.knotcloud.persona.reminders.*
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
@@ -48,6 +53,20 @@ import site.knotcloud.persona.data.*
 
 class MainActivity : ComponentActivity() {
   private val persona by viewModels<PersonaViewModel> { PersonaViewModel.factory(applicationContext) }
+  private var reminder by mutableStateOf<Intent?>(null)
+  private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted && persona.state.value.paired) SyncWorker.enqueue(applicationContext)
+  }
+
+  private fun requestNotifications() {
+    if (Build.VERSION.SDK_INT < 33 ||
+        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+    val prefs = getSharedPreferences("today_permissions", MODE_PRIVATE)
+    if (prefs.getBoolean("asked", false)) return
+    prefs.edit().putBoolean("asked", true).apply()
+    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+  }
+
   private var share by mutableStateOf<Intent?>(null)
 
   override fun onNewIntent(intent: Intent) {
@@ -57,6 +76,10 @@ class MainActivity : ComponentActivity() {
 
   private fun receive(incoming: Intent) {
     when (incoming.action) {
+      ReminderScheduler.OPEN -> {
+        setIntent(Intent(this, MainActivity::class.java))
+        if (incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) reminder = incoming
+      }
       Intent.ACTION_VIEW -> {
         setIntent(Intent(this, MainActivity::class.java))
         if (incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
@@ -79,7 +102,8 @@ class MainActivity : ComponentActivity() {
       enableEdgeToEdge()
     }
     try {
-      if (state == null) receive(intent)
+      // A notification may restart a reclaimed task with saved navigation state.
+      if (state == null || intent.action == ReminderScheduler.OPEN) receive(intent)
       else if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) setIntent(Intent(this, MainActivity::class.java))
       setContent {
         PersonaTheme {
@@ -95,8 +119,9 @@ class MainActivity : ComponentActivity() {
           })
           val account = persona.state.collectAsState().value.calendarKey
           val recipient = remember(share) { account }
+          LaunchedEffect(account) { if (account != null) requestNotifications() }
           key(account) {
-            PersonaApp(persona, calendar, share.takeIf { recipient == account })
+            PersonaApp(persona, calendar, share.takeIf { recipient == account }, reminder) { reminder = null }
           }
           PairingDialogs(persona.pairing)
         }
@@ -125,7 +150,8 @@ private val destinations = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: Intent? = null) {
+fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: Intent? = null,
+  reminder: Intent? = null, handled: () -> Unit = {}) {
   val personaState by persona.state.collectAsState()
   val nav = rememberNavController()
   val currentRoute = nav.currentBackStackEntryAsState().value?.destination?.route ?: "today"
@@ -146,7 +172,10 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   val context = LocalContext.current.applicationContext
 
   key(personaState.calendarKey) {
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { persona.conversations.refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+      persona.conversations.refresh()
+      if (personaState.paired) SyncWorker.enqueue(context)
+    }
   }
 
   LaunchedEffect(personaState.calendarKey) {
@@ -172,11 +201,25 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
   }
 
   val navigate: (String) -> Unit = { route ->
-    if (route != currentRoute) nav.navigate(route) {
+    if (route != nav.currentDestination?.route) nav.navigate(route) {
       popUpTo("today") { saveState = true }
       launchSingleTop = true
       restoreState = true
     }
+  }
+  var target by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(reminder) {
+    val id = reminder?.data?.lastPathSegment ?: return@LaunchedEffect
+    val cache = ReminderStore(context).current()
+    if (cache != null && cache.owner == personaState.calendarKey) {
+      val item = cache.active().firstOrNull { ReminderScheduler.id(cache, it) == id && it.deliveryKey in cache.delivered }
+      val route = item?.let { destination(it.targetRoute) }
+      if (route != null) {
+        target = route
+        navigate(if (route == "projects") "settings" else "today")
+      }
+    }
+    handled()
   }
   val hasUpdate = personaState.paired && update.release != null
   BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -192,14 +235,15 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
         NavHost(navController = nav, startDestination = "today", modifier = Modifier.weight(1f)) {
           composable("today") {
             key(personaState.calendarKey) {
-              TodayScreen(calendar, persona.todos, persona.study, now, add, wide) { ChatScreen(persona, calendar, true) }
+              TodayScreen(calendar, persona.todos, persona.study, now, add, wide,
+                target?.takeUnless { it == "projects" }, { target = null }) { ChatScreen(persona, calendar, true) }
             }
           }
           composable("tools") { ToolsScreen() }
           composable("chat") { ChatScreen(persona, calendar) }
           composable("settings") {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-              Box(Modifier.widthIn(max = 720.dp)) { SettingsScreen(persona) }
+              Box(Modifier.widthIn(max = 720.dp)) { SettingsScreen(persona, target == "projects") { target = null } }
             }
           }
         }
@@ -497,7 +541,7 @@ private fun ChatBubble(fromUser: Boolean, text: String) {
 }
 
 @Composable
-private fun SettingsScreen(viewModel: PersonaViewModel) {
+private fun SettingsScreen(viewModel: PersonaViewModel, showProjects: Boolean, handled: () -> Unit) {
   val state by viewModel.state.collectAsState()
   val context = LocalContext.current
   val error = state.error?.takeIf { state.operation == Operation.Connection }
@@ -518,7 +562,8 @@ private fun SettingsScreen(viewModel: PersonaViewModel) {
         }
       }
     }
-    if (state.paired) key(viewModel.projects) { ProjectSettings(viewModel.projects) }
+    if (state.paired) key(viewModel.projects) { ProjectSettings(viewModel.projects, showProjects, handled) }
+    state.calendarKey?.let { ReminderSettingsCard(it) }
     if (state.paired) key(viewModel.memories) { MemorySettings(viewModel.memories) }
     Card {
       ListItem(

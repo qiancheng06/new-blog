@@ -11,12 +11,22 @@
 
 暗色下，手机底栏和宽度达到 600dp 的侧栏均以 #34D399 标出当前页面，透明系统栏使用浅色图标。课程与科目标记保留业务数据指定的颜色。
 
+## 智能提醒
+
+配对后首次在 Android 13 及以上版本申请通知权限。拒绝后可在 Settings → 通知与提醒手动开启。Settings → 智能提醒控制服务端总开关和一小时免打扰，结束免打扰发送显式 null。设备系统权限只影响本机。
+
+- 配对、回到前台、日程写入及开机时触发同步。WorkManager 另以 KEEP 注册 15 分钟周期任务。复用设备基址、Bearer 和 401 刷新读取 `GET /api/mobile/v1/reminders?windowHours=48`，仅集合 404 回退旧日历。网络错误不会切换提醒来源。
+- 应用私有 SharedPreferences 按服务器和设备隔离，保存 due、upcoming、静音状态和最近 256 个 deliveryKey。新投影撤销已消失或重排的闹钟与通知。换绑、断开时清理。重启从缓存恢复未来闹钟，已到期项等待服务端复核。离线期间只能依据最后成功同步的状态，其他设备的操作要等下次同步。
+- AlarmManager 有权限时精确调度，否则使用允许空闲执行的非精确闹钟。系统省电、通知渠道、工作调度和网络可能影响送达。手机和平板点击通知可定位 Today 日程、待办、考研详情或 Settings 项目面板。打开通知不自动标已读。
+- 「标已读」「稍后 15 分钟」由后台任务复核当前 deliveryKey，按 reminderKey 单段编码一次，向 `POST /api/mobile/v1/reminders/{key}/action` 发送 dismiss 或 snooze。成功后回读投影，结果不明时只重读。旧日历通知仅支持打开。设置使用 `PUT /api/mobile/v1/reminders/preferences` 部分更新 enabled、mutedUntil。
+- 新建定时日程可选无提醒、准时、提前 5/15/30/60 分钟或 1 天。全天可指定当天时间，统一投影采用上海时区，旧服沿用系统时区。切换全天模式重置提醒。
+
 ## 职责
 
 - 提供 Android 原生的 Today、Tools、中央 `＋`、Chat 和 Settings 五段式界面。
 - 通过 Mobile API v1 完成设备配对、Chat、Capture、Todo 与 Calendar 同步。
 - 未配对时保持本地演示模式；配对后走 Bearer Token 与服务端事实源。
-- 负责系统分享与日历提醒体验。
+- 负责系统分享、统一提醒与旧服日历提醒。
 
 ## 不负责
 

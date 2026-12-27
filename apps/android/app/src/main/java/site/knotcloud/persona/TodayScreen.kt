@@ -35,7 +35,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun TodayScreen(
   calendar: CalendarViewModel, todos: Todos, study: Study, now: Instant, add: (AddMode) -> Unit,
-  wide: Boolean, companion: @Composable () -> Unit,
+  wide: Boolean, target: String?, handled: () -> Unit, companion: @Composable () -> Unit,
 ) {
   val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
@@ -54,6 +54,23 @@ internal fun TodayScreen(
   LaunchedEffect(study, demo, dates) { if (!demo) study.show(dates) }
   val overview = plan.overview?.takeIf { !demo && plan.dates?.today == dates.today }
   var detail by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(target, demo) {
+    if (target == null || demo) return@LaunchedEffect
+    detail = target == "study"
+    if (target == "calendar") {
+      calendar.show(page.select(today))
+      scroll.scrollToItem(0)
+    }
+    if (target == "todos") {
+      expanded = false
+      // The todo header precedes the open rows, optional empty state and completed toggle.
+      withFrameNanos { }
+      val trailing = if (!list.available) 0 else 1 + list.items.groups().active.size +
+        if (list.items.groups().active.isEmpty() && list.error == null && !list.loading) 1 else 0
+      scroll.scrollToItem((scroll.layoutInfo.totalItemsCount - trailing - 1).coerceAtLeast(0))
+    }
+    handled()
+  }
   LaunchedEffect(plan.unsupported) { if (plan.unsupported) detail = false }
   if (!demo) StudyDialogs(study, plan)
   if (detail && overview != null) {
@@ -152,7 +169,7 @@ internal fun TodayScreen(
         }
       }
 
-      item {
+      item(key = "todos-header") {
         HorizontalDivider(Modifier.padding(top = 10.dp), color = colors.outline.copy(alpha = .45f))
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
