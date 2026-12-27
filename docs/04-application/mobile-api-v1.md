@@ -57,6 +57,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /todos/:id/state · POST /todos/:id/project | POST /todos/:id/state · POST /todos/:id/project | reason 加 status 或 projectId，null 解除项目关联，返回 {eventId,todo} |
 | 复用上述两个 POST | PATCH /todos/:id · PATCH /todos/:id/project | 前者仅 reason 加 status、projectId 二选一，后者仅 reason 加 projectId |
 | GET /calendar | GET /calendar · GET /calendar/tags | 日历 from、to → {events,tags,timeZone}。M 省略范围默认前 30 天到后 90 天。W 从日历读标签，M 可单读 {tags} |
+| GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | 统一智能提醒投影、单条动作（dismiss/snooze/mute）与偏好设置；Windows 与 Android 均可读写，Tauri 来源允许访问 M 侧三条提醒路径，全量 `Cache-Control: no-store` |
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
@@ -101,7 +102,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 ## Windows 管理入口
 
-以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study 和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置与调度 PUT。没有设备管理、脚本上传、进程或发布管理权限。
+以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study、reminders（`/reminders`、`/reminders/preferences`、`/reminders/:key/action`）和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置、调度与提醒偏好 PUT。没有设备管理、脚本上传、进程或发布管理权限。
 
 | 两端方法及后缀 | 请求与响应摘要 |
 | --- | --- |
@@ -398,6 +399,60 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 
 仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
 
+## 统一智能提醒（Web / Windows / Android 共享契约）
+
+Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确定性提醒投影、状态与偏好接口，全部响应固定返回 `Cache-Control: no-store`。**Windows 与 Android 配对设备均拥有完整读写权限**（不受管理面 `windows_required` 限制）。M 必须提供单个有效配对 Bearer（缺失、无效、过期或吊销返回 `401`），不受信任的浏览器 Origin 返回 `403`；W 复用工作台网关与 `PERSONA_ALLOWED_ORIGINS` 并拒绝设备 Bearer 与 `http://tauri.localhost`（`403`）。Tauri 仅可通过 `M` 访问 `/reminders`（`GET`）、`/reminders/:key/action`（`POST`）和 `/reminders/preferences`（`PUT`）及对应 `OPTIONS` 预检。
+
+### 接口摘要
+
+1. **`GET /reminders?windowHours=48`**
+   - `windowHours` 可选，默认 `48`，仅接受整数 `1..168`，非法或重复参数返回 `400 {"error":"invalid_reminder_query"}`。
+   - 返回 `{now, windowHours, muted, mutedUntil, preferences, unreadCount, due, upcoming}`。
+   - 全部时间字段（`now`、`mutedUntil`、`scheduledAt`、`fireAt`、`effectiveFireAt`）为 ISO 8601 UTC（`Z`）；`reminderKey` 保留来源时间格式（如 `calendar:evt-1:2026-12-27T10:00:00+08:00`）。
+   - `due` 为有效到期项（`effectiveFireAt <= now`），按 `effectiveFireAt` 降序、`reminderKey` 升序排列，最多 `100` 条；`upcoming` 为即将到来项（`now < effectiveFireAt <= now + windowHours`），按 `effectiveFireAt` 升序、`reminderKey` 升序排列，最多 `100` 条；`unreadCount === due.length`。
+   - 过期与来源边界：时间段类来源（`calendar`、`study_block`、`timetable`）在 `effectiveFireAt < now - 24h`（且事件已结束、无 24h 内刚到期的逐条静音）时过期退出 `due`；未解决的逾期 `todo` 与未解决的 `orca_needs_you` 持续保留在 `due`；`vocab_checkin` 与 `sleep_cutoff` 按上海 `03:00` 切日归属当前学习日（`00:00..02:59` 归前一日学习日，次日 `03:00` 自动翻日）。已完成、已删除、已归档、不可见、已取消、已调出、已打卡或已解决的来源均跳过，历史 `reminder_states` 不会生成幽灵提醒。
+
+   每项结构示例（定时日程 `2026-12-27 10:00+08:00`，提前 15 分钟）：
+
+   ```json
+   {
+     "reminderKey": "calendar:evt-1:2026-12-27T10:00:00+08:00",
+     "deliveryKey": "calendar:evt-1:2026-12-27T10:00:00+08:00@2026-12-27T01:45:00.000Z",
+     "sourceKind": "calendar",
+     "sourceId": "evt-1",
+     "title": "架构对齐会",
+     "body": "同步提醒契约",
+     "scheduledAt": "2026-12-27T02:00:00.000Z",
+     "fireAt": "2026-12-27T01:45:00.000Z",
+     "effectiveFireAt": "2026-12-27T01:45:00.000Z",
+     "status": "active",
+     "targetRoute": "/calendar",
+     "severity": "normal",
+     "muted": false
+   }
+   ```
+
+   七类 `sourceKind` 与路由：`calendar`（`/calendar`，全天用 `start_date` 拼 key）、`todo`（`/plan?tab=actions`）、`study_block`（`/study`）、`timetable`（`/study`，含取消与调课）、`vocab_checkin`（`/study`，`!checkedInToday` 时提醒「墨墨今日还未打卡」，打卡立即消失）、`sleep_cutoff`（`/study`，默认 `01:00` 次日凌晨提醒「到达停笔就寝时间，收尾薄弱词准备休息」）、`orca_needs_you`（`/plan?tab=projects`，`fireAt = item.updatedAt || snapshot.generatedAt` 稳定回退）。详细口径见[管理与统一提醒契约](management.md#统一智能提醒wm-共享)。
+
+2. **`POST /reminders/:key/action`**
+   - 客户端应对 `:key` 单路径段执行一次 `encodeURIComponent`（服务端准确执行一次 `decodeURIComponent`，支持冒号、`%2F`、`+08:00` / `%2B08%3A00`，非法编码返回 `400 {"error":"invalid_reminder_key"}`）。
+   - 服务端按当前真实可见来源核对 `:key`，伪造/已删除/不可见/已解决 key 返回 `404 {"error":"reminder_not_found"}`。
+   - 请求体三选一（拒绝额外字段，非法返回 `400 {"error":"invalid_reminder_action"}`）：
+     - `{"action":"dismiss"}`
+     - `{"action":"snooze","snoozeMinutes":15}`（整数 `1..1440`，省略默认 `15`）
+     - `{"action":"mute","muteHours":24}`（整数 `1..168`，省略默认 `24`）
+   - 成功返回 `200 {"ok":true,"state":{"reminderKey","status","effectiveFireAt","deliveryKey","snoozedUntil","mutedUntil","dismissedAt","updatedAt"}}`。
+
+3. **`PUT /reminders/preferences`**
+   - 非空严格部分更新（未知字段或非法值返回 `400 {"error":"invalid_reminder_preferences"}`）：`enabled` 及各来源开关为布尔，`mutedUntil` 为带偏移有效 ISO 时间或 `null`，`todoReminderTime`/`vocabCheckinTime` 为 `HH:MM`，`studyBlockLeadMinutes`/`timetableLeadMinutes` 为整数 `0..1440`。
+   - 成功返回 `200 {"ok":true,"preferences":{...},"muted":false,"mutedUntil":null}`。
+
+### 客户端去重与多端同步取消指南
+
+- **按 `deliveryKey` 去重**：`deliveryKey = "${reminderKey}@${effectiveFireAt}"`。本地已弹出/已播报的 `deliveryKey` 不应重复触发；用户执行 `snooze` 后 `effectiveFireAt` 变为 `snoozed_until`，产生全新的 `deliveryKey`，到期时客户端可自然再次提醒。
+- **跨端同步取消本地闹钟**：某端执行 `dismiss` 或条目 `mute`（未过期），或底层事件已完成/删除/取消/打卡/解决后，该条目会立即从所有端的 `due` 与 `upcoming` 集合消失。客户端每次轮询/同步 `GET /reminders` 后，应将本地已排程的提醒/闹钟与服务端最新 `due ∪ upcoming` 的 `deliveryKey` 集合对账，自动取消不再存在于服务端活跃集合中的本地闹钟与通知。
+- **全局免打扰（`muted: true`）**：当全局 `mutedUntil > now` 时，顶层 `muted` 与每条提醒的 `muted` 均为 `true`，条目仍保留在 `due`/`upcoming` 并计入 `unreadCount`；前端铃铛中心正常展示，桌面/Android 端应抑制 OS 弹窗与提示音，直至 `mutedUntil` 到期或被置为 `null`。
+
 ## 英语一与墨墨今日进度
 
 Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile v1 必须使用单个有效设备 Bearer，缺失、无效、撤销均返回 401，不回退 Web。两端学习接口 no-store。概览首次初始化四科。两端支持 `POST /study/blocks/:id/carryover` 与 `POST /study/carryover/reschedule`，相对路径分别加 /api 和 /api/mobile/v1。详见[动作、响应和冲突规则](study-plan.md#弹性补学)。时间盒按 date 归属，dayOffset 为实际开始日期相对 date 的天数（0 或 1）。统计使用 durationMinutes，冲突看实际起止。建议背词节奏仅供展示。
@@ -473,4 +528,4 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 - 响应附带确定性 `lexiconBreakdown`（与 `GET /study/vocab-plan` 的 `todayPlan.lexiconBreakdown` 及 `GET /study/overview` 的 `vocabPlan.lexiconBreakdown` 严格同构），内置两份可溯源大纲纯词头并静态编译进产物（高中 `highschool-3500.txt` 3,674 词来自 MIT 许可的 `skywind3000/ECDICT` `gk` 标签；考研 `kaoyan-5500.txt` 5,523 词来自 CC BY-NC-SA 4.0 许可的 `exam-data/NETEMVocabulary` 主词表；两表交集 3,053 词优先归入 `highschool_3500`，纯考研差集 `kaoyanCore.lexiconTotal` 为 2,470）。仅持久化账户维度已达熟悉或完成的高中/纯考研规范词头至 `study_vocab_mastered_words`，不落盘拓展词或私密内容，同 OIDC 账户轮换保留、换账号隔离。详见[大纲词表分类、累计掌握与编译保障](study-plan.md#大纲词表分类累计掌握与编译保障)。
 - 仅可信个人会话按本轮墨墨速度、背词进度、复习压力或高中 3500 / 纯考研词分轨与累计掌握等线索按需开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据（含与 `GET /study/maimemo/diagnosis` 同构的 `lexiconBreakdown`（`highschool3500` / `kaoyanCore` / `extended`），严格控在 1500 字符预算内且不截断 JSON），普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
 
-离线验收使用 `node apps/persona/scripts/sync-wordlists.mjs --check`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/lexicon-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts` 与 `npm.cmd run contract:api`。
+离线验收使用 `node apps/persona/scripts/sync-wordlists.mjs --check`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/lexicon-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/reminders-contract.ts` 与 `npm.cmd run contract:api`。

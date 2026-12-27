@@ -896,3 +896,23 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
   scope TEXT PRIMARY KEY,
   overrides TEXT NOT NULL CHECK (json_valid(overrides) AND json_type(overrides) = 'object')
 );
+
+CREATE TABLE IF NOT EXISTS reminder_states (
+  reminder_key TEXT PRIMARY KEY,
+  source_kind TEXT NOT NULL CHECK (source_kind IN (
+    'calendar', 'todo', 'study_block', 'timetable', 'vocab_checkin', 'sleep_cutoff', 'orca_needs_you'
+  )),
+  source_id TEXT NOT NULL,
+  occurrence_key TEXT NOT NULL,
+  effective_fire_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active', 'snoozed', 'dismissed', 'muted')),
+  snoozed_until TEXT,
+  muted_until TEXT,
+  dismissed_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reminder_states_source
+  ON reminder_states(source_kind, source_id);
+CREATE INDEX IF NOT EXISTS idx_reminder_states_status_updated
+  ON reminder_states(status, updated_at DESC);
