@@ -155,10 +155,11 @@ internal class MobileClient(session: Session, val device: RequestDevice) {
   val api: MobileApi = Retrofit.Builder()
     .baseUrl(device.base)
     .callFactory(Call.Factory { request ->
+      val endpoint = request.tag(Invocation::class.java)?.method()?.declaringClass
       when {
         request.method == "GET" -> reads
         request.url.encodedPath.endsWith("/orca/commands") ||
-          request.tag(Invocation::class.java)?.method()?.declaringClass == StudyApi::class.java -> freshWrites
+          endpoint == StudyApi::class.java || endpoint == ReminderApi::class.java -> freshWrites
         else -> writes
       }.newCall(request)
     })

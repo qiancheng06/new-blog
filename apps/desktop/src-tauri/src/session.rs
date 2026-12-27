@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::sync::Mutex;
@@ -71,6 +71,10 @@ pub struct Session {
 impl Session {
     pub fn base(&self) -> &str {
         &self.saved.base
+    }
+
+    pub fn identity(&self) -> (&str, &str) {
+        (&self.saved.base, &self.saved.device_id)
     }
 
     fn status(&self) -> Status {
@@ -141,7 +145,9 @@ pub struct Bridge {
     client: Client,
     store: Store,
     session: Mutex<Option<Session>>,
+    paired: AtomicBool,
     generation: AtomicU64,
+    pub reminders_changed: tokio::sync::Notify,
     pub updates: PathBuf,
     pub updating: Mutex<()>,
 }
@@ -165,11 +171,17 @@ impl Bridge {
         Ok(Self {
             client,
             store,
+            paired: AtomicBool::new(session.is_some()),
             session: Mutex::new(session),
             generation: AtomicU64::new(0),
+            reminders_changed: tokio::sync::Notify::new(),
             updates: cache.join("updates"),
             updating: Mutex::new(()),
         })
+    }
+
+    pub fn is_paired(&self) -> bool {
+        self.paired.load(Ordering::Acquire)
     }
 
     pub fn generation(&self) -> u64 {
@@ -247,13 +259,17 @@ impl Bridge {
         self.store.save(&session.saved)?;
         let status = session.status();
         *slot = Some(session);
+        self.paired.store(true, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
+        self.reminders_changed.notify_one();
         Ok(status)
     }
 
     fn detach(&self, slot: &mut Option<Session>) -> Result<()> {
         *slot = None;
+        self.paired.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
+        self.reminders_changed.notify_one();
         self.store.clear()
     }
 

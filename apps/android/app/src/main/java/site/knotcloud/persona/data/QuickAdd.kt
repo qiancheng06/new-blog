@@ -16,6 +16,7 @@ internal data class EventDraft(
   val to: LocalTime = LocalTime.of(10, 0),
   val tagId: String? = null,
   val notes: String = "",
+  val reminder: Reminder = Reminder(),
 ) {
   fun starting(date: LocalDate) = copy(first = date, last = if (first == last || last < date) date else last)
   fun schedule() = eventSchedule(first, last, allDay, from, to)
@@ -97,7 +98,7 @@ internal class QuickAdd {
     val text = value.text.trim()
     when (value.mode) {
       AddMode.Event -> calendar.create(CalendarWrite(text, value.event.notes.trim(), requireNotNull(tag).id,
-        schedule = requireNotNull(value.event.schedule())), result)
+        schedule = requireNotNull(value.event.schedule()), reminder = value.event.reminder), result)
       AddMode.Todo -> todos.create(TodoCreate(text, value.due?.toString()), result)
       AddMode.Capture -> capture(value.type, text, result)
     }

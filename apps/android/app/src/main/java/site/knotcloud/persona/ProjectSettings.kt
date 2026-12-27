@@ -18,8 +18,15 @@ import site.knotcloud.persona.data.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ProjectSettings(projects: Projects) {
+internal fun ProjectSettings(projects: Projects, show: Boolean, handled: () -> Unit) {
   var open by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(show) {
+    if (show) {
+      open = true
+      projects.list()
+      handled()
+    }
+  }
   val state by projects.state.collectAsState()
   val orca by projects.bridge.state.collectAsState()
   Card {

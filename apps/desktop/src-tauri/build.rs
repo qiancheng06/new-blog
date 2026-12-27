@@ -1,6 +1,8 @@
 fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "desktop_get_app_info",
+        "desktop_get_preferences",
+        "desktop_update_preferences",
         "desktop_session_status",
         "desktop_pair",
         "desktop_unpair",

@@ -134,6 +134,9 @@ fn bridge_rejects_unsafe_routes_headers_and_bodies_before_network() {
             "token/refresh",
             "session/revoke",
             "token%2Frefresh",
+            "reminders/todo%3A1%2F..%2Ftoken/action",
+            "reminders/todo%3A1%252Ftoken/action",
+            "reminders/todo%3A1%5Ctoken/action",
         ] {
             let path = format!("/api/mobile/v1/{bad}");
             assert!(
@@ -153,6 +156,21 @@ fn bridge_rejects_unsafe_routes_headers_and_bodies_before_network() {
                 .await
                 .is_err());
         }
+        let valid = "/api/mobile/v1/reminders/calendar%3Aa%2Fb%3A10%3A00%2B08%3A00/action";
+        assert_eq!(
+            api::request(
+                &bridge,
+                "POST",
+                valid,
+                None,
+                None,
+                Some(json!({"action":"dismiss"}))
+            )
+            .await
+            .unwrap()
+            .status,
+            401
+        );
         let path = "/api/mobile/v1/todos";
         for name in [
             "authorization",
@@ -307,6 +325,36 @@ mod windows {
                 "paired":true, "apiBaseUrl":base, "deviceId":"desktop-01", "deviceName":"test"
             })
         );
+    }
+
+    #[test]
+    fn reminders_use_mobile_auth_and_ignore_legacy_404() {
+        tauri::async_runtime::block_on(async {
+            let dir = Sandbox::new();
+            let bridge = dir.bridge();
+            let (base, srv) = server(vec![
+                (201, tokens(1)),
+                (404, vec![]),
+                (200, br#"{"due":[],"muted":false,"unreadCount":0}"#.to_vec()),
+            ]);
+            pair(&bridge, &base).await;
+            assert!(reminders::fetch(&bridge).await.unwrap().is_none());
+            assert_eq!(
+                reminders::fetch(&bridge)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unread_count,
+                0
+            );
+            let requests = srv.join().unwrap();
+            assert!(
+                requests[1].starts_with("GET /persona-api/api/mobile/v1/reminders?windowHours=24 ")
+            );
+            assert!(requests[1]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer access-sensitive-1"));
+        });
     }
 
     #[test]
@@ -502,4 +550,110 @@ mod windows {
                 .starts_with("GET /persona-api/api/mobile/v1/releases/latest?platform=windows "));
         })
     }
+}
+
+#[test]
+fn hotkey_validation_fallback_and_patch() {
+    use prefs::*;
+    assert_eq!(parse("shift+Ctrl+t"), Ok((6, 84)));
+    for bad in [
+        "Space",
+        "Alt+F4",
+        "Ctrl+Alt+Delete",
+        "Win+L",
+        "Alt+Alt+T",
+        "Ctrl+F12",
+        "Ctrl++K",
+    ] {
+        assert!(parse(bad).is_err());
+    }
+    let p = Preferences::default();
+    let custom = p.patch(json!({"summonHotkey":"Ctrl+Shift+K"})).unwrap();
+    assert!(custom.summon_hotkey_customized);
+    assert!(p
+        .patch(json!({"globalSummonHotkey":null}))
+        .unwrap()
+        .summon_hotkey
+        .is_none());
+    assert_eq!(
+        p.patch(json!({"globalQuickCaptureHotkey":"Ctrl+K"}))
+            .unwrap()
+            .quick_capture_hotkey
+            .as_deref(),
+        Some("Ctrl+K")
+    );
+    assert!(custom
+        .patch(json!({"quickCaptureHotkey":"shift+ctrl+k"}))
+        .is_err());
+    assert!(p
+        .patch(json!({"summonHotkey":null}))
+        .unwrap()
+        .summon_hotkey
+        .is_none());
+    assert_eq!(
+        custom
+            .patch(json!({"summonHotkeyCustomized":false}))
+            .unwrap()
+            .summon_hotkey,
+        p.summon_hotkey
+    );
+    let mut attempts = Vec::new();
+    let status = select(Some(DEFAULT), true, |key| {
+        attempts.push(key);
+        if key == (5, 32) {
+            Ok(())
+        } else {
+            Err(CONFLICT)
+        }
+    });
+    assert_eq!(attempts, [(1, 32), (6, 84), (5, 32)]);
+    assert_eq!(status.status, "fallback");
+    assert_eq!(status.active.as_deref(), Some("Alt+Shift+Space"));
+    assert_eq!(
+        select(Some(DEFAULT), false, |_| Err(CONFLICT)).status,
+        "conflict"
+    );
+    assert_eq!(select(None, false, |_| panic!()).status, "disabled");
+    let dir = Sandbox::new();
+    let path = dir.0.join("desktop-prefs.json");
+    save(&path, &p).unwrap();
+    save(&path, &custom).unwrap();
+    assert_eq!(Preferences::load(&path).summon_hotkey, custom.summon_hotkey);
+}
+
+#[test]
+fn delivery_is_bounded_scoped_and_mutable() {
+    use reminders::*;
+    let mut seen = Delivered::default();
+    for i in 0..513 {
+        let key = digest("a", &format!("todo:1@{i}"));
+        seen.record(key.clone());
+        seen.record(key);
+    }
+    assert!(!seen.contains(&digest("a", "todo:1@0")));
+    assert!(seen.contains(&digest("a", "todo:1@1")));
+    assert!(!seen.contains(&digest("b", "todo:1@1")));
+    let projection = |muted| {
+        serde_json::from_value::<Projection>(json!({
+            "unreadCount":3,"muted":muted,"due":[
+              {"deliveryKey":"key@1","targetRoute":"/study","title":"A"},
+              {"deliveryKey":"key@2","targetRoute":"//evil.test","title":"B"},
+              {"deliveryKey":"key@3","targetRoute":"/calendar","muted":true,"title":"C"}
+            ]
+        }))
+        .unwrap()
+    };
+    assert_eq!(projection(false).active().len(), 1);
+    assert!(projection(true).active().is_empty());
+}
+
+#[test]
+fn cleanup_only_known_installer_files() {
+    let dir = Sandbox::new();
+    for name in ["today.exe", "today.exe.part", "other.part", "readme.txt"] {
+        fs::write(dir.0.join(name), []).unwrap();
+    }
+    fs::create_dir(dir.0.join("folder.exe")).unwrap();
+    update::cleanup(&dir.0);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
 }

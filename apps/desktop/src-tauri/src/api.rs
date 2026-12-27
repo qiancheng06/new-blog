@@ -20,9 +20,9 @@ pub type Headers = BTreeMap<String, String>;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiResponse {
-    status: u16,
+    pub status: u16,
     content_type: String,
-    body_text: String,
+    pub body_text: String,
     headers: Headers,
 }
 
@@ -98,6 +98,42 @@ pub fn endpoint(base: &str, path: &str) -> Result<Url> {
 
 fn business_path(path: &str) -> Result<()> {
     let route = path.strip_prefix("/api/mobile/v1/").ok_or(BAD_PATH)?;
+    // Only the opaque reminder key may contain encoded punctuation. Never
+    // decode it into a path or accept encoded dot segments / backslashes.
+    if let Some(key) = route
+        .strip_prefix("reminders/")
+        .and_then(|s| s.strip_suffix("/action"))
+    {
+        let decoded = key
+            .to_ascii_lowercase()
+            .replace("%3a", ":")
+            .replace("%2f", "/");
+        if !decoded.contains(':')
+            || decoded.contains("http:")
+            || decoded.contains("https:")
+            || decoded
+                .split('/')
+                .any(|part| part == "." || part.is_empty())
+        {
+            return Err(BAD_PATH);
+        }
+        let mut bytes = key.bytes();
+        if path.len() > 2048 || key.is_empty() || key.contains("..") || key == "." {
+            return Err(BAD_PATH);
+        }
+        while let Some(b) = bytes.next() {
+            if b == b'%' {
+                let escape = [bytes.next().ok_or(BAD_PATH)?, bytes.next().ok_or(BAD_PATH)?]
+                    .map(|c| c.to_ascii_lowercase());
+                if !matches!(&escape, b"3a" | b"2b" | b"2f" | b"40") {
+                    return Err(BAD_PATH);
+                }
+            } else if !b.is_ascii_alphanumeric() && !b"-._~:+".contains(&b) {
+                return Err(BAD_PATH);
+            }
+        }
+        return Ok(());
+    }
     let first = route.split('/').next().ok_or(BAD_PATH)?;
     // A conversation id may contain a literal colon or encodeURIComponent's %3A.
     // Keep every other escape (including %25 and encoded route names) out.
