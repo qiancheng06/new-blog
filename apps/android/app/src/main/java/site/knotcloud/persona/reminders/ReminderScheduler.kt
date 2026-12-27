@@ -2,38 +2,64 @@ package site.knotcloud.persona.reminders
 
 import android.app.*
 import android.content.*
-import site.knotcloud.persona.data.CalendarEvent
+import android.net.Uri
+import android.os.Build
+import site.knotcloud.persona.data.ReminderItem
+import java.util.UUID
 
-object ReminderScheduler {
-  fun schedule(context: Context, eventId: String, title: String, atMillis: Long) {
+internal object ReminderScheduler {
+  const val OPEN = "site.knotcloud.persona.OPEN_REMINDER"
+  const val FIRE = "site.knotcloud.persona.FIRE_REMINDER"
+  const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+  fun id(cache: ReminderCache, item: ReminderItem) =
+    UUID.nameUUIDFromBytes((cache.owner + "\u0000" + item.deliveryKey).toByteArray()).toString()
+
+  fun intent(context: Context, id: String, action: String) =
+    Intent(context, ReminderReceiver::class.java).setAction(action).setData(Uri.parse("today://reminder/$id"))
+
+  fun schedule(context: Context, cache: ReminderCache, item: ReminderItem) {
     val alarm = context.getSystemService(AlarmManager::class.java)
-    val intent = Intent(context, ReminderReceiver::class.java).putExtra("notificationId", eventId.hashCode()).putExtra("title", title)
-    val pending = PendingIntent.getBroadcast(context, eventId.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    if (android.os.Build.VERSION.SDK_INT >= 31 && alarm.canScheduleExactAlarms()) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
-    else if (android.os.Build.VERSION.SDK_INT >= 23) alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending) else alarm.set(AlarmManager.RTC_WAKEUP, atMillis, pending)
+    val at = requireNotNull(item.at())
+    val pending = PendingIntent.getBroadcast(context, 0, intent(context, id(cache, item), FIRE), FLAGS)
+    try {
+      if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms()) {
+        alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+        return
+      }
+    } catch (_: SecurityException) {
+      // Access can be revoked between checking and scheduling.
+    }
+    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
   }
-  fun cancel(context: Context, eventId: String) {
-    val pending = PendingIntent.getBroadcast(context, eventId.hashCode(), Intent(context, ReminderReceiver::class.java), PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+
+  private fun remove(context: Context, id: String) {
+    val pending = PendingIntent.getBroadcast(context, 0, intent(context, id, FIRE),
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+    if (pending != null) context.getSystemService(AlarmManager::class.java).cancel(pending)
+    context.getSystemService(NotificationManager::class.java).cancel(id, 0)
+  }
+
+  fun cancel(context: Context, cache: ReminderCache) {
+    cache.items.forEach { remove(context, id(cache, it)) }
+  }
+
+  // Remove alarms created by versions predating scoped delivery keys.
+  fun cancelLegacy(context: Context, eventId: String) {
+    val pending = PendingIntent.getBroadcast(context, eventId.hashCode(), Intent(context, ReminderReceiver::class.java),
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
     if (pending != null) context.getSystemService(AlarmManager::class.java).cancel(pending)
   }
-  fun reschedule(context: Context) { /* foreground/bootstrap schedules future events again */ }
 
-  fun scheduleTimedEvent(context: Context, event: CalendarEvent, minutesBefore: Long) {
-    val startsAt = event.schedule.startsAt ?: return
-    val at = java.time.OffsetDateTime.parse(startsAt).toInstant().toEpochMilli() - minutesBefore * 60_000L
-    if (at > System.currentTimeMillis()) schedule(context, event.id, event.title, at)
+  fun reconcile(context: Context, old: ReminderCache?, next: ReminderCache) {
+    val now = System.currentTimeMillis()
+    val keep = next.active().filter { !next.silent(now) }.map { id(next, it) }.toSet()
+    old?.items?.map { id(old, it) }?.filterNot { it in keep }?.forEach { remove(context, it) }
+    next.pending(now, boot = true).forEach { schedule(context, next, it) }
   }
 
-  fun scheduleEvent(context: Context, event: CalendarEvent) {
-    when (event.reminder.kind) {
-      "before" -> event.reminder.minutes?.let { scheduleTimedEvent(context, event, it.toLong()) }
-      "allDayAt" -> {
-        val date = event.schedule.startDate ?: return
-        val time = event.reminder.time ?: return
-        val zone = java.time.ZoneId.systemDefault()
-        val at = java.time.LocalDateTime.parse("${date}T$time").atZone(zone).toInstant().toEpochMilli()
-        if (at > System.currentTimeMillis()) schedule(context, event.id, event.title, at)
-      }
-    }
+  fun reschedule(context: Context) {
+    val cache = ReminderStore(context).current() ?: return
+    cache.pending(System.currentTimeMillis(), boot = true).forEach { schedule(context, cache, it) }
   }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import site.knotcloud.persona.reminders.ReminderScheduler
+import site.knotcloud.persona.reminders.ReminderStore
 import java.time.ZoneId
 
 data class CalendarSnapshot(
@@ -43,6 +44,7 @@ class CalendarRepository private constructor(private val context: Context) : Cal
   private val session = Session(TokenStore(context))
   private val api get() = session.client().api
   private val prefs = context.getSharedPreferences("persona_calendar_cache", Context.MODE_PRIVATE)
+  private val reminders = ReminderStore(context)
   private val json = createJson()
   private val syncLock = Mutex()
   override val cache = MutableStateFlow(CalendarSnapshot(CalendarRange.offline(),
@@ -50,7 +52,8 @@ class CalendarRepository private constructor(private val context: Context) : Cal
   ))
 
   override fun clear() {
-    readCache().forEach { ReminderScheduler.cancel(context, it.id) }
+    reminders.clear()
+    readCache().forEach { ReminderScheduler.cancelLegacy(context, it.id) }
     prefs.edit().clear().apply()
     cache.value = CalendarSnapshot(CalendarRange.offline(), emptyList())
   }
@@ -82,9 +85,9 @@ class CalendarRepository private constructor(private val context: Context) : Cal
         // A foreground write can finish during a WorkManager GET. Its own refresh
         // follows this lock, and the older GET must not roll back the event or alarm.
         if (cache.value !== beforeRead) return@withContext
-        readCache().forEach { ReminderScheduler.cancel(context, it.id) }
+        readCache().forEach { ReminderScheduler.cancelLegacy(context, it.id) }
         persist(deviceId, snapshot)
-        events.filterNot { it.completed }.forEach { ReminderScheduler.scheduleEvent(context, it) }
+        reminders.calendar(deviceId, events)
       }
     }
   }
@@ -103,9 +106,10 @@ class CalendarRepository private constructor(private val context: Context) : Cal
     // Apply the acknowledged version immediately, even if the following GET fails.
     if (saved.schedule.local().days.intersects(cache.value.range)) {
       persist(deviceId, cache.value.withEvent(event))
-      ReminderScheduler.cancel(context, saved.id)
-      if (!saved.completed) ReminderScheduler.scheduleEvent(context, saved)
+      ReminderScheduler.cancelLegacy(context, saved.id)
     }
+    reminders.calendar(deviceId, listOf(saved), single = true)
+    SyncWorker.enqueue(context)
     return event
   }
 
