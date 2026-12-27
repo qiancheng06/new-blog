@@ -142,7 +142,7 @@ internal fun MaimemoRow(state: StudyState, retry: () -> Unit) {
 }
 
 @Composable
-internal fun CarryoverCard(pending: BlockCarryover, study: Study, enabled: Boolean, compact: Boolean) {
+internal fun CarryoverCard(pending: BlockCarryover, study: Study, enabled: Boolean, compact: Boolean, allowBatch: Boolean = false) {
   var expanded by rememberSaveable { mutableStateOf(false) }
   Card(Modifier.fillMaxWidth()) {
     if (compact) {
@@ -154,6 +154,7 @@ internal fun CarryoverCard(pending: BlockCarryover, study: Study, enabled: Boole
       Text(pending.summary, Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium)
       TextButton(onClick = study::carryAll, enabled = enabled) { Text("全部顺延今日") }
     }
+    if (compact && expanded && allowBatch) TextButton(onClick = study::carryAll, enabled = enabled) { Text("全部顺延今日") }
     if (!compact || expanded) for (block in pending.blocks) {
       HorizontalDivider()
       Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)) {
@@ -172,10 +173,11 @@ internal fun CarryoverCard(pending: BlockCarryover, study: Study, enabled: Boole
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOverview, wide: Boolean, back: () -> Unit) {
+internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOverview, wide: Boolean, selectDate: (java.time.LocalDate) -> Unit, back: () -> Unit) {
   LaunchedEffect(study) { study.openDetails() }
   val colors = MaterialTheme.colorScheme
   val dates = state.current ?: return
+  if (!wide) return PhoneStudy(study, state, overview, dates, selectDate, back)
   val week = overview.weekSummary
   val first = state.focus
   val left = rememberLazyListState()
@@ -245,14 +247,13 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
       item { CarryoverCard(pending, study, state.ready, compact = false) }
     }
   }
-  val inset = PaddingValues(if (wide) 10.dp else 16.dp)
+  val inset = PaddingValues(10.dp)
   val gap = Arrangement.spacedBy(12.dp)
   Row(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.weight(.48f), state = left, contentPadding = inset, verticalArrangement = gap) {
       summary()
-      if (!wide) outline()
     }
-    if (wide) LazyColumn(Modifier.weight(.52f), state = right, contentPadding = inset, verticalArrangement = gap,
+    LazyColumn(Modifier.weight(.52f), state = right, contentPadding = inset, verticalArrangement = gap,
       content = outline)
   }
 }

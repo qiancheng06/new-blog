@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
 import kotlin.math.roundToInt
 
-private val stages = mapOf("active" to "进行中", "planned" to "待开启", "completed" to "已完成")
+internal val stages = mapOf("active" to "进行中", "planned" to "待开启", "completed" to "已完成")
 
 @Composable
 internal fun SubjectCard(subject: StudySubject, study: Study, state: StudyState) {
@@ -49,12 +49,21 @@ internal fun SubjectCard(subject: StudySubject, study: Study, state: StudyState)
   }
 }
 
-internal fun LazyListScope.outlineItems(study: Study, state: StudyState) {
+internal fun LazyListScope.outlineItems(study: Study, state: StudyState, compact: Boolean = false) {
   val subject = state.focus ?: return
   val tree = state.outline?.takeIf { it.subjectId == subject.id }
   val enabled = state.ready && !state.readingTree
   item("outline") {
-    Text("${subject.name} · 三步大纲", style = MaterialTheme.typography.titleLarge)
+    if (compact) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("${subject.name} · 三步大纲", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        if (tree != null) key(subject.id) { NodeEditor("＋ 新增模块", enabled) { study.node(null, it) } }
+      }
+      subject.weightedProgressPercent?.let {
+        Text("进度 $it% · 听课 ${subject.lectureDoneCount ?: "—"} · 刷题 ${subject.practiceDoneCount ?: "—"} · 二刷 ${subject.reviewDoneCount ?: "—"} · 需二刷 ${subject.needsReviewCount ?: "—"}",
+          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    } else Text("${subject.name} · 三步大纲", style = MaterialTheme.typography.titleLarge)
     if (state.readingTree) LinearProgressIndicator(Modifier.fillMaxWidth())
     state.outlineError?.let {
       Text(it)
@@ -62,14 +71,14 @@ internal fun LazyListScope.outlineItems(study: Study, state: StudyState) {
     }
     if (tree != null) key(subject.id) {
       if (tree.roots.isEmpty()) Text("暂无模块")
-      NodeEditor("＋ 新增模块", enabled) { study.node(null, it) }
+      if (!compact) NodeEditor("＋ 新增模块", enabled) { study.node(null, it) }
     }
   }
   tree?.roots?.forEach { root ->
     item("root-${root.id}") {
       Surface(shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-          var expanded by rememberSaveable { mutableStateOf(true) }
+          var expanded by rememberSaveable(subject.id) { mutableStateOf(!compact) }
           if (root.chapters.isNotEmpty()) TextButton({ expanded = !expanded }) {
             Text(if (expanded) "收起章节 ↑" else "展开 ${root.chapters.size} 章 ↓")
           }
@@ -153,14 +162,18 @@ internal fun LabelPill(text: String, warning: Boolean = false) {
 private fun Double?.percent() = this?.takeIf { it in 0.0..1.0 }?.let { "${(it * 100).roundToInt()}%" } ?: "—"
 
 @Composable
-internal fun DiagnosisCard(study: Study, state: StudyState) {
+internal fun DiagnosisCard(study: Study, state: StudyState, phone: Boolean = false) {
   Surface(shape = RoundedCornerShape(18.dp)) {
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text("墨墨深诊", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         RefreshButton(state.readingDiagnosis, "刷新诊断") { study.diagnose(true) }
       }
-      val data = state.diagnosis ?: return@Column
+      val data = state.diagnosis
+      if (data == null) {
+        if (phone) Text(if (state.readingDiagnosis) "正在读取诊断…" else "暂无诊断数据")
+        return@Column
+      }
       data.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
       if (data.unconfigured) return@Column
       if (data.historical && (data.summary != null || data.forecast != null)) Text("历史快照 · ${data.asOf.orEmpty()}，不代表当前风险")
@@ -168,6 +181,7 @@ internal fun DiagnosisCard(study: Study, state: StudyState) {
         Text("真生词 ${it.trueNewCount ?: "—"} / 总词量 ${it.total ?: "—"}", style = MaterialTheme.typography.titleMedium)
         Text("熟词率 ${it.knownRate.percent()} · 真生词密度 ${it.trueNewDensity.percent()}")
       }
+      if (phone && !data.batches.isNullOrEmpty()) Text("批次趋势 · 真生词密度", style = MaterialTheme.typography.labelLarge)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         data.batches.orEmpty().forEachIndexed { index, batch ->
           LabelPill("第 ${index + 1} 批 · ${batch?.trueNewDensity.percent()}")
@@ -183,8 +197,13 @@ internal fun DiagnosisCard(study: Study, state: StudyState) {
           }
         }
       }
+      if (phone) {
+        Text("薄弱词分析", style = MaterialTheme.typography.titleSmall)
+        Text(data.weakSummary ?: "暂无模糊与忘记词统计", style = MaterialTheme.typography.bodyMedium)
+        if (data.cognateClusters.isNullOrEmpty()) Text("暂无同根词组", style = MaterialTheme.typography.bodySmall)
+      }
       if (!data.cognateClusters.isNullOrEmpty() || !data.recommendations.isNullOrEmpty()) {
-        var expanded by rememberSaveable { mutableStateOf(false) }
+        var expanded by rememberSaveable { mutableStateOf(phone) }
         TextButton({ expanded = !expanded }) { Text(if (expanded) "收起" else "同根串记与控速建议 ↓") }
         if (expanded) {
           data.cognateClusters.orEmpty().forEach { words ->
