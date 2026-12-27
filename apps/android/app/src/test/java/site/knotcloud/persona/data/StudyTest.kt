@@ -15,6 +15,15 @@ import java.time.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StudyTest {
+  @Test fun weakWordAnalysisRequiresCompleteBatchCountsAndPreservesZero() {
+    val data = createJson().decodeFromString<Diagnosis>(
+      """{"status":"ok","batches":[{"vague":0,"forget":1},{"vague":0,"forget":3}]}""")
+    assertEquals("各批次合计 · 模糊 0 词 · 忘记 4 词", data.weakSummary)
+    assertNull(data.copy(batches = listOf(WordBatch(vague = 3))).weakSummary)
+    assertNull(data.copy(batches = listOf(null)).weakSummary)
+    assertNull(data.copy(batches = emptyList()).weakSummary)
+  }
+
   private val zone = ZoneId.of("Asia/Shanghai")
   private val monday = LocalDate.parse("2027-03-01")
   private val dates = StudyDates(monday, monday, zone, zone)

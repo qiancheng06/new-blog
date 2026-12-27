@@ -68,20 +68,12 @@ async fn desktop_session_status(bridge: State<'_, Bridge>) -> Result<Status> {
 
 #[tauri::command]
 async fn desktop_pair(
-    app: AppHandle,
     bridge: State<'_, Bridge>,
     api_base_url: String,
     pairing_code: String,
     device_name: String,
 ) -> Result<Status> {
-    bridge
-        .pair(
-            &api_base_url,
-            &pairing_code,
-            &device_name,
-            &app.package_info().version.to_string(),
-        )
-        .await
+    bridge.pair(&api_base_url, &pairing_code, &device_name).await
 }
 
 #[tauri::command]
@@ -237,6 +229,7 @@ fn main() {
             app.manage(Bridge::new(
                 app.path().app_local_data_dir()?,
                 app.path().app_cache_dir()?,
+                app.package_info().version.to_string(),
             )?);
             update::cleanup(&app.state::<Bridge>().updates);
             #[cfg(windows)]

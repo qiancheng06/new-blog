@@ -13,6 +13,12 @@ import retrofit2.HttpException
   val recommendations: List<Advice>? = null,
   val lexiconBreakdown: LexiconBreakdown? = null,
 ) {
+  val weakSummary: String? get() {
+    val rows = batches?.takeIf { it.isNotEmpty() } ?: return null
+    val vague = rows.sumOf { it?.vague ?: return null }
+    val forgotten = rows.sumOf { it?.forget ?: return null }
+    return "各批次合计 · 模糊 $vague 词 · 忘记 $forgotten 词"
+  }
   val unconfigured get() = configured == false || status == "unconfigured"
   val historical get() = stale || status !in listOf("ok", "partial")
   val notice get() = when {
@@ -37,7 +43,7 @@ import retrofit2.HttpException
   val trueNewCount: Int? = null, val total: Int? = null,
   val knownRate: Double? = null, val trueNewDensity: Double? = null,
 )
-@Serializable data class WordBatch(val trueNewDensity: Double? = null)
+@Serializable data class WordBatch(val trueNewDensity: Double? = null, val vague: Int? = null, val forget: Int? = null)
 @Serializable data class Forecast(val riskLevel: String? = null, val next3Days: List<Due?>? = null)
 @Serializable data class Due(val date: String? = null, val due: Int? = null)
 @Serializable data class Advice(val title: String? = null, val detail: String? = null)

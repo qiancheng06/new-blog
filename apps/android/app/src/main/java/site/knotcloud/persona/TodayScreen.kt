@@ -47,13 +47,16 @@ internal fun TodayScreen(
   val today = now.atZone(zone).toLocalDate()
   val server = ZoneId.of("Asia/Shanghai")
   val local = now.atZone(server)
-  val dates = StudyDates(local.wordDay(), page.date, server, zone, local.toLocalDate())
+  var detail by rememberSaveable { mutableStateOf(false) }
+  var scheduleDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+  val plan by study.state.collectAsState()
+  val currentDay = plan.current?.takeIf { plan.dates?.today == local.wordDay() }?.today ?: local.wordDay()
+  val studyDate = if (detail && !wide) scheduleDate ?: currentDay else page.date
+  val dates = StudyDates(local.wordDay(), studyDate, server, zone, local.toLocalDate())
   val scroll = rememberLazyListState()
   var expanded by rememberSaveable { mutableStateOf(false) }
-  val plan by study.state.collectAsState()
   LaunchedEffect(study, demo, dates) { if (!demo) study.show(dates) }
   val overview = plan.overview?.takeIf { !demo && plan.dates?.today == dates.today }
-  var detail by rememberSaveable { mutableStateOf(false) }
   LaunchedEffect(target, demo) {
     if (target == null || demo) return@LaunchedEffect
     detail = target == "study"
@@ -74,8 +77,9 @@ internal fun TodayScreen(
   LaunchedEffect(plan.unsupported) { if (plan.unsupported) detail = false }
   if (!demo) StudyDialogs(study, plan)
   if (detail && overview != null) {
-    BackHandler { detail = false }
-    StudyDetails(study, plan, overview, wide) { detail = false }
+    val close = { detail = false; scheduleDate = null }
+    BackHandler { close() }
+    StudyDetails(study, plan, overview, wide, { scheduleDate = it.takeUnless { date -> date == currentDay } }, close)
     return
   }
   val data = if (demo) remember(today, zone) {
