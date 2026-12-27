@@ -14,7 +14,6 @@ import {
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import {
-  Bell,
   Download,
   Keyboard,
   MessageCircle,
@@ -27,6 +26,7 @@ import {
   X,
 } from "lucide-react"
 import { GlobalQuickCapture } from "@/features/captures/GlobalQuickCapture"
+import { ReminderBellPopover } from "@/features/reminders/ReminderBellPopover"
 import { CommandPaletteModal } from "@/features/hotkeys/CommandPaletteModal"
 import { HotkeysHelpModal } from "@/features/hotkeys/HotkeysHelpModal"
 import {
@@ -1067,9 +1067,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
                   <Download size={14} />
                 </Link>
               ) : null}
-              <Link className="icon-button notification-button" href="/plan?tab=actions" title="查看待办行动" aria-label="查看待办行动">
-                <Bell size={14} />
-              </Link>
+              <ReminderBellPopover />
               <button
                 className="icon-button"
                 type="button"

@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  Bell,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react"
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from "react"
 import { PersonaApiError } from "@/shared/api/personaApi"
+import { notifyRemindersChanged } from "@/features/reminders/remindersApi"
 import {
   deleteStudyBlock,
   fetchStudyBlocks,
@@ -55,6 +57,7 @@ import {
   updateServerCalendarEvent,
   updateServerCalendarTag,
   type CalendarApiEvent,
+  type CalendarApiReminder,
   type CalendarApiSchedule,
   type CalendarDeleteScope,
   type CalendarTone,
@@ -70,6 +73,62 @@ interface CalendarTag {
   version: number
 }
 
+type TimedReminderOptionValue = "none" | "0" | "5" | "15" | "30" | "60" | "1440"
+type AllDayReminderMode = "none" | "at"
+
+const VALID_TIMED_REMINDER_MINUTES = new Set<number>([0, 5, 15, 30, 60, 1440])
+const REMINDER_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+export const TIMED_REMINDER_OPTIONS: ReadonlyArray<{ value: TimedReminderOptionValue; label: string }> = [
+  { value: "none", label: "无提醒" },
+  { value: "0", label: "准时" },
+  { value: "5", label: "提前 5 分钟" },
+  { value: "15", label: "提前 15 分钟" },
+  { value: "30", label: "提前 30 分钟" },
+  { value: "60", label: "提前 1 小时" },
+  { value: "1440", label: "提前 1 天" },
+]
+
+export function normalizeCalendarReminderForSchedule(
+  reminder: unknown,
+  allDay: boolean,
+): CalendarApiReminder {
+  if (!reminder || typeof reminder !== "object" || Array.isArray(reminder)) {
+    return { kind: "none" }
+  }
+  const row = reminder as Record<string, unknown>
+  if (!allDay && row.kind === "before" && typeof row.minutes === "number" && VALID_TIMED_REMINDER_MINUTES.has(row.minutes)) {
+    return { kind: "before", minutes: row.minutes as 0 | 5 | 15 | 30 | 60 | 1440 }
+  }
+  if (allDay && row.kind === "allDayAt" && typeof row.time === "string" && REMINDER_HHMM_RE.test(row.time.trim())) {
+    return { kind: "allDayAt", time: row.time.trim() }
+  }
+  return { kind: "none" }
+}
+
+export function formatCalendarReminderBadge(reminder: CalendarApiReminder | undefined): string | null {
+  if (!reminder || reminder.kind === "none") return null
+  if (reminder.kind === "allDayAt") {
+    return `${reminder.time} 提醒`
+  }
+  switch (reminder.minutes) {
+    case 0:
+      return "准时提醒"
+    case 5:
+      return "提前 5 分钟"
+    case 15:
+      return "提前 15 分钟"
+    case 30:
+      return "提前 30 分钟"
+    case 60:
+      return "提前 1 小时"
+    case 1440:
+      return "提前 1 天"
+    default:
+      return null
+  }
+}
+
 interface CalendarEvent {
   id: string
   title: string
@@ -78,6 +137,7 @@ interface CalendarEvent {
   allDay: boolean
   tagId: string
   notes: string
+  reminder: CalendarApiReminder
   completed?: boolean
   version: number
   seriesId: string | null
@@ -92,6 +152,9 @@ interface EventDraft {
   allDay: boolean
   tagId: string
   notes: string
+  timedReminder: TimedReminderOptionValue
+  allDayReminderMode: AllDayReminderMode
+  allDayReminderTime: string
   repeatMode: "none" | "weekly"
   repeatWeekdays: number[]
   repeatUntil: string
@@ -408,6 +471,9 @@ export function CalendarWorkspace() {
     if (!title) return setFormError("请填写日程标题。")
     if (draft.endDate < draft.date) return setFormError("结束日期不能早于开始日期。")
     if (!draft.allDay && draft.endDate === draft.date && draft.endTime <= draft.startTime) return setFormError("结束时间需要晚于开始时间。")
+    if (draft.allDay && draft.allDayReminderMode === "at" && !REMINDER_HHMM_RE.test(draft.allDayReminderTime.trim())) {
+      return setFormError("请选择有效的全天提醒时刻（HH:MM）。")
+    }
 
     if (draft.repeatMode === "weekly" && draft.repeatWeekdays.length === 0) return setFormError("请至少选择一个重复星期。")
     if (draft.repeatMode === "weekly" && draft.repeatUntil < draft.date) return setFormError("重复截止日期不能早于开始日期。")
@@ -420,6 +486,7 @@ export function CalendarWorkspace() {
       tagId: tags.some((tag) => tag.id === draft.tagId) ? draft.tagId : tags[0]?.id ?? DEFAULT_TAGS[0].id,
       notes: draft.notes.trim(),
       completed: editingEvent?.completed ?? false,
+      reminder: reminderFromDraft(draft),
     }
     const values = dates.map((date) => ({ ...baseValue, schedule: scheduleFromDraft(draft, date) }))
     setSaving(true)
@@ -439,6 +506,7 @@ export function CalendarWorkspace() {
       setSelectedDate(savedDate)
       setCursor(savedDate)
       setCalendarError("")
+      notifyRemindersChanged()
       closeDialog()
     } catch (error) {
       if (error instanceof PersonaApiError && error.status === 409) {
@@ -460,6 +528,7 @@ export function CalendarWorkspace() {
       const result = await deleteServerCalendarEvent(editingEvent.id, editingEvent.version, scope)
       const deletedIds = new Set(result.deletedIds)
       setLocalEvents((current) => current.filter((item) => !deletedIds.has(item.id)))
+      notifyRemindersChanged()
       closeDialog()
     } catch (error) {
       if (error instanceof PersonaApiError && error.status === 409) {
@@ -1063,11 +1132,23 @@ function EventChip({ event, tags, onOpen }: { event: CalendarEvent; tags: Calend
 function AgendaItem({ event, tags, onOpen, showDate = false }: { event: CalendarEvent; tags: CalendarTag[]; onOpen: (event: CalendarEvent) => void; showDate?: boolean }) {
   const tag = getEventTag(event, tags)
   const duration = Math.max(0, Math.round((new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000))
+  const reminderLabel = formatCalendarReminderBadge(event.reminder)
   return (
     <button type="button" className={`agenda-row ${event.completed ? "completed" : ""}`} onClick={() => onOpen(event)}>
       <span className={`agenda-dot ${event.completed ? "muted" : "blue"}`} />
       <time>{event.allDay ? "全天" : event.start.slice(11,16)}</time>
-      <div><strong>{event.title}</strong><span>{showDate ? `${event.start.slice(5,10).replace("-","月")}日 · ` : ""}{event.allDay ? "全天事项" : `${duration} 分钟`} · {tag.label}{event.completed ? " · 已完成" : ""}</span></div>
+      <div>
+        <strong className="agenda-row-title-line">
+          <span>{event.title}</span>
+          {reminderLabel ? (
+            <span className="calendar-reminder-badge" data-calendar-reminder-badge="true" title={`日程提醒：${reminderLabel}`}>
+              <Bell size={10} aria-hidden="true" />
+              <span>{reminderLabel}</span>
+            </span>
+          ) : null}
+        </strong>
+        <span>{showDate ? `${event.start.slice(5,10).replace("-","月")}日 · ` : ""}{event.allDay ? "全天事项" : `${duration} 分钟`} · {tag.label}{event.completed ? " · 已完成" : ""}</span>
+      </div>
       <ChevronRight size={15} />
     </button>
   )
@@ -1224,6 +1305,62 @@ function EventDialog({ event, draft, error, saving, tags, onDraftChange, onClose
               <label className="calendar-form-field"><span>开始</span><input type="time" required value={draft.startTime} onChange={(inputEvent) => onDraftChange({ ...draft, startTime: inputEvent.target.value })} /></label>
               <label className="calendar-form-field"><span>结束</span><input type="time" required value={draft.endTime} onChange={(inputEvent) => onDraftChange({ ...draft, endTime: inputEvent.target.value })} /></label>
             </div> : null}
+            <fieldset className="calendar-reminder-field" data-calendar-reminder-field="true">
+              <legend>提醒</legend>
+              {!draft.allDay ? (
+                <label className="calendar-form-field">
+                  <span className="sr-only">定时日程提醒</span>
+                  <select
+                    aria-label="定时日程提醒"
+                    value={draft.timedReminder}
+                    onChange={(selectEvent) =>
+                      onDraftChange({
+                        ...draft,
+                        timedReminder: selectEvent.target.value as TimedReminderOptionValue,
+                      })
+                    }
+                  >
+                    {TIMED_REMINDER_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="calendar-allday-reminder-row">
+                  <div className="calendar-repeat-mode" role="group" aria-label="全天日程提醒方式">
+                    <button
+                      type="button"
+                      className={draft.allDayReminderMode === "none" ? "active" : ""}
+                      aria-pressed={draft.allDayReminderMode === "none"}
+                      onClick={() => onDraftChange({ ...draft, allDayReminderMode: "none" })}
+                    >
+                      无提醒
+                    </button>
+                    <button
+                      type="button"
+                      className={draft.allDayReminderMode === "at" ? "active" : ""}
+                      aria-pressed={draft.allDayReminderMode === "at"}
+                      onClick={() => onDraftChange({ ...draft, allDayReminderMode: "at" })}
+                    >
+                      指定时刻
+                    </button>
+                  </div>
+                  {draft.allDayReminderMode === "at" ? (
+                    <input
+                      type="time"
+                      required
+                      aria-label="全天日程提醒时刻"
+                      value={draft.allDayReminderTime}
+                      onChange={(inputEvent) =>
+                        onDraftChange({ ...draft, allDayReminderTime: inputEvent.target.value })
+                      }
+                    />
+                  ) : null}
+                </div>
+              )}
+            </fieldset>
             {!event ? (
               <fieldset className="calendar-repeat-field">
                 <legend>重复</legend>
@@ -1284,6 +1421,9 @@ function createDraft(date: Date, hour = 9, tagId = DEFAULT_TAGS[0].id): EventDra
     allDay: false,
     tagId,
     notes: "",
+    timedReminder: "none",
+    allDayReminderMode: "none",
+    allDayReminderTime: "09:00",
     repeatMode: "none",
     repeatWeekdays: [isoWeekday(date)],
     repeatUntil: dateKey(addDays(date, 28)),
@@ -1291,6 +1431,14 @@ function createDraft(date: Date, hour = 9, tagId = DEFAULT_TAGS[0].id): EventDra
 }
 
 function draftFromEvent(event: CalendarEvent, fallbackTagId: string): EventDraft {
+  const timedReminder: TimedReminderOptionValue =
+    !event.allDay && event.reminder.kind === "before"
+      ? (String(event.reminder.minutes) as TimedReminderOptionValue)
+      : "none"
+  const allDayReminderMode: AllDayReminderMode =
+    event.allDay && event.reminder.kind === "allDayAt" ? "at" : "none"
+  const allDayReminderTime =
+    event.allDay && event.reminder.kind === "allDayAt" ? event.reminder.time : "09:00"
   return {
     title: event.title,
     date: event.start.slice(0, 10),
@@ -1300,10 +1448,30 @@ function draftFromEvent(event: CalendarEvent, fallbackTagId: string): EventDraft
     allDay: event.allDay,
     tagId: event.tagId || fallbackTagId,
     notes: event.notes,
+    timedReminder,
+    allDayReminderMode,
+    allDayReminderTime,
     repeatMode: "none",
     repeatWeekdays: [isoWeekday(parseLocalDate(event.start))],
     repeatUntil: event.start.slice(0, 10),
   }
+}
+
+function reminderFromDraft(draft: EventDraft): CalendarApiReminder {
+  if (draft.allDay) {
+    if (draft.allDayReminderMode === "at" && REMINDER_HHMM_RE.test(draft.allDayReminderTime.trim())) {
+      return { kind: "allDayAt", time: draft.allDayReminderTime.trim() }
+    }
+    return { kind: "none" }
+  }
+  if (draft.timedReminder === "none") {
+    return { kind: "none" }
+  }
+  const minutes = Number(draft.timedReminder)
+  if (VALID_TIMED_REMINDER_MINUTES.has(minutes)) {
+    return { kind: "before", minutes: minutes as 0 | 5 | 15 | 30 | 60 | 1440 }
+  }
+  return { kind: "none" }
 }
 
 function calendarEventFromApi(event: CalendarApiEvent): CalendarEvent {
@@ -1317,6 +1485,7 @@ function calendarEventFromApi(event: CalendarApiEvent): CalendarEvent {
       allDay: true,
       tagId: event.tagId,
       notes: event.notes,
+      reminder: normalizeCalendarReminderForSchedule(event.reminder, true),
       completed: event.completed,
       version: event.version,
       seriesId: event.seriesId,
@@ -1330,6 +1499,7 @@ function calendarEventFromApi(event: CalendarApiEvent): CalendarEvent {
     allDay: false,
     tagId: event.tagId,
     notes: event.notes,
+    reminder: normalizeCalendarReminderForSchedule(event.reminder, false),
     completed: event.completed,
     version: event.version,
     seriesId: event.seriesId,
