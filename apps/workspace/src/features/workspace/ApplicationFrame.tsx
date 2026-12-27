@@ -468,7 +468,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
       document
         .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
         .forEach((meta) => {
-          meta.content = resolved ? "#191816" : "#F2EDE4"
+          meta.content = resolved ? "#111214" : "#F2EDE4"
         })
       setDark(resolved)
       setHomeLayoutState((current) => (current === appearance.homeLayout ? current : appearance.homeLayout))
