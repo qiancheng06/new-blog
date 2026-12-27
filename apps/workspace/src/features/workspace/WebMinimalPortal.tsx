@@ -261,6 +261,7 @@ export function WebMinimalPortal() {
   const [schedulersOverride, setSchedulersOverride] = useState<SchedulerItemPayload[] | null>(null)
 
   const [rescueExpanded, setRescueExpanded] = useState(false)
+  const [focusStaticKey, setFocusStaticKey] = useState(false)
   const [activeTopologyNode, setActiveTopologyNode] = useState<InteractiveTopologyNodeId | null>(null)
   const [queueFilter, setQueueFilter] = useState<SystemQueueFilter>("all")
   const [queueBusyKey, setQueueBusyKey] = useState("")
@@ -946,6 +947,25 @@ export function WebMinimalPortal() {
               <div className="web-portal-rescue-head-actions">
                 <button
                   type="button"
+                  className="system-mini-btn primary"
+                  onClick={() => {
+                    handleServiceCardClick("maimemo")
+                    setFocusStaticKey(true)
+                  }}
+                >
+                  更新墨墨 Key
+                </button>
+                <a
+                  className="system-mini-btn"
+                  href="https://open.maimemo.com/app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  获取/更新 Key ↗
+                </a>
+                <button
+                  type="button"
                   className="system-mini-btn"
                   disabled={statusLoading}
                   onClick={() => void loadSystemStatus()}
@@ -1017,6 +1037,8 @@ export function WebMinimalPortal() {
                 {activeTopologyNode ? (
                   <div className="web-portal-topology-host">
                     <TopologyControlPanel
+                      focusStaticKey={focusStaticKey}
+                      onStaticKeyFocused={() => setFocusStaticKey(false)}
                       activeNode={activeTopologyNode}
                       maimemo={snapshot.maimemoTopology}
                       orca={snapshot.orcaConfig}
