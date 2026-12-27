@@ -50,6 +50,34 @@ pub struct Check {
     message: Option<&'static str>,
 }
 
+pub fn cleanup(dir: &Path) {
+    let Ok(meta) = dir.symlink_metadata() else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return;
+        } // reparse point
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if entry.file_type().is_ok_and(|t| t.is_file())
+            && safe_name(name.strip_suffix(".part").unwrap_or(name))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn safe_name(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".exe") else {
         return false;
@@ -372,6 +400,6 @@ pub async fn install(app: &AppHandle, bridge: &Bridge, local: u64) -> Result<()>
     }
     progress.emit(app, "installing");
     tokio::time::sleep(Duration::from_millis(600)).await;
-    app.exit(0);
+    crate::tray::shutdown_app(app);
     Ok(())
 }
