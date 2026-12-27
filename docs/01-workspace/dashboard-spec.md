@@ -944,6 +944,26 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 - **状态消歧**：`buildOrcaNode` 在 `!configured` 时清晰展示「未配置 syncToken」；`OrcaControlPanel` 前向兼容 `source.syncToken: "db" | "env" | "none"`（`"none"` 渲染「未配置凭据」，绝不误标「环境变量」）并妥善处理 `400 sync_token_required`；未配置时开关旁提示「配置 syncToken 后自动生效」，空 token 点击保存明确提示「请先点击「一键生成」或输入至少 16 字节的 syncToken」。
 - **一键随机生成与本机桥接指引**：新增基于 `crypto.getRandomValues(new Uint8Array(32))` 的 64 位小写十六进制「一键随机生成」按钮与保存前「复制」按钮（保存后清空、绝不回显或复制掩码 `********`）；面板下方新增可折叠「本机桥接启动指引（PowerShell）」，支持一键复制含 `ORCA_BRIDGE_ROOT`、`ORCA_SYNC_TOKEN`、`ORCA_BRIDGE_CONFIG` 与 `node apps/persona/scripts/orca-bridge.mjs --poll 30` 的启动命令模板。
 
+## v1.7.0 智能提醒中心、日历提醒选择器与 Windows 桌面控制面规范（Items 152 + 153）
+
+基于本地 `develop@2476280b`（`v1.6.1`）在独立前端分支 `feat/v170-bell-reminder-center-and-desktop-controls` 交付，严格限定 `apps/workspace/**` 与 `docs/01-workspace/**`，双主题（中性炭黑暗色 `#111214` / `#16171A` / `#1B1D21` / `#22252B` / `#202227` / `#10B981` + Plan B 浅色 `#F2EDE4` / `#FCFAF6` / `#4A6349`）自适应、零 `window.confirm` / `alert` / `prompt`、零 SSR hydration mismatch、Web/桌面/旧服/旧壳前向兼容：
+
+### 1. 顶栏铃铛「智能提醒中心」（Item 153，`remindersApi.ts` + `ReminderBellPopover.tsx`）
+
+- **双端平权与降级**：`GET /api/reminders?windowHours=48`、`POST /api/reminders/:encodedKey/action`（强制 `encodeURIComponent(key)`）与 `PUT /api/reminders/preferences` 在桌面本地包自动 1:1 映射 `/api/mobile/v1/reminders*`，绝不当作 Web-only 隐藏；旧服务端 `404` 静默降级为兼容空态并保留「待办行动」与「提醒偏好」入口。
+- **浮层结构与实时同步**：替换顶栏静态铃铛 `<Link>`，支持未读角标数字与静音图标切换；点击展开防溢屏浮层（外部点击 / `Esc` 关闭），顶部提供「免打扰 1 小时 / 今晚免打扰 / 取消免打扰」与「提醒偏好」「待办行动」直达链接；主体分「待处理提醒（due）」与「即将到来（upcoming）」两组展示 7 类来源徽标（`日程` / `待办` / `考研` / `课表` / `墨墨` / `停笔` / `Orca`）、相对时间与「标已读」「稍后 15m」「直达」按钮；桌面端监听 `desktop-reminders-updated` 与 `desktop-reminder-notify` 实时刷新/安全跳转（绝不重复弹浏览器 `new Notification`），Web 端页面可见时每 60 秒轮询并在 `visibilitychange` 回前台时刷新。
+
+### 2. 日历提醒选择器与 `/system?tab=settings` 智能提醒偏好（Item 153）
+
+- **日历编辑弹窗（`CalendarWorkspace.tsx`）**：完整读写 `calendar_events.reminder` 字段——定时日程可选 `无提醒 / 准时 / 提前 5 分钟 / 提前 15 分钟 / 提前 30 分钟 / 提前 1 小时 / 提前 1 天`，全天日程可选 `无提醒 / 指定时刻（HH:MM）`，新建与编辑均无损回显并在日程卡片展示轻量提醒微标，保存后派发 `REMINDERS_CHANGED_EVENT` 同步刷新顶栏铃铛。
+- **智能提醒偏好卡片（`AiSettingsPage.tsx`）**：位于 `/system?tab=settings`，提供总开关（`enabled`）、免打扰快捷控制（`1 小时` / `今晚` / `取消免打扰`）与 7 项分源精细开关及时间/提前量配置（日程、待办到期时刻、考研学习块提前分钟、课表提前分钟、墨墨晚间未打卡时刻、01:00 停笔、Orca `Needs you`），调用 `PUT /api/reminders/preferences` 实时保存并联动刷新顶栏提醒中心。
+
+### 3. Windows 桌面原生体验控制面（Item 152）
+
+- **IPC 与事件桥接（`desktopBridge.ts`）**：新增 `desktopGetPreferences()` / `desktopUpdatePreferences(patch)`（顶层 camelCase 传参，非 Tauri 或旧桌面壳优雅返回 `null`）及 `listenDesktopQuickCapture`、`listenDesktopRemindersUpdated`、`listenDesktopReminderNotify`；修复 `normalizeUpdateCheckResult()` 在 `available === false` 时完整保留 `message` 字段。
+- **托盘快速随手记与窗口行为**：`ApplicationFrame` 监听 `desktop-quick-capture` 直接派发 `HOTKEY_QUICK_CAPTURE_EVENT` 弹出随手记并聚焦输入框；`/system?tab=settings` 桌面端新增「关闭窗口时最小化到系统托盘」（`closeToTray`）开关与保存反馈；`DesktopUpdateSection` 在 `available === false && updateCheck.message` 时清晰渲染受限提示（如 `UNTRUSTED` 网关提示）。
+- **系统级全局唤起快捷键（`HotkeysSettingsPanel.tsx`）**：桌面端 `/system?tab=hotkeys` 顶部新增「桌面端全局唤起快捷键（系统级）」区块，复用按键录制支持修改 / 禁用 / 恢复默认，并直观呈现 `已生效` / `已自动回退至 ...` / `已被其他程序占用` / `已禁用` 状态徽标与冲突/回退内联提示。
+
 ## 回退基线与一键回退记录
 
 - **桌面端 UI 方案 B 重构话题分支（当前预览分支）**：`feat/desktop-ui-redesign-plan-b`（已无冲突合并本地 `develop@ee08983`，**未合并回 `develop` / `master`，未推送远端，未打 tag**）：

@@ -276,6 +276,10 @@ import {
 } from "../src/shared/api/personaApi.js"
 import {
   DEFAULT_DESKTOP_API_BASE_URL,
+  DEFAULT_DESKTOP_SUMMON_HOTKEY,
+  DESKTOP_QUICK_CAPTURE_EVENT,
+  DESKTOP_REMINDER_NOTIFY_EVENT,
+  DESKTOP_REMINDERS_UPDATED_EVENT,
   DESKTOP_UPDATE_ANCHOR,
   DESKTOP_UPDATE_HREF,
   DESKTOP_UPDATE_PROGRESS_EVENT,
@@ -283,18 +287,45 @@ import {
   desktopCheckUpdate,
   desktopDownloadAndInstallUpdate,
   desktopGetAppInfo,
+  desktopGetPreferences,
   desktopPair,
   desktopSessionStatus,
   desktopUnpair,
+  desktopUpdatePreferences,
   isDesktopBundle,
   isLegacyRemoteDesktopShell,
   isLocalDesktopOrigin,
+  listenDesktopQuickCapture,
+  listenDesktopReminderNotify,
+  listenDesktopRemindersUpdated,
   listenDesktopUpdateProgress,
   normalizeDesktopApiBaseInput,
+  normalizeDesktopHotkeyStatus,
+  normalizeDesktopPreferences,
+  normalizeUpdateCheckResult,
   subscribeDesktopAuthInvalidated,
   type DesktopUpdateProgress,
   type TauriDesktopHostLike,
 } from "../src/shared/desktop/desktopBridge.js"
+import {
+  buildReminderActionPath,
+  buildRemindersListPath,
+  computeMuteUntilIso,
+  createDegradedRemindersFeed,
+  DEFAULT_REMINDER_PREFERENCES,
+  fetchReminders,
+  formatReminderClockTime,
+  formatReminderRelativeTime,
+  formatReminderSourceBadge,
+  isReminderMuted,
+  normalizeReminderItem,
+  normalizeReminderPreferences,
+  normalizeRemindersFeed,
+  performReminderAction,
+  REMINDERS_CHANGED_EVENT,
+  sanitizeReminderTargetRoute,
+  updateReminderPreferences,
+} from "../src/features/reminders/remindersApi.js"
 import {
   detectClientWorkspaceRuntimeMode,
   getBuildWorkspaceRuntimeMode,
@@ -9800,6 +9831,426 @@ assert(
       && aiLayout148.includes("#F2EDE4"),
     "Item 148: all 3 route-group layouts, pwaMetadata, ApplicationFrame & WebMinimalPortal must align dark theme-color to #111214 while preserving light #F2EDE4",
   )
+
+  // ===== v1.7.0: Item 152 (Desktop Tray, Global Summon Hotkey & Update Message) + Item 153 (Smart Reminder Bell Center, Calendar Reminder Picker & Preferences) =====
+  // 1. remindersApi desktop parity mapping, encodeURIComponent(key), normalization & 404 silent degradation
+  const rawSpecialReminderKey = "calendar:evt/2026?x=1#top"
+  const encodedSpecialReminderKey = encodeURIComponent(rawSpecialReminderKey)
+  assert(
+    !isWebOnlyDesktopApiPath("/api/reminders")
+      && !isWebOnlyDesktopApiPath("/api/reminders/preferences")
+      && !isWebOnlyDesktopApiPath(buildReminderActionPath(rawSpecialReminderKey)),
+    "Item 153: /api/reminders* routes must NEVER be treated as Web-only in desktop bundle",
+  )
+  const mappedRemindersList = mapWorkspacePathToDesktopMobilePath("GET", buildRemindersListPath(48))
+  const mappedReminderAction = mapWorkspacePathToDesktopMobilePath(
+    "POST",
+    buildReminderActionPath(rawSpecialReminderKey),
+    { action: "snooze", snoozeMinutes: 15 },
+  )
+  const mappedReminderPrefs = mapWorkspacePathToDesktopMobilePath("PUT", "/api/reminders/preferences", {
+    enabled: true,
+    todoReminderTime: "08:30",
+  })
+  assert(
+    mappedRemindersList.method === "GET"
+      && mappedRemindersList.path === "/api/mobile/v1/reminders"
+      && mappedRemindersList.query?.windowHours === "48"
+      && mappedReminderAction.method === "POST"
+      && mappedReminderAction.path === `/api/mobile/v1/reminders/${encodedSpecialReminderKey}/action`
+      && (mappedReminderAction.body as { action?: string; snoozeMinutes?: number })?.action === "snooze"
+      && (mappedReminderAction.body as { snoozeMinutes?: number })?.snoozeMinutes === 15
+      && mappedReminderPrefs.method === "PUT"
+      && mappedReminderPrefs.path === "/api/mobile/v1/reminders/preferences",
+    "Item 153: remindersApi must map 1:1 to /api/mobile/v1/reminders* with encodeURIComponent(key)",
+  )
+
+  const sampleNowIso = "2026-12-27T10:00:00.000Z"
+  const normalizedFeed = normalizeRemindersFeed({
+    now: sampleNowIso,
+    windowHours: 48,
+    muted: false,
+    mutedUntil: null,
+    preferences: {
+      enabled: true,
+      calendarEnabled: true,
+      todoEnabled: true,
+      todoReminderTime: "09:15",
+      studyBlockEnabled: true,
+      studyBlockLeadMinutes: 10,
+      timetableEnabled: true,
+      timetableLeadMinutes: 15,
+      vocabCheckinEnabled: true,
+      vocabCheckinTime: "21:45",
+      sleepCutoffEnabled: false,
+      orcaNeedsYouEnabled: true,
+    },
+    unreadCount: 2,
+    due: [
+      {
+        key: "orca:item/42",
+        source: "orca_needs_you",
+        title: "审批发布方案",
+        summary: "Orca 正在等待确认",
+        triggerAt: "2026-12-27T09:50:00.000Z",
+        targetRoute: "/plan?tab=projects",
+        status: "due",
+        priority: "high",
+      },
+      {
+        key: "cal:evt-1",
+        source: "calendar",
+        title: "周会同步",
+        triggerAt: "2026-12-27T09:59:00.000Z",
+        targetRoute: "javascript:alert(1)",
+        status: "due",
+      },
+    ],
+    upcoming: [
+      {
+        key: "study:blk-9",
+        source: "study_block",
+        title: "英语一真题精读",
+        triggerAt: "2026-12-27T10:30:00.000Z",
+        targetRoute: "//evil.example/phish",
+        status: "upcoming",
+      },
+    ],
+  })
+  assert(
+    !normalizedFeed.degraded
+      && normalizedFeed.unreadCount === 2
+      && normalizedFeed.due.length === 2
+      && normalizedFeed.upcoming.length === 1
+      && normalizedFeed.due[0]?.priority === "high"
+      && normalizedFeed.due[0]?.targetRoute === "/plan?tab=projects"
+      && normalizedFeed.due[1]?.targetRoute === "/calendar"
+      && normalizedFeed.upcoming[0]?.targetRoute === "/study"
+      && normalizedFeed.preferences.todoReminderTime === "09:15"
+      && normalizedFeed.preferences.vocabCheckinTime === "21:45"
+      && normalizedFeed.preferences.sleepCutoffEnabled === false,
+    "Item 153: normalizeRemindersFeed must normalize due/upcoming items, sanitize unsafe targetRoute, and preserve preferences",
+  )
+
+  assert(
+    formatReminderSourceBadge("calendar").label === "日程"
+      && formatReminderSourceBadge("todo").label === "待办"
+      && formatReminderSourceBadge("study_block").label === "考研"
+      && formatReminderSourceBadge("timetable").label === "课表"
+      && formatReminderSourceBadge("vocab_checkin").label === "墨墨"
+      && formatReminderSourceBadge("sleep_cutoff").label === "停笔"
+      && formatReminderSourceBadge("orca_needs_you").label === "Orca"
+      && formatReminderRelativeTime("2026-12-27T09:50:00.000Z", sampleNowIso) === "10 分钟前"
+      && formatReminderRelativeTime("2026-12-27T10:30:00.000Z", sampleNowIso) === "30 分钟后"
+      && formatReminderRelativeTime("2026-12-27T12:00:00.000Z", sampleNowIso) === "2 小时后"
+      && formatReminderClockTime(sampleNowIso).length >= 4
+      && sanitizeReminderTargetRoute("https://evil.test", "todo") === "/plan?tab=actions"
+      && sanitizeReminderTargetRoute("/calendar?day=1", "todo") === "/calendar?day=1"
+      && normalizeReminderItem({ key: "", title: "missing key" }) === null
+      && normalizeReminderPreferences(null).todoReminderTime === DEFAULT_REMINDER_PREFERENCES.todoReminderTime
+      && isReminderMuted(false, "2026-12-27T11:00:00.000Z", Date.parse(sampleNowIso)) === true
+      && isReminderMuted(false, "2026-12-27T09:00:00.000Z", Date.parse(sampleNowIso)) === false
+      && createDegradedRemindersFeed(48).degraded === true
+      && REMINDERS_CHANGED_EVENT === "persona-reminders-changed",
+    "Item 153: reminder badge, relative time, mute check & route sanitization pure helpers must behave deterministically",
+  )
+
+  const mute1h = Date.parse(computeMuteUntilIso("1h", new Date(sampleNowIso)))
+  const muteTonight = new Date(computeMuteUntilIso("tonight", new Date(2026, 11, 27, 20, 0, 0)))
+  assert(
+    mute1h - Date.parse(sampleNowIso) === 3_600_000
+      && muteTonight.getHours() === 8
+      && muteTonight.getMinutes() === 0
+      && muteTonight.getDate() === 28,
+    "Item 153: computeMuteUntilIso must compute +1h and next 08:00 local time for tonight",
+  )
+
+  // Verify 404 silent degradation for fetchReminders / performReminderAction / updateReminderPreferences
+  const originalFetchForReminders = globalThis.fetch
+  const recordedReminderFetchCalls: Array<{ url: string; method: string }> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString()
+    recordedReminderFetchCalls.push({ url, method: init?.method ?? "GET" })
+    return new Response(JSON.stringify({ error: "not_found" }), {
+      status: 404,
+      headers: { "Content-Type": "application/json" },
+    })
+  }) as typeof fetch
+  try {
+    const degraded404 = await fetchReminders(48)
+    const action404 = await performReminderAction(rawSpecialReminderKey, { action: "dismiss" })
+    const prefs404 = await updateReminderPreferences({ enabled: false })
+    assert(
+      degraded404.degraded === true
+        && degraded404.due.length === 0
+        && degraded404.upcoming.length === 0
+        && action404 === null
+        && prefs404 === null
+        && recordedReminderFetchCalls.some((c) => c.url.includes(`/api/reminders/${encodedSpecialReminderKey}/action`))
+        && recordedReminderFetchCalls.some((c) => c.url.includes("/api/reminders/preferences") && c.method === "PUT"),
+      "Item 153: remindersApi must gracefully degrade on legacy server 404 while percent-encoding key",
+    )
+  } finally {
+    globalThis.fetch = originalFetchForReminders
+  }
+
+  // 2. desktopBridge.ts preferences, event listeners & normalizeUpdateCheckResult message preservation (Item 152)
+  const untrustedMessage = "当前配对地址不支持安装更新，请使用官方 HTTPS 网关"
+  const normalizedUnavailableWithMsg = normalizeUpdateCheckResult({
+    available: false,
+    message: untrustedMessage,
+  })
+  const normalizedUnavailableNoMsg = normalizeUpdateCheckResult({ available: false })
+  assert(
+    normalizedUnavailableWithMsg?.available === false
+      && normalizedUnavailableWithMsg.message === untrustedMessage
+      && normalizedUnavailableNoMsg?.available === false
+      && normalizedUnavailableNoMsg.message === undefined,
+    "Item 152: normalizeUpdateCheckResult must preserve message when available === false",
+  )
+
+  // Browser / non-Tauri & legacy shell (throwing invoke) graceful null degradation
+  assert(
+    (await desktopGetPreferences({})) === null
+      && (await desktopUpdatePreferences({ closeToTray: true }, {})) === null,
+    "Item 152: desktopGetPreferences & desktopUpdatePreferences must return null outside Tauri",
+  )
+  const legacyShellHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw new Error("Command desktop_get_preferences not found")
+        },
+      },
+    },
+  }
+  assert(
+    (await desktopGetPreferences(legacyShellHost)) === null
+      && (await desktopUpdatePreferences({ closeToTray: false }, legacyShellHost)) === null,
+    "Item 152: desktopGetPreferences & desktopUpdatePreferences must gracefully catch and return null on legacy desktop shells",
+  )
+
+  const invokedDesktopCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+  const registeredEventHandlers = new Map<string, (ev: { payload?: unknown }) => void>()
+  const mockV170DesktopHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => {
+          invokedDesktopCalls.push({ cmd, args })
+          if (cmd === "desktop_check_update") {
+            return { available: false, message: untrustedMessage } as T
+          }
+          if (cmd === "desktop_get_preferences") {
+            return {
+              closeToTray: true,
+              globalSummonHotkey: DEFAULT_DESKTOP_SUMMON_HOTKEY,
+              hotkeyStatus: {
+                state: "fallback",
+                requestedHotkey: "Alt+Space",
+                registeredHotkey: "Ctrl+Shift+Space",
+                fallbackHotkey: "Ctrl+Shift+Space",
+                message: "Alt+Space 已被占用，已自动回退至 Ctrl+Shift+Space",
+              },
+            } as T
+          }
+          if (cmd === "desktop_update_preferences") {
+            return {
+              closeToTray: args?.closeToTray ?? true,
+              globalSummonHotkey: args?.globalSummonHotkey === undefined ? "Alt+Space" : args.globalSummonHotkey,
+              hotkeyStatus:
+                args?.globalSummonHotkey === null
+                  ? { state: "disabled", requestedHotkey: null, registeredHotkey: null, fallbackHotkey: null }
+                  : {
+                      state: "active",
+                      requestedHotkey: args?.globalSummonHotkey ?? "Alt+Space",
+                      registeredHotkey: args?.globalSummonHotkey ?? "Alt+Space",
+                      fallbackHotkey: null,
+                    },
+            } as T
+          }
+          return null as T
+        },
+      },
+      event: {
+        listen: async (eventName, handler) => {
+          registeredEventHandlers.set(eventName, handler as (ev: { payload?: unknown }) => void)
+          return () => {
+            registeredEventHandlers.delete(eventName)
+          }
+        },
+      },
+    },
+  }
+
+  const checkWithUntrusted = await desktopCheckUpdate(mockV170DesktopHost)
+  const initialDesktopPrefs = await desktopGetPreferences(mockV170DesktopHost)
+  const updatedDesktopPrefs = await desktopUpdatePreferences(
+    { closeToTray: false, globalSummonHotkey: "Ctrl+Alt+Space" },
+    mockV170DesktopHost,
+  )
+  const disabledHotkeyPrefs = await desktopUpdatePreferences(
+    { globalSummonHotkey: null },
+    mockV170DesktopHost,
+  )
+  const lastUpdateCall = invokedDesktopCalls.filter((c) => c.cmd === "desktop_update_preferences")
+  assert(
+    checkWithUntrusted?.available === false
+      && checkWithUntrusted.message === untrustedMessage
+      && initialDesktopPrefs?.closeToTray === true
+      && initialDesktopPrefs.hotkeyStatus.state === "fallback"
+      && initialDesktopPrefs.hotkeyStatus.registeredHotkey === "Ctrl+Shift+Space"
+      && updatedDesktopPrefs?.closeToTray === false
+      && updatedDesktopPrefs.globalSummonHotkey === "Ctrl+Alt+Space"
+      && updatedDesktopPrefs.hotkeyStatus.state === "active"
+      && disabledHotkeyPrefs?.globalSummonHotkey === null
+      && disabledHotkeyPrefs.hotkeyStatus.state === "disabled"
+      && lastUpdateCall[0]?.args?.closeToTray === false
+      && lastUpdateCall[0]?.args?.globalSummonHotkey === "Ctrl+Alt+Space"
+      && Object.prototype.hasOwnProperty.call(lastUpdateCall[1]?.args ?? {}, "globalSummonHotkey")
+      && lastUpdateCall[1]?.args?.globalSummonHotkey === null
+      && normalizeDesktopHotkeyStatus({ state: "conflict", requestedHotkey: "Alt+Space" }).state === "conflict"
+      && normalizeDesktopPreferences(null) === null,
+    "Item 152: desktopBridge must pass top-level camelCase args, normalize preferences/hotkeyStatus & keep updateCheck.message",
+  )
+
+  let quickCaptureFired = 0
+  let remindersUpdatedUnread = -1
+  let reminderNotifyRoute = ""
+  const unQuick = await listenDesktopQuickCapture(() => {
+    quickCaptureFired += 1
+  }, mockV170DesktopHost)
+  const unUpdated = await listenDesktopRemindersUpdated((payload) => {
+    remindersUpdatedUnread = payload.unreadCount ?? -1
+  }, mockV170DesktopHost)
+  const unNotify = await listenDesktopReminderNotify((payload) => {
+    reminderNotifyRoute = payload.targetRoute ?? ""
+  }, mockV170DesktopHost)
+
+  registeredEventHandlers.get(DESKTOP_QUICK_CAPTURE_EVENT)?.({ payload: {} })
+  registeredEventHandlers.get(DESKTOP_REMINDERS_UPDATED_EVENT)?.({ payload: { unreadCount: 4 } })
+  registeredEventHandlers.get(DESKTOP_REMINDER_NOTIFY_EVENT)?.({
+    payload: { title: "周会同步", targetRoute: "/calendar", clicked: true },
+  })
+  unQuick()
+  unUpdated()
+  unNotify()
+  assert(
+    quickCaptureFired === 1
+      && remindersUpdatedUnread === 4
+      && reminderNotifyRoute === "/calendar"
+      && registeredEventHandlers.size === 0,
+    "Item 152: desktop event listeners must subscribe, deliver payloads, and clean up via unlisten",
+  )
+
+  // 3. UI Component Source Contracts (Items 152 + 153) & Zero Native Dialogs
+  const reminderBellSource = readFileSync(
+    join(workspaceRoot, "src", "features", "reminders", "ReminderBellPopover.tsx"),
+    "utf-8",
+  )
+  const remindersApiSource = readFileSync(
+    join(workspaceRoot, "src", "features", "reminders", "remindersApi.ts"),
+    "utf-8",
+  )
+  const appFrameV170 = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "ApplicationFrame.tsx"),
+    "utf-8",
+  )
+  const calendarV170 = readFileSync(
+    join(workspaceRoot, "src", "features", "calendar", "CalendarWorkspace.tsx"),
+    "utf-8",
+  )
+  const hotkeysPanelV170 = readFileSync(
+    join(workspaceRoot, "src", "features", "hotkeys", "HotkeysSettingsPanel.tsx"),
+    "utf-8",
+  )
+  const aiSettingsV170 = readFileSync(
+    join(workspaceRoot, "src", "features", "ai-console", "AiSettingsPage.tsx"),
+    "utf-8",
+  )
+  const desktopUpdateV170 = readFileSync(
+    join(workspaceRoot, "src", "features", "releases", "DesktopUpdateSection.tsx"),
+    "utf-8",
+  )
+
+  assert(
+    appFrameV170.includes("<ReminderBellPopover")
+      && !appFrameV170.includes('className="icon-button notification-button" href="/plan?tab=actions"')
+      && appFrameV170.includes("listenDesktopQuickCapture")
+      && appFrameV170.includes("HOTKEY_QUICK_CAPTURE_EVENT"),
+    "Item 152+153: ApplicationFrame must replace static Bell Link with ReminderBellPopover and wire desktop-quick-capture to HOTKEY_QUICK_CAPTURE_EVENT",
+  )
+  assert(
+    reminderBellSource.includes('data-reminder-group="due"')
+      && reminderBellSource.includes('data-reminder-group="upcoming"')
+      && reminderBellSource.includes("免打扰 1 小时")
+      && reminderBellSource.includes("今晚免打扰")
+      && reminderBellSource.includes("取消免打扰")
+      && reminderBellSource.includes("标已读")
+      && reminderBellSource.includes("稍后 15m")
+      && reminderBellSource.includes("直达")
+      && reminderBellSource.includes("/system?tab=settings")
+      && reminderBellSource.includes("/plan?tab=actions")
+      && reminderBellSource.includes("listenDesktopRemindersUpdated")
+      && reminderBellSource.includes("listenDesktopReminderNotify")
+      && !reminderBellSource.includes("new Notification("),
+    "Item 153: ReminderBellPopover must group due/upcoming, support mute/dismiss/snooze/navigate, sync desktop events and never spawn duplicate browser Notification",
+  )
+  assert(
+    calendarV170.includes('data-calendar-reminder-field="true"')
+      && calendarV170.includes("TIMED_REMINDER_OPTIONS")
+      && calendarV170.includes("提前 5 分钟")
+      && calendarV170.includes("提前 15 分钟")
+      && calendarV170.includes("提前 30 分钟")
+      && calendarV170.includes("提前 1 小时")
+      && calendarV170.includes("提前 1 天")
+      && calendarV170.includes("指定时刻")
+      && calendarV170.includes("allDayAt")
+      && calendarV170.includes("calendar-reminder-badge")
+      && calendarV170.includes("notifyRemindersChanged"),
+    "Item 153: CalendarWorkspace must support timed & all-day reminder picker, persist reminder field, show agenda badge and notify reminder center",
+  )
+  assert(
+    hotkeysPanelV170.includes('data-desktop-global-hotkey="true"')
+      && hotkeysPanelV170.includes("桌面端全局唤起快捷键（系统级）")
+      && hotkeysPanelV170.includes("desktopGetPreferences")
+      && hotkeysPanelV170.includes("desktopUpdatePreferences")
+      && hotkeysPanelV170.includes("已生效")
+      && hotkeysPanelV170.includes("已自动回退至")
+      && hotkeysPanelV170.includes("已被其他程序占用")
+      && hotkeysPanelV170.includes("已禁用"),
+    "Item 152: HotkeysSettingsPanel must expose desktop system-level global summon hotkey section with active/fallback/conflict/disabled states",
+  )
+  assert(
+    aiSettingsV170.includes('data-desktop-tray-panel="true"')
+      && aiSettingsV170.includes("关闭窗口时最小化到系统托盘")
+      && aiSettingsV170.includes("desktopGetPreferences")
+      && aiSettingsV170.includes("desktopUpdatePreferences")
+      && aiSettingsV170.includes('data-reminder-preferences-panel="true"')
+      && aiSettingsV170.includes("智能提醒偏好")
+      && aiSettingsV170.includes("calendarEnabled")
+      && aiSettingsV170.includes("todoReminderTime")
+      && aiSettingsV170.includes("studyBlockLeadMinutes")
+      && aiSettingsV170.includes("timetableLeadMinutes")
+      && aiSettingsV170.includes("vocabCheckinTime")
+      && aiSettingsV170.includes("sleepCutoffEnabled")
+      && aiSettingsV170.includes("orcaNeedsYouEnabled")
+      && desktopUpdateV170.includes('data-desktop-update-message="true"'),
+    "Item 152+153: AiSettingsPage must include close-to-tray switch & all 7 smart reminder preferences, and DesktopUpdateSection must render available=false message",
+  )
+  for (const [label, src] of [
+    ["remindersApi.ts", remindersApiSource],
+    ["ReminderBellPopover.tsx", reminderBellSource],
+    ["HotkeysSettingsPanel.tsx", hotkeysPanelV170],
+    ["AiSettingsPage.tsx", aiSettingsV170],
+    ["CalendarWorkspace.tsx", calendarV170],
+    ["DesktopUpdateSection.tsx", desktopUpdateV170],
+    ["ApplicationFrame.tsx", appFrameV170],
+  ]) {
+    assert(
+      !/window\.(confirm|alert|prompt)\(/.test(src),
+      `v1.7.0 ${label} must NEVER use window.confirm/alert/prompt`,
+    )
+  }
 }
 
 function assert(condition: unknown, message: string): asserts condition {
