@@ -9316,6 +9316,27 @@ body {
   background: rgba(16, 185, 129, 0.14);
   border-color: rgba(16, 185, 129, 0.32);
 }
+.demo-shell .system-maimemo-key-guide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.demo-shell .system-maimemo-key-guide span {
+  flex-basis: 100%;
+}
+.demo-shell .system-maimemo-key-guide a,
+.demo-shell .web-portal-rescue-head-actions a {
+  text-decoration: none;
+  border-color: var(--accent);
+}
+.demo-shell .system-maimemo-key-guide .primary:hover,
+.demo-shell .web-portal-rescue-head-actions .primary:hover {
+  background: var(--accent);
+  text-decoration: underline;
+}
 .demo-shell .system-maimemo-fields {
   display: grid;
   grid-template-columns: 2fr 1fr 0.8fr 0.9fr;
@@ -14275,6 +14296,9 @@ body.workspace-pointer-reordering * {
   color: var(--ink);
   background: var(--surface-3);
   border-color: var(--line-strong);
+}
+.demo-shell.web-portal-shell .web-portal-rescue-section > .system-section-head {
+  flex-wrap: wrap;
 }
 .demo-shell.web-portal-shell .web-portal-rescue-head-actions {
   display: inline-flex;

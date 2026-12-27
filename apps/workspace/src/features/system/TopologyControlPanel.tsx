@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import {
   AlertTriangle,
   Check,
@@ -77,6 +77,8 @@ interface Notice {
 }
 
 interface TopologyControlPanelProps {
+  focusStaticKey?: boolean
+  onStaticKeyFocused?: () => void
   activeNode: InteractiveTopologyNodeId
   maimemo: MaimemoConfigPayload | null
   orca: OrcaConfigPayload | null
@@ -97,6 +99,8 @@ export function TopologyControlPanel(props: TopologyControlPanelProps) {
   if (activeNode === "maimemo") {
     return (
       <MaimemoControlPanel
+        focusStaticKey={props.focusStaticKey}
+        onStaticKeyFocused={props.onStaticKeyFocused}
         current={props.maimemo}
         onClose={onClose}
         onUpdated={props.onMaimemoUpdated}
@@ -145,18 +149,22 @@ export function TopologyControlPanel(props: TopologyControlPanelProps) {
 }
 
 function MaimemoControlPanel({
+  focusStaticKey,
+  onStaticKeyFocused,
   current,
   onClose,
   onUpdated,
   onReloadAll,
 }: {
+  focusStaticKey?: boolean
+  onStaticKeyFocused?: () => void
   current: MaimemoConfigPayload | null
   onClose: () => void
   onUpdated: (next: MaimemoConfigPayload | null) => void
   onReloadAll: () => Promise<void>
 }) {
   const [credentialMode, setCredentialMode] = useState<"oidc" | "static">(
-    current?.authMode === "static_key" ? "static" : "oidc",
+    focusStaticKey || current?.authMode === "static_key" ? "static" : "oidc",
   )
   const [refreshTokenInput, setRefreshTokenInput] = useState("")
   const [apiKeyInput, setApiKeyInput] = useState("")
@@ -167,6 +175,19 @@ function MaimemoControlPanel({
   const [notice, setNotice] = useState<Notice | null>(null)
   const [clearOidcConfirm, setClearOidcConfirm] = useState(false)
   const [clearKeyConfirm, setClearKeyConfirm] = useState(false)
+  const apiKeyRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!focusStaticKey || busy) return
+    if (credentialMode !== "static") {
+      setCredentialMode("static")
+      setNotice(null)
+      return
+    }
+    apiKeyRef.current?.focus({ preventScroll: true })
+    apiKeyRef.current?.scrollIntoView({ block: "center" })
+    onStaticKeyFocused?.()
+  }, [focusStaticKey, busy, credentialMode, onStaticKeyFocused])
 
   useEffect(() => {
     setBookInput(current?.book ?? "")
@@ -547,6 +568,17 @@ function MaimemoControlPanel({
         </button>
       </div>
 
+      {credentialMode === "static" ? (
+        <div className="system-maimemo-key-guide">
+          <a className="system-mini-btn primary" href="https://open.maimemo.com/app" target="_blank" rel="noopener noreferrer">
+            去墨墨开放平台更新 Key ↗
+          </a>
+          <a className="system-mini-btn" href="https://open.maimemo.com/" target="_blank" rel="noopener noreferrer">
+            开放 API 文档 ↗
+          </a>
+          <span>App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API（网页端也可在开放平台总览/应用页查看）。</span>
+        </div>
+      ) : null}
       <div className="system-maimemo-fields">
         {credentialMode === "oidc" ? (
           <label className="system-maimemo-field system-maimemo-field-key">
@@ -569,6 +601,7 @@ function MaimemoControlPanel({
           <label className="system-maimemo-field system-maimemo-field-key">
             <span>静态 API Key（留空保持当前，绝不回填掩码）</span>
             <input
+              ref={apiKeyRef}
               type="password"
               autoComplete="new-password"
               value={apiKeyInput}

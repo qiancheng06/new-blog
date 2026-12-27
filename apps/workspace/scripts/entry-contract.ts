@@ -8950,6 +8950,24 @@ assert(
   )
 
   // 4. Shared TopologyControlPanel & WebMinimalPortal OIDC UI + zero native confirm/alert/prompt
+  for (const [source, url, label] of [
+    [topologyControlSource, "https://open.maimemo.com/app", "去墨墨开放平台更新 Key ↗"],
+    [topologyControlSource, "https://open.maimemo.com/", "开放 API 文档 ↗"],
+    [webPortalSource, "https://open.maimemo.com/app", "获取/更新 Key ↗"],
+  ]) {
+    const link = source.split(`href="${url}"`)[1]?.split("</a>")[0]
+    assert(
+      link?.includes('target="_blank"') && link.includes('rel="noopener noreferrer"') && link.includes(label),
+      `Missing safe MaiMemo link: ${label}`,
+    )
+  }
+  assert(
+    topologyControlSource.includes("App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API（网页端也可在开放平台总览/应用页查看）。")
+      && webPortalSource.includes("更新墨墨 Key")
+      && webPortalSource.includes('handleServiceCardClick("maimemo")')
+      && webPortalSource.includes("setFocusStaticKey(true)"),
+    "MaiMemo static Key must have an app guide and a direct portal shortcut",
+  )
   assert(
     topologyControlSource.includes("OIDC 自动续期（推荐 · 90 天自动换新）")
       && topologyControlSource.includes("MAIMEMO_TOKEN_ENCRYPTION_KEY")
