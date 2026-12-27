@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -42,6 +43,7 @@ export function DesktopUpdateSection() {
 
   const currentVersionLabel = appInfo?.version ? formatReleaseVersion(appInfo.version) : "v0.0.0"
   const hasUpdate = Boolean(updateCheck?.available && updateCheck.version)
+  const unavailableMessage = !hasUpdate ? (updateCheck?.message ?? "").trim() : ""
   const nextVersionLabel = hasUpdate ? formatReleaseVersion(updateCheck?.version) : ""
   const sizeLabel = hasUpdate ? formatReleaseSize(updateCheck?.sizeBytes ?? null) : ""
   const publishedLabel = hasUpdate ? formatReleasePublishedAt(updateCheck?.publishedAt ?? null) : ""
@@ -100,6 +102,11 @@ export function DesktopUpdateSection() {
 
           {hasUpdate ? (
             <span className="system-badge tone-ok">发现新版本 {nextVersionLabel}</span>
+          ) : updateChecked && !checkingUpdate && !updateCheckError && unavailableMessage ? (
+            <span className="system-badge tone-warn desktop-update-notice-badge">
+              <AlertCircle size={11} aria-hidden="true" />
+              <span>暂不支持自动更新</span>
+            </span>
           ) : updateChecked && !checkingUpdate && !updateCheckError ? (
             <span className="system-badge tone-unknown desktop-update-latest-badge">
               <CheckCircle2 size={11} aria-hidden="true" />
@@ -113,6 +120,14 @@ export function DesktopUpdateSection() {
         {updateCheckError ? (
           <p className="desktop-update-feedback is-error" role="alert">
             {updateCheckError}
+          </p>
+        ) : unavailableMessage && !checkingUpdate ? (
+          <p
+            className="desktop-update-feedback is-warning"
+            role="status"
+            data-desktop-update-message="true"
+          >
+            {unavailableMessage}
           </p>
         ) : null}
 
