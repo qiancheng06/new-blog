@@ -9168,6 +9168,14 @@ body {
   color: #D1D5DB;
   background: rgba(148, 163, 184, 0.14);
 }
+.demo-shell .system-inline-feedback.is-warn {
+  color: #8a5a00;
+  background: rgba(196, 134, 24, 0.12);
+}
+:root[data-theme="dark"] .demo-shell .system-inline-feedback.is-warn {
+  color: #FBBF24;
+  background: rgba(245, 158, 11, 0.14);
+}
 .demo-shell .system-inline-feedback.is-error {
   color: #b44337;
   background: rgba(180, 67, 55, 0.08);
@@ -9349,6 +9357,18 @@ body {
 }
 .demo-shell .system-maimemo-key-guide > span {
   flex-basis: 100%;
+}
+.demo-shell .system-maimemo-manual-url {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  user-select: all;
+  word-break: break-all;
 }
 .demo-shell .system-maimemo-key-guide a,
 .demo-shell .web-portal-rescue-head-actions a {

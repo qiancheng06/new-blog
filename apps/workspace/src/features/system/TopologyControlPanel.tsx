@@ -31,6 +31,12 @@ import {
   isDesktopBundleBuild,
 } from "@/shared/desktop/desktopBridge"
 import {
+  MAIMEMO_DIRECT_TOKEN_URL,
+  resolveDesktopMaimemoQuickRefreshErrorOutcome,
+  resolveDesktopMaimemoQuickRefreshOutcome,
+  type DesktopMaimemoQuickRefreshOutcome,
+} from "./maimemoQuickRefreshNotice"
+import {
   buildOrcaBridgePowerShellCommand,
   describeLlmConfigError,
   describeMaimemoConfigError,
@@ -77,7 +83,7 @@ export type InteractiveTopologyNodeId =
   | "llm"
 
 interface Notice {
-  tone: "ok" | "info" | "error"
+  tone: "ok" | "info" | "warn" | "error"
   text: string
 }
 
@@ -181,10 +187,20 @@ function MaimemoControlPanel({
   const [notice, setNotice] = useState<Notice | null>(null)
   const [clearOidcConfirm, setClearOidcConfirm] = useState(false)
   const [clearKeyConfirm, setClearKeyConfirm] = useState(false)
+  const [copiedTokenUrl, setCopiedTokenUrl] = useState(false)
   const apiKeyRef = useRef<HTMLInputElement>(null)
+  const copyTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     setDesktopRuntime(isDesktopBundle())
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
   }, [])
 
   useEffect(() => {
@@ -427,49 +443,51 @@ function MaimemoControlPanel({
     setNotice(null)
     setClearOidcConfirm(false)
     setClearKeyConfirm(false)
+    let outcome: DesktopMaimemoQuickRefreshOutcome
     try {
       const res = await desktopMaimemoQuickRefresh()
-      if (!res) {
-        setNotice({
-          tone: "info",
-          text: "当前桌面壳版本暂不支持一键自动回填，请升级桌面端或使用右侧直链手动复制",
-        })
-        return
-      }
-      if (res.cancelled) {
-        setNotice({
-          tone: "info",
-          text: "已取消自动获取",
-        })
-        return
-      }
-      if (res.ok) {
-        const expiresSuffix = res.expiresAt
-          ? `（有效期至 ${formatShortDateTime(res.expiresAt)}）`
-          : ""
-        const text = res.testOk
-          ? `墨墨 Token 已自动获取并测通${expiresSuffix}`
-          : `墨墨 Token 已自动获取并回填${expiresSuffix}${res.message ? `（${res.message}）` : ""}`
-        setApiKeyInput("")
-        setNotice({ tone: "ok", text })
-        await onReloadAll()
-        return
-      }
-      const reason = res.message ? `${res.message}；` : ""
-      setNotice({
-        tone: "error",
-        text: `自动获取失败：${reason}仍可点击右侧「直达领取新 Token ↗」手动复制粘贴。`,
-      })
+      outcome = resolveDesktopMaimemoQuickRefreshOutcome(res)
     } catch (error) {
-      const detail = error instanceof Error && error.message.trim()
-        ? error.message.trim()
-        : "桌面端自动获取墨墨 Token 异常"
-      setNotice({
-        tone: "error",
-        text: `自动获取失败：${detail}；仍可点击右侧「直达领取新 Token ↗」手动复制粘贴。`,
-      })
+      outcome = resolveDesktopMaimemoQuickRefreshErrorOutcome(error)
+    }
+    try {
+      if (outcome.shouldClearInput) {
+        setApiKeyInput("")
+      }
+      setNotice({ tone: outcome.tone, text: outcome.text })
+      if (outcome.shouldReloadAll) {
+        try {
+          await onReloadAll()
+        } catch {
+          // Preserve the saved/test/plan-refresh notice even if background status reload fails.
+        }
+      }
     } finally {
       setBusy("")
+    }
+  }
+
+  async function handleCopyTokenUrl() {
+    if (busy) return
+    const copied = await writeClipboardText(MAIMEMO_DIRECT_TOKEN_URL)
+    if (copied) {
+      setCopiedTokenUrl(true)
+      setNotice({
+        tone: "info",
+        text: "已复制墨墨官网领 Token 地址，请粘贴到系统浏览器领取后回到下方输入框粘贴保存。",
+      })
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedTokenUrl(false)
+        copyTimerRef.current = null
+      }, 1800)
+    } else {
+      setNotice({
+        tone: "error",
+        text: `复制失败，请手动选中下方地址 ${MAIMEMO_DIRECT_TOKEN_URL} 到系统浏览器领取后粘贴保存。`,
+      })
     }
   }
 
@@ -633,33 +651,59 @@ function MaimemoControlPanel({
       {credentialMode === "static" ? (
         <div className="system-maimemo-key-guide">
           {desktopRuntime ? (
-            <button
-              type="button"
-              className="system-mini-btn primary"
-              data-maimemo-desktop-quick-refresh="true"
-              disabled={busy !== ""}
-              onClick={() => void handleDesktopQuickRefresh()}
-            >
-              {busy === "desktop-quick-refresh" ? (
-                <RefreshCw size={11} className="spin" aria-hidden="true" />
-              ) : (
-                <Zap size={11} aria-hidden="true" />
-              )}
-              <span>{busy === "desktop-quick-refresh" ? "正在获取并自动回填…" : "一键自动获取并回填"}</span>
-            </button>
-          ) : null}
-          <a
-            className={desktopRuntime ? "system-mini-btn" : "system-mini-btn primary"}
-            href="https://open.maimemo.com/open/api/v1/tokens/openapi"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            直达领取新 Token ↗
-          </a>
-          <a className="system-mini-btn" href="https://open.maimemo.com/" target="_blank" rel="noopener noreferrer">
-            开放 API 文档 ↗
-          </a>
-          <span>网页直链领取的 Token 约 2 天有效，复制后粘贴保存即可生效；App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API。</span>
+            <>
+              <button
+                type="button"
+                className="system-mini-btn primary"
+                data-maimemo-desktop-quick-refresh="true"
+                disabled={busy !== ""}
+                onClick={() => void handleDesktopQuickRefresh()}
+              >
+                {busy === "desktop-quick-refresh" ? (
+                  <RefreshCw size={11} className="spin" aria-hidden="true" />
+                ) : (
+                  <Zap size={11} aria-hidden="true" />
+                )}
+                <span>{busy === "desktop-quick-refresh" ? "等待本机提交…" : "更新墨墨授权"}</span>
+              </button>
+              <button
+                type="button"
+                className="system-mini-btn"
+                data-maimemo-copy-token-url="true"
+                disabled={busy !== ""}
+                onClick={() => void handleCopyTokenUrl()}
+              >
+                {copiedTokenUrl ? (
+                  <Check size={11} aria-hidden="true" />
+                ) : (
+                  <Copy size={11} aria-hidden="true" />
+                )}
+                <span>{copiedTokenUrl ? "已复制官网地址" : "复制官网领 Token 地址"}</span>
+              </button>
+              <span>
+                在墨墨官网领取 Token，在本机粘贴并确认后，自动保存、测试连接并刷新（有效期以官网显示为准）。手动路径：复制{" "}
+                <code className="system-maimemo-manual-url">{MAIMEMO_DIRECT_TOKEN_URL}</code>{" "}
+                到系统浏览器领取，再回到下方输入框粘贴保存；App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API。
+              </span>
+            </>
+          ) : (
+            <>
+              <a
+                className="system-mini-btn primary"
+                href="https://open.maimemo.com/open/api/v1/tokens/openapi"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                直达领取新 Token ↗
+              </a>
+              <a className="system-mini-btn" href="https://open.maimemo.com/" target="_blank" rel="noopener noreferrer">
+                开放 API 文档 ↗
+              </a>
+              <span>
+                在墨墨官网领取 Token 后复制并粘贴保存即可生效（有效期以官网显示为准）；App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API。
+              </span>
+            </>
+          )}
         </div>
       ) : null}
       <div className="system-maimemo-fields">
@@ -767,8 +811,16 @@ function MaimemoControlPanel({
         <div className="system-maimemo-feedback-slot">
           {notice ? (
             <span
-              className={`system-inline-feedback${notice.tone === "error" ? " is-error" : notice.tone === "info" ? " is-info" : ""}`}
-              role={notice.tone === "error" ? "alert" : "status"}
+              className={`system-inline-feedback${
+                notice.tone === "error"
+                  ? " is-error"
+                  : notice.tone === "warn"
+                    ? " is-warn"
+                    : notice.tone === "info"
+                      ? " is-info"
+                      : ""
+              }`}
+              role={notice.tone === "error" || notice.tone === "warn" ? "alert" : "status"}
             >
               {notice.text}
             </span>
@@ -1304,8 +1356,16 @@ function OrcaControlPanel({
         <div className="system-maimemo-feedback-slot">
           {notice ? (
             <span
-              className={`system-inline-feedback${notice.tone === "error" ? " is-error" : notice.tone === "info" ? " is-info" : ""}`}
-              role={notice.tone === "error" ? "alert" : "status"}
+              className={`system-inline-feedback${
+                notice.tone === "error"
+                  ? " is-error"
+                  : notice.tone === "warn"
+                    ? " is-warn"
+                    : notice.tone === "info"
+                      ? " is-info"
+                      : ""
+              }`}
+              role={notice.tone === "error" || notice.tone === "warn" ? "alert" : "status"}
             >
               {notice.text}
             </span>
@@ -1529,8 +1589,16 @@ function TelegramControlPanel({
         <div className="system-maimemo-feedback-slot">
           {notice ? (
             <span
-              className={`system-inline-feedback${notice.tone === "error" ? " is-error" : notice.tone === "info" ? " is-info" : ""}`}
-              role={notice.tone === "error" ? "alert" : "status"}
+              className={`system-inline-feedback${
+                notice.tone === "error"
+                  ? " is-error"
+                  : notice.tone === "warn"
+                    ? " is-warn"
+                    : notice.tone === "info"
+                      ? " is-info"
+                      : ""
+              }`}
+              role={notice.tone === "error" || notice.tone === "warn" ? "alert" : "status"}
             >
               {notice.text}
             </span>
@@ -1726,8 +1794,16 @@ function LlmControlPanel({
         <div className="system-maimemo-feedback-slot">
           {notice ? (
             <span
-              className={`system-inline-feedback${notice.tone === "error" ? " is-error" : notice.tone === "info" ? " is-info" : ""}`}
-              role={notice.tone === "error" ? "alert" : "status"}
+              className={`system-inline-feedback${
+                notice.tone === "error"
+                  ? " is-error"
+                  : notice.tone === "warn"
+                    ? " is-warn"
+                    : notice.tone === "info"
+                      ? " is-info"
+                      : ""
+              }`}
+              role={notice.tone === "error" || notice.tone === "warn" ? "alert" : "status"}
             >
               {notice.text}
             </span>

@@ -525,7 +525,9 @@ export async function desktopUpdatePreferences(
 }
 
 /**
- * Launches the desktop native MaiMemo one-click token refresh & backfill flow in Rust.
+ * Launches the desktop native MaiMemo authorization update flow in Rust (opens system browser
+ * and lets the user paste & confirm the token locally; native saves, tests connection, and returns
+ * a sanitized status summary without exposing plaintext tokens).
  * Gracefully returns `null` in Web browsers, SSR, or older desktop shells without this IPC command.
  * Surfaces real runtime errors by throwing `Error` with the extracted Chinese message.
  */
@@ -542,7 +544,7 @@ export async function desktopMaimemoQuickRefresh(
       return null
     }
     const message = extractDesktopInvokeErrorMessage(err)
-    throw new Error(message || "桌面端一键获取墨墨 Token 失败，请稍后重试")
+    throw new Error(message || "桌面端更新墨墨授权失败，请稍后重试")
   }
 }
 
@@ -930,12 +932,12 @@ function normalizeMaimemoQuickRefreshResult(raw: unknown): DesktopMaimemoQuickRe
       expiresAt: null,
       testOk: false,
       status: null,
-      message: "桌面端返回数据异常，请重试或使用右侧直链手动复制",
+      message: "桌面端返回数据异常，请重试或手动复制官网地址到系统浏览器领取后粘贴保存",
     }
   }
-  const ok = raw.ok === true
   const hasCancelled = typeof raw.cancelled === "boolean"
   const cancelled = raw.cancelled === true
+  const ok = raw.ok === true
   const rawExpiresAt = raw.expiresAt ?? raw.expires_at
   const expiresAt = typeof rawExpiresAt === "string" ? (rawExpiresAt.trim() || null) : null
   const testOk = raw.testOk === true || raw.test_ok === true
@@ -943,10 +945,10 @@ function normalizeMaimemoQuickRefreshResult(raw: unknown): DesktopMaimemoQuickRe
   const message =
     toCleanString(raw.message)
     || (cancelled
-      ? "已取消自动获取"
+      ? "已取消更新墨墨授权"
       : ok
-        ? "墨墨 Token 已自动获取并回填"
-        : "自动获取墨墨 Token 失败，请重试")
+        ? (testOk ? "墨墨授权已保存并测通" : "墨墨授权已保存，但连接测试未通过")
+        : "更新墨墨授权失败，请重试")
 
   return {
     ok,
