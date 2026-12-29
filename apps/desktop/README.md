@@ -47,14 +47,15 @@ Tauri 的 NSIS 模板用产品名生成默认安装目录、卸载注册表项�
 ### Windows 墨墨授权更新
 
 1. 在可信电脑上配对本人信任的 **HTTPS** 服务。在支持此命令的工作台静态包中点击「更新墨墨授权」。只允许本地 `main` 调用 `invoke("desktop_maimemo_quick_refresh")`，不传地址或凭据。仓库占位页没有此按钮。Windows 弹窗资源随程序编译，更新静态包不会覆盖它。
-2. 在系统浏览器自行打开 [墨墨官方 Token 页面](https://open.maimemo.com/open/api/v1/tokens/openapi)，登录并复制自己的 Token。也可从弹窗的只读地址栏复制网址。在弹窗的掩码输入框中手动粘贴纯 Token，使用 1–4096 个可见 ASCII 字符，不带空格、`Bearer` 前缀或 `*` 掩码。
-3. 核对弹窗中的完整配对地址。**「保存并测试」会把 Token 提交至该服务，替换原有墨墨授权并清除已有的 OIDC 授权。即使测试未通过，新配置仍会保留。** 不信任该地址时请选择「取消」。确认前取消、关闭弹窗或等待 5 分钟均不会写入。重复点击不会再开弹窗，等待期间可继续使用主窗口。换绑或解绑后旧弹窗的确认失效，已发出的请求无法撤回。
+2. 配对校验通过且掩码输入框就绪后，Today 请求 Windows 默认浏览器打开一次 [墨墨官方 Token 页面](https://open.maimemo.com/open/api/v1/tokens/openapi)。启动失败时弹窗会提示手动打开，不会自动重试。若未看到页面，请从弹窗的只读地址栏复制网址到系统浏览器。
+3. 在官网登录并复制自己的 Token，切回「Today · 更新墨墨授权」弹窗，手动粘贴到掩码输入框。使用 1–4096 个可见 ASCII 字符，不带空格、`Bearer` 前缀或 `*` 掩码。
+4. 核对弹窗中的完整配对地址。**「保存并测试」会把 Token 提交至该服务，替换原有墨墨授权并清除已有的 OIDC 授权。即使测试未通过，新配置仍会保留。** 不信任该地址时请选择「取消」。确认前取消、关闭弹窗或等待 5 分钟均不会写入。重复点击不会再开弹窗或浏览器，等待期间可继续使用主窗口。换绑或解绑后旧弹窗的确认失效，已发出的请求无法撤回。
 
 助手不打开外部 WebView，不访问浏览器数据，不监听或编程读取剪贴板，不在本地持久化墨墨 Token，也不把它交给前台。复制内容可能仍在系统剪贴板或历史记录中，请自行管理。外站没有 IPC 权限。
 
 保存、测试和刷新均使用打开弹窗时的同一配对会话，沿用 Bridge 的 Bearer、`X-Persona-App-Version` 和禁重定向策略。固定基线 v1.7.2 的 `PUT /api/mobile/v1/integrations/maimemo/config` 严格校验正文，只发送 `apiKey` 一个字段。服务端据此切换为静态授权，不能同时发送 `authMode` 或 `apiToken`。仅当 HTTP 成功且返回 `configured=true` 和 `authMode="static_key"` 时确认已保存。随后 `POST /api/mobile/v1/integrations/maimemo/test` 发送 `{}`，以 `ok=true` 和 `status="ok"` 判定测通。再调用 `GET /api/mobile/v1/study/vocab-plan?refresh=1`，仅当 `todayPlan.dataStatus="ok"` 且 `degraded=false` 时提示完整刷新。
 
-前台等待时提示「请在 Windows 弹窗中确认…」，结束后显示返回的固定 `message`。取消时 `cancelled=true`。未确认已保存时 `ok=false`，请先检查配置，勿自动重试。已保存时 `ok=true`，清空前台输入并重载配置。`saved_test_failed` 表示未测通，`refresh_failed` 表示已测通但计划未完整刷新，两者都应提示用户。`ok` 状态表示三步均成功。静态 Token 的有效期未知，`expiresAt` 始终为 null。
+前台等待时提示「等待本机提交…」，无需另行打开浏览器。结束后显示返回的固定 `message`。取消时 `cancelled=true`。未确认已保存时 `ok=false`，请先检查配置，勿自动重试。已保存时 `ok=true`，清空前台输入并重载配置。`saved_test_failed` 表示未测通，`refresh_failed` 表示已测通但计划未完整刷新，两者都应提示用户。`ok` 状态表示三步均成功。静态 Token 的有效期未知，`expiresAt` 始终为 null。
 
 ### 托盘、快捷键与提醒
 

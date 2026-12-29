@@ -5,8 +5,8 @@ STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMEN
 CAPTION "Today · 更新墨墨授权"
 FONT 9, "Microsoft YaHei UI"
 BEGIN
-    LTEXT "1. 在系统浏览器打开以下官网，登录后复制你的 Token。", -1, 12, 12, 316, 12
-    CONTROL "https://open.maimemo.com/open/api/v1/tokens/openapi", 100, "EDIT", ES_READONLY | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 12, 28, 316, 16
+    LTEXT "1. 在系统浏览器登录墨墨并复制 Token。若未打开，请手动访问下方网址。", 104, 12, 12, 316, 12
+    EDITTEXT 100, 12, 28, 316, 16, ES_READONLY | ES_AUTOHSCROLL
     LTEXT "2. 将 Token 粘贴到下方。仅在本人信任的电脑上操作。", -1, 12, 54, 316, 12
     EDITTEXT 101, 12, 70, 316, 17, ES_PASSWORD | ES_AUTOHSCROLL
     LTEXT "3. 核对当前配对服务。仅在信任此地址时保存。", -1, 12, 97, 316, 12
