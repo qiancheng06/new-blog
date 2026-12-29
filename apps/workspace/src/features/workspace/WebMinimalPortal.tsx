@@ -957,7 +957,7 @@ export function WebMinimalPortal() {
                 </button>
                 <a
                   className="system-mini-btn"
-                  href="https://open.maimemo.com/app"
+                  href="https://open.maimemo.com/open/api/v1/tokens/openapi"
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(event) => event.stopPropagation()}

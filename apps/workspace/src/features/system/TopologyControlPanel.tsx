@@ -570,13 +570,13 @@ function MaimemoControlPanel({
 
       {credentialMode === "static" ? (
         <div className="system-maimemo-key-guide">
-          <a className="system-mini-btn primary" href="https://open.maimemo.com/app" target="_blank" rel="noopener noreferrer">
-            去墨墨开放平台更新 Key ↗
+          <a className="system-mini-btn primary" href="https://open.maimemo.com/open/api/v1/tokens/openapi" target="_blank" rel="noopener noreferrer">
+            直达领取新 Token ↗
           </a>
           <a className="system-mini-btn" href="https://open.maimemo.com/" target="_blank" rel="noopener noreferrer">
             开放 API 文档 ↗
           </a>
-          <span>App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API（网页端也可在开放平台总览/应用页查看）。</span>
+          <span>网页直链领取的 Token 约 2 天有效，复制后粘贴保存即可生效；App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API。</span>
         </div>
       ) : null}
       <div className="system-maimemo-fields">
