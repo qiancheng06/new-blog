@@ -99,6 +99,15 @@ export interface DesktopPreferencesPatch {
   globalQuickCaptureHotkey?: string | null
 }
 
+export interface DesktopMaimemoQuickRefreshResult {
+  ok: boolean
+  cancelled?: boolean
+  expiresAt?: string | null
+  testOk: boolean
+  status?: string | null
+  message: string
+}
+
 export interface DesktopRemindersUpdatedPayload {
   unreadCount?: number
   muted?: boolean
@@ -515,6 +524,28 @@ export async function desktopUpdatePreferences(
   }
 }
 
+/**
+ * Launches the desktop native MaiMemo one-click token refresh & backfill flow in Rust.
+ * Gracefully returns `null` in Web browsers, SSR, or older desktop shells without this IPC command.
+ * Surfaces real runtime errors by throwing `Error` with the extracted Chinese message.
+ */
+export async function desktopMaimemoQuickRefresh(
+  win?: TauriDesktopHostLike | null,
+): Promise<DesktopMaimemoQuickRefreshResult | null> {
+  const invoke = getTauriInvoke(win)
+  if (!invoke) return null
+  try {
+    const raw = await invoke<unknown>("desktop_maimemo_quick_refresh")
+    return normalizeMaimemoQuickRefreshResult(raw)
+  } catch (err) {
+    if (isLegacyMissingDesktopCommandError(err, "desktop_maimemo_quick_refresh")) {
+      return null
+    }
+    const message = extractDesktopInvokeErrorMessage(err)
+    throw new Error(message || "桌面端一键获取墨墨 Token 失败，请稍后重试")
+  }
+}
+
 async function listenTauriEvent(
   eventName: string,
   handler: (payload: unknown) => void,
@@ -888,6 +919,41 @@ function normalizeUpdateProgress(raw: unknown): DesktopUpdateProgress | null {
     phase: rawPhase,
     receivedBytes,
     totalBytes,
+    message,
+  }
+}
+
+function normalizeMaimemoQuickRefreshResult(raw: unknown): DesktopMaimemoQuickRefreshResult {
+  if (!isPlainObject(raw)) {
+    return {
+      ok: false,
+      expiresAt: null,
+      testOk: false,
+      status: null,
+      message: "桌面端返回数据异常，请重试或使用右侧直链手动复制",
+    }
+  }
+  const ok = raw.ok === true
+  const hasCancelled = typeof raw.cancelled === "boolean"
+  const cancelled = raw.cancelled === true
+  const rawExpiresAt = raw.expiresAt ?? raw.expires_at
+  const expiresAt = typeof rawExpiresAt === "string" ? (rawExpiresAt.trim() || null) : null
+  const testOk = raw.testOk === true || raw.test_ok === true
+  const status = toCleanString(raw.status) || null
+  const message =
+    toCleanString(raw.message)
+    || (cancelled
+      ? "已取消自动获取"
+      : ok
+        ? "墨墨 Token 已自动获取并回填"
+        : "自动获取墨墨 Token 失败，请重试")
+
+  return {
+    ok,
+    ...(hasCancelled ? { cancelled } : {}),
+    expiresAt,
+    testOk,
+    status,
     message,
   }
 }

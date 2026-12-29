@@ -288,6 +288,7 @@ import {
   desktopDownloadAndInstallUpdate,
   desktopGetAppInfo,
   desktopGetPreferences,
+  desktopMaimemoQuickRefresh,
   desktopPair,
   desktopSessionStatus,
   desktopUnpair,
@@ -306,6 +307,7 @@ import {
   normalizeDesktopPreferences,
   normalizeUpdateCheckResult,
   subscribeDesktopAuthInvalidated,
+  type DesktopMaimemoQuickRefreshResult,
   type DesktopUpdateProgress,
   type TauriDesktopHostLike,
 } from "../src/shared/desktop/desktopBridge.js"
@@ -10369,6 +10371,188 @@ assert(
       `v1.7.0 ${label} must NEVER use window.confirm/alert/prompt`,
     )
   }
+
+  // ===== Item 192: Desktop One-Click MaiMemo Token Quick Refresh & Backfill =====
+  assert(
+    (await desktopMaimemoQuickRefresh({})) === null,
+    "Item 192: desktopMaimemoQuickRefresh must return null outside Tauri desktop runtime",
+  )
+
+  const maimemoQuickRefreshCalls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = []
+  const maimemoQuickOkHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => {
+          maimemoQuickRefreshCalls.push({ cmd, args })
+          return {
+            ok: true,
+            expiresAt: "2026-12-31T12:00:00Z",
+            testOk: true,
+            status: "ok",
+            message: "墨墨 Token 已自动获取并测通",
+          } as T
+        },
+      },
+    },
+  }
+  const quickOkRes: DesktopMaimemoQuickRefreshResult | null = await desktopMaimemoQuickRefresh(maimemoQuickOkHost)
+  assert(
+    quickOkRes !== null
+      && quickOkRes.ok === true
+      && quickOkRes.expiresAt === "2026-12-31T12:00:00Z"
+      && quickOkRes.testOk === true
+      && quickOkRes.status === "ok"
+      && quickOkRes.message === "墨墨 Token 已自动获取并测通"
+      && maimemoQuickRefreshCalls.length === 1
+      && maimemoQuickRefreshCalls[0]?.cmd === "desktop_maimemo_quick_refresh"
+      && maimemoQuickRefreshCalls[0]?.args === undefined,
+    "Item 192: desktopMaimemoQuickRefresh must invoke desktop_maimemo_quick_refresh with no args and normalize ok/expiresAt/testOk/status/message",
+  )
+
+  const maimemoQuickPartialHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async <T,>() => ({
+          ok: true,
+          expiresAt: "2026-12-31T12:00:00Z",
+          testOk: false,
+          status: "saved_test_failed",
+          message: "Token 已回填，但连通探测超时",
+        } as T),
+      },
+    },
+  }
+  const quickPartialRes = await desktopMaimemoQuickRefresh(maimemoQuickPartialHost)
+  assert(
+    quickPartialRes !== null
+      && quickPartialRes.ok === true
+      && quickPartialRes.testOk === false
+      && quickPartialRes.expiresAt === "2026-12-31T12:00:00Z"
+      && quickPartialRes.message === "Token 已回填，但连通探测超时",
+    "Item 192: desktopMaimemoQuickRefresh must preserve testOk === false alongside ok === true",
+  )
+
+  const maimemoQuickCancelledHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async <T,>() => ({
+          ok: false,
+          cancelled: true,
+          testOk: false,
+          message: "用户已取消",
+        } as T),
+      },
+    },
+  }
+  const quickCancelledRes = await desktopMaimemoQuickRefresh(maimemoQuickCancelledHost)
+  assert(
+    quickCancelledRes !== null
+      && quickCancelledRes.ok === false
+      && quickCancelledRes.cancelled === true
+      && quickCancelledRes.testOk === false
+      && quickCancelledRes.message === "用户已取消",
+    "Item 192: desktopMaimemoQuickRefresh must normalize cancelled === true result",
+  )
+
+  const maimemoLegacyNotFoundHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw new Error("Command desktop_maimemo_quick_refresh not found")
+        },
+      },
+    },
+  }
+  const maimemoLegacyNotAllowedHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw "desktop_maimemo_quick_refresh not allowed"
+        },
+      },
+    },
+  }
+  assert(
+    (await desktopMaimemoQuickRefresh(maimemoLegacyNotFoundHost)) === null
+      && (await desktopMaimemoQuickRefresh(maimemoLegacyNotAllowedHost)) === null,
+    "Item 192: desktopMaimemoQuickRefresh must gracefully degrade to null on legacy shells missing or disallowing the command",
+  )
+
+  const maimemoRuntimeErrMsg = "未能从墨墨页面解析到有效 Token，请确认已完成登录"
+  const maimemoRuntimeErrHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw maimemoRuntimeErrMsg
+        },
+      },
+    },
+  }
+  let quickRuntimeErr: Error | null = null
+  try {
+    await desktopMaimemoQuickRefresh(maimemoRuntimeErrHost)
+  } catch (err) {
+    quickRuntimeErr = err instanceof Error ? err : null
+  }
+  assert(
+    quickRuntimeErr instanceof Error && quickRuntimeErr.message === maimemoRuntimeErrMsg,
+    "Item 192: desktopMaimemoQuickRefresh must rethrow real Chinese runtime errors instead of returning null",
+  )
+
+  const topology192Source = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf-8",
+  )
+  const desktopBridge192Source = readFileSync(
+    join(workspaceRoot, "src", "shared", "desktop", "desktopBridge.ts"),
+    "utf-8",
+  )
+  const webPortal192Source = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "WebMinimalPortal.tsx"),
+    "utf-8",
+  )
+  const quickRefreshHandlerStart = topology192Source.indexOf("async function handleDesktopQuickRefresh()")
+  const quickRefreshHandlerEnd = topology192Source.indexOf("async function handleSync()")
+  const quickRefreshHandlerBlock =
+    quickRefreshHandlerStart !== -1 && quickRefreshHandlerEnd > quickRefreshHandlerStart
+      ? topology192Source.slice(quickRefreshHandlerStart, quickRefreshHandlerEnd)
+      : ""
+  const staticGuideStart = topology192Source.indexOf('<div className="system-maimemo-key-guide">')
+  const staticGuideEnd = topology192Source.indexOf("</div>", staticGuideStart)
+  const staticGuideBlock =
+    staticGuideStart !== -1 && staticGuideEnd > staticGuideStart
+      ? topology192Source.slice(staticGuideStart, staticGuideEnd)
+      : ""
+
+  assert(
+    topology192Source.includes("desktopMaimemoQuickRefresh")
+      && topology192Source.includes("isDesktopBundle")
+      && topology192Source.includes("isDesktopBundleBuild")
+      && topology192Source.includes("setDesktopRuntime(isDesktopBundle())")
+      && staticGuideBlock.includes("{desktopRuntime ? (")
+      && staticGuideBlock.includes('data-maimemo-desktop-quick-refresh="true"')
+      && staticGuideBlock.includes("一键自动获取并回填")
+      && staticGuideBlock.includes("正在获取并自动回填…")
+      && staticGuideBlock.includes('disabled={busy !== ""}')
+      && staticGuideBlock.indexOf("一键自动获取并回填") < staticGuideBlock.indexOf("直达领取新 Token ↗")
+      && quickRefreshHandlerBlock.includes("await desktopMaimemoQuickRefresh()")
+      && quickRefreshHandlerBlock.includes("当前桌面壳版本暂不支持一键自动回填，请升级桌面端或使用右侧直链手动复制")
+      && quickRefreshHandlerBlock.includes("if (res.cancelled)")
+      && quickRefreshHandlerBlock.includes("已取消自动获取")
+      && quickRefreshHandlerBlock.includes("if (res.ok)")
+      && quickRefreshHandlerBlock.includes("墨墨 Token 已自动获取并测通")
+      && quickRefreshHandlerBlock.includes("res.expiresAt")
+      && quickRefreshHandlerBlock.includes("res.testOk")
+      && quickRefreshHandlerBlock.includes("await onReloadAll()")
+      && quickRefreshHandlerBlock.includes("直达领取新 Token ↗")
+      && !webPortal192Source.includes("desktopMaimemoQuickRefresh")
+      && !webPortal192Source.includes("一键自动获取并回填")
+      && !/window\.(?:confirm|alert|prompt)\s*\(/.test(topology192Source)
+      && !/window\.(?:confirm|alert|prompt)\s*\(/.test(desktopBridge192Source)
+      && compactStyles.includes(".demo-shell .system-maimemo-key-guide > span")
+      && compactStyles.includes(':root[data-theme="dark"] .demo-shell .system-inline-feedback'),
+    "Item 192: TopologyControlPanel must gate desktop one-click MaiMemo refresh behind desktop bundle runtime, handle ok/cancelled/null/error + reload, keep WebMinimalPortal clean, and adapt light/dark themes",
+  )
 }
 
 function assert(condition: unknown, message: string): asserts condition {
