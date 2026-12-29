@@ -20,6 +20,7 @@
     "allow-desktop-pair",
     "allow-desktop-unpair",
     "allow-desktop-api-request",
+    "allow-desktop-maimemo-quick-refresh",
     "allow-desktop-check-update",
     "allow-desktop-download-and-install-update"
   ]
