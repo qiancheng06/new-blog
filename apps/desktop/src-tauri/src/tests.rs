@@ -325,6 +325,217 @@ mod windows {
         );
     }
 
+    const SYNTHETIC: &str = "synthetic-input-only";
+
+    fn maimemo_result(result: maimemo::DesktopMaimemoQuickRefreshResult) -> Value {
+        let value = serde_json::to_value(result).unwrap();
+        let encoded = value.to_string();
+        for forbidden in [SYNTHETIC, "sensitive", "untrusted", "apiKey", "http:"] {
+            assert!(
+                !encoded.contains(forbidden),
+                "IPC result contained private data"
+            );
+        }
+        assert!(value["expiresAt"].is_null());
+        value
+    }
+
+    #[test]
+    fn maimemo_confirmed_static_key_uses_the_paired_bridge_in_order() {
+        tauri::async_runtime::block_on(async {
+            let dir = Sandbox::new();
+            let bridge = dir.bridge();
+            let (base, srv) = server(vec![
+                (201, tokens(1)),
+                (
+                    200,
+                    json!({"configured":true,"authMode":"static_key","apiKey":SYNTHETIC,
+                    "accessTokenExpiresAt":"untrusted"})
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    200,
+                    br#"{"ok":true,"status":"ok","errorMessage":"untrusted"}"#.to_vec(),
+                ),
+                (
+                    200,
+                    br#"{"todayPlan":{"dataStatus":"ok","degraded":false}}"#.to_vec(),
+                ),
+            ]);
+            pair(&bridge, &base).await;
+            let before = fs::read(dir.0.join("session.json")).unwrap();
+            // Only the prompt is simulated. The production prompt rejects loopback HTTP.
+            let result = maimemo::run(&bridge, move |destination| {
+                assert!(base == destination);
+                Ok(Some(SYNTHETIC.into()))
+            })
+            .await;
+            let value = maimemo_result(result);
+            assert!(value["ok"] == true && value["testOk"] == true && value["status"] == "ok");
+            assert!(value["cancelled"] == false);
+            assert!(fs::read(dir.0.join("session.json")).unwrap() == before);
+            let sent = srv.join().unwrap();
+            let routes = [
+                "PUT /persona-api/api/mobile/v1/integrations/maimemo/config ",
+                "POST /persona-api/api/mobile/v1/integrations/maimemo/test ",
+                "GET /persona-api/api/mobile/v1/study/vocab-plan?refresh=1 ",
+            ];
+            for (i, route) in routes.iter().enumerate() {
+                let (headers, body) = sent[i + 1].split_once("\r\n\r\n").unwrap();
+                assert!(headers.starts_with(route) && !headers.contains(SYNTHETIC));
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.contains("authorization: bearer access-sensitive-1"));
+                assert!(headers.contains("x-persona-app-version: 1.0.9"));
+                match i {
+                    0 => assert!(serde_json::from_str::<Value>(body)
+                        .is_ok_and(|v| v == json!({"apiKey":SYNTHETIC}))),
+                    1 => assert!(body == "{}"),
+                    _ => assert!(body.is_empty()),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn maimemo_cancellation_invalid_input_and_insecure_destinations_never_write() {
+        tauri::async_runtime::block_on(async {
+            let dir = Sandbox::new();
+            let bridge = dir.bridge();
+            let result = maimemo::run(&bridge, |_| panic!("unexpected prompt")).await;
+            assert!(maimemo_result(result)["status"] == "unpaired");
+            let (base, srv) = server(vec![(201, tokens(1)), (200, b"{}".to_vec())]);
+            pair(&bridge, &base).await;
+            let result = maimemo::quick_refresh(&bridge).await;
+            assert!(maimemo_result(result)["status"] == "unavailable");
+            let cancelled = maimemo_result(maimemo::run(&bridge, |_| Ok(None)).await);
+            assert!(cancelled["cancelled"] == true && cancelled["ok"] == false);
+            for bad in [
+                "",
+                " ",
+                "Bearer",
+                "Bearer text",
+                "***",
+                "a\nb",
+                "非ASCII",
+                &"x".repeat(4097),
+            ] {
+                let input = bad.to_owned();
+                let result = maimemo::run(&bridge, move |_| Ok(Some(input))).await;
+                assert!(maimemo_result(result)["status"] == "invalid_input");
+            }
+            // The very next request observed after pairing must be this read.
+            assert!(request(&bridge).await.is_ok());
+            assert!(srv.join().unwrap()[1].starts_with("GET /persona-api/api/mobile/v1/bootstrap "));
+        })
+    }
+
+    #[test]
+    fn maimemo_requires_confirmed_save_and_reports_partial_success_without_echoes() {
+        tauri::async_runtime::block_on(async {
+            let dir = Sandbox::new();
+            let bridge = dir.bridge();
+            let saved = br#"{"configured":true,"authMode":"static_key"}"#.to_vec();
+            let error = json!({"message":SYNTHETIC,"status":"untrusted","ok":false,
+                "errorMessage":"access-sensitive-1"})
+            .to_string()
+            .into_bytes();
+            let (base, srv) = server(vec![
+                (201, tokens(1)),
+                (400, error.clone()),
+                (
+                    200,
+                    br#"{"configured":true,"authMode":"oidc_refresh"}"#.to_vec(),
+                ),
+                (
+                    200,
+                    br#"{"configured":false,"authMode":"static_key"}"#.to_vec(),
+                ),
+                (200, b"untrusted".to_vec()),
+                (200, saved.clone()),
+                (200, error.clone()),
+                (503, error.clone()),
+                (200, saved.clone()),
+                (429, error.clone()),
+                (
+                    200,
+                    br#"{"todayPlan":{"dataStatus":"ok","degraded":false}}"#.to_vec(),
+                ),
+                (200, saved),
+                (200, br#"{"ok":true,"status":"ok"}"#.to_vec()),
+                (
+                    200,
+                    br#"{"todayPlan":{"dataStatus":"ok","degraded":true}}"#.to_vec(),
+                ),
+            ]);
+            pair(&bridge, &base).await;
+            let submit = || maimemo::run(&bridge, |_| Ok(Some(SYNTHETIC.into())));
+            for _ in 0..4 {
+                let result = maimemo_result(submit().await);
+                assert!(result["status"] == "save_failed" && result["ok"] == false);
+            }
+            for plan in ["未能完整刷新", "已刷新"] {
+                let result = maimemo_result(submit().await);
+                assert!(result["ok"] == true && result["testOk"] == false);
+                assert!(result["status"] == "saved_test_failed");
+                assert!(result["message"].as_str().unwrap().contains(plan));
+            }
+            let result = maimemo_result(submit().await);
+            assert!(result["ok"] == true && result["testOk"] == true);
+            assert!(result["status"] == "refresh_failed");
+            let sent = srv.join().unwrap();
+            assert!(sent[1..=5].iter().all(|req| req.starts_with("PUT ")));
+        })
+    }
+
+    #[test]
+    fn maimemo_single_flight_rejects_confirmation_after_pair_or_unpair() {
+        tauri::async_runtime::block_on(async {
+            let dir = Sandbox::new();
+            let bridge = Arc::new(dir.bridge());
+            let (base, srv) = server(vec![
+                (201, tokens(1)),
+                (201, tokens(2)),
+                (200, vec![]),
+                (200, vec![]),
+            ]);
+            pair(&bridge, &base).await;
+            for unpair in [false, true] {
+                let (ready, wait_ready) = tokio::sync::oneshot::channel();
+                let (resume, wait_resume) = std::sync::mpsc::channel();
+                let copy = Arc::clone(&bridge);
+                let job = tokio::spawn(async move {
+                    maimemo::run(&copy, move |_| {
+                        ready.send(()).unwrap();
+                        wait_resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(Some(SYNTHETIC.into()))
+                    })
+                    .await
+                });
+                tokio::time::timeout(Duration::from_secs(5), wait_ready)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let busy = maimemo::run(&bridge, |_| panic!("duplicate prompt")).await;
+                assert!(maimemo_result(busy)["status"] == "busy");
+                if unpair {
+                    bridge.unpair().await.unwrap();
+                } else {
+                    pair(&bridge, &base).await;
+                }
+                resume.send(()).unwrap();
+                assert!(maimemo_result(job.await.unwrap())["status"] == "session_changed");
+                if !unpair {
+                    request(&bridge).await.unwrap();
+                }
+            }
+            let sent = srv.join().unwrap();
+            assert!(sent
+                .iter()
+                .all(|r| !r.contains("maimemo") && !r.contains(SYNTHETIC)));
+        })
+    }
+
     #[test]
     fn reminders_use_mobile_auth_and_ignore_legacy_404() {
         tauri::async_runtime::block_on(async {
@@ -376,9 +587,8 @@ mod windows {
             );
             assert!(serde_json::from_str::<Value>(&stored).unwrap()["dpapi"].is_array());
             // Restart after an in-place upgrade with the original DPAPI session.
-            let bridge = Arc::new(
-                Bridge::new(dir.0.clone(), dir.0.clone(), "1.1.0".into()).unwrap(),
-            );
+            let bridge =
+                Arc::new(Bridge::new(dir.0.clone(), dir.0.clone(), "1.1.0".into()).unwrap());
             let mut jobs = Vec::new();
             for _ in 0..2 {
                 let shared = Arc::clone(&bridge);
@@ -506,10 +716,7 @@ mod windows {
             let file = dir.0.join("session.json");
             let before = fs::read(&file).unwrap();
             fs::create_dir(dir.0.join("session.json.tmp")).unwrap();
-            assert!(bridge
-                .pair(&base, "ABCDEFGHJKLM", "other")
-                .await
-                .is_err());
+            assert!(bridge.pair(&base, "ABCDEFGHJKLM", "other").await.is_err());
             assert_eq!(fs::read(&file).unwrap(), before);
             assert!(request(&bridge).await.is_err());
             assert!(!file.exists());

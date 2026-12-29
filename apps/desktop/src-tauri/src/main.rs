@@ -3,6 +3,7 @@
 mod api;
 #[cfg(windows)]
 mod balloons;
+mod maimemo;
 #[cfg(windows)]
 mod native;
 mod prefs;
@@ -73,7 +74,9 @@ async fn desktop_pair(
     pairing_code: String,
     device_name: String,
 ) -> Result<Status> {
-    bridge.pair(&api_base_url, &pairing_code, &device_name).await
+    bridge
+        .pair(&api_base_url, &pairing_code, &device_name)
+        .await
 }
 
 #[tauri::command]
@@ -99,6 +102,23 @@ async fn desktop_api_request(
         bridge.reminders_changed.notify_one();
     }
     Ok(reply)
+}
+
+#[tauri::command]
+async fn desktop_maimemo_quick_refresh(
+    window: tauri::WebviewWindow,
+    bridge: State<'_, Bridge>,
+) -> Result<maimemo::DesktopMaimemoQuickRefreshResult> {
+    if window.label() != "main" || !window.url().is_ok_and(|url| bundled_page(&url)) {
+        return Err("仅限 Today 本地主窗口");
+    }
+    #[cfg(windows)]
+    return Ok(maimemo::quick_refresh(&bridge).await);
+    #[cfg(not(windows))]
+    {
+        let _ = bridge;
+        Err("仅支持 Windows")
+    }
 }
 
 #[tauri::command]
@@ -270,6 +290,7 @@ fn main() {
             desktop_pair,
             desktop_unpair,
             desktop_api_request,
+            desktop_maimemo_quick_refresh,
             desktop_check_update,
             desktop_download_and_install_update,
         ])

@@ -152,6 +152,7 @@ pub struct Bridge {
     pub reminders_changed: tokio::sync::Notify,
     pub updates: PathBuf,
     pub updating: Mutex<()>,
+    pub maimemo_refresh: Mutex<()>,
 }
 
 impl Bridge {
@@ -187,6 +188,7 @@ impl Bridge {
             reminders_changed: tokio::sync::Notify::new(),
             updates: cache.join("updates"),
             updating: Mutex::new(()),
+            maimemo_refresh: Mutex::new(()),
         })
     }
 

@@ -1,0 +1,18 @@
+#include <winres.h>
+
+MAIMEMO DIALOGEX 0, 0, 340, 221
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Today · 更新墨墨授权"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "1. 在系统浏览器打开以下官网，登录后复制你的 Token。", -1, 12, 12, 316, 12
+    CONTROL "https://open.maimemo.com/open/api/v1/tokens/openapi", 100, "EDIT", ES_READONLY | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 12, 28, 316, 16
+    LTEXT "2. 将 Token 粘贴到下方。仅在本人信任的电脑上操作。", -1, 12, 54, 316, 12
+    EDITTEXT 101, 12, 70, 316, 17, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "3. 核对当前配对服务。仅在信任此地址时保存。", -1, 12, 97, 316, 12
+    EDITTEXT 102, 12, 113, 316, 29, ES_READONLY | ES_MULTILINE | WS_VSCROLL
+    LTEXT "保存会将 Token 提交至上述服务，替换原有墨墨授权并清除已有的 OIDC 授权。即使测试失败也会保留新配置。", -1, 12, 151, 316, 26
+    LTEXT "5 分钟内未确认将自动取消。", -1, 12, 193, 150, 12
+    DEFPUSHBUTTON "取消", IDCANCEL, 180, 188, 60, 21
+    PUSHBUTTON "保存并测试", 103, 247, 188, 81, 21
+END
