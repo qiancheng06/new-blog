@@ -8950,10 +8950,12 @@ assert(
   )
 
   // 4. Shared TopologyControlPanel & WebMinimalPortal OIDC UI + zero native confirm/alert/prompt
+  const maimemoDirectTokenUrl = "https://open.maimemo.com/open/api/v1/tokens/openapi"
+  const legacyMaimemoAppUrl = "https://open.maimemo.com/app"
   for (const [source, url, label] of [
-    [topologyControlSource, "https://open.maimemo.com/app", "去墨墨开放平台更新 Key ↗"],
+    [topologyControlSource, maimemoDirectTokenUrl, "直达领取新 Token ↗"],
     [topologyControlSource, "https://open.maimemo.com/", "开放 API 文档 ↗"],
-    [webPortalSource, "https://open.maimemo.com/app", "获取/更新 Key ↗"],
+    [webPortalSource, maimemoDirectTokenUrl, "获取/更新 Key ↗"],
   ]) {
     const link = source.split(`href="${url}"`)[1]?.split("</a>")[0]
     assert(
@@ -8962,11 +8964,14 @@ assert(
     )
   }
   assert(
-    topologyControlSource.includes("App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API（网页端也可在开放平台总览/应用页查看）。")
+    !topologyControlSource.includes(legacyMaimemoAppUrl)
+      && !webPortalSource.includes(legacyMaimemoAppUrl)
+      && topologyControlSource.includes("网页直链领取的 Token 约 2 天有效，复制后粘贴保存即可生效")
+      && topologyControlSource.includes("App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API。")
       && webPortalSource.includes("更新墨墨 Key")
       && webPortalSource.includes('handleServiceCardClick("maimemo")')
       && webPortalSource.includes("setFocusStaticKey(true)"),
-    "MaiMemo static Key must have an app guide and a direct portal shortcut",
+    "MaiMemo static Key must point directly to tokens/openapi without legacy /app URLs, note 2-day validity, and keep app guide + portal shortcut",
   )
   assert(
     topologyControlSource.includes("OIDC 自动续期（推荐 · 90 天自动换新）")
