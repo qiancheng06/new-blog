@@ -106,6 +106,11 @@ import {
   normalizeTelegramConfig,
 } from "../src/features/system/systemStatus.js"
 import {
+  MAIMEMO_DIRECT_TOKEN_URL,
+  resolveDesktopMaimemoQuickRefreshErrorOutcome,
+  resolveDesktopMaimemoQuickRefreshOutcome,
+} from "../src/features/system/maimemoQuickRefreshNotice.js"
+import {
   clearSystemQueueFailures,
   describeLlmConfigError,
   describeMaimemoConfigError,
@@ -288,6 +293,7 @@ import {
   desktopDownloadAndInstallUpdate,
   desktopGetAppInfo,
   desktopGetPreferences,
+  desktopMaimemoQuickRefresh,
   desktopPair,
   desktopSessionStatus,
   desktopUnpair,
@@ -306,6 +312,7 @@ import {
   normalizeDesktopPreferences,
   normalizeUpdateCheckResult,
   subscribeDesktopAuthInvalidated,
+  type DesktopMaimemoQuickRefreshResult,
   type DesktopUpdateProgress,
   type TauriDesktopHostLike,
 } from "../src/shared/desktop/desktopBridge.js"
@@ -8966,12 +8973,14 @@ assert(
   assert(
     !topologyControlSource.includes(legacyMaimemoAppUrl)
       && !webPortalSource.includes(legacyMaimemoAppUrl)
-      && topologyControlSource.includes("网页直链领取的 Token 约 2 天有效，复制后粘贴保存即可生效")
+      && !topologyControlSource.includes("约 2 天有效")
+      && !topologyControlSource.includes("2 天有效")
+      && topologyControlSource.includes("有效期以官网显示为准")
       && topologyControlSource.includes("App 端路径：墨墨背单词 → 我的 → 更多设置 → 实验功能 → 开放 API。")
       && webPortalSource.includes("更新墨墨 Key")
       && webPortalSource.includes('handleServiceCardClick("maimemo")')
       && webPortalSource.includes("setFocusStaticKey(true)"),
-    "MaiMemo static Key must point directly to tokens/openapi without legacy /app URLs, note 2-day validity, and keep app guide + portal shortcut",
+    "MaiMemo static Key must point directly to tokens/openapi without legacy /app URLs or erroneous 2-day validity claims, state validity follows official site, and keep app guide + portal shortcut",
   )
   assert(
     topologyControlSource.includes("OIDC 自动续期（推荐 · 90 天自动换新）")
@@ -10369,6 +10378,391 @@ assert(
       `v1.7.0 ${label} must NEVER use window.confirm/alert/prompt`,
     )
   }
+
+  // ===== Item 192 / 194: Desktop Native MaiMemo Auth Update (User-Submitted Local Flow) =====
+  assert(
+    (await desktopMaimemoQuickRefresh({})) === null,
+    "Item 194: desktopMaimemoQuickRefresh must return null outside Tauri desktop runtime",
+  )
+
+  const maimemoQuickRefreshCalls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = []
+  const maimemoQuickOkHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => {
+          maimemoQuickRefreshCalls.push({ cmd, args })
+          return {
+            ok: true,
+            expiresAt: null,
+            testOk: true,
+            status: "ok",
+            message: "墨墨授权已保存并测通，学习计划已刷新",
+          } as T
+        },
+      },
+    },
+  }
+  const quickOkRes: DesktopMaimemoQuickRefreshResult | null = await desktopMaimemoQuickRefresh(maimemoQuickOkHost)
+  const quickOkOutcome = resolveDesktopMaimemoQuickRefreshOutcome(quickOkRes)
+  assert(
+    quickOkRes !== null
+      && quickOkRes.ok === true
+      && quickOkRes.expiresAt === null
+      && quickOkRes.testOk === true
+      && quickOkRes.status === "ok"
+      && quickOkRes.message === "墨墨授权已保存并测通，学习计划已刷新"
+      && maimemoQuickRefreshCalls.length === 1
+      && maimemoQuickRefreshCalls[0]?.cmd === "desktop_maimemo_quick_refresh"
+      && maimemoQuickRefreshCalls[0]?.args === undefined
+      && quickOkOutcome.tone === "ok"
+      && quickOkOutcome.text === "墨墨授权已保存并测通，学习计划已刷新"
+      && quickOkOutcome.shouldClearInput === true
+      && quickOkOutcome.shouldReloadAll === true,
+    "Item 194: ok=true & testOk=true must invoke desktop_maimemo_quick_refresh with no args, keep expiresAt=null, display native sanitized message, clear input and reload",
+  )
+
+  // ok=true & testOk=true WITH plan refresh failure warning in native sanitized message
+  const planRefreshWarnMsg = "墨墨授权已保存并测通，但智能背词计划刷新失败（504），请稍后在考研页手动刷新"
+  const shortPlanRefreshWarnMsg = "智能背词计划刷新失败（504），请稍后手动刷新"
+  const quickPlanWarnRes = await desktopMaimemoQuickRefresh({
+    __TAURI__: {
+      core: {
+        invoke: async <T,>() => ({
+          ok: true,
+          expiresAt: null,
+          testOk: true,
+          status: "plan_refresh_failed",
+          message: planRefreshWarnMsg,
+        } as T),
+      },
+    },
+  })
+  const quickPlanWarnOutcome = resolveDesktopMaimemoQuickRefreshOutcome(quickPlanWarnRes)
+  const quickShortPlanWarnOutcome = resolveDesktopMaimemoQuickRefreshOutcome({
+    ok: true,
+    expiresAt: null,
+    testOk: true,
+    status: "plan_refresh_failed",
+    message: shortPlanRefreshWarnMsg,
+  })
+  assert(
+    quickPlanWarnRes !== null
+      && quickPlanWarnRes.expiresAt === null
+      && quickPlanWarnOutcome.tone === "ok"
+      && quickPlanWarnOutcome.text === planRefreshWarnMsg
+      && quickPlanWarnOutcome.shouldClearInput === true
+      && quickPlanWarnOutcome.shouldReloadAll === true
+      && quickShortPlanWarnOutcome.tone === "ok"
+      && quickShortPlanWarnOutcome.text.includes("已保存并测通")
+      && quickShortPlanWarnOutcome.text.includes(shortPlanRefreshWarnMsg)
+      && quickShortPlanWarnOutcome.shouldClearInput === true
+      && quickShortPlanWarnOutcome.shouldReloadAll === true,
+    "Item 194: ok=true & testOk=true must preserve native sanitized plan-refresh failure message instead of swallowing it with generic copy",
+  )
+
+  // ok=true & testOk=false (saved, but connection test failed)
+  const quickSavedTestFailedRes = await desktopMaimemoQuickRefresh({
+    __TAURI__: {
+      core: {
+        invoke: async <T,>() => ({
+          ok: true,
+          expiresAt: null,
+          testOk: false,
+          status: "saved_test_failed",
+          message: "连通探测超时，请检查网络",
+        } as T),
+      },
+    },
+  })
+  const quickSavedTestFailedOutcome = resolveDesktopMaimemoQuickRefreshOutcome(quickSavedTestFailedRes)
+  const quickSavedTestFailedEmptyMsgOutcome = resolveDesktopMaimemoQuickRefreshOutcome({
+    ok: true,
+    expiresAt: null,
+    testOk: false,
+    status: "saved_test_failed",
+    message: "",
+  })
+  assert(
+    quickSavedTestFailedRes !== null
+      && quickSavedTestFailedRes.ok === true
+      && quickSavedTestFailedRes.testOk === false
+      && quickSavedTestFailedRes.expiresAt === null
+      && quickSavedTestFailedOutcome.tone === "warn"
+      && quickSavedTestFailedOutcome.text.includes("已保存")
+      && quickSavedTestFailedOutcome.text.includes("连接测试未通过")
+      && quickSavedTestFailedOutcome.text.includes("连通探测超时，请检查网络")
+      && !quickSavedTestFailedOutcome.text.includes("已测通")
+      && quickSavedTestFailedOutcome.shouldClearInput === true
+      && quickSavedTestFailedOutcome.shouldReloadAll === true
+      && quickSavedTestFailedEmptyMsgOutcome.tone === "warn"
+      && quickSavedTestFailedEmptyMsgOutcome.text.includes("已保存")
+      && quickSavedTestFailedEmptyMsgOutcome.text.includes("连接测试未通过")
+      && !quickSavedTestFailedEmptyMsgOutcome.text.includes("已测通")
+      && quickSavedTestFailedEmptyMsgOutcome.shouldClearInput === true
+      && quickSavedTestFailedEmptyMsgOutcome.shouldReloadAll === true,
+    "Item 194: ok=true & testOk=false must clearly state saved but connection test failed (never 已测通), clear input, and reload",
+  )
+
+  // cancelled MUST take precedence over ok, without clearing input or reloading
+  const quickCancelledRes = await desktopMaimemoQuickRefresh({
+    __TAURI__: {
+      core: {
+        invoke: async <T,>() => ({
+          ok: false,
+          cancelled: true,
+          expiresAt: null,
+          testOk: false,
+          message: "用户关闭了输入窗口",
+        } as T),
+      },
+    },
+  })
+  const quickCancelledOutcome = resolveDesktopMaimemoQuickRefreshOutcome(quickCancelledRes)
+  const quickCancelledOverOkOutcome = resolveDesktopMaimemoQuickRefreshOutcome({
+    ok: true,
+    cancelled: true,
+    expiresAt: null,
+    testOk: true,
+    status: "cancelled",
+    message: "用户已取消",
+  })
+  assert(
+    quickCancelledRes !== null
+      && quickCancelledRes.ok === false
+      && quickCancelledRes.cancelled === true
+      && quickCancelledOutcome.tone === "info"
+      && quickCancelledOutcome.text.includes("已取消")
+      && quickCancelledOutcome.text.includes("用户关闭了输入窗口")
+      && quickCancelledOutcome.shouldClearInput === false
+      && quickCancelledOutcome.shouldReloadAll === false
+      && quickCancelledOverOkOutcome.tone === "info"
+      && quickCancelledOverOkOutcome.text === "用户已取消"
+      && quickCancelledOverOkOutcome.shouldClearInput === false
+      && quickCancelledOverOkOutcome.shouldReloadAll === false,
+    "Item 194: cancelled must take precedence over ok and must never clear input or trigger reload",
+  )
+
+  // Legacy desktop shell missing/disallowed command -> null -> actionable manual URL copy path
+  const maimemoLegacyNotFoundHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw new Error("Command desktop_maimemo_quick_refresh not found")
+        },
+      },
+    },
+  }
+  const maimemoLegacyNotAllowedHost: TauriDesktopHostLike = {
+    __TAURI__: {
+      core: {
+        invoke: async () => {
+          throw "desktop_maimemo_quick_refresh not allowed"
+        },
+      },
+    },
+  }
+  const legacyNullResult1 = await desktopMaimemoQuickRefresh(maimemoLegacyNotFoundHost)
+  const legacyNullResult2 = await desktopMaimemoQuickRefresh(maimemoLegacyNotAllowedHost)
+  const legacyOutcome = resolveDesktopMaimemoQuickRefreshOutcome(legacyNullResult1)
+  assert(
+    legacyNullResult1 === null
+      && legacyNullResult2 === null
+      && legacyOutcome.tone === "info"
+      && legacyOutcome.text.includes(MAIMEMO_DIRECT_TOKEN_URL)
+      && legacyOutcome.text.includes("系统浏览器")
+      && legacyOutcome.text.includes("粘贴保存")
+      && !legacyOutcome.text.includes("直达领取新 Token")
+      && legacyOutcome.shouldClearInput === false
+      && legacyOutcome.shouldReloadAll === false,
+    "Item 194: legacy shells must return null and guide an actionable manual copy-to-system-browser path without relying on target=_blank links",
+  )
+
+  // Save failed (ok=false) & real Chinese runtime error rethrow
+  const saveFailedOutcome = resolveDesktopMaimemoQuickRefreshOutcome({
+    ok: false,
+    expiresAt: null,
+    testOk: false,
+    status: "save_failed",
+    message: "服务端暂不可达，请检查网络",
+  })
+  const maimemoRuntimeErrMsg = "服务端返回 503，无法保存墨墨授权"
+  let quickRuntimeErr: Error | null = null
+  try {
+    await desktopMaimemoQuickRefresh({
+      __TAURI__: {
+        core: {
+          invoke: async () => {
+            throw maimemoRuntimeErrMsg
+          },
+        },
+      },
+    })
+  } catch (err) {
+    quickRuntimeErr = err instanceof Error ? err : null
+  }
+  const thrownErrOutcome = resolveDesktopMaimemoQuickRefreshErrorOutcome(quickRuntimeErr)
+  assert(
+    saveFailedOutcome.tone === "error"
+      && saveFailedOutcome.text.includes("服务端暂不可达，请检查网络")
+      && saveFailedOutcome.text.includes(MAIMEMO_DIRECT_TOKEN_URL)
+      && saveFailedOutcome.shouldClearInput === false
+      && saveFailedOutcome.shouldReloadAll === false
+      && quickRuntimeErr instanceof Error
+      && quickRuntimeErr.message === maimemoRuntimeErrMsg
+      && thrownErrOutcome.tone === "error"
+      && thrownErrOutcome.text.includes(maimemoRuntimeErrMsg)
+      && thrownErrOutcome.text.includes(MAIMEMO_DIRECT_TOKEN_URL)
+      && thrownErrOutcome.shouldClearInput === false
+      && thrownErrOutcome.shouldReloadAll === false,
+    "Item 194: save failure and real Chinese runtime errors must surface actionable error notices without side effects",
+  )
+
+  // Simulated reload resilience: notice must survive reload failure and side effects must follow outcome strictly
+  {
+    let draftInput = "unsaved-local-draft"
+    let reloadCount = 0
+    let visibleNotice: { tone: string; text: string } | null = null
+    const runSimulatedHandler = async (
+      res: DesktopMaimemoQuickRefreshResult | null,
+      reloadFn: () => Promise<void>,
+    ) => {
+      const outcome = resolveDesktopMaimemoQuickRefreshOutcome(res)
+      if (outcome.shouldClearInput) draftInput = ""
+      visibleNotice = { tone: outcome.tone, text: outcome.text }
+      if (outcome.shouldReloadAll) {
+        try {
+          await reloadFn()
+        } catch {
+          // preserve notice
+        }
+      }
+    }
+    // 1. cancelled over ok -> keeps draftInput, no reload
+    await runSimulatedHandler(
+      { ok: true, cancelled: true, expiresAt: null, testOk: true, message: "用户已取消" },
+      async () => { reloadCount += 1 },
+    )
+    assert(
+      draftInput === "unsaved-local-draft" && reloadCount === 0 && visibleNotice?.text === "用户已取消",
+      "Item 194 simulation: cancelled must not clear input or call onReloadAll",
+    )
+    // 2. ok=true, testOk=false + rejecting reload -> clears input, calls reload, preserves warn notice
+    await runSimulatedHandler(
+      { ok: true, expiresAt: null, testOk: false, message: "测试接口 502" },
+      async () => {
+        reloadCount += 1
+        throw new Error("transient status reload failure")
+      },
+    )
+    assert(
+      draftInput === ""
+        && reloadCount === 1
+        && visibleNotice?.tone === "warn"
+        && visibleNotice?.text.includes("已保存")
+        && visibleNotice?.text.includes("连接测试未通过")
+        && visibleNotice?.text.includes("测试接口 502"),
+      "Item 194 simulation: ok=true/testOk=false must clear input, reload, and preserve warn notice even if reload rejects",
+    )
+    // 3. ok=true, testOk=true with plan refresh failure + reload -> preserves plan refresh failure message
+    draftInput = "another-draft"
+    await runSimulatedHandler(
+      { ok: true, expiresAt: null, testOk: true, message: planRefreshWarnMsg },
+      async () => { reloadCount += 1 },
+    )
+    assert(
+      draftInput === "" && reloadCount === 2 && visibleNotice?.tone === "ok" && visibleNotice?.text === planRefreshWarnMsg,
+      "Item 194 simulation: ok=true/testOk=true must preserve native plan-refresh failure message across reload",
+    )
+  }
+
+  // Source contracts for TopologyControlPanel, desktopBridge, WebMinimalPortal, CSS & docs/01-workspace/design.md
+  const topology194Source = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "TopologyControlPanel.tsx"),
+    "utf-8",
+  )
+  const desktopBridge194Source = readFileSync(
+    join(workspaceRoot, "src", "shared", "desktop", "desktopBridge.ts"),
+    "utf-8",
+  )
+  const noticeHelper194Source = readFileSync(
+    join(workspaceRoot, "src", "features", "system", "maimemoQuickRefreshNotice.ts"),
+    "utf-8",
+  )
+  const webPortal194Source = readFileSync(
+    join(workspaceRoot, "src", "features", "workspace", "WebMinimalPortal.tsx"),
+    "utf-8",
+  )
+  const workspaceDesignDoc194 = readFileSync(
+    join(process.cwd(), "docs", "01-workspace", "design.md"),
+    "utf-8",
+  )
+  const quickRefreshHandlerStart = topology194Source.indexOf("async function handleDesktopQuickRefresh()")
+  const quickRefreshHandlerEnd = topology194Source.indexOf("async function handleCopyTokenUrl()")
+  const quickRefreshHandlerBlock =
+    quickRefreshHandlerStart !== -1 && quickRefreshHandlerEnd > quickRefreshHandlerStart
+      ? topology194Source.slice(quickRefreshHandlerStart, quickRefreshHandlerEnd)
+      : ""
+  const staticGuideStart = topology194Source.indexOf('<div className="system-maimemo-key-guide">')
+  const staticGuideEnd = topology194Source.indexOf("</div>", staticGuideStart)
+  const staticGuideBlock =
+    staticGuideStart !== -1 && staticGuideEnd > staticGuideStart
+      ? topology194Source.slice(staticGuideStart, staticGuideEnd)
+      : ""
+  const guideBranches = staticGuideBlock.split(/<\/>\s*\)\s*:\s*\(\s*<>/)
+  const desktopGuideBranch = guideBranches[0] ?? ""
+  const webGuideBranch = guideBranches[1] ?? ""
+
+  assert(
+    topology194Source.includes("desktopMaimemoQuickRefresh")
+      && topology194Source.includes("resolveDesktopMaimemoQuickRefreshOutcome")
+      && topology194Source.includes("resolveDesktopMaimemoQuickRefreshErrorOutcome")
+      && topology194Source.includes("isDesktopBundle")
+      && topology194Source.includes("isDesktopBundleBuild")
+      && topology194Source.includes("setDesktopRuntime(isDesktopBundle())")
+      && desktopGuideBranch.includes("{desktopRuntime ? (")
+      && desktopGuideBranch.includes('data-maimemo-desktop-quick-refresh="true"')
+      && desktopGuideBranch.includes("更新墨墨授权")
+      && desktopGuideBranch.includes("等待本机提交…")
+      && desktopGuideBranch.includes('disabled={busy !== ""}')
+      && desktopGuideBranch.includes('data-maimemo-copy-token-url="true"')
+      && desktopGuideBranch.includes("system-maimemo-manual-url")
+      && desktopGuideBranch.includes("在墨墨官网领取 Token，在本机粘贴并确认后，自动保存、测试连接并刷新")
+      && desktopGuideBranch.includes("有效期以官网显示为准")
+      && !desktopGuideBranch.includes('target="_blank"')
+      && !webGuideBranch.includes("更新墨墨授权")
+      && webGuideBranch.includes('href="https://open.maimemo.com/open/api/v1/tokens/openapi"')
+      && webGuideBranch.includes('target="_blank"')
+      && webGuideBranch.includes("直达领取新 Token ↗")
+      && webGuideBranch.includes("有效期以官网显示为准")
+      && quickRefreshHandlerBlock.includes("await desktopMaimemoQuickRefresh()")
+      && quickRefreshHandlerBlock.includes("resolveDesktopMaimemoQuickRefreshOutcome(res)")
+      && quickRefreshHandlerBlock.includes("if (outcome.shouldClearInput)")
+      && quickRefreshHandlerBlock.includes("if (outcome.shouldReloadAll)")
+      && quickRefreshHandlerBlock.includes("await onReloadAll()")
+      && !quickRefreshHandlerBlock.includes("updateMaimemoConfig")
+      && !webPortal194Source.includes("desktopMaimemoQuickRefresh")
+      && !webPortal194Source.includes("更新墨墨授权")
+      && !/window\.(?:confirm|alert|prompt)\s*\(/.test(topology194Source)
+      && !/window\.(?:confirm|alert|prompt)\s*\(/.test(desktopBridge194Source)
+      && !/window\.(?:confirm|alert|prompt)\s*\(/.test(noticeHelper194Source)
+      && compactStyles.includes(".demo-shell .system-maimemo-key-guide > span")
+      && compactStyles.includes(".demo-shell .system-inline-feedback.is-warn")
+      && compactStyles.includes(".demo-shell .system-maimemo-manual-url")
+      && compactStyles.includes(':root[data-theme="dark"] .demo-shell .system-inline-feedback.is-warn'),
+    "Item 194: TopologyControlPanel must use 更新墨墨授权 on desktop without target=_blank links, provide manual URL copy path, keep Web direct links, avoid duplicate PUT, isolate reload, and adapt both themes",
+  )
+
+  const staleClaimsPattern = /约\s*2\s*天有效|2\s*天有效期|两天有效|几秒自动获取|一键自动获取并回填/
+  assert(
+    !staleClaimsPattern.test(topology194Source)
+      && !staleClaimsPattern.test(desktopBridge194Source)
+      && !staleClaimsPattern.test(noticeHelper194Source)
+      && !staleClaimsPattern.test(webPortal194Source)
+      && !staleClaimsPattern.test(workspaceDesignDoc194)
+      && workspaceDesignDoc194.includes("更新墨墨授权")
+      && workspaceDesignDoc194.includes("有效期以官网显示为准"),
+    "Item 194: MaiMemo frontend, helpers, and docs/01-workspace/design.md must not retain erroneous 2-day validity or auto-fetch claims",
+  )
 }
 
 function assert(condition: unknown, message: string): asserts condition {
