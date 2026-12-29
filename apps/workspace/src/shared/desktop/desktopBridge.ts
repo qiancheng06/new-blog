@@ -99,6 +99,15 @@ export interface DesktopPreferencesPatch {
   globalQuickCaptureHotkey?: string | null
 }
 
+export interface DesktopMaimemoQuickRefreshResult {
+  ok: boolean
+  cancelled?: boolean
+  expiresAt?: string | null
+  testOk: boolean
+  status?: string | null
+  message: string
+}
+
 export interface DesktopRemindersUpdatedPayload {
   unreadCount?: number
   muted?: boolean
@@ -515,6 +524,30 @@ export async function desktopUpdatePreferences(
   }
 }
 
+/**
+ * Launches the desktop native MaiMemo authorization update flow in Rust (opens system browser
+ * and lets the user paste & confirm the token locally; native saves, tests connection, and returns
+ * a sanitized status summary without exposing plaintext tokens).
+ * Gracefully returns `null` in Web browsers, SSR, or older desktop shells without this IPC command.
+ * Surfaces real runtime errors by throwing `Error` with the extracted Chinese message.
+ */
+export async function desktopMaimemoQuickRefresh(
+  win?: TauriDesktopHostLike | null,
+): Promise<DesktopMaimemoQuickRefreshResult | null> {
+  const invoke = getTauriInvoke(win)
+  if (!invoke) return null
+  try {
+    const raw = await invoke<unknown>("desktop_maimemo_quick_refresh")
+    return normalizeMaimemoQuickRefreshResult(raw)
+  } catch (err) {
+    if (isLegacyMissingDesktopCommandError(err, "desktop_maimemo_quick_refresh")) {
+      return null
+    }
+    const message = extractDesktopInvokeErrorMessage(err)
+    throw new Error(message || "桌面端更新墨墨授权失败，请稍后重试")
+  }
+}
+
 async function listenTauriEvent(
   eventName: string,
   handler: (payload: unknown) => void,
@@ -888,6 +921,41 @@ function normalizeUpdateProgress(raw: unknown): DesktopUpdateProgress | null {
     phase: rawPhase,
     receivedBytes,
     totalBytes,
+    message,
+  }
+}
+
+function normalizeMaimemoQuickRefreshResult(raw: unknown): DesktopMaimemoQuickRefreshResult {
+  if (!isPlainObject(raw)) {
+    return {
+      ok: false,
+      expiresAt: null,
+      testOk: false,
+      status: null,
+      message: "桌面端返回数据异常，请重试或手动复制官网地址到系统浏览器领取后粘贴保存",
+    }
+  }
+  const hasCancelled = typeof raw.cancelled === "boolean"
+  const cancelled = raw.cancelled === true
+  const ok = raw.ok === true
+  const rawExpiresAt = raw.expiresAt ?? raw.expires_at
+  const expiresAt = typeof rawExpiresAt === "string" ? (rawExpiresAt.trim() || null) : null
+  const testOk = raw.testOk === true || raw.test_ok === true
+  const status = toCleanString(raw.status) || null
+  const message =
+    toCleanString(raw.message)
+    || (cancelled
+      ? "已取消更新墨墨授权"
+      : ok
+        ? (testOk ? "墨墨授权已保存并测通" : "墨墨授权已保存，但连接测试未通过")
+        : "更新墨墨授权失败，请重试")
+
+  return {
+    ok,
+    ...(hasCancelled ? { cancelled } : {}),
+    expiresAt,
+    testOk,
+    status,
     message,
   }
 }

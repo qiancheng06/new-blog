@@ -7,9 +7,16 @@ fn main() {
         "desktop_pair",
         "desktop_unpair",
         "desktop_api_request",
+        "desktop_maimemo_quick_refresh",
         "desktop_check_update",
         "desktop_download_and_install_update",
     ]);
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("failed to build Today permissions and assets");
+    let windows = tauri_build::WindowsAttributes::new()
+        .append_rc_content(include_str!("src/maimemo/dialog.rc"));
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(manifest)
+            .windows_attributes(windows),
+    )
+    .expect("failed to build Today permissions and assets");
 }
