@@ -8824,6 +8824,7 @@ assert(
   assert(
     oidcCfg !== null
       && oidcCfg.authMode === "oidc_refresh"
+      && oidcCfg.authModeConfirmed
       && oidcCfg.encryptionConfigured === true
       && oidcCfg.hasRefreshToken === true
       && oidcCfg.maskedRefreshToken === "********"
@@ -8833,15 +8834,30 @@ assert(
       && oidcCfg.lastRefreshError === null
       && legacyCfg !== null
       && legacyCfg.authMode === "static_key"
+      && !legacyCfg.authModeConfirmed
       && legacyCfg.encryptionConfigured === false
       && legacyCfg.hasRefreshToken === false
       && legacyCfg.maskedRefreshToken === null
       && emptyLegacyCfg !== null
       && emptyLegacyCfg.authMode === "none"
+      && !emptyLegacyCfg.authModeConfirmed
       && formatMaimemoAuthModeLabel("oidc_refresh") === "OIDC 自动续期"
       && formatMaimemoAuthModeLabel("static_key") === "静态 API Key"
       && formatMaimemoAuthModeLabel("none") === "未配置",
     "normalizeMaimemoTopology must normalize OIDC fields accurately and stay backward-compatible with legacy servers",
+  )
+
+  const staticAuth = { configured: true, source: "db", authMode: "static_key", hasRefreshToken: false, encryptionConfigured: false }
+  assert(
+    normalizeMaimemoTopology(staticAuth)?.authModeConfirmed
+      && normalizeMaimemoTopology({ ...staticAuth, source: "env", status: "error" })?.authModeConfirmed
+      && normalizeMaimemoTopology({ configured: false, source: "none", authMode: "none", hasRefreshToken: false })?.authModeConfirmed
+      && normalizeMaimemoTopology({ ...oidcCfg, encryptionConfigured: false, lastRefreshError: "decryption_failed" })?.authModeConfirmed
+      && [{}, { ...staticAuth, authMode: "unknown" }, { ...staticAuth, source: "unknown" },
+        { ...staticAuth, hasRefreshToken: true }, { ...staticAuth, maskedRefreshToken: "********" },
+        { ...staticAuth, hasRefreshToken: undefined }, { ...staticAuth, configured: false }]
+        .every(raw => !normalizeMaimemoTopology(raw)?.authModeConfirmed),
+    "Only explicit, consistent MaiMemo credentials may enable the panel, independently of sync and decryption errors",
   )
 
   // 2. Reject masked refreshToken/apiKey/accessToken & mixed credentials; allow OIDC write & clearRefreshToken
@@ -8952,6 +8968,7 @@ assert(
       && refreshOk.accessTokenExpiresAt === "2026-12-26T04:00:00.000Z"
       && err400Unconf.includes("refresh_token")
       && err409Changed.includes("配置已变更")
+      && describeMaimemoConfigError(new PersonaApiError("unavailable", 503), "fallback") === "fallback"
       && err503Enc.includes("MAIMEMO_TOKEN_ENCRYPTION_KEY"),
     "refreshMaimemoOidcToken and error descriptors must handle ok, 400 unconfigured, 409 configuration_changed, and 503 encryption missing",
   )
@@ -8983,7 +9000,12 @@ assert(
     "MaiMemo static Key must point directly to tokens/openapi without legacy /app URLs or erroneous 2-day validity claims, state validity follows official site, and keep app guide + portal shortcut",
   )
   assert(
-    topologyControlSource.includes("OIDC 自动续期（推荐 · 90 天自动换新）")
+    !topologyControlSource.includes("90 天自动换新")
+      && !topologyControlSource.includes("data-maimemo-tab")
+      && !topologyControlSource.includes("setCredentialMode")
+      && topologyControlSource.includes("authModeConfirmed")
+      && topologyControlSource.includes("hasOidcAuth && !encryptionConfigured")
+      && topologyControlSource.includes("allowStaticKey ? apiKeyInput.trim()")
       && topologyControlSource.includes("MAIMEMO_TOKEN_ENCRYPTION_KEY")
       && topologyControlSource.includes("已加密保护")
       && topologyControlSource.includes("立即刷新 Token")
@@ -8992,7 +9014,7 @@ assert(
       && topologyControlSource.includes("refreshMaimemoOidcToken")
       && webPortalSource.includes("TopologyControlPanel")
       && systemPage.includes("TopologyControlPanel"),
-    "TopologyControlPanel (shared by /system and WebMinimalPortal) must expose complete OIDC auto-refresh controls and inline confirmation",
+    "The shared panel must keep existing OIDC controls without enrollment tabs or implicit static overrides",
   )
   for (const [label, src] of [
     ["TopologyControlPanel.tsx", topologyControlSource],
@@ -10735,6 +10757,8 @@ assert(
       && webGuideBranch.includes("直达领取新 Token ↗")
       && webGuideBranch.includes("有效期以官网显示为准")
       && quickRefreshHandlerBlock.includes("await desktopMaimemoQuickRefresh()")
+      && quickRefreshHandlerBlock.includes("!allowStaticKey")
+      && quickRefreshHandlerBlock.includes("await confirmCurrentAuth()")
       && quickRefreshHandlerBlock.includes("resolveDesktopMaimemoQuickRefreshOutcome(res)")
       && quickRefreshHandlerBlock.includes("if (outcome.shouldClearInput)")
       && quickRefreshHandlerBlock.includes("if (outcome.shouldReloadAll)")

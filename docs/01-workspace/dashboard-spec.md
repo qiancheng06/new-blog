@@ -900,15 +900,15 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 | Web SSR `/system` 深色急救展开态 `1440×900`（`rgb(25, 24, 22)`） | 自动展开急救控制面（`data-rescue-expanded="true"`），8 服务节点状态在线、墨墨 OpenAPI 在线配置表单、定时任务启停/时间/立即运行与后台队列 `2 项失败` 明细完整可用 | `0 / -` | `0 / 0` |
 | 桌面端静态导出包（`export:desktop`）`/` 浅色 `1440×900` | `data-desktop-shell="tauri"`，绝不进入 `web-portal`；左栏（`180px`）+ 今日卡片组 + 右侧 Agent 栏（`364px`）+ 无边框窗口三键 100% 完整零回归 | `0 / 0` | `0 / 0` |
 
-## 墨墨 OIDC 自动续期控制面与智能背词自动规划规范（Item 133）
+## 墨墨接入与智能背词自动规划规范（Item 133、208）
 
 基于 `feat/pointer-drag-reorder`（`7bbbc2e`）在独立前端分支 `feat/workspace-maimemo-oidc-and-smart-vocab` 交付，严格对齐后端 `28ab3115` 契约，Web SSR 急救门户与 Windows 桌面本地静态包（`export:desktop`）1:1 平权透传、零 `window.confirm` / `alert` / `prompt`：
 
-### 1. `/system` 与 Web 急救门户共用墨墨 OIDC 控制面（`TopologyControlPanel.tsx`）
+### 1. `/system` 与 Web 急救门户共用墨墨接入面板（`TopologyControlPanel.tsx`）
 
-- **状态与生命周期透视**：节点卡片与展开抽屉顶部展示认证模式徽标（`OIDC 自动续期` / `静态 API Key` / `未配置`）、加密保护状态徽标（`已加密保护`；`encryptionConfigured === false` 时提示「需先在 VM 配置 `MAIMEMO_TOKEN_ENCRYPTION_KEY`」并保护 OIDC 写入）、脱敏 `maskedRefreshToken`、`accessTokenExpiresAt`、`refreshTokenExpiresAt`、`lastRefreshAt` 与 `lastRefreshError`。
-- **双模式录入与安全边界**：提供「OIDC 自动续期（推荐 · 90 天自动换新）」与「静态 API Key」页签切换，密码框提交后立即清空、严禁回显明文或提交掩码 `********`。
-- **操作组与页内确认**：提供「立即刷新 Token」（`POST /api/integrations/maimemo/refresh`，桌面端 1:1 映射 `/api/mobile/v1/integrations/maimemo/refresh`，清晰处理 `400 unconfigured` 与 `409 configuration_changed`）、「测试连通」、「立即同步」、页内二次确认「清除 OIDC 授权」（`{ clearRefreshToken: true }`）与「清空密钥」（`{ clearApiKey: true }`）。
+- **个人接入**。明确为 `static_key` 或 `none` 时直接录入静态 API Key，无模式切换或 OIDC 加密提示。Windows 可在本机更新授权或复制领 Token 地址，Web 保留直链。DB Key 可二次确认清空。测试可使用未保存的 Key，同步使用已保存的授权。
+- **已有 OIDC**。仅在 `oidc_refresh` 下显示加密状态、令牌掩码、到期时间、上次续期和错误。缺少 `MAIMEMO_TOKEN_ENCRYPTION_KEY` 时保留告警并禁用令牌输入。可更新 Refresh Token、立即刷新、测试、同步，或二次确认清除 OIDC。清除后按服务端返回状态显示静态入口。Web 快捷入口不切换授权。
+- **写入保护**。面板核对 `authMode`、`configured`、`source` 和 `hasRefreshToken`。无法确认时暂停操作。密码框留空只保存变更的普通参数，拒绝掩码。提交凭据、清除或启动桌面更新前再次读取配置，模式或来源变化、核实失败均停止。静态 Key 写入会替换原授权，复核与写入之间没有跨端事务锁，请避免同时在其他客户端修改。
 
 ### 2. `/study` 智能背词自动规划卡与大纲自动追踪（`SmartVocabPlanCard.tsx` + `StudyOutlinePanel.tsx`）
 

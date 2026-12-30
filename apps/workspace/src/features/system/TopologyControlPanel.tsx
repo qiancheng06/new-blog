@@ -44,6 +44,7 @@ import {
   describeOrcaConfigError,
   describeSchedulerError,
   describeTelegramConfigError,
+  fetchMaimemoConfig,
   generateOrcaSyncToken,
   isMaskedSecretPlaceholder,
   isValidScheduleTimeHm,
@@ -175,9 +176,12 @@ function MaimemoControlPanel({
   onReloadAll: () => Promise<void>
 }) {
   const [desktopRuntime, setDesktopRuntime] = useState(() => isDesktopBundleBuild())
-  const [credentialMode, setCredentialMode] = useState<"oidc" | "static">(
-    focusStaticKey || current?.authMode === "static_key" ? "static" : "oidc",
-  )
+  const authMode = current?.authModeConfirmed ? current.authMode : null
+  const hasOidcAuth = authMode === "oidc_refresh"
+  const allowStaticKey = authMode === "static_key" || authMode === "none"
+  const hasStaticDbKey = authMode === "static_key" && current?.source === "db"
+  const encryptionConfigured = current?.encryptionConfigured === true
+  const encryptionMissing = hasOidcAuth && !encryptionConfigured
   const [refreshTokenInput, setRefreshTokenInput] = useState("")
   const [apiKeyInput, setApiKeyInput] = useState("")
   const [bookInput, setBookInput] = useState(current?.book ?? "")
@@ -204,16 +208,18 @@ function MaimemoControlPanel({
   }, [])
 
   useEffect(() => {
-    if (!focusStaticKey || busy) return
-    if (credentialMode !== "static") {
-      setCredentialMode("static")
-      setNotice(null)
-      return
-    }
+    if (!focusStaticKey || busy || !allowStaticKey) return
     apiKeyRef.current?.focus({ preventScroll: true })
     apiKeyRef.current?.scrollIntoView({ block: "center" })
     onStaticKeyFocused?.()
-  }, [focusStaticKey, busy, credentialMode, onStaticKeyFocused])
+  }, [focusStaticKey, busy, allowStaticKey, onStaticKeyFocused])
+
+  useEffect(() => {
+    setRefreshTokenInput("")
+    setApiKeyInput("")
+    setClearOidcConfirm(false)
+    setClearKeyConfirm(false)
+  }, [authMode])
 
   useEffect(() => {
     setBookInput(current?.book ?? "")
@@ -221,21 +227,36 @@ function MaimemoControlPanel({
     setCacheSecondsInput(current?.cacheSeconds != null ? String(current.cacheSeconds) : "")
   }, [current?.book, current?.dailyGoal, current?.cacheSeconds])
 
-  const authMode = current?.authMode ?? "none"
-  const encryptionConfigured = current?.encryptionConfigured === true
-  const encryptionMissing = current !== null && !encryptionConfigured
-  const hasOidcAuth = current?.hasRefreshToken === true || authMode === "oidc_refresh"
-  const hasStaticDbKey = current?.source === "db" && Boolean(current?.maskedKey)
+  // A static Key PUT (including the native command) clears any stored OIDC session.
+  async function confirmCurrentAuth() {
+    try {
+      const latest = await fetchMaimemoConfig()
+      if (latest?.authModeConfirmed && latest.authMode === authMode && latest.source === current?.source) return true
+      if (latest) onUpdated(latest)
+      setNotice({ tone: "warn", text: "墨墨授权状态已变化或无法确认，未提交。请刷新后重试。" })
+    } catch (error) {
+      setNotice({ tone: "error", text: describeMaimemoConfigError(error, "无法核实墨墨授权，未提交。请刷新后重试。") })
+    }
+    return false
+  }
+
+  async function finishConfigUpdate(updated: MaimemoConfigPayload | null, success: string | false) {
+    if (updated) onUpdated(updated)
+    setNotice(updated?.authModeConfirmed && success
+      ? { tone: "ok", text: success }
+      : { tone: "warn", text: "无法确认墨墨配置的保存结果，请刷新后核对。" })
+    await onReloadAll()
+  }
 
   async function handleSave(event: FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !authMode) return
     setNotice(null)
     setClearOidcConfirm(false)
     setClearKeyConfirm(false)
 
-    const trimmedRefreshToken = credentialMode === "oidc" ? refreshTokenInput.trim() : ""
-    const trimmedKey = credentialMode === "static" ? apiKeyInput.trim() : ""
+    const trimmedRefreshToken = hasOidcAuth ? refreshTokenInput.trim() : ""
+    const trimmedKey = allowStaticKey ? apiKeyInput.trim() : ""
 
     if (trimmedRefreshToken && isMaskedSecretPlaceholder(trimmedRefreshToken)) {
       setNotice({ tone: "error", text: "不可提交掩码占位符，请留空以保留当前令牌或输入新的 OIDC refresh_token。" })
@@ -310,7 +331,7 @@ function MaimemoControlPanel({
     if (Object.keys(payload).length === 0) {
       setNotice({
         tone: "error",
-        text: credentialMode === "oidc"
+        text: hasOidcAuth
           ? "请先输入 OIDC refresh_token 或修改至少一项配置。"
           : "请先输入新 API Key 或修改至少一项配置。",
       })
@@ -319,19 +340,15 @@ function MaimemoControlPanel({
 
     setBusy("save")
     try {
+      if ((trimmedKey || trimmedRefreshToken) && !await confirmCurrentAuth()) return
       const updated = await updateMaimemoConfig(payload)
       setRefreshTokenInput("")
       setApiKeyInput("")
-      if (updated) onUpdated(updated)
-      setNotice({
-        tone: "ok",
-        text: trimmedRefreshToken
-          ? "OIDC refresh_token 已加密保存，后续将自动续期（旧缓存已失效）。"
-          : trimmedKey
-            ? "墨墨静态 API Key 已保存，旧缓存已失效。"
-            : "墨墨配置已更新。",
-      })
-      await onReloadAll()
+      await finishConfigUpdate(updated, trimmedRefreshToken
+        ? updated?.authMode === "oidc_refresh" && "OIDC refresh_token 已加密保存，后续将自动续期（旧缓存已失效）。"
+        : trimmedKey
+          ? updated?.authMode === "static_key" && updated.source === "db" && "墨墨静态 API Key 已保存，旧缓存已失效。"
+          : "墨墨配置已更新。")
     } catch (error) {
       setNotice({ tone: "error", text: describeMaimemoConfigError(error, "保存墨墨配置失败，请稍后重试。") })
     } finally {
@@ -340,21 +357,17 @@ function MaimemoControlPanel({
   }
 
   async function handleClearOidc() {
-    if (busy) return
+    if (busy || !hasOidcAuth || !clearOidcConfirm) return
     setBusy("clear-oidc")
     setNotice(null)
     try {
+      if (!await confirmCurrentAuth()) return
       const updated = await updateMaimemoConfig({ clearRefreshToken: true })
       setRefreshTokenInput("")
       setClearOidcConfirm(false)
-      if (updated) onUpdated(updated)
-      setNotice({
-        tone: "ok",
-        text: updated?.authMode === "static_key"
-          ? "已清除 OIDC 授权，已回退静态 API Key。"
-          : "已清除 OIDC 授权。",
-      })
-      await onReloadAll()
+      await finishConfigUpdate(updated, updated?.authMode === "static_key"
+        ? "已清除 OIDC 授权，已回退静态 API Key。"
+        : updated?.authMode === "none" && "已清除 OIDC 授权。")
     } catch (error) {
       setNotice({ tone: "error", text: describeMaimemoConfigError(error, "清除 OIDC 授权失败，请稍后重试。") })
     } finally {
@@ -363,19 +376,17 @@ function MaimemoControlPanel({
   }
 
   async function handleClearKey() {
-    if (busy) return
+    if (busy || !hasStaticDbKey || !clearKeyConfirm) return
     setBusy("clear-key")
     setNotice(null)
     try {
+      if (!await confirmCurrentAuth()) return
       const updated = await updateMaimemoConfig({ clearApiKey: true })
       setApiKeyInput("")
       setClearKeyConfirm(false)
-      if (updated) onUpdated(updated)
-      setNotice({
-        tone: "ok",
-        text: updated?.source === "env" ? "已清空 DB Key，已回退环境变量。" : "已清空 DB Key。",
-      })
-      await onReloadAll()
+      await finishConfigUpdate(updated, updated?.source === "env"
+        ? "已清空 DB Key，已回退环境变量。"
+        : updated?.source === "none" && "已清空 DB Key。")
     } catch (error) {
       setNotice({ tone: "error", text: describeMaimemoConfigError(error, "清空 DB Key 失败，请稍后重试。") })
     } finally {
@@ -384,7 +395,7 @@ function MaimemoControlPanel({
   }
 
   async function handleRefreshToken() {
-    if (busy) return
+    if (busy || !hasOidcAuth) return
     setBusy("refresh")
     setNotice(null)
     setClearOidcConfirm(false)
@@ -414,8 +425,8 @@ function MaimemoControlPanel({
   }
 
   async function handleTest() {
-    if (busy) return
-    const oneShotKey = credentialMode === "static" ? apiKeyInput.trim() : ""
+    if (busy || !authMode) return
+    const oneShotKey = allowStaticKey ? apiKeyInput.trim() : ""
     if (oneShotKey && isMaskedSecretPlaceholder(oneShotKey)) {
       setNotice({ tone: "error", text: "不可使用掩码占位符测试，请留空以测试当前已保存配置或输入新密钥。" })
       return
@@ -438,19 +449,20 @@ function MaimemoControlPanel({
   }
 
   async function handleDesktopQuickRefresh() {
-    if (busy) return
+    if (busy || !allowStaticKey || !desktopRuntime) return
     setBusy("desktop-quick-refresh")
     setNotice(null)
     setClearOidcConfirm(false)
     setClearKeyConfirm(false)
-    let outcome: DesktopMaimemoQuickRefreshOutcome
     try {
-      const res = await desktopMaimemoQuickRefresh()
-      outcome = resolveDesktopMaimemoQuickRefreshOutcome(res)
-    } catch (error) {
-      outcome = resolveDesktopMaimemoQuickRefreshErrorOutcome(error)
-    }
-    try {
+      if (!await confirmCurrentAuth()) return
+      let outcome: DesktopMaimemoQuickRefreshOutcome
+      try {
+        const res = await desktopMaimemoQuickRefresh()
+        outcome = resolveDesktopMaimemoQuickRefreshOutcome(res)
+      } catch (error) {
+        outcome = resolveDesktopMaimemoQuickRefreshErrorOutcome(error)
+      }
       if (outcome.shouldClearInput) {
         setApiKeyInput("")
       }
@@ -492,12 +504,14 @@ function MaimemoControlPanel({
   }
 
   async function handleSync() {
-    if (busy) return
+    if (busy || !authMode) return
     setBusy("sync")
     setNotice(null)
     try {
-      await syncMaimemoNow()
-      setNotice({ tone: "ok", text: "已触发墨墨立即同步。" })
+      const result = await syncMaimemoNow()
+      setNotice(result?.status === "ok"
+        ? { tone: "ok", text: "墨墨同步成功。" }
+        : { tone: "error", text: `墨墨同步失败：${formatMaimemoErrorMessage(result?.errorMessage || result?.status || "error")}` })
       await onReloadAll()
     } catch (error) {
       setNotice({ tone: "error", text: describeMaimemoConfigError(error, "墨墨同步失败，请检查配置或稍后重试。") })
@@ -506,12 +520,30 @@ function MaimemoControlPanel({
     }
   }
 
+  if (!authMode) {
+    return (
+      <div className="system-maimemo-panel system-topology-drawer" data-topology-drawer="maimemo">
+        <div className="system-maimemo-panel-head">
+          <strong>墨墨背单词接入控制</strong>
+          <button type="button" className="system-mini-btn" aria-label="收起墨墨面板" onClick={onClose}>
+            <X size={11} aria-hidden="true" />
+          </button>
+        </div>
+        <span role="status">暂时无法确认墨墨授权状态，请刷新后重试。</span>
+        {notice && <span role="status">{notice.text}</span>}
+        {(current?.lastRefreshError || current?.errorMessage) && (
+          <span role="alert">{formatMaimemoErrorMessage(current.lastRefreshError || current.errorMessage)}</span>
+        )}
+      </div>
+    )
+  }
+
   return (
     <form
       className="system-maimemo-panel system-topology-drawer"
       data-maimemo-config-panel="true"
       data-maimemo-auth-mode={authMode}
-      data-maimemo-encryption={encryptionConfigured ? "ok" : "missing"}
+      data-maimemo-encryption={hasOidcAuth ? (encryptionConfigured ? "ok" : "missing") : undefined}
       data-topology-drawer="maimemo"
       onSubmit={(event) => void handleSave(event)}
     >
@@ -525,17 +557,17 @@ function MaimemoControlPanel({
           >
             {formatMaimemoAuthModeLabel(authMode)}
           </span>
-          {encryptionConfigured ? (
+          {hasOidcAuth && encryptionConfigured ? (
             <span className="system-maimemo-enc-badge is-ok" data-maimemo-encryption-badge="ok">
               <ShieldCheck size={10.5} aria-hidden="true" />
               <span>已加密保护</span>
             </span>
-          ) : (
+          ) : encryptionMissing ? (
             <span className="system-maimemo-enc-badge is-warn" data-maimemo-encryption-badge="missing">
               <Lock size={10.5} aria-hidden="true" />
               <span>未配置加密密钥</span>
             </span>
-          )}
+          ) : null}
           <span className="system-maimemo-meta">
             来源：{formatMaimemoSourceLabel(current?.source)}
             {current?.maskedRefreshToken
@@ -561,7 +593,7 @@ function MaimemoControlPanel({
               <span>清除 OIDC 授权</span>
             </button>
           ) : null}
-          {hasStaticDbKey || (!hasOidcAuth && current?.configured) ? (
+          {hasStaticDbKey ? (
             <button
               type="button"
               className="system-mini-btn danger"
@@ -592,10 +624,10 @@ function MaimemoControlPanel({
       ) : null}
 
       {/* OIDC token lifecycle & refresh diagnostics */}
-      {hasOidcAuth || current?.lastRefreshAt || current?.lastRefreshError ? (
+      {hasOidcAuth ? (
         <div className="system-maimemo-oidc-meta tabular-nums" data-maimemo-oidc-meta="true">
           <span>
-            Refresh Token：<strong>{current?.maskedRefreshToken || "未设置"}</strong>
+            Refresh Token：<strong>{current?.maskedRefreshToken || "已设置"}</strong>
           </span>
           <span>
             Access 到期：<strong>{current?.accessTokenExpiresAt ? formatShortDateTime(current.accessTokenExpiresAt) : "未缓存"}</strong>
@@ -616,39 +648,14 @@ function MaimemoControlPanel({
         </div>
       ) : null}
 
-      {/* Mode switcher: OIDC auto-refresh (recommended) vs Static API Key */}
-      <div className="system-maimemo-mode-tabs" role="tablist" aria-label="墨墨凭据录入方式">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={credentialMode === "oidc"}
-          className={`system-maimemo-mode-tab${credentialMode === "oidc" ? " is-active" : ""}`}
-          data-maimemo-tab="oidc"
-          disabled={busy !== ""}
-          onClick={() => {
-            setCredentialMode("oidc")
-            setNotice(null)
-          }}
-        >
-          <span>OIDC 自动续期（推荐 · 90 天自动换新）</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={credentialMode === "static"}
-          className={`system-maimemo-mode-tab${credentialMode === "static" ? " is-active" : ""}`}
-          data-maimemo-tab="static"
-          disabled={busy !== ""}
-          onClick={() => {
-            setCredentialMode("static")
-            setNotice(null)
-          }}
-        >
-          <span>静态 API Key</span>
-        </button>
-      </div>
+      {current?.errorMessage && current.errorMessage !== current.lastRefreshError ? (
+        <div className="system-maimemo-refresh-error" role="alert">
+          <AlertTriangle size={11.5} aria-hidden="true" />
+          <span>{formatMaimemoErrorMessage(current.errorMessage)}</span>
+        </div>
+      ) : null}
 
-      {credentialMode === "static" ? (
+      {allowStaticKey ? (
         <div className="system-maimemo-key-guide">
           {desktopRuntime ? (
             <>
@@ -707,7 +714,7 @@ function MaimemoControlPanel({
         </div>
       ) : null}
       <div className="system-maimemo-fields">
-        {credentialMode === "oidc" ? (
+        {hasOidcAuth ? (
           <label className="system-maimemo-field system-maimemo-field-key">
             <span>OIDC Refresh Token（留空保持当前，提交后立即清空）</span>
             <input
@@ -726,7 +733,7 @@ function MaimemoControlPanel({
           </label>
         ) : (
           <label className="system-maimemo-field system-maimemo-field-key">
-            <span>静态 API Key（留空保持当前，绝不回填掩码）</span>
+            <span>静态 API Key（留空保留，保存新 Key 将替换原授权）</span>
             <input
               ref={apiKeyRef}
               type="password"
@@ -779,7 +786,7 @@ function MaimemoControlPanel({
         </label>
       </div>
 
-      {clearOidcConfirm ? (
+      {hasOidcAuth && clearOidcConfirm ? (
         <div className="system-confirm-bar" role="region" aria-label="确认清除墨墨 OIDC 授权" data-maimemo-clear-oidc-confirm="true">
           <span>确认清除已保存的 OIDC refresh_token 与缓存 Access Token？清除后将停止自动续期并回退静态 Key 或未配置态。</span>
           <div className="system-confirm-actions">
@@ -793,7 +800,7 @@ function MaimemoControlPanel({
         </div>
       ) : null}
 
-      {clearKeyConfirm ? (
+      {hasStaticDbKey && clearKeyConfirm ? (
         <div className="system-confirm-bar" role="region" aria-label="确认清空墨墨 DB Key" data-maimemo-clear-key-confirm="true">
           <span>确认清空 DB 静态 API Key 并立即回退环境变量？</span>
           <div className="system-confirm-actions">
@@ -827,17 +834,18 @@ function MaimemoControlPanel({
           ) : null}
         </div>
         <div className="system-maimemo-buttons">
-          <button
-            type="button"
-            className="system-mini-btn"
-            data-maimemo-refresh-token="true"
-            disabled={busy !== "" || !hasOidcAuth}
-            title={hasOidcAuth ? "立即执行一次 OIDC Token 刷新" : "配置 OIDC refresh_token 后可用"}
-            onClick={() => void handleRefreshToken()}
-          >
-            <RotateCw size={11} className={busy === "refresh" ? "spin" : undefined} aria-hidden="true" />
-            <span>{busy === "refresh" ? "刷新中…" : "立即刷新 Token"}</span>
-          </button>
+          {hasOidcAuth ? (
+            <button
+              type="button"
+              className="system-mini-btn"
+              data-maimemo-refresh-token="true"
+              disabled={busy !== ""}
+              onClick={() => void handleRefreshToken()}
+            >
+              <RotateCw size={11} className={busy === "refresh" ? "spin" : undefined} aria-hidden="true" />
+              <span>{busy === "refresh" ? "刷新中…" : "立即刷新 Token"}</span>
+            </button>
+          ) : null}
           <button type="button" className="system-mini-btn" disabled={busy !== ""} onClick={() => void handleTest()}>
             <Zap size={11} aria-hidden="true" />
             <span>{busy === "test" ? "测试中…" : "测试连通"}</span>
