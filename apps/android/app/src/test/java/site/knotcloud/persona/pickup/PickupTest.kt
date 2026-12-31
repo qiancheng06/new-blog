@@ -9,19 +9,20 @@ import javax.crypto.KeyGenerator
 class PickupTest {
   private val now = Instant.parse("2026-12-31T18:59:00Z").toEpochMilli()
   private val source = "com.cainiao.wireless"
-  private val ready = PickupBook(true, setOf(source), true)
+  private val ready = PickupBook(true, mapOf(source to "synthetic-cert"), true)
   private val parcel = "包裹已到达东门菜鸟驿站，取件码：3-12-4567"
   private val meal = "餐品已送达南门外卖柜。取餐号 A17"
-  private fun PickupBook.post(text: String, posted: Long = now) = receive(source, true, posted, now) { text }
+  private fun PickupBook.post(text: String, posted: Long = now) = receive(source, true, posted, now, { "synthetic-cert" }) { text }
 
   @Test fun rejectsBeforeReadingBody() {
     for ((book, pkg, allowed) in listOf(
       Triple(PickupBook(), source, true), Triple(ready, source, false),
       Triple(ready, "me.ele", true), Triple(ready, "com.cainiao.wireless.other", true),
-      Triple(ready.copy(sources = setOf("com.tencent.mm")), "com.tencent.mm", true),
+      Triple(ready.copy(pins = mapOf("com.tencent.mm" to "synthetic-cert")), "com.tencent.mm", true),
     )) {
-      assertEquals(book, book.receive(pkg, allowed, now, now) { error("body accessed") })
+      assertEquals(book, book.receive(pkg, allowed, now, now, { error("signer queried") }) { error("body accessed") })
     }
+    assertEquals(ready, ready.receive(source, true, now, now, { "wrong-cert" }) { error("body accessed") })
     assertTrue(ready.post("").items.isEmpty())
     assertTrue(ready.post("快递已到，详情请打开应用").items.isEmpty())
   }
@@ -84,10 +85,10 @@ class PickupTest {
   @Test fun revokeDropsAutomaticButRetainsExplicitImport() {
     val book = ready.post(parcel).merge(PickupParser.read(meal), null, now, now)
     for (next in listOf(book.refresh(now, false), book.copy(enabled = false).refresh(now, true),
-      book.copy(sources = emptySet()).refresh(now, true))) {
+      book.copy(pins = emptyMap()).refresh(now, true))) {
       assertFalse(next.enabled)
       assertTrue(next.items.single().value.food)
-      next.refresh(now, true).receive(source, true, now, now) { error("unexpected restart") }
+      next.refresh(now, true).receive(source, true, now, now, { "synthetic-cert" }) { error("unexpected restart") }
     }
     ready.post(parcel).refresh(now, false).notifyDue(now, false) { error("revoked") }
     assertNull(PickupBook().nextWake(now))

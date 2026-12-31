@@ -3,6 +3,7 @@ package site.knotcloud.persona.pickup
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.os.Process
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -19,7 +20,7 @@ class PickupListener : NotificationListenerService() {
     @Volatile private var connected: PickupListener? = null
 
     internal fun bind(context: Context) {
-      if (context.listenerGranted()) requestRebind(ComponentName(context, PickupListener::class.java))
+      if (connected == null && context.listenerGranted()) requestRebind(ComponentName(context, PickupListener::class.java))
     }
 
     internal fun stopListening() {
@@ -31,45 +32,66 @@ class PickupListener : NotificationListenerService() {
 
   override fun onListenerConnected() {
     connected = this
+    val app = applicationContext
     scope.launch {
-      runCatching { PickupStore.update(applicationContext) }.onFailure { stopListening() }
+      runCatching { PickupStore.update(app) }.onFailure { PickupRoutes.reconcile(app, false, app.listenerGranted()) }
     }
   }
 
-  override fun onListenerDisconnected() {
-    if (connected === this) connected = null
-    scope.launch { runCatching { PickupStore.update(applicationContext) } }
+  private fun disconnect() {
+    if (connected !== this) return
+    connected = null
+    val app = applicationContext
+    // The service may be destroyed immediately after revocation. Retain only the app, never the event.
+    CoroutineScope(Dispatchers.IO).launch {
+      if (!app.listenerGranted()) {
+        PickupRoutes.reconcile(app, false, false)
+        runCatching { PickupStore.update(app) }
+      }
+    }
   }
 
+  override fun onListenerDisconnected() = disconnect()
+
   override fun onDestroy() {
-    if (connected === this) connected = null
+    disconnect()
     scope.cancel()
     super.onDestroy()
   }
 
   override fun onNotificationPosted(event: StatusBarNotification) {
+    if (connected !== this) return
     val source = event.packageName
-    if (connected !== this || source !in deliveryApps || event.user != Process.myUserHandle()) return
+    val n = event.notification
+    if (!eligibleNotice(event.user == Process.myUserHandle(), Build.VERSION.SDK_INT >= 29 && source != event.opPkg,
+        n.flags and Notification.FLAG_GROUP_SUMMARY != 0, n.category, n.channelId.orEmpty())) return
+    val app = applicationContext
+    fun live() = connected === this
     scope.launch {
+      // The two branches are disjoint. Body access is lazy and follows the live permission,
+      // business switch, exact package, channel and current signing certificate checks.
       runCatching {
-        PickupStore.update(applicationContext) { book, now, granted ->
-          if (connected !== this@PickupListener) book
-          else book.receive(source, granted, event.postTime, now) {
-            // No extras, views, actions, history or active notification scans before admission.
-            val n = event.notification
-            if (n.category in setOf(Notification.CATEGORY_MESSAGE, Notification.CATEGORY_CALL,
-                Notification.CATEGORY_EMAIL, Notification.CATEGORY_SOCIAL) ||
-              n.flags and Notification.FLAG_GROUP_SUMMARY != 0 ||
-              n.extras.containsKey(Notification.EXTRA_MESSAGES)) return@receive ""
-            val parts = listOfNotNull(
-              n.extras.getCharSequence(Notification.EXTRA_TITLE),
-              n.extras.getCharSequence(Notification.EXTRA_TEXT),
-              n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT),
-            ) + n.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty()
-            if (parts.sumOf { it.length.toLong() } > 8192) "" else parts.distinct().joinToString("。")
+        if (source in deliveryApps) {
+          PickupStore.update(app) { book, now, granted ->
+            book.receive(source, granted && live(), event.postTime, now, { app.signer(source) }) {
+              if (!live() || !app.listenerGranted()) return@receive ""
+              n.parts()?.let { (title, body) -> "$title。$body" }.orEmpty()
+            }
           }
+        } else {
+          PickupRoutes.dispatchBank(app, source, n.channelId.orEmpty(), event.key, event.postTime,
+            ::live) { n.parts() }
         }
-      }.onFailure { stopListening() }
+      }
     }
   }
+}
+
+private fun Notification.parts(): Pair<String, String>? {
+  if (extras.containsKey(Notification.EXTRA_MESSAGES) || extras.containsKey(Notification.EXTRA_MESSAGING_PERSON)) return null
+  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+  val parts = listOfNotNull(extras.getCharSequence(Notification.EXTRA_TEXT),
+    extras.getCharSequence(Notification.EXTRA_BIG_TEXT)) + extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty()
+  if (title.length + parts.sumOf { it.length.toLong() } > 8191) return null
+  return title to parts.map { it.toString() }.distinct().joinToString("。")
 }

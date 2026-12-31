@@ -8,8 +8,6 @@ import android.content.IntentFilter
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +19,8 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -201,19 +201,27 @@ internal fun PickupContent(
 @Composable
 private fun PickupSettings(state: PickupView, edit: EditPickup, open: (String) -> Unit, clear: () -> Unit) {
   val book = state.book
+  val app = LocalContext.current.applicationContext
+  val scope = rememberCoroutineScope()
+  var unavailable by remember { mutableStateOf<String?>(null) }
   Text("通知读取", style = MaterialTheme.typography.titleSmall)
-  Text("系统授权范围包括其他应用的通知正文。Today 只解析下方勾选应用的新通知，原文和截图不保存，取件码加密留在本机。关闭识别、撤权或取消勾选会移除对应自动记录。",
+  Text("系统授权包括其他应用的通知正文，撤权会停止全部通知识别。取件仅解析下方勾选应用的新通知，原文和截图不保存，号码加密留在本机。关闭识别、撤权或取消勾选会移除对应自动记录。",
     style = MaterialTheme.typography.bodySmall)
   FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     deliveryApps.forEach { (pkg, name) ->
       val chosen = pkg in book.sources
       FilterChip(chosen, {
-        edit { current, _, _ ->
-          current.copy(sources = if (chosen) current.sources - pkg else current.sources + pkg)
+        scope.launch {
+          val pin = if (chosen) null else withContext(Dispatchers.IO) { app.signer(pkg) }
+          unavailable = if (pin == null && !chosen) name else null
+          if (unavailable == null) edit { current, _, _ ->
+            current.copy(pins = if (pin == null) current.pins - pkg else current.pins + (pkg to pin))
+          }
         }
       }, { Text(name) })
     }
   }
+  unavailable?.let { Text("$it 未安装或签名不可验证，未添加。", color = MaterialTheme.colorScheme.error) }
   TextButton({ open(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }) {
     Text(if (state.granted) "已授权 · 去系统撤销" else "未授权 · 打开系统通知读取设置")
   }

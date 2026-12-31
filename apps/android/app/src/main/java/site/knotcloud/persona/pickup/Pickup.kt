@@ -92,10 +92,11 @@ internal data class Pickup(
 @Serializable
 internal data class PickupBook(
   val enabled: Boolean = false,
-  val sources: Set<String> = emptySet(),
+  val pins: Map<String, String> = emptyMap(),
   val reminders: Boolean = false,
   val items: List<Pickup> = emptyList(),
 ) {
+  val sources get() = pins.keys
   fun accepts(source: String, granted: Boolean) = enabled && granted && source in sources && source in deliveryApps
 
   fun refresh(now: Long, granted: Boolean) = copy(
@@ -103,8 +104,9 @@ internal data class PickupBook(
     items = items.filter { it.expires > now && (it.source == null || accepts(it.source, granted)) },
   )
 
-  fun receive(source: String, granted: Boolean, posted: Long, now: Long, read: () -> String): PickupBook {
+  fun receive(source: String, granted: Boolean, posted: Long, now: Long, signer: () -> String?, read: () -> String): PickupBook {
     if (!accepts(source, granted) || posted <= 0 || posted > now + MINUTE) return this
+    if (pins.getValue(source) != signer()) return this
     return merge(PickupParser.read(read()), source, minOf(now, posted), now)
   }
 

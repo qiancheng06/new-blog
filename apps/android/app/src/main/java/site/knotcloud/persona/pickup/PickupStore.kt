@@ -88,7 +88,7 @@ internal object PickupStore {
         revision.value++
       }
       if (next != saved) commit(next)
-      if (!next.enabled) PickupListener.stopListening()
+      PickupRoutes.reconcile(app, next.enabled, access)
       if (!next.reminders || silent || !canNotify ||
         next.items.none { it.completed == null && it.delivered }) app.cancelPickup()
       val delivered = next.notifyDue(now, silent || !canNotify) { app.postPickup() }
@@ -105,7 +105,7 @@ internal object PickupStore {
   suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
     val app = context.applicationContext
     synchronized(this@PickupStore) {
-      PickupListener.stopListening()
+      PickupRoutes.reconcile(app, false, app.listenerGranted())
       app.cancelPickup()
       app.schedulePickup(PickupBook(), System.currentTimeMillis())
       check(prefs(app).edit().clear().commit())

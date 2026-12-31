@@ -4,7 +4,7 @@
 
 ## 集成人操作
 
-1. 把 service.xml 的单个 service 放入现有 application。不要注册另一份分享 Activity 或监听服务。app/build.gradle.kts 最后添加如下行。
+1. 把 service.xml 的单个 service 放入现有 application，queries.xml 的 queries 放在 manifest 直接子级，已有 queries 则合并 package。不要注册另一份分享 Activity 或监听服务。app/build.gradle.kts 最后添加如下行。
 
 ```kotlin
 apply(from = "src/main/java/site/knotcloud/persona/pickup/pickup.gradle")
@@ -28,6 +28,16 @@ pendingPickup?.let { input ->
 ```
 
 4. 切换本机使用者、断开或清除设备数据时，在已有 IO 清理路径调用 `PickupStore.clear(context)`。手动清除可在设置完成，即使密文失效也可执行。清除只影响本机取件，系统授权由用户在通知读取设置中另行撤销。
+
+## 唯一通知入口与可选记账适配器
+
+服务类为 `site.knotcloud.persona.pickup.PickupListener`。取件只允许列表中用户勾选的包，勾选时固定当前安装签名，后续逐次比对。这是首次选择信任，不是厂商证书目录。不能验证、多签名或换签一律跳过，需用户核实安装来源后重新选择。不要添加 QUERY_ALL_PACKAGES。
+
+没有记账团队的实现时无需初始化。接入时由现有 Application.onCreate 调用 `PickupRoutes.installFinance(route)`，保证系统冷启服务也安装同一适配器。接口在 PickupRoutes.kt。
+
+- `FinanceNotificationRoute.sources(context)` 同步返回用户已明确开启且选择的可信银行来源列表，其余情况返回空列表。每个 TrustedBankSource 来自记账团队已验证的银行包名、签名证书 SHA-256（64 位十六进制，无冒号）和可核验渠道 ID 集合。空集合只用于已可信且没有可靠渠道标识的银行。由集成人为这些包补精确 queries。禁止用用户任意输入的包名或首次安装签名当银行信任依据。
+- 提交银行开关、来源变更及从授权设置返回时，调用 `PickupRoutes.financeChanged(context)`（suspend）。关闭一方不关闭另一方，系统撤权影响双方。记账适配器自行持有其默认关闭的开关，撤权时应停用，并由用户重新确认。调用方先释放自己的锁，再通知入口。回调在后台线程同步执行，不得反调入口或取件存储。
+- `onNotification(context, event)` 仅在内存中观察，不能存储或转发通知键、标题与正文，不能直接记账。重复更新、字段缺失和入账判断由记账模块负责。`clearPending(context)` 必须幂等，仅清理未确认的临时观察；不得清理账本。入口不访问其他用户、对话类通知、聚合摘要、已知私密渠道、微信或支付宝。系统没有可靠的正文前验证码标志，无法验证为业务来源的包或渠道不要开通，正文出现敏感词时再整条丢弃。
 
 ## 行为及验证边界
 
