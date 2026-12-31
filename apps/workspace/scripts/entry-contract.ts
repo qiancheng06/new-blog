@@ -9904,6 +9904,13 @@ assert(
     buildReminderActionPath(rawSpecialReminderKey),
     { action: "snooze", snoozeMinutes: 15 },
   )
+  const nativeItem = normalizeRemindersFeed({ due: [{
+    reminderKey: "todo:v:video:2", deliveryKey: "todo:v:video:2@2027-01-01T02:00:00Z", sourceKind: "todo",
+    title: "待看视频", body: "打开今日查看", effectiveFireAt: "2027-01-01T02:00:00Z",
+    scheduledAt: "2027-01-01T01:00:00Z", targetRoute: "/", severity: "normal",
+  }] }).due[0]
+  assert(nativeItem?.key === "todo:v:video:2" && nativeItem.triggerAt === "2027-01-01T02:00:00Z"
+    && nativeItem.dueAt === "2027-01-01T01:00:00Z" && nativeItem.targetRoute === "/", "Mobile reminder DTO must reach the bell")
   const mappedReminderPrefs = mapWorkspacePathToDesktopMobilePath("PUT", "/api/reminders/preferences", {
     enabled: true,
     todoReminderTime: "08:30",

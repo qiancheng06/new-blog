@@ -215,20 +215,20 @@ export function normalizeReminderPreferences(raw: unknown): ReminderPreferences 
 
 export function normalizeReminderItem(raw: unknown): ReminderItem | null {
   if (!isPlainObject(raw)) return null
-  const key = toCleanString(raw.key ?? raw.id)
+  const key = toCleanString(raw.reminderKey ?? raw.key ?? raw.id)
   const title = toCleanString(raw.title)
   if (!key || !title) return null
 
-  const source = (toCleanString(raw.source) || "todo") as ReminderSource
+  const source = (toCleanString(raw.sourceKind ?? raw.source) || "todo") as ReminderSource
   const summary = toCleanString(raw.summary ?? raw.body ?? raw.description)
-  const triggerAt = toCleanString(raw.triggerAt ?? raw.dueAt ?? raw.remindAt)
-  const dueAt = toCleanString(raw.dueAt ?? raw.triggerAt) || null
+  const triggerAt = toCleanString(raw.effectiveFireAt ?? raw.fireAt ?? raw.triggerAt ?? raw.dueAt ?? raw.remindAt)
+  const dueAt = toCleanString(raw.scheduledAt ?? raw.dueAt ?? raw.triggerAt) || null
   const targetRoute = sanitizeReminderTargetRoute(
     typeof raw.targetRoute === "string" ? raw.targetRoute : null,
     source,
   )
   const status = toCleanString(raw.status) || "due"
-  const rawPriority = toCleanString(raw.priority).toLowerCase()
+  const rawPriority = toCleanString(raw.severity ?? raw.priority).toLowerCase()
   const priority: ReminderPriority =
     rawPriority === "high" || rawPriority === "urgent"
       ? "high"

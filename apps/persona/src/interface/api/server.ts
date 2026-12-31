@@ -1,5 +1,6 @@
 import { effectiveOrcaSyncToken, orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
 import { schedulers, runScheduler, updateScheduler } from "../../application/schedulers.js"
+import { listVideos, saveVideo, updateVideo, VideoError } from "../../application/life-videos.js"
 import {
   applyReminderAction,
   getReminders,
@@ -130,6 +131,8 @@ import {
   TodoConflictError,
   TodoNotFoundError,
   TodoValidationError,
+  confirmLifeTodo,
+  deferLifeTodo,
   changeTodoStatus,
   createTodo,
   getTodo,
@@ -835,9 +838,13 @@ function handleTodoById(id: string, res: ServerResponse) {
 }
 
 async function handleTodoCreate(req: IncomingMessage, res: ServerResponse) {
-  const parsed = await readJsonObject<{ title?: unknown; dueDate?: unknown; projectId?: unknown }>(req, res)
+  const parsed = await readJsonObject(req, res)
   if (!parsed) return
   try {
+    if ("lifeKind" in parsed) {
+      const result = confirmLifeTodo(parsed)
+      return json(res, result.created ? 201 : 200, result)
+    }
     const result = createTodo({ title: parsed.title ?? "", dueDate: parsed.dueDate, projectId: parsed.projectId })
     json(res, 201, { eventId: result.event.id, todo: result.todo })
   } catch (err) {
@@ -1015,6 +1022,7 @@ async function handleTodoChange(req: IncomingMessage, id: string, res: ServerRes
     return json(res, 400, { error: "supply reason and exactly one of status or projectId" })
   }
   try {
+    if (operation === "defer") return json(res, 200, deferLifeTodo(id, parsed))
     const result = operation === "project" || (operation === "patch" && "projectId" in parsed)
       ? assignTodoProject({ id, projectId: parsed.projectId ?? null, reason: parsed.reason })
       : changeTodoStatus({ id, status: parsed.status, reason: parsed.reason })
@@ -1293,6 +1301,21 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       return await handleProfileAvatar(req, res, url)
     }
     deviceData.add(res)
+    if (route === "/life/videos") {
+      if (method === "GET") return json(res, 200, { items: listVideos() })
+      if (method === "POST") {
+        const body = await readJsonObject(req, res)
+        if (!body) return
+        const result = saveVideo(body)
+        return json(res, result.created ? 201 : 200, result)
+      }
+    }
+    const video = /^\/life\/videos\/([^/]+)$/.exec(route)
+    if (video && method === "PATCH") {
+      const body = await readJsonObject(req, res)
+      if (body) return json(res, 200, { item: updateVideo(video[1], body) })
+      return
+    }
     if (route === "/reviews/daily" && method === "GET") return handleDailyReview(url, res, true)
     if (route === "/calendar/tags" && method === "GET") return json(res, 200, { tags: listCalendarTags() })
     if (route === "/captures" && method === "GET") return handleCaptures(url, res)
@@ -1307,6 +1330,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     }
     return await handleSharedRoutes(req, res, url, route, apiListening, device.platform)
   } catch (err) {
+    if (err instanceof VideoError) return json(res, err.status, { error: err.message })
     if (err instanceof MobileDeviceValidationError) return json(res, 400, { error: err.message })
     if (err instanceof MobileDeviceNotFoundError) return json(res, 404, { error: err.message })
     if (err instanceof CalendarValidationError) return handleCalendarError(err, res)
@@ -1762,7 +1786,7 @@ async function handleSharedRoutes(
     if (device && route === "/daily-summaries/generate") return handleDailySummaryGeneration(req, res, device)
     const project = /^\/projects\/([^/]+)\/(details|state)$/.exec(route)
     if (project) return handleProjectChange(req, project[1], res, project[2], actor)
-    const todo = /^\/todos\/([^/]+)\/(state|project)$/.exec(route)
+    const todo = /^\/todos\/([^/]+)\/(state|project|defer)$/.exec(route)
     if (todo) return handleTodoChange(req, todo[1], res, todo[2])
     const review = /^\/memory\/proposals\/([^/]+)\/(review|approve|reject)$/.exec(route)
     if (review && (device || review[2] === "review")) {
@@ -2084,6 +2108,7 @@ function handleDailyReview(url: URL, res: ServerResponse, device: boolean) {
       limit: readNumber(url, "limit"),
       captureOffset: readNumber(url, "captureOffset"),
       proposalOffset: readNumber(url, "proposalOffset"),
+      lifeDate: url.searchParams.get("lifeDate") ?? undefined,
     }, device))
   } catch (err) {
     handleDailySummaryError(err, res)

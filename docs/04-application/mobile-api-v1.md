@@ -407,6 +407,23 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 
 仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
 
+## 生活事项与待看
+
+以下路径相对 `/api/mobile/v1`，依靠现有配对设备 Bearer，设备共享同一个 Persona 实例的个人数据，不接受客户端指定用户。使用本机原生请求，响应禁止缓存。服务端不主动访问任何视频站点。
+
+| 操作 | 请求和结果 |
+| --- | --- |
+| 确认生活事项 | `POST /todos` 只传 `{lifeKind,dueDate,requestId}`。类别限 `message / parcel / meal / departure / bill / reading`，日期为 YYYY-MM-DD。服务端生成固定标题。请求标识为不含原文的小写 UUID 或 64 位小写十六进制，手动快捷项使用 `daily` 按初始日期归并。同类别同键重放返回当前状态，变更初始参数返回 409。首次 201、重复 200，均返回 `{todo,eventId,created}`，待办含 `life_kind`。 |
+| 顺延 | `POST /todos/:id/defer` 传 `{from,dueDate}`，必须是当前开放生活待办、匹配原日期且新日期更晚。追加不可变审计，原位改期。成功 200 返回 `{todo,eventId}`，状态或原日期过期返回 409，请重读。完成沿用 `/state`。 |
+| 晚间回顾 | `GET /reviews/daily?date=YYYY-MM-DD&lifeDate=YYYY-MM-DD` 可按需附带 `life:{date,completed,deferred}`。仅生活回顾按上海 03:00 切日。 |
+| 列表 | `GET /life/videos` 返回 `{items:VideoItem[]}`。 |
+| 保存 | `POST /life/videos` 直接传 VideoDraft，首次 201、重复 200，均返回 `{item,created}`。同一视频不覆盖、不自动恢复。 |
+| 修改 | `PATCH /life/videos/:id` 传当前 `revision` 和至少一个 `title / purpose / remindAt / status` 字段，返回 200 `{item}`。省略时间保持，显式 null 取消。过期版本 409 须重读，非法 400，缺失 404。 |
+
+VideoDraft 为 `{platform:"bilibili"|"douyin",url,title,purpose:"study"|"leisure",remindAt:string|null}`。名称为 1–200 字的非敏感内容，时间为 UTC ISO 8601（Z），客户端按上海时区显示。VideoItem 另有 UUID `id`、`videoKey`、`status:"pending"|"done"`、从 1 开始的 `revision` 和 UTC `completedAt`（未完成为 null）。仅支持官方 HTTPS 视频路径，B 站按 `bilibili:BV号:p整数` 保留大小写，默认 P1，时间定位 t 不影响身份。抖音按 `douyin:数字ID`。短链 `b23.tv` 和 `v.douyin.com` 使用 `short:` 加去跟踪、去片段、去尾斜线的完整地址，保留路径大小写，不展开跳转，不保证长短链互认。
+
+待看不复制为另一个待办或日程。未完成且有提醒时刻的记录投影为 `todo` 来源，受待办开关、全局开关和免打扰控制，目标路由 `/`。通知只显示通用文案。改期、取消、完成停止旧投影，显式恢复沿用原时间或同时指定新时间，修改名称和用途保留原提醒状态。各设备按现有同步周期撤下旧投影，离线时无法保证立即撤消。
+
 ## 统一智能提醒（Web / Windows / Android 共享契约）
 
 Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确定性提醒投影、状态与偏好接口，全部响应固定返回 `Cache-Control: no-store`。**Windows 与 Android 配对设备均拥有完整读写权限**（不受管理面 `windows_required` 限制）。M 必须提供单个有效配对 Bearer（缺失、无效、过期或吊销返回 `401`），不受信任的浏览器 Origin 返回 `403`；W 复用工作台网关与 `PERSONA_ALLOWED_ORIGINS` 并拒绝设备 Bearer 与 `http://tauri.localhost`（`403`）。Tauri 仅可通过 `M` 访问 `/reminders`（`GET`）、`/reminders/:key/action`（`POST`）和 `/reminders/preferences`（`PUT`）及对应 `OPTIONS` 预检。

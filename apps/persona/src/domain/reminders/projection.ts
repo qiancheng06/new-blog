@@ -187,6 +187,19 @@ function collectTodoCandidates(prefs: ReminderPreferences): ReminderCandidate[] 
     })
   }
 
+  // Exact-time watch tasks use the same preference, action and delivery pipeline.
+  // Editing the title must not resurrect a dismissed occurrence.
+  for (const { id, fireAt, revision } of query<{ id: string; fireAt: string; revision: number }>(
+    `SELECT id, remind_at AS fireAt, reminder_revision AS revision FROM life_videos
+     WHERE completed_at IS NULL AND remind_at IS NOT NULL`,
+  )) {
+    const occurrenceKey = "video:" + revision
+    candidates.push({
+      reminderKey: `todo:${id}:${occurrenceKey}`, sourceKind: "todo", sourceId: id, occurrenceKey,
+      title: "待看视频", body: "打开今日查看", scheduledAt: fireAt, fireAt, fireAtMs: Date.parse(fireAt),
+      sourceEndMs: null, expiresAfterLookback: false, targetRoute: "/", severity: "normal",
+    })
+  }
   return candidates
 }
 

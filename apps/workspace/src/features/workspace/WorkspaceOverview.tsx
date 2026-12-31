@@ -7,6 +7,9 @@ import { ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronDown, ChevronLeft, Ch
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import { HOTKEY_FOCUS_TODO_EVENT } from "@/features/hotkeys/hotkeys"
+import { LifeQuickAdd, useLifeDay } from "@/features/life/LifeTodos"
+import { deferLifeTodo } from "@/features/life/lifeTodoApi"
+import lifeStyles from "@/features/life/life.module.css"
 import {
   fetchOrcaSnapshot,
   shouldRenderHomeOrcaSection,
@@ -51,6 +54,7 @@ import {
   getCalendarEventLocalDateKeys,
   isCalendarEventOnLocalDate,
   isCalendarEventUpcoming,
+  shiftLocalDateKey,
   toLocalDateKey,
 } from "./dateUtils"
 import {
@@ -217,17 +221,23 @@ export function WorkspaceOverview() {
     : 0
 
   const todayKey = now ? toLocalDateKey(now) : ""
+  const studyDay = useLifeDay()
+  const lifeAdd = studyDay && <LifeQuickAdd today={studyDay} onSaved={message => {
+    setFeedbackError("")
+    setFeedback(message)
+  }} />
 
   const { open, waiting } = useMemo(() => {
     const openItems = runtimeTodos
-      .filter((todo) => todo.status === "open")
+      .filter((todo) => todo.status === "open" &&
+        (!studyDay || !todo.life_kind || !todo.due_date || todo.due_date <= studyDay))
       .sort((a, b) => (a.due_date || "9999-99-99").localeCompare(b.due_date || "9999-99-99"))
     const waitingItems = runtimeTodos.filter((todo) => todo.status === "waiting")
     return {
       open: openItems,
       waiting: waitingItems,
     }
-  }, [runtimeTodos])
+  }, [runtimeTodos, studyDay])
 
   const runtimeErrorBanner = runtimeErrors.projects && runtimeErrors.todos
     ? "Persona API 未连接，暂无法读取待办。"
@@ -268,6 +278,20 @@ export function WorkspaceOverview() {
     } finally {
       setBusyTodoId(null)
     }
+  }
+
+  async function handleDefer(todo: RuntimeTodo) {
+    if (!studyDay || busyTodoId) return
+    setBusyTodoId(todo.id)
+    setFeedback("")
+    setFeedbackError("")
+    try {
+      const next = await deferLifeTodo(todo, shiftLocalDateKey(studyDay, 1))
+      setFeedback(`${next.title} · 已顺延至 ${next.due_date}`)
+    } catch {
+      setFeedbackError("未能确认顺延，正在刷新待办。若仍未改期，请重试。")
+      await refreshRuntime()
+    } finally { setBusyTodoId(null) }
   }
 
   async function handleCancelTodo(todo: RuntimeTodo) {
@@ -560,9 +584,15 @@ export function WorkspaceOverview() {
               <Check size={9} aria-hidden="true" />
             </button>
             <Link href="/plan?tab=actions" title={todo.title}>{todo.title}</Link>
-            <time className={`today-due-pill ${todayKey && todo.due_date && todo.due_date < todayKey ? "overdue-time" : ""}`}>
-              {todo.due_date ? todo.due_date.slice(5) : "未排期"}
-            </time>
+            <span>
+              {studyDay && todo.life_kind && todo.due_date && (
+                <button type="button" className={lifeStyles.action} disabled={Boolean(busyTodoId)}
+                  aria-label={`顺延到明天：${todo.title}`} onClick={() => void handleDefer(todo)}>延至明天</button>
+              )}
+              <time className={`today-due-pill ${todayKey && todo.due_date && todo.due_date < (todo.life_kind && studyDay || todayKey) ? "overdue-time" : ""}`}>
+                {todo.due_date ? todo.due_date.slice(5) : "未排期"}
+              </time>
+            </span>
           </li>
         ))}
       </ul>
@@ -678,6 +708,7 @@ export function WorkspaceOverview() {
                     </div>
                     <div className="today-card-head-tools">
                       {renderMoveColumnButton("todos", col)}
+                      {lifeAdd}
                       <Link href="/plan?tab=actions" className="text-button">
                         全部<ChevronRight size={12} aria-hidden="true" />
                       </Link>
@@ -1068,6 +1099,7 @@ export function WorkspaceOverview() {
                     <div className="today-card-title">
                       <h2>今日待办</h2>
                       <span className="today-count-pill">{open.length}</span>
+                      {lifeAdd}
                     </div>
                     <Link href="/plan?tab=actions" className="text-button">
                       全部<ChevronRight size={12} aria-hidden="true" />

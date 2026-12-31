@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto"
+import { parseObject } from "../domain/event/feed.js"
 import { DAILY_SUMMARY_PROMPT } from "../ai-runtime/prompts/daily-summary.js"
 import { getEventsBetween, insertEvent, type EventRow } from "../domain/event/store.js"
 import { createDailyNoteExportedEvent, createDailySummaryReadyEvent } from "../domain/event/types.js"
@@ -240,6 +241,7 @@ function buildDailySummaryContext(
 }
 
 function isSummarizableEvent(event: EventRow): boolean {
+  if (event.type === "todo" && parseObject(event.metadata)?.life_kind) return false
   return SUMMARY_EVENT_TYPES.has(event.type) && (
     event.source === "telegram" ||
     event.source === "web" ||

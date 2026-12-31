@@ -45,6 +45,7 @@ import {
   type WorkspaceTheme,
 } from "@/features/workspace/appearance"
 import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
+import { useLifeShortcut } from "@/features/life/LifeTodos"
 import {
   desktopGetPreferences,
   desktopUpdatePreferences,
@@ -69,6 +70,7 @@ const REMINDER_LEAD_OPTIONS = [0, 5, 10, 15, 30, 60] as const
 export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
   const { settings, setSettings, online, refreshHealth } = useAiConsole()
   const { isDesktop, session, unpairDesktop } = useDesktopSession()
+  const lifeShortcut = useLifeShortcut()
   const runtimeExternallyManaged = process.env.NEXT_PUBLIC_PERSONA_RUNTIME_MODE === "external" || isDesktop
   const [appearance, setAppearance] = useState<WorkspaceAppearanceConfig>(defaultWorkspaceAppearance)
   const [runtimeAction, setRuntimeAction] = useState<"start" | "stop" | null>(null)
@@ -700,6 +702,19 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
           </>
         )}
       </section>
+
+      {isDesktop && (
+        <section className="ai-settings-panel" aria-label="生活待办设置">
+          <div className="reminder-pref-row">
+            <div className="reminder-pref-info">
+              <strong>今日快捷添加生活待办</strong>
+              <small>仅本机显示「＋生活」。已确认的事项沿用待办提醒和免打扰，关闭入口不影响已有待办。</small>
+              {lifeShortcut.error && <small role="alert">本机设置无法保存，请检查存储权限。</small>}
+            </div>
+            <InlineToggle label="今日快捷添加生活待办" checked={lifeShortcut.enabled} onChange={lifeShortcut.update} />
+          </div>
+        </section>
+      )}
 
       <div className="ai-settings-page-grid">
         <section className="ai-settings-panel">

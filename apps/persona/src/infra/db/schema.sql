@@ -319,6 +319,21 @@ CREATE TABLE IF NOT EXISTS todos (
 CREATE INDEX IF NOT EXISTS idx_todos_status_due
   ON todos(status, due_date ASC, created_at DESC);
 
+-- A Persona database is single-owner. All paired clients share a video identity.
+CREATE TABLE IF NOT EXISTS life_videos (
+  id TEXT PRIMARY KEY,
+  video_key TEXT NOT NULL UNIQUE,
+  platform TEXT NOT NULL CHECK (platform IN ('bilibili','douyin')),
+  url TEXT NOT NULL,
+  title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 200),
+  purpose TEXT NOT NULL CHECK (purpose IN ('study','leisure')),
+  remind_at TEXT,
+  completed_at TEXT,
+  revision INTEGER NOT NULL DEFAULT 1,
+  reminder_revision INTEGER NOT NULL DEFAULT 1,
+  event_id TEXT NOT NULL REFERENCES events(id)
+);
+
 CREATE TABLE IF NOT EXISTS profile (
   id TEXT PRIMARY KEY,
   pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),

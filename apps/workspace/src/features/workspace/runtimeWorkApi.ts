@@ -75,6 +75,7 @@ export interface ProjectProgressPageResponse {
 }
 
 export interface RuntimeTodo {
+  life_kind?: string
   id: string
   project_id: string | null
   title: string

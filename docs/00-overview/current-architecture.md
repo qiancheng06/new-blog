@@ -1,5 +1,7 @@
 # Persona Workspace 当前架构
 
+[生活事项与待看](../04-application/mobile-api-v1.md#生活事项与待看)沿用 Persona 单用户实例和设备鉴权。生活事项使用现有 Todo 投影，待看由 SQLite 的 `life_videos` 持有唯一业务记录，均进入统一待办提醒投影。用户确认同步的视频名称与规范 URL 随实例备份，不进入事件正文或模型。
+
 > 更新时间：2026-12-17
 >
 > 当前形态：本地优先的模块化单体，Next.js 工作台与 Persona API 分进程运行，Obsidian 作为内容库和人工审阅层。

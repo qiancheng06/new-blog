@@ -1,5 +1,7 @@
 # Today · Windows 桌面端
 
+[生活待办与复盘](../../docs/01-workspace/life.md)复用已有 Mobile v1 桥。待办或待看写入成功后立即唤醒原提醒轮询，提醒的受限直达路由增加今日根路径 `/`。
+
 Today 使用 Tauri 2 和 WebView2 加载随安装包发布的 Workspace 静态页面。应用标识为 `site.knotcloud.persona.workspace`。设备配对、Mobile v1 请求、会话存储和 NSIS 更新由 Rust 处理。业务数据与鉴权仍由 Persona 服务端负责，桌面端不需要服务端密钥、SQLite 或 Vault。
 
 ## 考研阶段导航

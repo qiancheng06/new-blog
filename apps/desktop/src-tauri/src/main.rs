@@ -96,7 +96,9 @@ async fn desktop_api_request(
 ) -> Result<ApiResponse> {
     let reply = api::request(&bridge, &method, &path, query, headers, body).await?;
     if method != "GET"
-        && path.starts_with("/api/mobile/v1/reminders/")
+        && (path.starts_with("/api/mobile/v1/reminders/")
+            || path.starts_with("/api/mobile/v1/todos")
+            || path.starts_with("/api/mobile/v1/life/videos"))
         && (200..300).contains(&reply.status)
     {
         bridge.reminders_changed.notify_one();

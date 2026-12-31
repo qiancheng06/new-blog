@@ -9,13 +9,37 @@ import {
 import { deviceEventVisible } from "./events.js"
 import { isReviewableText } from "./visible-content.js"
 import { studySummary } from "../domain/study/progress.js"
-import { studyDay } from "../domain/study/time.js"
+import { addDays, dateField, dayCutoffHour, instant, studyDay } from "../domain/study/time.js"
 
 interface ReviewOptions {
+  lifeDate?: string
   date?: string
   limit?: number
   captureOffset?: number
   proposalOffset?: number
+}
+
+// Count the last action per life task for this study day, even if it was
+// subsequently completed on another day. No titles or event details leave here.
+function lifeReview(value: string) {
+  const date = resolveDailySummaryDate(value)
+  if (date !== value || !dateField.safeParse(date).success) throw new DailySummaryValidationError("invalid date")
+  const cutoff = String(dayCutoffHour).padStart(2, "0") + ":00"
+  const start = new Date(instant(date, cutoff)).toISOString()
+  const end = new Date(instant(addDays(date, 1), cutoff)).toISOString()
+  const rows = query<{ type: string }>(`SELECT type FROM (
+    SELECT e.type, ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY e.timestamp DESC, e.rowid DESC) AS position
+    FROM events e JOIN todos t ON t.id = json_extract(e.payload, '$.todo_id')
+    JOIN events origin ON origin.id = t.source_event_id
+    WHERE e.timestamp >= ? AND e.timestamp < ? AND e.source = 'web'
+      AND e.type IN ('todo_completed','todo_deferred','todo_reopened','todo_cancelled')
+      AND json_valid(e.payload) AND json_extract(e.payload, '$.source_event_id') = origin.id
+      AND json_extract(e.metadata, '$.visibility') = 'user'
+      AND json_extract(origin.metadata, '$.visibility') = 'user'
+      AND json_extract(origin.metadata, '$.life_kind') IS NOT NULL
+    ) WHERE position = 1`, [start, end])
+  return { date, completed: rows.filter(r => r.type === "todo_completed").length,
+    deferred: rows.filter(r => r.type === "todo_deferred").length }
 }
 
 interface Proposal {
@@ -103,6 +127,7 @@ function readDailyReview(options: ReviewOptions, device: boolean) {
 
     const review = {
       date, timeZone,
+      ...(device && options.lifeDate !== undefined ? { life: lifeReview(options.lifeDate) } : {}),
       studySummary: studySummary(options.date ?? studyDay(), safe),
       captures: page(captures, options.captureOffset),
       dailySummary: summaryAllowed ? existingSummary(date, safe) : null,

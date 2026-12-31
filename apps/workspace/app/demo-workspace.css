@@ -2115,8 +2115,12 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
     grid-template-rows: auto minmax(0, 1fr);
     gap: 10px;
   }
+  .demo-shell .review-workspace:has(> .memory-overview-strip),
   .demo-shell .review-workspace.has-study-summary {
     grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .demo-shell .review-workspace.has-study-summary:has(> .memory-overview-strip) {
+    grid-template-rows: auto auto auto minmax(0, 1fr);
   }
   .demo-shell .review-columns {
     height: 100%;

@@ -7,6 +7,7 @@ import { normalizeTodoDueDate, normalizeTodoTitle } from "./validation.js"
 export type TodoStatus = "open" | "waiting" | "done" | "cancelled"
 
 export interface TodoRow {
+  life_kind?: string
   id: string
   source_event_id: string
   project_id: string | null
@@ -63,8 +64,17 @@ const visibleTodo = `EXISTS (SELECT 1 FROM events e WHERE e.id = todos.source_ev
   AND CASE WHEN json_valid(e.metadata) THEN json_type(e.metadata) = 'object' AND
     (json_type(e.metadata, '$.visibility') IS NULL OR json_extract(e.metadata, '$.visibility') = 'user') END)`
 
+const selectTodo = `SELECT todos.*, (SELECT json_extract(e.metadata, '$.life_kind')
+  FROM events e WHERE e.id = todos.source_event_id AND json_valid(e.metadata)) AS life_kind FROM todos`
+
+function projectTodo(row: TodoRow): TodoRow {
+  if (!row.life_kind) delete row.life_kind
+  return row
+}
+
 export function getTodoById(id: string): TodoRow | null {
-  return queryOne<TodoRow>(`SELECT * FROM todos WHERE id = ? AND ${visibleTodo}`, [id])
+  const row = queryOne<TodoRow>(`${selectTodo} WHERE id = ? AND ${visibleTodo}`, [id])
+  return row && projectTodo(row)
 }
 
 export function getTodoBySourceEventId(sourceEventId: string): TodoRow | null {
@@ -103,14 +113,14 @@ export function listTodos(options: TodoListOptions = {}): TodoRow[] {
   params.push(normalizeLimit(options.limit ?? 20), normalizeOffset(options.offset ?? 0))
 
   return query<TodoRow>(
-    `SELECT * FROM todos ${clause}
+    `${selectTodo} ${clause}
      ORDER BY
        CASE status WHEN 'open' THEN 0 WHEN 'waiting' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
        CASE WHEN due_date IS NULL THEN 1 ELSE 0 END,
        due_date ASC, created_at DESC, id ASC
      LIMIT ? OFFSET ?`,
     params,
-  )
+  ).map(projectTodo)
 }
 
 export function getTodoStats(today: string): TodoStats {
@@ -180,6 +190,8 @@ export function buildOpenTodoContextText(limit = 10, allow: (line: string) => bo
      FROM todos
      LEFT JOIN projects p ON p.id = todos.project_id
      WHERE todos.status = 'open' AND ${visibleTodo}
+       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.id = todos.source_event_id AND
+         CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.life_kind') IS NOT NULL END)
      ORDER BY CASE WHEN todos.due_date IS NULL THEN 1 ELSE 0 END, todos.due_date ASC, todos.created_at DESC
      LIMIT ?`,
     [normalizeLimit(limit)],
