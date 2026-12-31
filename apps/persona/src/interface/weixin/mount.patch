@@ -1,0 +1,35 @@
+--- a/apps/persona/src/main/index.ts
++++ b/apps/persona/src/main/index.ts
+@@ -1 +1,2 @@
++import { mountWeixin } from "../interface/weixin/index.js"
+ import { initializeDb } from "../infra/db/pool.js"
+@@ -73,2 +74,3 @@
+   })
++  const weixin = mountWeixin()
+   startSchedulers()
+@@ -100,2 +102,3 @@
+       closing = true
++      weixin?.close()
+       setTelegramReconnect()
+--- a/apps/persona/src/domain/reminders/projection.ts
++++ b/apps/persona/src/domain/reminders/projection.ts
+@@ -41,2 +41,3 @@
+   due_date: string
++  reminder_time: string | null
+   status: "open" | "waiting"
+@@ -154,4 +155,7 @@
+   const rows = query<TodoReminderRow>(
+-    `SELECT todos.id, todos.title, todos.due_date, todos.status
+-     FROM todos
++    `SELECT todos.id, todos.title, todos.due_date, todos.status,
++       CASE WHEN json_valid(origin.metadata) THEN
++         CASE WHEN json_extract(origin.metadata, '$.origin') = 'weixin'
++         THEN json_extract(origin.metadata, '$.reminder_time') END END AS reminder_time
++     FROM todos JOIN events origin ON origin.id = todos.source_event_id
+      WHERE todos.status IN ('open', 'waiting')
+@@ -165,3 +169,4 @@
+     try {
+-      fireAtMs = instant(row.due_date, prefs.todoReminderTime)
++      const time = row.reminder_time
++      fireAtMs = instant(row.due_date, typeof time === "string" && HHMM_REGEX.test(time) ? time : prefs.todoReminderTime)
+     } catch {
