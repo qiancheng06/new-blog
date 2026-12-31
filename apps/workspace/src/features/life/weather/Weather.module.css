@@ -1,0 +1,40 @@
+.box, .box fieldset, .box label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.box {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.box fieldset { border: 0; padding: 0; margin: 0; gap: 12px; }
+.box small { color: var(--muted); font-size: 13px; }
+.box summary { cursor: pointer; color: var(--green); }
+.box details > label { margin-top: 10px; }
+.box input:not([type=checkbox]), .box select, .box button {
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+.box button { cursor: pointer; justify-self: start; }
+.box button:hover, .box button[type=submit] { color: var(--green); background: var(--surface-strong); }
+.box button:disabled { cursor: default; opacity: .55; }
+.row, .fields, .box .check { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row { justify-content: space-between; }
+.fields { align-items: end; }
+.fields > label { flex: 1 1 145px; }
+.check input { accent-color: var(--green); width: 17px; height: 17px; margin: 0; }
+.trip { display: grid; gap: 4px; }
+.trip:not(:first-child) { border-top: 1px solid var(--line); padding-top: 10px; }
+.trip strong { color: var(--green); font-size: 16px; }
