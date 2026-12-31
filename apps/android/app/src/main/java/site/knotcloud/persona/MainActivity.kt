@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import site.knotcloud.persona.data.*
+import site.knotcloud.persona.video.*
 
 class MainActivity : ComponentActivity() {
   private val persona by viewModels<PersonaViewModel> { PersonaViewModel.factory(applicationContext) }
@@ -66,8 +67,6 @@ class MainActivity : ComponentActivity() {
     prefs.edit().putBoolean("asked", true).apply()
     notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
   }
-
-  private var share by mutableStateOf<Intent?>(null)
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
@@ -88,7 +87,10 @@ class MainActivity : ComponentActivity() {
       }
       Intent.ACTION_SEND -> {
         setIntent(Intent(this, MainActivity::class.java))
-        share = incoming
+        incoming.readShare()?.let {
+          if (!persona.receiveShare(it)) android.widget.Toast.makeText(this,
+            "请先处理当前操作，再重新分享。", android.widget.Toast.LENGTH_SHORT).show()
+        }
       }
     }
   }
@@ -118,10 +120,9 @@ class MainActivity : ComponentActivity() {
             }
           })
           val account = persona.state.collectAsState().value.calendarKey
-          val recipient = remember(share) { account }
           LaunchedEffect(account) { if (account != null) requestNotifications() }
           key(account) {
-            PersonaApp(persona, calendar, share.takeIf { recipient == account }, reminder) { reminder = null }
+            PersonaApp(persona, calendar, reminder = reminder) { reminder = null }
           }
           PairingDialogs(persona.pairing)
         }
@@ -150,7 +151,9 @@ private val destinations = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: Intent? = null,
+internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
+  pickupImage: ((ByteArray) -> Unit)? = null,
+  pickupText: ((String) -> Unit)? = null,
   reminder: Intent? = null, handled: () -> Unit = {}) {
   val personaState by persona.state.collectAsState()
   val nav = rememberNavController()
@@ -185,12 +188,21 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     if (deviceId != null) persona.todos.refresh()
   }
 
+  val videos = persona.videos
+  val share = persona.share
   LaunchedEffect(share) {
-    val text = share?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-    if (!text.isNullOrBlank()) {
-      snapshotFlow { editor.saving }.first { !it }
-      editor.open(AddMode.Capture, calendar.state.value.page.date, text)
+    if (share == null || (share is IncomingShare.Image && pickupImage != null)) return@LaunchedEffect
+    if (share is IncomingShare.Text) {
+      val link = parseVideoLink(share.value)
+      snapshotFlow { editor.draft }.first { it == null }
+      videos.state.first { !it.open || (!it.writing && link != null && (it.draft == null || it.link?.key == link.key)) }
+      if (persona.share !== share) return@LaunchedEffect
+      if (link != null) videos.open(link)
+      else editor.open(AddMode.Capture, calendar.state.value.page.date, share.value)
+    } else {
+      notices.showSnackbar("不支持此分享，请发送 8192 字以内的纯文本。")
     }
+    persona.consumeShare(share)
   }
 
   LaunchedEffect(editor) {
@@ -235,7 +247,7 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
         NavHost(navController = nav, startDestination = "today", modifier = Modifier.weight(1f)) {
           composable("today") {
             key(personaState.calendarKey) {
-              TodayScreen(calendar, persona.todos, persona.study, now, add, wide,
+              TodayScreen(calendar, persona.todos, persona.study, now, add, { videos.open() }, wide,
                 target?.takeUnless { it == "projects" }, { target = null }) { ChatScreen(persona, calendar, true) }
             }
           }
@@ -251,7 +263,11 @@ fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel, share: In
     }
   }
 
-  editor.draft?.let { QuickAddSheet(it, persona, calendar, today) }
+  editor.draft?.let { QuickAddSheet(it, persona, calendar, today, pickupText) }
+  VideoSheet(videos, now, personaState.paired)
+  if (share is IncomingShare.Image && pickupImage != null) key(share) {
+    PickupConfirmation(share, { if (persona.share === share) pickupImage(it) }) { persona.consumeShare(share) }
+  }
 }
 
 internal fun useRail(widthDp: Float) = widthDp >= 600f

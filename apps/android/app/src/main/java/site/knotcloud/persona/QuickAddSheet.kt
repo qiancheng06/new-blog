@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
+import site.knotcloud.persona.video.parseVideoLink
 import java.time.LocalDate
 
 internal fun todoHint(demo: Boolean, list: TodoState) = when {
@@ -27,7 +28,8 @@ internal fun todoHint(demo: Boolean, list: TodoState) = when {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun QuickAddSheet(draft: QuickDraft, persona: PersonaViewModel, calendar: CalendarViewModel, today: LocalDate) {
+internal fun QuickAddSheet(draft: QuickDraft, persona: PersonaViewModel, calendar: CalendarViewModel, today: LocalDate,
+  pickupText: ((String) -> Unit)? = null) {
   val editor = persona.quickAdd
   val user by persona.state.collectAsState()
   val state by calendar.state.collectAsState()
@@ -77,6 +79,13 @@ internal fun QuickAddSheet(draft: QuickDraft, persona: PersonaViewModel, calenda
           label = { Text(if (event || todo) "标题" else "此刻在想什么？") },
           minLines = if (event || todo) 1 else 3, maxLines = if (event || todo) 3 else 6,
           enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large)
+        val video = remember(draft.text) { parseVideoLink(draft.text) }
+        if (video != null) TextButton({
+          editor.dismiss()
+          persona.videos.open(video)
+        }, enabled = enabled) { Text("预览待看 · ${video.label}") }
+        else if (pickupText != null && draft.text.isNotBlank() && draft.text.length <= 8192)
+          TextButton({ editor.dismiss(); pickupText(draft.text) }, enabled = enabled) { Text("在本机识别取件信息") }
         when (draft.mode) {
           AddMode.Event -> EventEditor(draft.event, tags, tag, enabled) { editor.edit(draft.copy(event = it)) }
           AddMode.Todo -> DueChoices(draft.due, today, enabled) { editor.edit(draft.copy(due = it)) }

@@ -1,6 +1,9 @@
 package site.knotcloud.persona.data
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import site.knotcloud.persona.video.Videos
+import site.knotcloud.persona.video.IncomingShare
 import java.io.File
 import java.util.UUID
 
@@ -32,6 +37,7 @@ class PersonaViewModel internal constructor(
   private val apiProvider: () -> MobileApi?,
   internal val updates: AppUpdates,
   private val chatFile: File,
+  private val syncReminders: () -> Unit,
   private val clearCalendar: () -> Unit,
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
@@ -45,9 +51,24 @@ class PersonaViewModel internal constructor(
     private set
   internal lateinit var study: Study
     private set
+  internal lateinit var videos: Videos
+    private set
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   internal val quickAdd = QuickAdd()
+  internal var share by mutableStateOf<IncomingShare?>(null)
+    private set
+
+  internal fun receiveShare(value: IncomingShare): Boolean {
+    if (share != null || _state.value.busy && _state.value.operation == Operation.Connection) return false
+    share = value
+    return true
+  }
+
+  internal fun consumeShare(value: IncomingShare) {
+    if (share === value) share = null
+  }
+
   internal val pairing = Pairing(viewModelScope, session) {
     resetDevice()
     clearCalendar()
@@ -72,6 +93,10 @@ class PersonaViewModel internal constructor(
     memories = Memories(viewModelScope, api)
     projects = Projects(viewModelScope, api)
     study = Study(viewModelScope, api)
+    videos = Videos(viewModelScope, api) {
+      todos.refresh()
+      syncReminders()
+    }
     _state.value = PersonaUiState(
       paired = paired,
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
@@ -113,6 +138,7 @@ class PersonaViewModel internal constructor(
   }
 
   private fun resetDevice() {
+    share = null
     updates.bind(null)
     quickAdd.reset()
     captureRetry = null
@@ -120,6 +146,7 @@ class PersonaViewModel internal constructor(
     memories.clear()
     projects.clear()
     study.clear()
+    videos.clear()
     todos.clear()
   }
 
@@ -158,7 +185,7 @@ class PersonaViewModel internal constructor(
         val app = context.applicationContext
         val session = Session(TokenStore(app))
         return PersonaViewModel(session, { if (session.isPaired()) session.client().api else null },
-          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json")) {
+          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json"), { SyncWorker.enqueue(app) }) {
           SyncWorker.cancel(app)
           CalendarRepository.get(app).clear()
         } as T

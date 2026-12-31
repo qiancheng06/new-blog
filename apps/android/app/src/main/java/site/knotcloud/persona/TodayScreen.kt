@@ -35,7 +35,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun TodayScreen(
   calendar: CalendarViewModel, todos: Todos, study: Study, now: Instant, add: (AddMode) -> Unit,
-  wide: Boolean, target: String?, handled: () -> Unit, companion: @Composable () -> Unit,
+  videos: () -> Unit, wide: Boolean, target: String?, handled: () -> Unit, companion: @Composable () -> Unit,
 ) {
   val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
@@ -181,6 +181,7 @@ internal fun TodayScreen(
             Text(if (list.available) "全局清单 · ${groups.active.size} 项未完成" else "全局清单",
               style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
           }
+          TextButton(onClick = videos) { Text("视频待看") }
           TextButton(onClick = { add(AddMode.Todo) }) { Text("＋新建") }
         }
         todoHint(demo, list)?.let {
