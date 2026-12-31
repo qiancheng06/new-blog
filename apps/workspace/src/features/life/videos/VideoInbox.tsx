@@ -10,6 +10,7 @@ import lifeStyles from "../life.module.css"
 
 export interface VideoInboxProps {
   api: VideoApi
+  knowledge?: React.ComponentType<{ videoId?: string }>
   /** Selected Shanghai calendar date, or study date in review. */
   date?: string
   reviewOnly?: boolean
@@ -19,7 +20,7 @@ export interface VideoInboxProps {
 
 type View = "day" | "all" | "review"
 
-export function VideoInbox({ api, date, reviewOnly = false, shortcut }: VideoInboxProps) {
+export function VideoInbox({ api, date, reviewOnly = false, shortcut, knowledge }: VideoInboxProps) {
   const [today, setToday] = useState("")
   useEffect(() => {
     if (date) return
@@ -30,10 +31,10 @@ export function VideoInbox({ api, date, reviewOnly = false, shortcut }: VideoInb
   }, [date, reviewOnly])
 
   const day = date || today
-  return day ? <Inbox key={day + reviewOnly} api={api} day={day} reviewOnly={reviewOnly} shortcut={shortcut} /> : null
+  return day ? <Inbox key={day + reviewOnly} api={api} day={day} reviewOnly={reviewOnly} shortcut={shortcut} knowledge={knowledge} /> : null
 }
 
-function Inbox({ api, day, reviewOnly, shortcut }: { api: VideoApi; day: string; reviewOnly: boolean; shortcut?: boolean }) {
+function Inbox({ api, day, reviewOnly, shortcut, knowledge: Knowledge }: VideoInboxProps & { day: string; reviewOnly: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [items, setItems] = useState<VideoItem[] | null>(null)
   const [view, setView] = useState<View>(reviewOnly ? "review" : "day")
@@ -105,6 +106,7 @@ function Inbox({ api, day, reviewOnly, shortcut }: { api: VideoApi; day: string;
 
   function row(item: VideoItem) {
     return <VideoRow key={item.id + ":" + item.revision} item={item} day={day} open={api.openExternal}
+      archive={Knowledge && <Knowledge videoId={item.id} />}
       update={patch => write(async () => ({ item: await api.update(item.id, item.revision, patch) }))} />
   }
 
@@ -118,6 +120,7 @@ function Inbox({ api, day, reviewOnly, shortcut }: { api: VideoApi; day: string;
         <ListVideo size={17} aria-hidden />
         <strong>{reviewOnly ? "视频回顾" : "视频待看"}</strong>
         <span>{day}</span>
+        {Knowledge && !reviewOnly && <Knowledge />}
         <button type="button" className={styles.end} aria-label="刷新视频" disabled={loading || busy}
           onClick={() => { report(""); setReload(n => n + 1) }}><RefreshCw size={14} /></button>
         {compact && <button type="button" onClick={() => dialog.current?.close()}>关闭</button>}
@@ -217,7 +220,8 @@ function VideoForm({ link, day, item, disabled, submit, cancel }: {
   )
 }
 
-function VideoRow({ item, day, update, open }: {
+function VideoRow({ item, day, update, open, archive }: {
+  archive?: React.ReactNode
   item: VideoItem
   day: string
   update: (patch: VideoPatch) => Promise<boolean | undefined>
@@ -248,6 +252,7 @@ function VideoRow({ item, day, update, open }: {
       {!link ? <span role="alert">地址校验失败，无法打开。</span> : <>
         <div className={styles.bar}>
           {open && <button type="button" disabled={opening} title={link.url} onClick={play}><ExternalLink size={13} />打开原视频</button>}
+          {!editing && archive}
           {!editing && <button type="button" onClick={() => setEditing(true)}>
             {done ? <RotateCcw size={13} /> : <Clock3 size={13} />}{done ? "安排复看" : "修改 / 延后"}</button>}
           {!done && !editing && <button type="button" className={styles.end} onClick={() => update({ status: "done" })}>

@@ -3,6 +3,7 @@ package site.knotcloud.persona.data
 import kotlinx.serialization.Serializable
 import retrofit2.http.*
 import site.knotcloud.persona.video.VideoApi
+import site.knotcloud.persona.knowledge.KnowledgeApi
 
 @Serializable data class TokenResponse(val deviceId: String, val accessToken: String, val accessExpiresAt: String, val refreshToken: String, val refreshExpiresAt: String)
 @Serializable data class PairRequest(val code: String, val name: String = "Android device", val appVersion: String = "")
@@ -55,7 +56,7 @@ interface ConversationApi {
   suspend fun archiveConversation(@Path("id") id: String): ArchiveReceipt
 }
 
-interface MobileApi : ReminderApi, TodoApi, ChatApi, ConversationApi, MemoryApi, StudyApi, ProjectApi, VideoApi {
+interface MobileApi : ReminderApi, TodoApi, ChatApi, ConversationApi, MemoryApi, StudyApi, ProjectApi, VideoApi, KnowledgeApi {
   @POST("api/mobile/v1/pair") suspend fun pair(@Body request: PairRequest): TokenResponse
   @POST("api/mobile/v1/token/refresh") suspend fun refresh(@Body body: RefreshRequest): TokenResponse
   @POST("api/mobile/v1/session/revoke") suspend fun revoke(): Unit

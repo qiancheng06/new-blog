@@ -55,6 +55,7 @@ Application 处理 Event、版本校验和持久化。
 | 记忆与偏好 | `GET /memory/proposals?status=pending`、`POST /memory/proposals/{id}/review`、`GET /memory/profile?state=active`、`POST /memory/profile` 和 `/memory/profile/pin` | 已配对的 Settings → 记忆与偏好 |
 | 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享后选择随手记 |
 | 视频待看 | `GET/POST /life/videos`、`PATCH /life/videos/{id}` | Today 待办 → 视频待看、分享或粘贴 B站和抖音链接 |
+| 知识库 | `/knowledge/items`、`/knowledge/categories`、`/knowledge/ask` | 配对后 Tools → 知识库、主动分享网页、视频待看预览 |
 | 取件与取餐 | 仅本机 | Today 有待领取时显示，Settings 常驻，主动分享文字或图片 |
 | 分卡账本 | 仅本机 | Tools → 本机账本，已配对时也可从 Settings → 账本隐私管理授权 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Today 全局清单、中央 `＋` → 待办 |
@@ -77,6 +78,12 @@ Application 处理 Event、版本校验和持久化。
 配对后 Today 立即从服务端读取日历，已连接但没有日程的日期会显示空状态。
 日历缓存保存在应用私有存储中，按配对设备隔离。会话凭据由 Android Keystore 加密保存。
 断开设备时清除本机凭据、日历和聊天缓存、提醒及演示速记。断开和换绑也会清除本机取件记录与来源选择。若服务端未确认撤销，请在工作台设备列表中撤销该设备。
+
+### 知识库
+
+沿用设备配对、服务前缀和 Bearer，在 `api/mobile/v1/knowledge` 下访问当前工作区。旧服不支持时显示升级提示。Tools → 知识库可搜索、按分类和标签筛选、按上海 03:00 切换的归档学习日回顾。筛选页可创建、改名、移动或删除分类，删除分类保留资料。提问展示原文引用，点击进入资料，无来源时显示未匹配。详情提供摘要、要点、原链接与可选取的 Markdown。宽度达到 720 dp 后详情和列表并排。
+
+分享一条 HTTPS 网页时可选「预览网页 · 存入知识库」，仅带入链接，不带入周围文字。视频从待看预览进入。未配对只能预览。可以补正文或字幕、批注、分类和逗号分隔的标签。普通保存不请求提取，正文为空时可另选提取并确认单次授权。提取失败后从编辑页重试。重复归档显示服务端原记录。修改及删除带 revision，冲突重读后可核对并手动合并草稿，再次保存。网络异常先刷新核对，不自动重放写入。草稿仅驻留当前配对的内存，关闭窗口、换绑或断开会清空。
 
 ### 主动分享与本机识别
 

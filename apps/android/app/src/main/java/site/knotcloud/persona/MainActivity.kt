@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import site.knotcloud.persona.data.*
 import site.knotcloud.persona.video.*
+import site.knotcloud.persona.knowledge.*
 import site.knotcloud.persona.pickup.*
 import site.knotcloud.persona.finance.FinanceScreen
 import kotlinx.coroutines.launch
@@ -199,12 +200,15 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
   }
 
   val videos = persona.videos
+  val knowledge = persona.knowledge
+  val library by knowledge.state.collectAsState()
   val share = persona.share
   val link = remember(share) { (share as? IncomingShare.Text)?.value?.let(::parseVideoLink) }
   LaunchedEffect(share) {
     if (share == null) return@LaunchedEffect
     if (link != null) {
       snapshotFlow { editor.draft }.first { it == null }
+      knowledge.state.first { !it.open }
       videos.state.first { !it.open || (!it.writing && (it.draft == null || it.link?.key == link.key)) }
       if (persona.share !== share) return@LaunchedEffect
       videos.open(link)
@@ -270,7 +274,7 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
             }
           }
           composable("tools") {
-            ToolsScreen(personaState.paired) { nav.navigate("ledger/false") { launchSingleTop = true } }
+            ToolsScreen(personaState.paired, { knowledge.open() }) { nav.navigate("ledger/false") { launchSingleTop = true } }
           }
           composable("ledger/{privacy}") { entry ->
             FinanceScreen(finance, personaState.calendarKey, { nav.popBackStack() },
@@ -293,14 +297,29 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
     QuickAddSheet(draft, persona, calendar, today,
       if (share == null) { text -> persona.receiveShare(IncomingShare.Pickup(text = text)) } else null)
   }
-  VideoSheet(videos, now, personaState.paired)
+  VideoSheet(videos, now, personaState.paired) { draft, id ->
+    knowledge.open(ArchiveDraft(draft.url, id, draft.title))
+  }
+  if (library.open) key(knowledge) { KnowledgeWindow(knowledge, library, now, personaState.paired) }
   val videoState by videos.state.collectAsState()
-  if (share != null && link == null && editor.draft == null && !videoState.open) key(share) {
+  if (share != null && link == null && editor.draft == null && !videoState.open && !library.open) key(share) {
     val close = { persona.consumeShare(share) }
     when (share) {
       is IncomingShare.Text -> AlertDialog(properties = secureDialog, onDismissRequest = close,
         title = { Text("处理分享文字") },
-        text = { Text("取件与取餐仅在本机识别。选随手记后，可在编辑页确认保存到工作台。") },
+        text = {
+          Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("取件与取餐仅在本机识别。选随手记后，可在编辑页确认保存到工作台。")
+            remember(share) { sharedArticle(share.value) }?.let { url ->
+              OutlinedButton({
+                if (persona.share === share) {
+                  knowledge.open(ArchiveDraft(url))
+                  close()
+                }
+              }, Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("预览网页 · 存入知识库") }
+            }
+          }
+        },
         confirmButton = {
           TextButton({ persona.toPickup(share, IncomingShare.Pickup(text = share.value)) }) { Text("取件与取餐") }
         },

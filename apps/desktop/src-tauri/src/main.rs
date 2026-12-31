@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod article;
 #[cfg(windows)]
 mod balloons;
 mod life_video;
@@ -303,6 +304,7 @@ fn main() {
             desktop_api_request,
             desktop_maimemo_quick_refresh,
             life_video::desktop_open_video_url,
+            article::desktop_open_knowledge_article,
             weread::desktop_weread,
             desktop_check_update,
             desktop_download_and_install_update,
