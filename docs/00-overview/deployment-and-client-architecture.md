@@ -219,22 +219,20 @@ Windows 客户端使用 Tauri 2 作为最小权限桌面壳。当前仓库中的
 flowchart TB
   subgraph local["Windows 客户端"]
     shell["Tauri 2 窗口壳"]
-    landing["本地静态连接页"]
+    landing["内置 Workspace 静态页面"]
     shell --> landing
   end
-  landing -->|"HTTPS 导航"| access["Cloudflare Access 登录"]
-  access --> workspace["远程 Workspace"]
-  workspace --> api["Persona API"]
+  landing --> bridge["Rust 配对与更新命令"]
+  bridge -->|"HTTPS + Bearer"| api["Persona Mobile v1 API"]
   api --> db[("服务端 SQLite")]
 ```
 
 当前能力与限制：
 
 - `apps/desktop/` 配置 Windows NSIS 安装包；本地入口为 `npm.cmd run desktop:dev`，打包命令为 `npm.cmd run desktop:build`。详细先决条件与输出路径见 [`apps/desktop/README.md`](../../apps/desktop/README.md)。
-- 安装包内是本地静态连接页，不包含 Next.js Workspace、Persona API、SQLite 或 Obsidian Vault；它不会启动本地服务。连接页默认导航至 `https://workbench.knotcloud.site`，当前没有开发/局域网 endpoint 切换设置。
-- 连接页以不携带凭据的 HTTPS `HEAD` 请求做连通性探测，随后在 WebView 内打开 Workspace。探测不验证 Access 会话；Access 登录由用户在 WebView 内完成。连接失败可重试，不降级到 HTTP。
-- Tauri 未注册本地命令或插件，`capabilities` 为空。客户端不读取或导出登录密码，不配置本地业务数据库、Vault 文件访问或离线写入。
-- 仓库目前没有桌面安装包的 CI 发布、代码签名或自动更新通道。配置了 NSIS 打包目标不等于已有正式分发和升级机制。
+- 安装包内置 Workspace 静态导出，配对后由 Rust 请求 Mobile v1，设备不运行 Persona 服务、不保存服务端数据库或 Vault。
+- 客户端只从受信任的生产基址获取更新。用户确认后，Rust 重新核对清单、下载并校验 NSIS 安装包。
+- Windows NSIS 与 Android APK 可通过 CI 从 master 独立发布、联合发布或按端回退，复用 Mobile v1 更新接口。Windows 安装包仍无独立签名验证。见[客户端发版手册](../05-infra/client-releases-cicd.md)。
 
 未来若明确需要，再评估 Credential Manager 中的设备凭据、Vault Sync Agent、系统托盘、快捷键、通知或离线队列；这些能力都需要另行定义数据流、权限和安全恢复机制，不复制 Conversation、Memory 或 AI Prompt 逻辑。Windows 客户端不得把 LLM API Key 写入前端或安装包，模型调用仍走 Persona API。
 

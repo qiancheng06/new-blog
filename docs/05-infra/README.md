@@ -228,7 +228,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查、新域名 3 步切换上线清单与最终发布检查项，已同步至 `develop` 基线 `aad8866`）
 - [deployment.md](deployment.md)（架构安全边界与局域网/替代部署）
 - [orca-sync.md](orca-sync.md)（Orca Level-2 只读快照本地脱敏、推送配置与 Windows 定时任务指南）
-- [cd-options.md](cd-options.md)（CD 方案决策） · [client-releases-cicd.md](client-releases-cicd.md)（Android/Windows 客户端 `v*` 发版 CI/CD、签名治理与 VM 原子发布） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
+- [cd-options.md](cd-options.md)（CD 方案决策） · [client-releases-cicd.md](client-releases-cicd.md)（Android/Windows 客户端按需独立发布、回退与联合发版 CI/CD、签名治理与 VM 原子发布） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../00-overview/deployment-and-client-architecture.md](../00-overview/deployment-and-client-architecture.md)
 - [../06-governance/debug-playbook.md](../06-governance/debug-playbook.md)
