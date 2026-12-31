@@ -5445,12 +5445,12 @@ assert(
 
 // 5. Verify Today, /study, and /calendar all wire overnight formatting, duration summary, and independent MaiMemo fetch
 assert(
-  overview.includes("fetchMaimemoProgress")
+  overview.includes("useStudyVocabSync(false")
     && overview.includes("data-overview-vocab-summary")
     && !overview.includes("<MaimemoProgressStrip")
     && overview.includes("formatStudyBlockTimeRange")
     && overview.includes("summarizeStudyBlocksDuration")
-    && studyPageSource.includes("fetchMaimemoProgress")
+    && studyPageSource.includes("useStudyVocabSync(true")
     && studyPageSource.includes("<SmartVocabPlanCard")
     && !studyPageSource.includes("<MaimemoProgressStrip")
     && studyPageSource.includes("formatStudyBlockTimeRange")
@@ -9856,10 +9856,10 @@ assert(
   const badgeDynamic = formatVocabTrackCumulativeBadge({ id: "foundation_3500", cumulativeMastered: 15, lexiconTotal: 4123 })
   const badgeDynamicKy = formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 9, lexiconTotal: 1987 })
   assert(
-    badgeHs?.label === "累计已扫 2 / 3674"
-      && badgeKy?.label === "累计已攻克 1 / 2470"
-      && badgeDynamic?.label === "累计已扫 15 / 4123"
-      && badgeDynamicKy?.label === "累计已攻克 9 / 1987"
+    badgeHs?.label === "Today 累计已记录 2 / 3674"
+      && badgeKy?.label === "Today 累计已记录 1 / 2470"
+      && badgeDynamic?.label === "Today 累计已记录 15 / 4123"
+      && badgeDynamicKy?.label === "Today 累计已记录 9 / 1987"
       && formatVocabTrackCumulativeBadge({ id: "foundation_3500" }) === null
       && formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 1, lexiconTotal: 0 }) === null
       && formatVocabTrackCumulativeBadge({ id: "anti_forgetting_review", cumulativeMastered: 1, lexiconTotal: 100 }) === null
@@ -9868,12 +9868,21 @@ assert(
     "SmartVocabPlanCard track cumulative badge must read lexiconTotal dynamically without hardcoded denominators and degrade silently when absent",
   )
 
+  const cumulative = (count: number) => formatVocabTrackCumulativeBadge({
+    id: "foundation_3500", cumulativeMastered: count, lexiconTotal: 3674,
+  })?.percentLabel
+  assert(
+    cumulative(0) === "0%" && cumulative(1) === "<0.1%" && cumulative(4) === "0.1%"
+      && cumulative(3673) === "<100%" && cumulative(3674) === "100%" && cumulative(3675) === undefined,
+    "Only the exact endpoints can read 0% and 100%",
+  )
+  const { checkStudyVocabSync } = await import("./study-vocab-sync-contract")
+  await checkStudyVocabSync(vocabPlanWithLexicon)
   const diagSegments = buildDiagnosisLexiconSegments(diagnosisWithLexicon?.lexiconBreakdown)
   const combinedSegments = buildDiagnosisLexiconSegments(sampleLexicon, vocabPlanWithLexicon.todayPlan.tracks)
   assert(
-    combinedSegments?.every(segment => segment.cumulativeText === null)
-      && combinedSegments[0].todayText === "今日 1/3 · 熟 2 / 生 1",
-    "The combined tab should show matching cumulative counts only on the tracks and retain daily diagnosis details",
+    combinedSegments?.length === 1 && combinedSegments[0].key === "extended",
+    "The combined tab should show daily and cumulative counts once, retaining extended words",
   )
   const diagSegmentsDynamic = buildDiagnosisLexiconSegments({
     highschool3500: { lexiconTotal: 4123, todayTotal: 5, todayFinished: 3, todayKnown: 2, todayTrueNew: 1, cumulativeMastered: 88 },
@@ -9885,15 +9894,14 @@ assert(
       && diagSegments.length === 3
       && diagSegments[0]?.label === "高中 3500"
       && diagSegments[0]?.todayText === "今日 1/3 · 熟 2 / 生 1"
-      && diagSegments[0]?.cumulativeText === "累计 2/3674"
+      && diagSegments[0]?.cumulativeText === "Today 累计已记录 2/3674"
       && diagSegments[1]?.label === "纯考研核心"
       && diagSegments[1]?.todayText === "今日 1/2 · 熟 0 / 生 1"
-      && diagSegments[1]?.cumulativeText === "累计 1/2470"
+      && diagSegments[1]?.cumulativeText === "Today 累计已记录 1/2470"
       && diagSegments[2]?.label === "拓展词"
       && diagSegments[2]?.todayText === "今日 1/2"
       && diagSegments[2]?.cumulativeText === null
-      && diagSegmentsDynamic?.[0]?.cumulativeText === "累计 88/4123"
-      && diagSegmentsDynamic?.[1]?.cumulativeText === "累计 42/1987"
+      && diagSegmentsDynamic?.length === 1 && diagSegmentsDynamic[0].key === "extended"
       && buildDiagnosisLexiconSegments(undefined) === null
       && diagnosisPanelSourceV160.includes('data-diagnosis-lexicon-strip="true"')
       && diagnosisPanelSourceV160.includes("词表精准分轨")

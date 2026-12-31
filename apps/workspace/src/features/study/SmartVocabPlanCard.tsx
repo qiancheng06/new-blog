@@ -18,9 +18,11 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react"
+import { formatStudySample } from "./useStudyVocabSync"
 import {
-  formatIsoTimeHm,
+  resolveStudyVocabPercent,
   formatMaimemoCarryoverHint,
+  formatVocabPercent,
   formatVocabPlanModeBadge,
   formatVocabPlanPhaseLabel,
   formatVocabTrackStatusBadge,
@@ -44,7 +46,7 @@ export interface VocabTrackCumulativeBadge {
 }
 
 /**
- * Formats the compact cumulative mastery footer badge for dual-track cards
+ * Formats the compact cumulative record footer badge for dual-track cards
  * (`foundation_3500` and `exam_core`) strictly from backend-provided `lexiconTotal`.
  * Returns null on legacy servers missing `cumulativeMastered` / `lexiconTotal`.
  */
@@ -64,18 +66,13 @@ export function formatVocabTrackCumulativeBadge(
   ) {
     return null
   }
-  const mastered = Math.trunc(track.cumulativeMastered)
-  const total = Math.trunc(track.lexiconTotal)
-  const verb = track.id === "foundation_3500" ? "累计已扫" : "累计已攻克"
-  const rawPercent = Math.min(100, (mastered / total) * 100)
-  const percentLabel = rawPercent === 0
-    ? "0%"
-    : rawPercent < 1
-      ? `${rawPercent.toFixed(1)}%`
-      : `${Math.round(rawPercent)}%`
+  const recorded = track.cumulativeMastered
+  const total = track.lexiconTotal
+  if (!Number.isInteger(recorded) || !Number.isInteger(total) || recorded > total) return null
+  const rawPercent = recorded / total * 100
   return {
-    label: `${verb} ${mastered} / ${total}`,
-    percentLabel,
+    label: `Today 累计已记录 ${recorded} / ${total}`,
+    percentLabel: formatVocabPercent(rawPercent),
     percent: rawPercent,
   }
 }
@@ -138,7 +135,7 @@ export interface SmartVocabPlanCardProps {
   plan: VocabPlanResponse | null
   maimemo?: MaimemoProgressResponse | null
   maimemoCarryover?: MaimemoCarryoverSummary | null
-  maimemoLoading?: boolean
+  warning?: string | null
   studyDate?: string
   onOpenDiagnosis: () => void
   loading: boolean
@@ -182,7 +179,7 @@ export function SmartVocabPlanCard({
   plan,
   maimemo = null,
   maimemoCarryover = null,
-  maimemoLoading = false,
+  warning,
   studyDate,
   onOpenDiagnosis,
   loading,
@@ -228,7 +225,22 @@ export function SmartVocabPlanCard({
     </button>
   )
 
-  if (loading && !plan && maimemoLoading && !maimemo) {
+  if (warning) {
+    return (
+      <section className="study-vocab-plan-card study-focus-hero-card is-degraded" data-smart-vocab-plan="stale">
+        <div className="study-diagnosis-state-row">
+          <span role="status">墨墨背词 · {warning}</span>
+          <button type="button" className="study-maimemo-action-btn" data-vocab-plan-refresh="true"
+            disabled={refreshing} onClick={onRefresh}>
+            <RefreshCw size={11} aria-hidden="true" />
+            {refreshing ? "同步中" : "重试"}
+          </button>
+        </div>
+      </section>
+    )
+  }
+
+  if (loading && !plan && !maimemo) {
     return (
       <section
         className="study-vocab-plan-card study-focus-hero-card is-loading"
@@ -242,7 +254,7 @@ export function SmartVocabPlanCard({
 
   // Graceful 3-in-1 fallback on legacy backends returning 404 for /api/study/vocab-plan
   if (!plan) {
-    const display = resolveMaimemoDisplay(maimemo, { loading: maimemoLoading })
+    const display = resolveMaimemoDisplay(maimemo, { loading })
     return (
       <section
         className={`study-vocab-plan-card study-focus-hero-card is-fallback mode-${display.mode}`}
@@ -321,7 +333,7 @@ export function SmartVocabPlanCard({
     dataStatus: todayPlan.dataStatus,
   })
   const isDataDegraded = todayPlan.degraded || todayPlan.stale || todayPlan.partial
-  const asOfLabel = todayPlan.asOf ? formatIsoTimeHm(todayPlan.asOf) : null
+  const asOfLabel = todayPlan.asOf ? formatStudySample(todayPlan.asOf) : null
   const singleAlert = buildSmartVocabSingleAlert({
     riskBanner: todayPlan.riskBanner,
     degraded: todayPlan.degraded,
@@ -466,20 +478,8 @@ export function SmartVocabPlanCard({
 
   const auto = todayPlan.autoCompletion
   const isUnconfiguredAuth = todayPlan.mode === "unconfigured"
-  const effectiveStudyMinutes = auto.studyMinutes > 0
-    ? auto.studyMinutes
-    : (maimemo?.progress?.studyMinutes ?? 0)
-  const maimemoRawTotal =
-    typeof auto.maimemoTotalWords === "number" && auto.maimemoTotalWords > 0
-      ? auto.maimemoTotalWords
-      : (maimemo?.progress?.total && maimemo.progress.total > 0 ? maimemo.progress.total : null)
-  const displayTotalWords = auto.totalPlannedWords > 0
-    ? auto.totalPlannedWords
-    : (maimemoRawTotal ?? 0)
-  const showMaimemoTotalNote =
-    maimemoRawTotal !== null
-    && auto.totalPlannedWords > 0
-    && maimemoRawTotal !== auto.totalPlannedWords
+  const percent = resolveStudyVocabPercent(plan, null)
+  const showMaimemoTotalNote = auto.maimemoTotalWords != null && auto.maimemoTotalWords !== auto.totalPlannedWords
 
   return (
     <section
@@ -548,7 +548,7 @@ export function SmartVocabPlanCard({
       </header>
 
       {/* Headline instruction */}
-      {todayPlan.headline ? (
+      {todayPlan.headline && todayPlan.mode !== "goal_completed" ? (
         <p className="study-vocab-headline" data-vocab-headline="true">
           {todayPlan.headline}
         </p>
@@ -583,12 +583,14 @@ export function SmartVocabPlanCard({
         <div className="study-vocab-completion" data-vocab-auto-completion="true">
           <div className="study-vocab-completion-top tabular-nums">
             <div className="study-vocab-completion-label">
-              <span className="study-vocab-auto-tag">
+              <span className="study-vocab-auto-tag" title="综合词量、真生词配额与学习时长，由墨墨计划自动结算">
                 {auto.completed && !isDataDegraded ? <Check size={10} aria-hidden="true" /> : <Clock3 size={10} aria-hidden="true" />}
-                <span>{auto.completed && !isDataDegraded ? "今日已自动达标" : "墨墨自动结算"}</span>
+                <span>{auto.completed && !isDataDegraded ? "今日已自动达标" : "今日综合进度"}</span>
               </span>
-              <strong>{auto.percent}%</strong>
-              {asOfLabel ? <span className="study-vocab-asof">采样 {asOfLabel}</span> : null}
+              {percent !== null ? <strong>{formatVocabPercent(percent)}</strong> : null}
+              {asOfLabel ? (
+                <span className="study-vocab-asof">学习日 {todayPlan.currentStudyDate} · 上海采样 {asOfLabel}</span>
+              ) : null}
               {carryoverHint ? (
                 <span className="study-vocab-carryover-inline" data-maimemo-carryover="true" title={carryoverHint.title}>
                   {carryoverHint.primary}
@@ -597,26 +599,27 @@ export function SmartVocabPlanCard({
             </div>
             <div className="study-vocab-kpis">
               <span>
-                词数 <strong>{auto.finishedWords}/{displayTotalWords}</strong>
-                {showMaimemoTotalNote ? <small className="study-vocab-maimemo-raw">（墨墨 {maimemoRawTotal}）</small> : null}
+                {auto.totalPlannedWords > 0
+                  ? <>计划完成 <strong>{auto.finishedWords}/{auto.totalPlannedWords}</strong></>
+                  : <>今日无目标 · 已完成 <strong>{auto.finishedWords}</strong> 词</>}
+                {showMaimemoTotalNote ? <small className="study-vocab-maimemo-raw">（墨墨总量 {auto.maimemoTotalWords}）</small> : null}
               </span>
               <span>
                 真生词 <strong>{auto.trueNewCount}/{auto.trueNewCap}</strong>
               </span>
               <span>
-                已学 <strong>{effectiveStudyMinutes}</strong> 分
+                已学 <strong>{auto.studyMinutes}</strong> 分
               </span>
               <span>
                 预计余 <strong>{auto.estimatedRemainingMinutes}</strong> 分
               </span>
             </div>
           </div>
-          <div className="study-vocab-progress-track" aria-hidden="true">
-            <i
-              className={auto.completed && !isDataDegraded ? "is-done" : isDataDegraded ? "is-degraded" : undefined}
-              style={{ width: `${Math.max(0, Math.min(100, auto.percent))}%` }}
-            />
-          </div>
+          {percent !== null ? (
+            <div className="study-vocab-progress-track" aria-hidden="true">
+              <i className={auto.completed ? "is-done" : undefined} style={{ width: `${percent}%` }} />
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -632,9 +635,10 @@ export function SmartVocabPlanCard({
       ) : null}
 
       {/* 4 Auto-tracked vocabulary tracks (ZERO manual checkboxes) */}
-      {todayPlan.tracks.length > 0 ? (
+      {!isUnconfiguredAuth && todayPlan.tracks.length > 0 ? (
         <div className="study-vocab-tracks-grid" data-vocab-tracks="true" aria-label="今日四轨自动任务">
           {todayPlan.tracks.map((track) => {
+            const dual = track.id === "foundation_3500" || track.id === "exam_core"
             const badge = formatVocabTrackStatusBadge(track.status)
             const cumulativeBadge = formatVocabTrackCumulativeBadge(track)
             return (
@@ -655,7 +659,21 @@ export function SmartVocabPlanCard({
                   <span>·</span>
                   <span>约 {track.recommendedMinutes} 分钟</span>
                 </div>
-                {track.detail ? <p className="study-vocab-track-detail">{track.detail}</p> : null}
+                {dual ? (
+                  <div className="study-vocab-track-queue tabular-nums">
+                    {track.todayTotal != null && track.completedWords != null ? (
+                      track.todayTotal > 0
+                        ? <span>今日队列完成 <strong>{track.completedWords}/{track.todayTotal}</strong> 词</span>
+                        : <span>今日队列暂无该类词</span>
+                    ) : <span>今日队列待同步</span>}
+                    {track.trueNewCount != null && (track.trueNewCount > 0 || track.knownCount) ? (
+                      <span>
+                        {track.trueNewCount > 0 ? `首答遇到 ${track.trueNewCount} 个生词${track.completedWords === 0 ? "，尚未完成" : ""}` : null}
+                        {track.knownCount ? `${track.trueNewCount ? " · " : "首答"}熟词 ${track.knownCount}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : track.detail ? <p className="study-vocab-track-detail">{track.detail}</p> : null}
                 {cumulativeBadge ? (
                   <div
                     className="study-vocab-track-cumulative tabular-nums"
@@ -670,6 +688,10 @@ export function SmartVocabPlanCard({
           })}
         </div>
       ) : null}
+
+      {!isUnconfiguredAuth && todayPlan.tracks.some(track => formatVocabTrackCumulativeBadge(track)) && (
+        <p className="study-vocab-track-note">首答分类与完成数可重叠。Today 按词头去重，累计记录熟悉或已完成的词，可能未覆盖全部墨墨历史。</p>
+      )}
 
       {/* Expandable settings drawer (collapsed by default) */}
       {drawerOpen && draft ? (

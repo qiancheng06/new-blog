@@ -34,18 +34,16 @@ import {
   describeStudyConflict,
   extractStudyBlockConflicts,
   extractStudyCarryoverErrorMessage,
-  fetchMaimemoDiagnosis,
-  fetchMaimemoProgress,
   fetchStudyBlocks,
   fetchStudyOutline,
   fetchStudyOverview,
-  fetchStudyVocabPlan,
   flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
   formatStudyCutoffBadge,
   formatStudyMinutes,
+  formatVocabPercent,
   generateStudySchedule,
   getStudyEntrySortKey,
   getWeekEndSunday,
@@ -56,7 +54,6 @@ import {
   patchStudySubject,
   rescheduleStudyCarryoverBatch,
   resolveEffectiveStudyDate,
-  resolveStudyVocabPercent,
   resolveStudyWeekTargetMinutes,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_OUTLINE_STEP_OPTIONS,
@@ -65,8 +62,6 @@ import {
   type CarryoverBatchRescheduleResponse,
   type CreateStudyBlockInput,
   type GenerateStudyScheduleInput,
-  type MaimemoDiagnosisResponse,
-  type MaimemoProgressResponse,
   type StudyBlock,
   type StudyCarryoverAction,
   type StudyCarryoverBlock,
@@ -80,7 +75,6 @@ import {
   type PatchStudyPlanInput,
   type StudySubject,
   type StudySubjectActivationState,
-  type VocabPlanResponse,
 } from "./studyApi"
 import { StageNavigation } from "./StageNavigation"
 import { MaimemoDiagnosisPanel } from "./MaimemoDiagnosisPanel"
@@ -88,8 +82,8 @@ import { SmartVocabPlanCard } from "./SmartVocabPlanCard"
 import { StudyOutlinePanel } from "./StudyOutlinePanel"
 import { StudyMistakeReviewPanel } from "./mistake-review"
 import { StudyLearningStatsPanel } from "./learning-stats"
-import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
-import { useLocalNow } from "@/features/workspace/useLocalNow"
+import { parseLocalDateKey, shiftLocalDateKey } from "@/features/workspace/dateUtils"
+import { useStudyVocabSync } from "./useStudyVocabSync"
 
 type StudyViewMode = "day" | "week"
 const STUDY_SECONDARY_TABS = [
@@ -140,19 +134,13 @@ interface BlockEditDraft {
 const WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 export function StudyWorkspacePage() {
-  const [todayKey, setTodayKey] = useState(() => toLocalDateKey(new Date()))
-  const [anchorDate, setAnchorDate] = useState(() => toLocalDateKey(new Date()))
-  const userPinnedDateRef = useRef(false)
-
-  useLocalNow((nextDateKey) => {
-    setTodayKey(nextDateKey)
-    if (!userPinnedDateRef.current) {
-      setAnchorDate(nextDateKey)
-    }
-  })
-
+  const vocab = useStudyVocabSync(true)
+  const todayKey = vocab.day
+  const [pinnedDate, setPinnedDate] = useState<string | null>(null)
+  const anchorDate = pinnedDate ?? todayKey
   const [viewMode, setViewMode] = useState<StudyViewMode>("day")
-  const [overview, setOverview] = useState<StudyOverviewResponse | null>(null)
+  const [snapshot, setOverview] = useState<StudyOverviewResponse | null>(null)
+  const overview = snapshot?.currentStudyDate && snapshot.currentStudyDate !== todayKey ? null : snapshot
   const [blocks, setBlocks] = useState<StudyBlock[]>([])
   const [courses, setCourses] = useState<StudyCourseOccurrence[]>([])
   const [freeSlots, setFreeSlots] = useState<StudyFreeSlot[]>([])
@@ -190,7 +178,7 @@ export function StudyWorkspacePage() {
   const [blockFormOpen, setBlockFormOpen] = useState(false)
   const [blockDraft, setBlockDraft] = useState<BlockDraft>(() => ({
     subjectId: "",
-    date: toLocalDateKey(new Date()),
+    date: todayKey,
     startTime: "08:30",
     endTime: "10:00",
     title: "",
@@ -209,14 +197,6 @@ export function StudyWorkspacePage() {
   const [batchCarryoverBusy, setBatchCarryoverBusy] = useState(false)
   const [carryoverError, setCarryoverError] = useState<string | null>(null)
   const [batchCarryoverResult, setBatchCarryoverResult] = useState<CarryoverBatchRescheduleResponse | null>(null)
-
-  const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
-  const [maimemoLoading, setMaimemoLoading] = useState(true)
-  const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
-
-  const [diagnosis, setDiagnosis] = useState<MaimemoDiagnosisResponse | null>(null)
-  const [diagnosisLoading, setDiagnosisLoading] = useState(true)
-  const [diagnosisRefreshing, setDiagnosisRefreshing] = useState(false)
 
   useEffect(() => {
     if (!subjectPopoverOpen) return
@@ -238,10 +218,6 @@ export function StudyWorkspacePage() {
     }
   }, [subjectPopoverOpen])
 
-  const [vocabPlan, setVocabPlan] = useState<VocabPlanResponse | null>(null)
-  const [vocabPlanLoading, setVocabPlanLoading] = useState(true)
-  const [vocabPlanRefreshing, setVocabPlanRefreshing] = useState(false)
-
   const requestSeqRef = useRef(0)
   const outlineSeqRef = useRef(0)
 
@@ -249,108 +225,6 @@ export function StudyWorkspacePage() {
   const weekEnd = useMemo(() => getWeekEndSunday(anchorDate), [anchorDate])
   const rangeStart = viewMode === "week" ? weekStart : anchorDate
   const rangeEnd = viewMode === "week" ? weekEnd : anchorDate
-
-  const loadMaimemo = useCallback(async (refresh: boolean) => {
-    if (refresh) {
-      setMaimemoRefreshing(true)
-    } else {
-      setMaimemoLoading(true)
-    }
-    try {
-      const next = await fetchMaimemoProgress({ refresh })
-      setMaimemo(next)
-    } catch {
-      setMaimemo((prev) =>
-        prev && prev.progress
-          ? {
-              ...prev,
-              stale: true,
-              cached: true,
-              errorMessage: "墨墨进度暂时不可用，请稍后重试",
-            }
-          : {
-              configured: true,
-              status: "error",
-              source: "none",
-              progress: null,
-              fetchedAt: null,
-              cached: false,
-              stale: false,
-              errorMessage: "墨墨进度暂时不可用，请稍后重试",
-              carryover: prev?.carryover ?? null,
-            },
-      )
-    } finally {
-      setMaimemoLoading(false)
-      setMaimemoRefreshing(false)
-    }
-  }, [])
-
-  const loadDiagnosis = useCallback(async (refresh: boolean) => {
-    if (refresh) {
-      setDiagnosisRefreshing(true)
-    } else {
-      setDiagnosisLoading(true)
-    }
-    try {
-      const next = await fetchMaimemoDiagnosis({
-        refresh,
-        onConfigurationChanged: () => {
-          setDiagnosis(null)
-        },
-      })
-      setDiagnosis(next)
-    } catch {
-      setDiagnosis((prev) =>
-        prev && prev.summary
-          ? {
-              ...prev,
-              stale: true,
-              cached: true,
-              errorMessage: "墨墨诊断暂时不可用，请稍后重试",
-            }
-          : {
-              configured: true,
-              status: "error",
-              cached: false,
-              stale: false,
-              errorMessage: "墨墨诊断暂时不可用，请稍后重试",
-              asOf: null,
-              partial: false,
-              summary: null,
-              batches: [],
-              forecast: null,
-              cognateClusters: [],
-              recommendations: [],
-            },
-      )
-    } finally {
-      setDiagnosisLoading(false)
-      setDiagnosisRefreshing(false)
-    }
-  }, [])
-
-  const loadVocabPlan = useCallback(async (refresh: boolean) => {
-    if (refresh) {
-      setVocabPlanRefreshing(true)
-    } else {
-      setVocabPlanLoading(true)
-    }
-    try {
-      const next = await fetchStudyVocabPlan({
-        refresh,
-        onConfigurationChanged: () => {
-          setVocabPlan(null)
-        },
-      })
-      setVocabPlan(next)
-    } catch {
-      // Keep previous plan when request transiently fails.
-    } finally {
-      setVocabPlanLoading(false)
-      setVocabPlanRefreshing(false)
-    }
-  }, [])
 
   const loadOutlineForSubject = useCallback(async (subjectId: string, showSpinner = true) => {
     if (!subjectId) return
@@ -372,26 +246,12 @@ export function StudyWorkspacePage() {
     const seq = ++requestSeqRef.current
     setLoading(true)
     try {
-      const overviewParams = userPinnedDateRef.current ? { date: todayKey, weekStart } : {}
-      const nextOverview = await fetchStudyOverview(overviewParams)
+      const nextOverview = await fetchStudyOverview(pinnedDate ? { weekStart } : {})
       if (seq !== requestSeqRef.current) return
-      const effectiveToday = resolveEffectiveStudyDate(nextOverview, todayKey)
-      const effectiveAnchor = userPinnedDateRef.current ? anchorDate : effectiveToday
-      const effectiveWeekStart = getWeekStartMonday(effectiveAnchor)
-      const effectiveRangeStart = viewMode === "week" ? effectiveWeekStart : effectiveAnchor
-      const effectiveRangeEnd = viewMode === "week" ? getWeekEndSunday(effectiveAnchor) : effectiveAnchor
-      const nextRange = await fetchStudyBlocks({ startDate: effectiveRangeStart, endDate: effectiveRangeEnd })
-      if (seq !== requestSeqRef.current) return
-      if (effectiveToday !== todayKey) {
-        setTodayKey(effectiveToday)
-      }
-      if (!userPinnedDateRef.current && effectiveAnchor !== anchorDate) {
-        setAnchorDate(effectiveAnchor)
-      }
+      if (resolveEffectiveStudyDate(nextOverview, todayKey) !== todayKey) throw new Error("学习日不一致")
       setOverview(nextOverview)
-      if (nextOverview.maimemo && nextOverview.maimemo.configured) {
-        setMaimemo((prev) => prev ?? nextOverview.maimemo)
-      }
+      const nextRange = await fetchStudyBlocks({ startDate: rangeStart, endDate: rangeEnd })
+      if (seq !== requestSeqRef.current) return
       setBlocks(nextRange.blocks)
       setCourses(nextRange.courses)
       setFreeSlots(nextRange.freeSlots)
@@ -404,17 +264,12 @@ export function StudyWorkspacePage() {
         setLoading(false)
       }
     }
-  }, [todayKey, anchorDate, viewMode, weekStart])
+  }, [todayKey, pinnedDate, weekStart, rangeStart, rangeEnd])
 
   useEffect(() => {
     void loadData()
-  }, [loadData])
-
-  useEffect(() => {
-    void loadMaimemo(false)
-    void loadDiagnosis(false)
-    void loadVocabPlan(false)
-  }, [loadMaimemo, loadDiagnosis, loadVocabPlan, todayKey])
+    return () => { requestSeqRef.current++ }
+  }, [loadData, vocab.revision])
 
   const allNonArchivedSubjects = useMemo(
     () => (overview?.subjects ?? []).filter((item) => !item.archived),
@@ -591,7 +446,7 @@ export function StudyWorkspacePage() {
     [batchCarryoverResult],
   )
 
-  const vocabPercent = vocabPlanLoading ? null : resolveStudyVocabPercent(vocabPlan, maimemo)
+  const vocabPercent = vocab.percent
 
   async function handleCarryoverSingle(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
     if (busyCarryoverId || batchCarryoverBusy) return
@@ -965,13 +820,11 @@ export function StudyWorkspacePage() {
 
   function stepAnchorDate(delta: number) {
     const next = shiftLocalDateKey(anchorDate, viewMode === "week" ? delta * 7 : delta)
-    userPinnedDateRef.current = next !== todayKey
-    setAnchorDate(next)
+    setPinnedDate(next !== todayKey ? next : null)
   }
 
   function jumpToday() {
-    userPinnedDateRef.current = false
-    setAnchorDate(todayKey)
+    setPinnedDate(null)
   }
 
   const previewGapItems = useMemo(() => {
@@ -1276,7 +1129,7 @@ export function StudyWorkspacePage() {
           <div className="study-stat-chip is-streak tabular-nums" title="连续打卡天数">
             <Flame size={12} aria-hidden="true" />
             <span>连续</span>
-            <strong>{overview?.streakDays ?? 0} 天</strong>
+            <strong>{overview?.streakDays ?? "—"} 天</strong>
           </div>
           <button
             type="button"
@@ -1293,12 +1146,9 @@ export function StudyWorkspacePage() {
             className="study-icon-btn"
             aria-label="刷新考研计划"
             title="刷新"
-            disabled={loading}
+            disabled={vocab.refreshing}
             onClick={() => {
-              void loadData()
-              void loadMaimemo(true)
-              void loadDiagnosis(true)
-              void loadVocabPlan(true)
+              vocab.refresh()
               if (selectedSubjectId) {
                 void loadOutlineForSubject(selectedSubjectId, false)
               }
@@ -1429,7 +1279,7 @@ export function StudyWorkspacePage() {
               <span>{tab.label}</span>
               {tab.id === "diagnosis" && !isSelected && vocabPercent !== null ? (
                 <span className="study-tab-badge tabular-nums" data-study-tab-vocab-badge="true" title="今日背词进度">
-                  {vocabPercent}%
+                  {formatVocabPercent(vocabPercent)}
                 </span>
               ) : null}
               {tab.id === "schedule" && hasCarryover && carryover ? (
@@ -1489,39 +1339,32 @@ export function StudyWorkspacePage() {
         {activeTab === "diagnosis" ? (
           <>
             <SmartVocabPlanCard
-              plan={vocabPlan}
-              maimemo={maimemo}
-              maimemoCarryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-              maimemoLoading={maimemoLoading}
-              studyDate={anchorDate}
+              plan={vocab.plan}
+              maimemo={vocab.legacy}
+              maimemoCarryover={overview?.maimemoCarryover}
+              studyDate={todayKey}
+              warning={vocab.warning}
               onOpenDiagnosis={() => {
                 diagnosisRef.current?.focus({ preventScroll: true })
                 diagnosisRef.current?.scrollIntoView({ block: "start" })
               }}
-              loading={vocabPlanLoading}
-              refreshing={vocabPlanRefreshing || maimemoRefreshing}
-              onRefresh={() => {
-                void loadVocabPlan(true)
-                void loadMaimemo(true)
-                void loadDiagnosis(true)
-              }}
-              onUpdated={async (next) => {
-                setVocabPlan(next)
-                await Promise.all([
-                  loadData(),
-                  selectedSubjectId ? loadOutlineForSubject(selectedSubjectId, false) : Promise.resolve(),
-                ])
-              }}
+              loading={vocab.loading}
+              refreshing={vocab.refreshing}
+              onRefresh={vocab.refresh}
+              onUpdated={vocab.reloadAfterSave}
             />
-            <div ref={diagnosisRef} tabIndex={-1} role="region" aria-label="墨墨深度诊断">
-              <MaimemoDiagnosisPanel
-                diagnosis={diagnosis}
-                todayPlan={vocabPlan?.config.enabled ? vocabPlan.todayPlan : undefined}
-                loading={diagnosisLoading}
-                refreshing={diagnosisRefreshing}
-                onRefresh={() => void loadDiagnosis(true)}
-              />
-            </div>
+            {!vocab.warning && (
+              <div ref={diagnosisRef} tabIndex={-1} role="region" aria-label="墨墨深度诊断">
+                <MaimemoDiagnosisPanel
+                  diagnosis={vocab.diagnosis}
+                  lastSuccess={vocab.lastDiagnosis}
+                  todayPlan={vocab.plan?.config.enabled ? vocab.plan.todayPlan : undefined}
+                  loading={vocab.loading}
+                  refreshing={vocab.refreshing}
+                  onRefresh={vocab.refresh}
+                />
+              </div>
+            )}
           </>
         ) : null}
 

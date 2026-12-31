@@ -13,8 +13,8 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react"
+import { formatStudySample } from "./useStudyVocabSync"
 import {
-  formatIsoTimeHm,
   formatMaimemoBatchKindLabel,
   formatMaimemoRatePercent,
   formatMaimemoRiskBadge,
@@ -33,9 +33,7 @@ export interface DiagnosisLexiconSegment {
 }
 
 /**
- * Builds the 3 compact segments for the single-line "词表精准分轨" summary strip
- * above the 2x2 diagnosis grid. Returns null when `lexiconBreakdown` is absent
- * (legacy backend compatibility).
+ * Show only the lexicon segments not already covered by the daily tracks.
  */
 export function buildDiagnosisLexiconSegments(
   breakdown: LexiconBreakdown | undefined,
@@ -43,24 +41,21 @@ export function buildDiagnosisLexiconSegments(
 ): DiagnosisLexiconSegment[] | null {
   if (!breakdown) return null
   const { highschool3500, kaoyanCore, extended } = breakdown
-  function cumulativeText(id: string, { cumulativeMastered, lexiconTotal }: LexiconTrackBreakdown) {
-    // The plan and diagnosis can refresh independently. Keep distinct snapshots visible.
-    if (lexiconTotal <= 0 || tracks.some(track => track.id === id
-      && track.cumulativeMastered === cumulativeMastered && track.lexiconTotal === lexiconTotal)) return null
-    return `累计 ${cumulativeMastered}/${lexiconTotal}`
+  function cumulativeText({ cumulativeMastered, lexiconTotal }: LexiconTrackBreakdown) {
+    return lexiconTotal > 0 ? `Today 累计已记录 ${cumulativeMastered}/${lexiconTotal}` : null
   }
-  return [
+  const segments: DiagnosisLexiconSegment[] = [
     {
       key: "highschool3500",
       label: "高中 3500",
       todayText: `今日 ${highschool3500.todayFinished}/${highschool3500.todayTotal} · 熟 ${highschool3500.todayKnown} / 生 ${highschool3500.todayTrueNew}`,
-      cumulativeText: cumulativeText("foundation_3500", highschool3500),
+      cumulativeText: cumulativeText(highschool3500),
     },
     {
       key: "kaoyanCore",
       label: "纯考研核心",
       todayText: `今日 ${kaoyanCore.todayFinished}/${kaoyanCore.todayTotal} · 熟 ${kaoyanCore.todayKnown} / 生 ${kaoyanCore.todayTrueNew}`,
-      cumulativeText: cumulativeText("exam_core", kaoyanCore),
+      cumulativeText: cumulativeText(kaoyanCore),
     },
     {
       key: "extended",
@@ -69,10 +64,16 @@ export function buildDiagnosisLexiconSegments(
       cumulativeText: null,
     },
   ]
+  return segments.filter(segment => {
+    if (segment.key === "extended") return extended.todayTotal > 0
+    const id = segment.key === "highschool3500" ? "foundation_3500" : "exam_core"
+    return !tracks.some(track => track.id === id && track.todayTotal != null)
+  })
 }
 
 export interface MaimemoDiagnosisPanelProps {
   diagnosis: MaimemoDiagnosisResponse | null
+  lastSuccess?: string | null
   todayPlan?: VocabTodayPlan
   loading: boolean
   refreshing: boolean
@@ -83,6 +84,7 @@ const FORECAST_SCALE_CEILING = 250
 
 export function MaimemoDiagnosisPanel({
   diagnosis,
+  lastSuccess,
   todayPlan,
   loading,
   refreshing,
@@ -90,7 +92,7 @@ export function MaimemoDiagnosisPanel({
 }: MaimemoDiagnosisPanelProps) {
   const [expandedClusterIdx, setExpandedClusterIdx] = useState<number | null>(0)
 
-  const asOfTimeLabel = diagnosis?.asOf ? formatIsoTimeHm(diagnosis.asOf) : null
+  const asOfTimeLabel = diagnosis?.asOf ? formatStudySample(diagnosis.asOf) : null
   const riskBadge = diagnosis?.forecast ? formatMaimemoRiskBadge(diagnosis.forecast.riskLevel) : null
 
   if (loading && !diagnosis) {
@@ -101,7 +103,20 @@ export function MaimemoDiagnosisPanel({
     )
   }
 
-  if (!diagnosis || !diagnosis.configured || diagnosis.status === "unconfigured") {
+  if (!diagnosis) {
+    return (
+      <div className="study-diagnosis-panel is-error" data-maimemo-diagnosis-status="error">
+        <div className="study-diagnosis-state-row">
+          <span role="status">
+            深度诊断已过期或不完整{lastSuccess ? ` · 上次成功 ${formatStudySample(lastSuccess)}` : ""}
+          </span>
+          <button type="button" className="study-maimemo-action-btn" disabled={refreshing} onClick={onRefresh}>重试</button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!diagnosis.configured || diagnosis.status === "unconfigured") {
     return (
       <div
         className="study-diagnosis-panel is-unconfigured"
@@ -162,9 +177,6 @@ export function MaimemoDiagnosisPanel({
   const summary = diagnosis.summary
   const forecast = diagnosis.forecast
   const lexiconSegments = buildDiagnosisLexiconSegments(diagnosis.lexiconBreakdown, todayPlan?.tracks)
-  const auto = todayPlan?.autoCompletion
-  const sameProgress = auto && summary && auto.finishedWords === summary.finished
-    && auto.totalPlannedWords === summary.total && auto.studyMinutes === summary.studyMinutes
   const maxForecastDue = forecast
     ? Math.max(FORECAST_SCALE_CEILING, ...forecast.next3Days.map((day) => day.due))
     : FORECAST_SCALE_CEILING
@@ -192,7 +204,7 @@ export function MaimemoDiagnosisPanel({
               {riskBadge.label}
             </span>
           ) : null}
-          {asOfTimeLabel ? (
+          {asOfTimeLabel && !todayPlan?.asOf ? (
             <span className="study-diagnosis-meta tabular-nums">采样 {asOfTimeLabel}</span>
           ) : null}
           {diagnosis.cached ? <span className="study-diagnosis-chip">缓存</span> : null}
@@ -226,7 +238,7 @@ export function MaimemoDiagnosisPanel({
       ) : null}
 
       {/* Single-line compact lexicon breakdown strip (omitted when backend does not return lexiconBreakdown) */}
-      {lexiconSegments ? (
+      {lexiconSegments?.length ? (
         <div
           className="study-diag-lexicon-strip tabular-nums"
           data-diagnosis-lexicon-strip="true"
@@ -259,7 +271,7 @@ export function MaimemoDiagnosisPanel({
         <article className="study-diag-card" data-diagnosis-block="summary">
           <header className="study-diag-card-head">
             <h3>真生词 vs 总词量</h3>
-            {summary && !sameProgress ? (
+            {summary && !todayPlan ? (
               <span className="study-diag-sub tabular-nums">
                 {summary.finished}/{summary.total} 词 · {summary.studyMinutes} 分钟
               </span>
@@ -321,7 +333,7 @@ export function MaimemoDiagnosisPanel({
               {diagnosis.batches.map((batch, idx) => (
                 <li key={`${batch.addedAt}-${idx}`} className="study-diag-batch-row tabular-nums">
                   <div className="study-diag-batch-top">
-                    <span className="study-diag-batch-time">{formatIsoTimeHm(batch.addedAt)}</span>
+                    <span className="study-diag-batch-time">{formatStudySample(batch.addedAt).slice(-5)}</span>
                     <span className={`study-diag-kind-pill kind-${batch.kind}`}>
                       {formatMaimemoBatchKindLabel(batch.kind)}
                     </span>

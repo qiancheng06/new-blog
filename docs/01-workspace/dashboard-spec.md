@@ -582,14 +582,10 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
   - **`/study` 主视图（`StudyWorkspacePage.tsx`）**：混排时间轴通过 `getStudyEntrySortKey`（`date | dayOffset | HH:MM`）保证 `dayOffset === 1` 始终排在同学习日晚间之后，日/周分组头清晰显示按 `durationMinutes` 汇总的计划/完成分钟数（例如 `19:30–20:00` 计 `25` 分钟，周一至周六 5 段共 `185` 分钟、周日纯复习 3 段共 `95` 分钟）；
   - **`/calendar` 日历叠加（`CalendarWorkspace.tsx`）**：右侧议程改用 `getStudyEntrySortKey` 排序并展示当日 `考研计划 XXX 分钟`，周/日小时网格新增按需呈现的底沿 **`次日`** 独立条（`.calendar-overnight-row`），彻底杜绝 `00:30–00:40` 被错误挪至早间时段。
 
-### 2. 墨墨背单词实时进度紧凑条与四态降级（`MaimemoProgressStrip.tsx` + `studyApi.ts`）
-- **冷启动零误判**：Today 右侧 28 考研条与 `/study` 均先渲染 `overview.todayBlocks`，同时**独立发起 `GET /api/study/maimemo`** 拉取实时进度（仅当 `overview.maimemo?.configured === true` 时可作为初始占位，**绝不用 `overview.maimemo` 为 `null` 或缺省判定未配置**）；提供轻量「刷新」按钮触发 `GET /api/study/maimemo?refresh=1`。
-- **桌面静态导出兼容**：`personaApi.ts` 自动将 `/api/study/maimemo` 与 `/api/study/maimemo?refresh=1` 1:1 映射至 `/api/mobile/v1/study/maimemo` 并原样保留 `query.refresh = "1"`。
-- **四态展示规范（严禁未配置/异常态输出 `0/0`）**：
-  - **正常态（`ok`）**：紧凑展示 `墨墨 41/100 词（41%）· 6 分钟` + 极细鼠尾草绿进度条（`/study` 同行附 `剩 59 词`）；
-  - **陈旧态（`stale: true`）**：保留进度数值与进度条，轻标 `缓存`、更新时间及后端脱敏说明；
-  - **未配置态（`configured === false` 或 `status === "unconfigured"`）**：轻显 `墨墨未配置`，零进度条、零 `0/0`；
-  - **异常/限流/鉴权失效态（`error` / `rate_limited` / `unauthorized` 且 `progress === null`）**：展示脱敏中文提示与「重试」按钮（触发 `?refresh=1`），不阻塞 Today 主视图且绝不输出 `0/0`。
+### 2. 墨墨进度与旧版兼容
+
+首页考研条和考研页共用 `useStudyVocabSync`，详见下文智能背词自动规划卡。仅当规划接口明确返回 404 时才读取 `GET /api/study/maimemo`，手动刷新带 `?refresh=1`。桌面通过 `personaApi.ts` 转到对应的 `/api/mobile/v1/study/*`，保留刷新参数。未配置时不显示数字，异常或过期时隐藏进度并提供重试。
+
 - **静默 404 治理**：`WorkspaceDataProvider.tsx` 仅在冻结知识路由（`/knowledge`、`/inbox`、`/tags`）按需拉取静态 `/data/knowledge.json`，消除主工作台在未同步 Vault 静态索引环境下的无意义 404 控制台噪音。
 
 ### 3. Headless Chrome 实测结果（`1440×900`，浅色 & 深色）
@@ -614,7 +610,7 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 - `personaApi.ts` 与 `extractStudyCarryoverErrorMessage` 统一兼容非 2xx JSON 错误体中的 `error` 与 `message` 字段，确保 409 中文提示原样呈现在对应结转区域内。
 
 ### 2. 墨墨进度主条、昨日余词弹性提示与可折叠参考节奏（`MaimemoProgressStrip.tsx` + `studyApi.ts`）
-- **冷启动 `{ carryover }` 防误判**：`hasMaimemoStatusPayload` 与 `normalizeMaimemoResponse` 识别后端冷启动 `overview.maimemo` 仅含 `{ carryover: {...} }`（缺失 `configured`/`status`/`progress`）的场景，保持 `overview.maimemo = null`、绝不误判为 `墨墨未配置` 或 `0/0`，同时将初始 `maimemoCarryover` 传入展示，并由独立 `GET /api/study/maimemo` 驱动实时进度与最新 `carryover` 刷新。
+- **冷启动 `{ carryover }` 防误判**：`hasMaimemoStatusPayload` 与 `normalizeMaimemoResponse` 识别后端冷启动 `overview.maimemo` 仅含 `{ carryover: {...} }`（缺失 `configured`/`status`/`progress`）的场景，保持 `overview.maimemo = null`、绝不误判为 `墨墨未配置` 或 `0/0`，仅将 `maimemoCarryover` 用作昨日余词提示。
 - **昨日余词弹性提示**：通过 `formatMaimemoCarryoverHint` 在 `carryover.yesterdayRemaining > 0` 时轻巧展示 **`昨日余 {N} 词可弹性补学`**（若 `recentUnfinishedDays > 1` 且 `recentRemainingTotal > 0`，同步附加 **`近7天余 {M} 词`** 与完整 `title`）；`yesterdayRemaining <= 0` 或缺失时完全隐藏零占位。
 - **默认收起「参考节奏」（零写库、零复选框、纯文本）**：通过纯函数 `getMaimemoReferenceRhythm(dateKey)` 按当前学习日期（或 `Asia/Shanghai` 当日）判断星期，点击轻量「参考节奏」按钮展开：
   - 周一至周六 5 段参考：`10:00 基础新学 · 14:30 核心新学 · 19:30 基础复习 · 21:30 核心复习 · 次日 00:30 错词快刷`；
@@ -762,8 +758,7 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
   - 遇 `409 configuration_changed` 自动丢弃本地旧诊断状态并**自动重试一次**（最多重试 1 次防死循环）。
 - **严谨状态降级**：
   - `unconfigured` 简洁引导前往 `/system` 配置墨墨 Key，**绝不渲染 `0` 指标**；
-  - `stale === true` 或 `partial === true` 显示温润提示条并保留原 `asOf` 缓存诊断内容；
-  - `error` / `unauthorized` / `rate_limited` 展示脱敏 `errorMessage` 与重新刷新按钮。
+  - 诊断已过期、不完整、取数失败或与当日计划采样不一致时隐藏该批数字，提示过期与可用的上次成功时间。重试联动刷新计划和诊断。
 - **4 块高信息密度诊断视图**：
   1. **真生词 vs 总词量**：对比 `finished/total · studyMinutes` 与 `trueNewCount` / `knownRate` / `trueNewDensity` 及双色占比条；
   2. **批次密度对比**：按 `batches[]` 区分 `高熟词快筛批 (screening)` / `高密度生词批 (high_density)` / `混合批 (mixed)` 与熟词率、生词密度；
@@ -911,11 +906,15 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 ### 2. `/study` 智能背词自动规划卡与大纲自动追踪（`SmartVocabPlanCard.tsx` + `StudyOutlinePanel.tsx`）
 
+- 首页考研条、标签角标与任务卡均从 `GET /api/study/vocab-plan` 的 `todayPlan.autoCompletion` 取进度。目标为零时隐藏百分比，学习分钟为零时如实显示。墨墨总量只作注释。首页从同一学习日的概览读取打卡和连卡信息，打卡与完成计划分别判断。
+- 每天上海时间 03:00 切日，保持打开时定时检查，恢复焦点、重新可见或恢复页面时复核学习日。跨日立即撤下旧快照，重新读取服务端概览、计划与考研页诊断，手动选中的排程日期保留。当天恢复可见时，超过 90 秒的采样或上轮异常需要重查。合并同轮重复请求，手动刷新携带 `refresh=1` 并优先于后台读取，旧请求的结果、错误和配置变更回调均不得改写新状态。
+- 请求失败、服务端降级、关键计数缺失或采样不属于当前学习日时，显示进度已过期和重试入口。可用时显示上次完整采样的上海日期与时间，不以失败时刻代替。旧版不提供分轨计数时显示待同步，不把缺失值写作零。
+- 高中和考研分别显示建议量、今日队列完成数与首答分类。例如建议 55 词、队列完成 0/61、首答遇到 1 个生词可以同时成立。只有完成数为零才能直接说明该生词尚未完成。Today 累计已记录指观察到熟悉或已完成的去重词头，分母取服务端词表规模，历史覆盖范围未知。1/3674 显示 `<0.1%`，3673/3674 显示 `<100%`。诊断不重复展示任务卡中的分轨。
 - **停用态优先保护**：优先判断 `config.enabled === false`，停用时仅展示「背词自动规划已暂停」与一键「开启自动规划」按钮，绝不渲染虚假完成度。
 - **启用态零手动勾选**：展示今日规划一句话指令 `todayPlan.headline`、5 态模式胶囊（`normal_dual_track 双轨推进` / `sunday_review_only 周日纯复习` / `avalanche_protect 雪崩保复习` / `goal_completed 今日已达标` / `unconfigured 待配置墨墨`）、风险预警条 `riskBanner`、系统自动结算进度区（`percent`、`finishedWords / totalPlannedWords`、`trueNewCount / trueNewCap`、`studyMinutes`、`estimatedRemainingMinutes`；`degraded`/`stale`/`partial` 时克制标注数据滞后且绝不虚报已完成）以及 4 条系统自动轨道卡片（`auto_done 已自动达标` / `in_progress 推进中` / `pending 待开始` / `paused_by_risk 风险暂停`）。
 - **可展开「规划参数微调」抽屉**：支持开关 `enabled`、切换阶段（`1A_screening_and_start` / `1B_maintain_and_boost` / `custom`，切换预设阶段自动联动预览默认新词目标）、调整真生词上限、高中快筛分钟、考研新增词目标、周日纯复习、入睡截止与阶段目标里程碑，保存经 `PUT /api/study/vocab-plan` 即时重算。
 - **大纲树告别词汇手动勾选**：`StudyOutlinePanel.tsx` 对 `autoTrackedBy === "maimemo"` 节点隐藏「听课 / 刷题 / 二刷 / 需二刷」手动按钮，改为「墨墨自动追踪」进度条与自动打卡摘要（消费 `node.autoProgress`）；非词汇节点与其它科目完整保留三步手动勾选。
-- **首页 `28 考研` 紧凑条联动**：`WorkspaceOverview.tsx` 兼容读取 `overview.vocabPlan` 与 `checkedInToday` / `checkedInDays`，直观呈现今日背词模式、自动达成率与「今日已自动打卡」/「连卡 N 天」徽标，旧服务端缺省字段时静默兼容。
+- `npm.cmd run check:workspace` 包含合成时钟与延迟响应回归（`apps/workspace/scripts/study-vocab-sync-contract.ts`）以及累计百分比边界断言。
 
 ## v1.6.0 前端大减法与桌面原生手感规范（Items 138 + 139 + 140）
 
@@ -936,8 +935,8 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 - **共用顶栏**保留初试倒计时、切日时间、科目切换、待开启科目、连续天数和本周进度（目标优先取 `weekSummary.activeTargetMinutes`）。阶段可按日期自动定位，点击阶段名手动切换会暂停自动定位。
 - **标签导航**依次为「知识大纲」「墨墨背词」「排程与课表」「错题与复习」「学习统计」「真题与模考」。默认打开「知识大纲」。前五项支持左右方向键、`Home`、`End` 切换和刷新恢复。仅末项灰显禁用，鼠标、触摸和键盘均无法打开。
-- **进度角标**仅在未选中「墨墨背词」时显示。读取今日自动结算的 `autoCompletion.percent`，缺少规划时可用墨墨实时进度。加载中、规划暂停、数据降级或没有有效目标时隐藏角标。
-- **墨墨背词**上方为今日背词任务，保留四步任务、双轨进度、参考节奏、规划参数和刷新入口。`buildSmartVocabSingleAlert` 将风险与降级提示合并为一条。点击「深度诊断」直接定位到下方诊断面板，查看词量、批次、复习负载及同根词和建议。
+- **进度角标**仅在未选中「墨墨背词」时显示。读取今日自动结算的 `autoCompletion.percent`，仅规划接口返回 404 时可用墨墨实时进度。加载中、规划暂停、数据降级或没有有效目标时隐藏角标。
+- **墨墨背词**上方为今日背词任务，保留四步任务、双轨进度、参考节奏、规划参数和刷新入口。正常时展示风险提示，降级时以过期提示代替进度。点击「深度诊断」直接定位到下方诊断面板，查看词量、批次、复习负载及同根词和建议。
 - **排程与课表**展示日周视图、弹性补学队列和一键排程，有待补学项时显示数量。
 - **错题与复习**跟随顶栏科目，可关联本科目知识点。新题默认在当前学习日复习。「已到期」包括今天及逾期的待复习题。完成复习后可从「已掌握」恢复，沿用原复习日期。错题仅以明文保存在本机 `localStorage`，按计划和科目分区，桌面端还区分配对设备。必要标识缺失时不读写。错题不跨端同步，重新配对后不共享，清除站点数据会丢失。
 - **学习统计**按需读取截至当前学习日的 30 天学习块，可在面板内独立选择全部或单科（含已归档科目），查看近 7、14、30 天。按服务端 `block.date` 归日，同一 ID 只计一次，跨日不拆分。完成率按已完成块数除以计划块数计算，计划含 `scheduled` 和 `done`，排除 `skipped`。总计划时长和已完成块的计划时长均累加对应块的 `durationMinutes`，不代表实测用时。改期、补勾或删除会影响历史结果。

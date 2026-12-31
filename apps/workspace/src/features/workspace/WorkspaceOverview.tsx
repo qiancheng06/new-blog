@@ -13,13 +13,14 @@ import {
   type OrcaSnapshotResponse,
 } from "@/features/orca/orcaSnapshotApi"
 import { TodayOrcaFollowUpSection } from "@/features/orca/TodayOrcaFollowUpSection"
+import { useStudyVocabSync } from "@/features/study/useStudyVocabSync"
 import {
   carryStudyBlock,
   extractStudyCarryoverErrorMessage,
-  fetchMaimemoProgress,
   fetchStudyOverview,
   formatStudyBlockTimeRange,
   formatVocabPlanModeBadge,
+  formatVocabPercent,
   partitionSubjectsByActivation,
   patchStudyBlock,
   resolveEffectiveStudyDate,
@@ -27,7 +28,6 @@ import {
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
-  type MaimemoProgressResponse,
   type StudyBlock,
   type StudyCarryoverAction,
   type StudyCarryoverBlock,
@@ -714,7 +714,6 @@ export function WorkspaceOverview() {
               cardElement = (
                 <div {...cardMetaProps} className={`today-stage-card-slot${isCollapsed ? " is-collapsed" : ""}${dropStateClass}`}>
                   <OverviewStudyStrip
-                    todayKey={todayKey}
                     refreshTick={refreshTick}
                     collapsed={isCollapsed}
                     onToggleCollapse={() => toggleTodayCardCollapsed("study")}
@@ -1081,7 +1080,6 @@ export function WorkspaceOverview() {
                 <OverviewCalendar now={now} refreshTick={refreshTick} variant="rail" />
 
                 <OverviewStudyStrip
-                  todayKey={todayKey}
                   refreshTick={refreshTick}
                   collapsed={studyCollapsed}
                   onToggleCollapse={() => toggleTodayCardCollapsed("study")}
@@ -1329,7 +1327,6 @@ function OverviewCalendar({
 }
 
 function OverviewStudyStrip({
-  todayKey,
   refreshTick,
   collapsed,
   onToggleCollapse,
@@ -1339,7 +1336,6 @@ function OverviewStudyStrip({
   headerPrefix,
   headerExtra,
 }: {
-  todayKey: string
   refreshTick: number
   collapsed: boolean
   onToggleCollapse: () => void
@@ -1349,17 +1345,15 @@ function OverviewStudyStrip({
   headerPrefix?: ReactNode
   headerExtra?: ReactNode
 }) {
-  const [overview, setOverview] = useState<StudyOverviewResponse | null>(null)
+  const vocab = useStudyVocabSync(false, refreshTick)
+  const [snapshot, setOverview] = useState<StudyOverviewResponse | null>(null)
+  const overview = snapshot?.currentStudyDate && snapshot.currentStudyDate !== vocab.day ? null : snapshot
   const [unavailable, setUnavailable] = useState(false)
   const [studyTick, setStudyTick] = useState(0)
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null)
   const [carryoverOpen, setCarryoverOpen] = useState(false)
   const [busyCarryoverId, setBusyCarryoverId] = useState<string | null>(null)
   const [carryoverError, setCarryoverError] = useState<string | null>(null)
-  const [maimemo, setMaimemo] = useState<MaimemoProgressResponse | null>(null)
-  const [maimemoLoading, setMaimemoLoading] = useState(true)
-  const [maimemoRefreshing, setMaimemoRefreshing] = useState(false)
-
   useEffect(() => {
     const onStudyChanged = () => setStudyTick((current) => current + 1)
     window.addEventListener(STUDY_DATA_CHANGED_EVENT, onStudyChanged)
@@ -1377,11 +1371,6 @@ function OverviewStudyStrip({
           setCarryoverOpen(false)
           setCarryoverError(null)
         }
-        // Use overview.maimemo only as an optimistic cached placeholder when it carries full status;
-        // cold-start `{ carryover: {...} }` stays null here while `next.maimemoCarryover` seeds the hint.
-        if (next.maimemo && next.maimemo.configured) {
-          setMaimemo((prev) => prev ?? next.maimemo)
-        }
       })
       .catch(() => {
         if (!active) return
@@ -1391,79 +1380,7 @@ function OverviewStudyStrip({
     return () => {
       active = false
     }
-  }, [todayKey, refreshTick, studyTick])
-
-  useEffect(() => {
-    let active = true
-    setMaimemoLoading(true)
-    void fetchMaimemoProgress({ refresh: false })
-      .then((next) => {
-        if (!active) return
-        setMaimemo(next)
-      })
-      .catch(() => {
-        if (!active) return
-        setMaimemo((prev) =>
-          prev && prev.progress
-            ? {
-                ...prev,
-                stale: true,
-                cached: true,
-                errorMessage: "墨墨进度暂时不可用，请稍后重试",
-              }
-            : {
-                configured: true,
-                status: "error",
-                source: "none",
-                progress: null,
-                fetchedAt: null,
-                cached: false,
-                stale: false,
-                errorMessage: "墨墨进度暂时不可用，请稍后重试",
-                carryover: prev?.carryover ?? null,
-              },
-        )
-      })
-      .finally(() => {
-        if (active) setMaimemoLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [todayKey, refreshTick])
-
-  async function handleRefreshMaimemo() {
-    if (maimemoRefreshing) return
-    setMaimemoRefreshing(true)
-    try {
-      const next = await fetchMaimemoProgress({ refresh: true })
-      setMaimemo(next)
-    } catch {
-      setMaimemo((prev) =>
-        prev && prev.progress
-          ? {
-              ...prev,
-              stale: true,
-              cached: true,
-              errorMessage: "墨墨进度暂时不可用，请稍后重试",
-            }
-          : {
-              configured: true,
-              status: "error",
-              source: "none",
-              progress: null,
-              fetchedAt: null,
-              cached: false,
-              stale: false,
-              errorMessage: "墨墨进度暂时不可用，请稍后重试",
-              carryover: prev?.carryover ?? null,
-            },
-      )
-    } finally {
-      setMaimemoRefreshing(false)
-      setMaimemoLoading(false)
-    }
-  }
+  }, [vocab.day, vocab.revision, studyTick])
 
   const subjectColors = useMemo(() => {
     const map: Record<string, string> = {}
@@ -1474,22 +1391,18 @@ function OverviewStudyStrip({
   }, [overview?.subjects])
 
   // Preserve exact backend order (dayOffset === 1 stays after same-day evening slots).
-  const effectiveStudyDate = resolveEffectiveStudyDate(overview, todayKey)
+  const effectiveStudyDate = resolveEffectiveStudyDate(overview, vocab.day)
   const todayBlocks = overview?.todayBlocks ?? []
   const todayCoursesCount = overview?.todayCourses.length ?? 0
   const durationSummary = useMemo(() => summarizeStudyBlocksDuration(todayBlocks), [todayBlocks])
   const carryover = overview?.carryover ?? null
   const hasCarryover = Boolean(carryover && carryover.unfinishedCount > 0)
-  const vocabPlan = overview?.vocabPlan ?? null
-  const vocabPlanBadge = useMemo(
-    () => (vocabPlan && vocabPlan.enabled
-      ? formatVocabPlanModeBadge(vocabPlan.mode, {
-          enabled: vocabPlan.enabled,
-          dataStatus: vocabPlan.dataStatus,
-        })
-      : null),
-    [vocabPlan],
-  )
+  const vocabPlan = vocab.plan?.todayPlan
+  const checkin = overview?.vocabPlan?.currentStudyDate === vocab.day && vocab.plan?.config.enabled
+    ? overview.vocabPlan : null
+  const vocabPlanBadge = vocabPlan && formatVocabPlanModeBadge(vocabPlan.mode, {
+    enabled: vocab.plan?.config.enabled, dataStatus: vocabPlan.dataStatus,
+  })
   const activeFocusSummary = useMemo(() => {
     const active = partitionSubjectsByActivation(overview?.subjects ?? []).active
     if (active.length === 0) return null
@@ -1598,65 +1511,41 @@ function OverviewStudyStrip({
       {!collapsed ? (
         <>
           {(() => {
-            const maimemoDisplay = resolveMaimemoDisplay(maimemo, { loading: maimemoLoading })
-            const hasActivePlan = Boolean(vocabPlan && vocabPlan.enabled && vocabPlanBadge)
-            const auto = hasActivePlan ? vocabPlan!.autoCompletion : null
-            const totalWords =
-              auto && auto.totalPlannedWords > 0
-                ? auto.totalPlannedWords
-                : (auto?.maimemoTotalWords && auto.maimemoTotalWords > 0
-                    ? auto.maimemoTotalWords
-                    : maimemo?.progress?.total ?? 0)
-            const finishedWords = auto
-              ? auto.finishedWords
-              : maimemo?.progress?.finished ?? 0
-            const studyMinutes =
-              auto && auto.studyMinutes > 0
-                ? auto.studyMinutes
-                : maimemo?.progress?.studyMinutes ?? 0
-            const barPercent =
-              auto && auto.totalPlannedWords > 0
-                ? Math.max(0, Math.min(100, auto.percent))
-                : maimemoDisplay.percent
-            const streakDays = (overview?.streakDays ?? 0) > 0
-              ? overview!.streakDays
-              : (vocabPlan?.checkedInDays ?? 0)
-            const toneClass = vocabPlanBadge
-              ? `tone-${vocabPlanBadge.tone}`
-              : maimemoDisplay.mode === "ok"
-                ? "tone-active"
-                : maimemoDisplay.mode === "stale"
-                  ? "tone-review"
-                  : "tone-muted"
-            const modeLabel = vocabPlanBadge ? vocabPlanBadge.label : "墨墨背单词"
-            const metricsText =
-              totalWords > 0
-                ? `${finishedWords}/${totalWords} 词${studyMinutes > 0 ? ` · ${studyMinutes}分` : ""}`
-                : maimemoDisplay.headline
+            const fallback = resolveMaimemoDisplay(vocab.legacy, { loading: vocab.loading })
+            const hasActivePlan = vocab.plan?.config.enabled && vocabPlan?.mode !== "unconfigured"
+            const auto = hasActivePlan ? vocabPlan?.autoCompletion : null
+            const barPercent = vocab.percent
+            const streakDays = overview?.streakDays || checkin?.checkedInDays || 0
+            const mode = vocab.warning ? "stale" : vocabPlan ? vocabPlan.dataStatus : fallback.mode
+            const toneClass = vocabPlanBadge ? `tone-${vocabPlanBadge.tone}` : vocab.warning ? "tone-review" : "tone-muted"
+            const modeLabel = vocabPlanBadge?.label ?? "墨墨背单词"
+            const metricsText = vocab.warning ?? (auto
+              ? `${auto.totalPlannedWords ? auto.finishedWords + "/" + auto.totalPlannedWords + " 词" : "今日无目标"} · ${auto.studyMinutes}分`
+              : vocabPlan ? "" : fallback.headline)
 
             return (
               <div
-                className={`today-study-unified-vocab mode-${maimemoDisplay.mode} tabular-nums`}
+                className={`today-study-unified-vocab mode-${mode} tabular-nums`}
                 data-overview-vocab-summary="true"
                 data-overview-vocab-plan={hasActivePlan ? "true" : undefined}
                 data-vocab-plan-mode={vocabPlan?.mode}
-                data-maimemo-mode={maimemoDisplay.mode}
+                data-maimemo-mode={mode}
               >
                 <div className="today-study-unified-top">
                   <Link
                     href="/study"
                     className="today-study-unified-main"
-                    title={vocabPlan?.headline || maimemoDisplay.headline}
+                    title={vocabPlan?.headline || metricsText}
                   >
                     <span className={`today-vocab-mode-dot ${toneClass}`} aria-hidden="true" />
                     <span className="today-vocab-mode-label">{modeLabel}</span>
                     <span className="today-study-unified-metrics">{metricsText}</span>
-                    {barPercent !== null ? (
-                      <span className="today-study-unified-pct">{barPercent}%</span>
+                    {barPercent !== null && auto ? (
+                      <span className="today-study-unified-pct">{formatVocabPercent(barPercent)}</span>
                     ) : null}
                   </Link>
                   <div className="today-study-unified-right">
-                    {vocabPlan?.checkedInToday ? (
+                    {checkin?.checkedInToday ? (
                       <span className="today-vocab-checkin-badge is-today" data-vocab-checked-in-today="true">
                         今日已自动打卡
                       </span>
@@ -1664,7 +1553,7 @@ function OverviewStudyStrip({
                     {streakDays > 0 ? (
                       <span
                         className="today-vocab-streak-badge"
-                        data-vocab-checked-in-days={vocabPlan?.checkedInDays ?? streakDays}
+                        data-vocab-checked-in-days={checkin?.checkedInDays ?? streakDays}
                       >
                         连卡 {streakDays} 天
                       </span>
@@ -1673,11 +1562,11 @@ function OverviewStudyStrip({
                       type="button"
                       className="today-maimemo-refresh-btn"
                       aria-label="刷新墨墨进度"
-                      title={maimemoDisplay.fetchedTimeLabel ? `刷新墨墨进度（${maimemoDisplay.fetchedTimeLabel}）` : "刷新墨墨进度"}
-                      disabled={maimemoRefreshing}
-                      onClick={() => void handleRefreshMaimemo()}
+                      title={vocab.warning ? "重试" : "刷新墨墨进度"}
+                      disabled={vocab.refreshing}
+                      onClick={vocab.refresh}
                     >
-                      <RefreshCw size={10.5} className={maimemoRefreshing ? "spinning" : undefined} aria-hidden="true" />
+                      <RefreshCw size={10.5} className={vocab.refreshing ? "spinning" : undefined} aria-hidden="true" />
                     </button>
                     <Link href="/study" className="today-study-unified-link">
                       考研页<ChevronRight size={11} aria-hidden="true" />
