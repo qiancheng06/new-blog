@@ -9505,7 +9505,7 @@ assert(
     "Item 139 (Home) must use independent flex columns, compact empty cards, and a single unified Kaoyan summary bar",
   )
 
-  // 3. Item 139 (/study): compact header, vocabulary and diagnosis together in one of three tabs
+  // 3. Item 139 (/study): compact header, vocabulary and diagnosis together, five usable tabs
   const vocabTabStart = studyPageSource.indexOf('{activeTab === "diagnosis" ? (')
   const vocabCard = studyPageSource.indexOf("<SmartVocabPlanCard")
   const diagnosisPanel = studyPageSource.indexOf("<MaimemoDiagnosisPanel")
@@ -9571,16 +9571,19 @@ assert(
       && studyPageSource.includes('data-study-subject-switcher="true"')
       && studyPageSource.includes('data-study-planned-popover-trigger="true"')
       && studyPageSource.includes('data-study-tabs="true"')
-      && studyPageSource.includes("知识大纲")
-      && studyPageSource.includes('id: "diagnosis", label: "墨墨背词"')
+      && [...studyPageSource.matchAll(/id: "(\w+)", label: "([^"]+)", icon:/g)]
+        .map(([, id, label]) => `${id}=${label}`).join("|")
+        === "outline=知识大纲|diagnosis=墨墨背词|schedule=排程与课表|mistakes=错题与复习|stats=学习统计"
+      && /role="tab"\s+disabled\s+aria-selected=\{false\}[^>]*>\s*<ClipboardList[^>]*>\s*<span>真题与模考<\/span>/.test(studyPageSource)
+      && studyPageSource.includes("<StudyMistakeReviewPanel subject={selectedSubject} outline={selectedOutline} todayKey={todayKey}")
+      && studyPageSource.includes("<StudyLearningStatsPanel overview={overview} loading={loading} unavailable={unavailable}")
       && studyPageSource.includes('data-study-tab-vocab-badge="true"')
-      && studyPageSource.includes("排程与课表")
       && !studyPageSource.includes("study-phased-subjects")
       && !studyPageSource.includes("<MaimemoProgressStrip")
       && smartVocabSourceV160.includes('data-vocab-single-alert="true"')
       && !smartVocabSourceV160.includes("study-vocab-degraded-bar")
       && !studyOutlineSourceV160.includes("study-outline-counts"),
-    "Item 139 (/study) must enforce 1-line header, +N planned popover, activeTargetMinutes & maimemoTotalWords forward compatibility, max 1 merged alert bar, and 3 secondary tabs",
+    "Item 139 (/study) must enforce 1-line header, +N planned popover, activeTargetMinutes & maimemoTotalWords forward compatibility, max 1 merged alert bar, five available tabs and disabled exams",
   )
 
   // 4. Item 138: Orca unconfigured disambiguation, source.syncToken=none, sync_token_required, 64-hex keygen & bridge guide

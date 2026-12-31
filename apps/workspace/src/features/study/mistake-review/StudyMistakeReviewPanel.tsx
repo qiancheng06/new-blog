@@ -117,8 +117,8 @@ function ReviewList({ storageKey, subjectName, topics, today, isDesktop }: ListP
     <div className="study-outline-head">
       <div className="study-outline-head-left">
         <h2>{subjectName} · 错题与复习</h2>
-        <span className="study-outline-counts" title="清除本地数据后无法找回。">
-          {isDesktop ? "仅存本机，重新配对后不共享" : "仅保存在本机，不同步"}
+        <span className="study-outline-counts">
+          仅存本机，不同步。清除本地数据会丢失{isDesktop && "，重新配对后不共享"}。
         </span>
       </div>
       <button type="button" className="study-btn-primary" disabled={!items || busy} onClick={() => edit("new")}>

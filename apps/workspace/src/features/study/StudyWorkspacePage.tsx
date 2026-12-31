@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   BookOpen,
   CalendarDays,
+  ChartColumn,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -14,6 +15,7 @@ import {
   Clock3,
   Flame,
   Link2,
+  NotebookPen,
   Pencil,
   Play,
   Plus,
@@ -84,17 +86,20 @@ import { StageNavigation } from "./StageNavigation"
 import { MaimemoDiagnosisPanel } from "./MaimemoDiagnosisPanel"
 import { SmartVocabPlanCard } from "./SmartVocabPlanCard"
 import { StudyOutlinePanel } from "./StudyOutlinePanel"
+import { StudyMistakeReviewPanel } from "./mistake-review"
+import { StudyLearningStatsPanel } from "./learning-stats"
 import { parseLocalDateKey, shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
 
 type StudyViewMode = "day" | "week"
-export type StudySecondaryTab = "outline" | "diagnosis" | "schedule"
-
-const STUDY_SECONDARY_TABS: ReadonlyArray<{ id: StudySecondaryTab; label: string }> = [
-  { id: "outline", label: "知识大纲" },
-  { id: "diagnosis", label: "墨墨背词" },
-  { id: "schedule", label: "排程与课表" },
-]
+const STUDY_SECONDARY_TABS = [
+  { id: "outline", label: "知识大纲", icon: BookOpen },
+  { id: "diagnosis", label: "墨墨背词", icon: Activity },
+  { id: "schedule", label: "排程与课表", icon: CalendarDays },
+  { id: "mistakes", label: "错题与复习", icon: NotebookPen },
+  { id: "stats", label: "学习统计", icon: ChartColumn },
+] as const
+export type StudySecondaryTab = (typeof STUDY_SECONDARY_TABS)[number]["id"]
 
 type TimelineEntry =
   | { kind: "course"; sortKey: string; orderIndex: number; date: string; course: StudyCourseOccurrence }
@@ -163,11 +168,7 @@ export function StudyWorkspacePage() {
 
   const subjectPopoverRef = useRef<HTMLDivElement>(null)
   const diagnosisRef = useRef<HTMLDivElement>(null)
-  const tabBtnRefs = useRef<Record<StudySecondaryTab, HTMLButtonElement | null>>({
-    outline: null,
-    diagnosis: null,
-    schedule: null,
-  })
+  const tabBtnRefs = useRef<Partial<Record<StudySecondaryTab, HTMLButtonElement | null>>>({})
 
   const [planEditing, setPlanEditing] = useState(false)
   const [planDraft, setPlanDraft] = useState<PlanDraft>({
@@ -1424,9 +1425,7 @@ export function StudyWorkspacePage() {
               onClick={() => selectTab(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, idx)}
             >
-              {tab.id === "outline" ? <BookOpen size={12.5} aria-hidden="true" /> : null}
-              {tab.id === "diagnosis" ? <Activity size={12.5} aria-hidden="true" /> : null}
-              {tab.id === "schedule" ? <CalendarDays size={12.5} aria-hidden="true" /> : null}
+              <tab.icon size={12.5} aria-hidden="true" />
               <span>{tab.label}</span>
               {tab.id === "diagnosis" && !isSelected && vocabPercent !== null ? (
                 <span className="study-tab-badge tabular-nums" data-study-tab-vocab-badge="true" title="今日背词进度">
@@ -2302,6 +2301,20 @@ export function StudyWorkspacePage() {
         </div>
       </section>
           </div>
+        ) : null}
+
+        {activeTab === "mistakes" ? (
+          loading ? (
+            <div className="study-no-active-note" role="status">正在加载考研计划…</div>
+          ) : unavailable || !overview?.currentStudyDate || (selectedSubject && selectedSubject.planId !== overview.plan.id) ? (
+            <div className="study-no-active-note" role="status">考研计划或学习日尚未就绪，请刷新后再访问本机错题。</div>
+          ) : (
+            <StudyMistakeReviewPanel subject={selectedSubject} outline={selectedOutline} todayKey={todayKey} />
+          )
+        ) : null}
+
+        {activeTab === "stats" ? (
+          <StudyLearningStatsPanel overview={overview} loading={loading} unavailable={unavailable} />
         ) : null}
       </div>
     </main>
