@@ -60,15 +60,33 @@ internal data class PickupView(
 
 // All entry points live in the app process. Serialize input, edits, revocation and worker delivery.
 internal object PickupStore {
+  val access = NoticeGate()
   val revision = MutableStateFlow(0L)
   private fun prefs(app: Context) = app.getSharedPreferences(KEY, Context.MODE_PRIVATE)
 
   suspend fun update(
     context: Context,
     change: (PickupBook, Long, Boolean) -> PickupBook = { book, _, _ -> book },
-  ): PickupView = withContext(Dispatchers.IO) {
+  ): PickupView = checkNotNull(transaction(context, { true }, change))
+
+  suspend fun receive(
+    app: Context, source: String, posted: Long, generation: Long,
+    connected: () -> Boolean, read: () -> Pair<String, String>?,
+  ) {
+    fun live() = connected() && PickupRoutes.hasAccess(app) && access.current(generation)
+    transaction(app, ::live) { book, now, granted ->
+      book.receive(source, granted, posted, now, { app.signer(source) }, ::live) {
+        read()?.let { (title, body) -> "$title。$body" }.orEmpty()
+      }
+    }
+  }
+
+  private suspend fun transaction(
+    context: Context, live: () -> Boolean, change: (PickupBook, Long, Boolean) -> PickupBook,
+  ): PickupView? = withContext(Dispatchers.IO) {
     val app = context.applicationContext
     synchronized(this@PickupStore) {
+      if (!live()) return@synchronized null
       val saved = prefs(app).getString("book", null)?.let {
         unseal(Base64.decode(it, Base64.NO_WRAP), pickupKey())
       } ?: PickupBook()
@@ -76,41 +94,49 @@ internal object PickupStore {
       val granted = app.listenerGranted()
       val current = saved.refresh(now, granted)
       val edited = change(current, now, granted)
-      val access = app.listenerGranted()
-      var next = edited.refresh(now, access)
+      val permitted = app.listenerGranted()
+      var next = edited.refresh(now, permitted)
       val canNotify = app.pickupNotificationsAllowed()
       val silent = next.reminders && runCatching {
         ReminderStore(app).current()?.silent(now) == true
       }.getOrDefault(true)
       fun commit(value: PickupBook) {
         val bytes = Base64.encodeToString(seal(value, pickupKey()), Base64.NO_WRAP)
+        if (!live()) return
         check(prefs(app).edit().putString("book", bytes).commit())
         revision.value++
       }
+      if (!live()) return@synchronized null
       if (next != saved) commit(next)
-      PickupRoutes.reconcile(app, next.enabled, access)
+      if (saved.enabled != next.enabled || saved.pins != next.pins) access.retire()
+      if (!live()) return@synchronized null
+      PickupRoutes.reconcile(app, next.enabled, permitted)
       if (!next.reminders || silent || !canNotify ||
         next.items.none { it.completed == null && it.delivered }) app.cancelPickup()
-      val delivered = next.notifyDue(now, silent || !canNotify) { app.postPickup() }
+      val delivered = next.notifyDue(now, silent || !canNotify) { live() && app.postPickup() }
       if (next != delivered) {
         commit(delivered)
         next = delivered
       }
       app.schedulePickup(next, now)
-      PickupView(next, access, canNotify, silent)
+      PickupView(next, permitted, canNotify, silent)
     }
   }
 
   // Works even if the keystore was invalidated or the ciphertext is damaged.
-  suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
-    val app = context.applicationContext
-    synchronized(this@PickupStore) {
-      PickupRoutes.reconcile(app, false, app.listenerGranted())
-      app.cancelPickup()
-      app.schedulePickup(PickupBook(), System.currentTimeMillis())
-      check(prefs(app).edit().clear().commit())
-      revision.value++
-      keyStore().deleteEntry(KEY)
+  suspend fun clear(context: Context) {
+    access.retire()
+    withContext(Dispatchers.IO) {
+      val app = context.applicationContext
+      synchronized(this@PickupStore) {
+        access.retire()
+        PickupRoutes.reconcile(app, false, app.listenerGranted())
+        app.cancelPickup()
+        app.schedulePickup(PickupBook(), System.currentTimeMillis())
+        check(prefs(app).edit().clear().commit())
+        revision.value++
+        keyStore().deleteEntry(KEY)
+      }
     }
   }
 }
