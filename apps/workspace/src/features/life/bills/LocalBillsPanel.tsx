@@ -1,11 +1,11 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { FileUp, LockKeyhole, RotateCcw, Trash2 } from "lucide-react"
 import { useDesktopSession } from "../../workspace/DesktopPairingGate"
 import { categories, parseBill, type Category, type Preview } from "./parse"
 import { planImport, summarize, type Ledger } from "./ledger"
-import { localLedger } from "./storage"
+import { ledgerOwner, localLedger, type Owner } from "./storage"
 import styles from "./bills.module.css"
 
 const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" })
@@ -14,13 +14,17 @@ const pageSize = 20
 
 export function LocalBillsPanel() {
   const { isDesktop, appInfo, session } = useDesktopSession()
-  if (!isDesktop || appInfo?.platform !== "windows" || !session?.paired || !session.deviceId ||
+  const base = session?.paired === true ? session.apiBaseUrl : null
+  const device = session?.deviceId
+  const owner = useMemo(() => ledgerOwner(base, device), [base, device])
+  if (!isDesktop || appInfo?.platform !== "windows" || !owner ||
     typeof window === "undefined" || window.location.origin !== "http://tauri.localhost") return null
-  return <LocalBills key={session.deviceId} deviceId={session.deviceId} />
+  return <LocalBills key={JSON.stringify(owner)} owner={owner} />
 }
 
-function LocalBills({ deviceId }: { deviceId: string }) {
+function LocalBills({ owner }: { owner: Owner }) {
   const picker = useRef<HTMLInputElement>(null)
+  const lifetime = useRef<AbortSignal | null>(null)
   const [ledger, setLedger] = useState<Ledger>()
   const [reload, setReload] = useState(0)
   const [alias, setAlias] = useState("")
@@ -36,17 +40,19 @@ function LocalBills({ deviceId }: { deviceId: string }) {
   const [day, setDay] = useState("")
   const [reviewLimit, setReviewLimit] = useState(pageSize)
 
-  useEffect(() => {
-    let active = true
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    lifetime.current = signal
     setError("")
     setLedger(undefined)
-    localLedger(deviceId).then(data => {
-      if (active) setLedger(data)
+    localLedger(owner, signal).then(data => {
+      if (!signal.aborted) setLedger(data)
     }).catch(() => {
-      if (active) setError("暂时无法读取本机账本，请检查本地存储权限后重试。")
+      if (!signal.aborted) setError("暂时无法读取本机账本，请检查本地存储权限后重试。")
     })
-    return () => { active = false }
-  }, [deviceId, reload])
+    return () => controller.abort()
+  }, [owner, reload])
 
   const plan = useMemo(() => preview && ledger ? planImport(ledger.bills, preview.rows, edits) : null,
     [ledger, preview, edits])
@@ -74,20 +80,25 @@ function LocalBills({ deviceId }: { deviceId: string }) {
   }
 
   async function select(file: File) {
+    const signal = lifetime.current
+    if (!signal || signal.aborted) return
     discard()
     setBusy(true)
     try {
-      setPreview(await parseBill(file, alias))
+      const parsed = await parseBill(file, alias)
+      if (!signal.aborted) setPreview(parsed)
     } catch (cause) {
+      if (signal.aborted) return
       setError(cause instanceof Error && !(cause instanceof DOMException)
         ? cause.message : "文件解析失败，请检查格式或更新 WebView2。")
     } finally {
-      setBusy(false)
+      if (!signal.aborted) setBusy(false)
     }
   }
 
   async function save(operation: "confirm" | "undo" | "clear") {
-    if (!ledger || busy) return
+    const signal = lifetime.current
+    if (!ledger || busy || !signal || signal.aborted) return
     setBusy(true)
     setError("")
     setClearing(false)
@@ -103,15 +114,17 @@ function LocalBills({ deviceId }: { deviceId: string }) {
         to = { version: crypto.randomUUID(), bills: ledger.previous }
         result = "已撤销上次导入，更新的记录也已还原。"
       }
-      setLedger(await localLedger(deviceId, { from: ledger.version, to }))
+      const saved = await localLedger(owner, signal, { from: ledger.version, to })
+      if (signal.aborted) return
+      setLedger(saved)
       discard()
       setDay("")
       if (!to) setAlias("")
       setMessage(result)
     } catch {
-      setError("保存失败，账本未改动。请检查磁盘空间，或重新读取最新账本后重试。")
+      if (!signal.aborted) setError("保存失败，账本未改动。请检查磁盘空间，或重新读取最新账本后重试。")
     } finally {
-      setBusy(false)
+      if (!signal.aborted) setBusy(false)
     }
   }
 
