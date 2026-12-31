@@ -1391,6 +1391,13 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .system-node-detail { font-size: 11.5px; line-height: 1.4; }
 .demo-shell .system-node-meta { font-size: 11px; }
 .demo-shell .system-detail-grid { gap: 10px; }
+.demo-shell .system-overview-stack > .system-detail-grid {
+  grid-template-columns: minmax(0, 1fr);
+  container: system-details / inline-size;
+}
+.demo-shell .system-overview-stack .system-detail-grid .system-section-head {
+  padding-block: 6px;
+}
 .demo-shell .system-list-row { padding: 8px 12px; }
 .demo-shell .system-list-row strong { font-size: 12.5px; font-weight: 550; }
 .demo-shell .system-list-row small { font-size: 11px; }
@@ -1408,7 +1415,6 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .ai-settings-page-grid { gap: 10px; }
 .demo-shell .ai-runtime-control { margin-bottom: 10px; }
 .demo-shell .ai-runtime-control-row { min-height: 40px; padding-top: 10px; }
-.demo-shell .ai-mode-segments button,
 .demo-shell .ai-theme-segments button { min-height: 46px; }
 .demo-shell .ai-instructions-panel,
 .demo-shell .ai-settings-instructions { margin-top: 10px; }
@@ -9536,26 +9542,51 @@ body {
 .demo-shell .system-queues-section.has-failures {
   border-color: rgba(180, 67, 55, 0.32);
 }
-.demo-shell .system-queues-compact-strip {
+.demo-shell .system-queue-summaries {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 10px 10px;
+  gap: 8px 24px;
+  padding: 8px 12px;
 }
-.demo-shell .system-queue-chip {
-  display: inline-flex;
+.demo-shell .system-queue-summary,
+.demo-shell .system-queue-counts {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  font-size: 11px;
-  color: var(--muted);
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.demo-shell .system-queue-chip strong {
-  color: var(--ink);
-  font-weight: 600;
+.demo-shell .system-queue-summary {
+  justify-content: space-between;
+}
+.demo-shell [data-queue-expanded="true"] .system-queue-summaries {
+  display: grid;
+  gap: 0;
+  padding: 0;
+}
+.demo-shell [data-queue-expanded="true"] .system-queue-summary {
+  padding: 7px 12px;
+}
+@container system-details (min-width: 880px) {
+  .demo-shell [data-queue-expanded="true"] .system-queue-summaries {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    padding: 7px 0;
+  }
+  .demo-shell [data-queue-expanded="true"] .system-queue-summary {
+    padding-block: 0;
+  }
+  .demo-shell .system-queue-summary + .system-queue-summary {
+    border-left: 1px solid var(--line);
+  }
+}
+@container system-details (880px <= width < 1120px) {
+  .demo-shell [data-queue-expanded="true"] .system-queue-counts {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
 }
 .demo-shell .system-queue-row-right {
   display: flex;
@@ -9658,6 +9689,38 @@ body {
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
+}
+.demo-shell .system-overview-stack .system-queue-failure-main {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.demo-shell .system-overview-stack .system-queue-failure-meta {
+  font-variant-numeric: tabular-nums;
+}
+.demo-shell .system-overview-stack .system-queue-filter-pill.active {
+  background: var(--accent);
+  color: var(--accent-on);
+  border-color: transparent;
+}
+.demo-shell .system-overview-stack .system-queue-filter-pill small {
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+@container system-details (min-width: 660px) {
+  .demo-shell .system-detail-grid .system-queue-failure-main {
+    display: grid;
+    grid-template-columns: 164px minmax(0, 1fr) 180px;
+    align-items: center;
+    gap: 12px;
+  }
+}
+@container system-details (max-width: 380px) {
+  .demo-shell .system-detail-grid .system-queue-failure-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 /* 4-Tier Memory Panorama Overview Strip */
@@ -12387,8 +12450,33 @@ body.workspace-pane-resizing-row * {
 .demo-shell .system-inline-switch.on span {
   transform: translateX(13px);
 }
-.demo-shell .system-schedulers-embedded {
+.demo-shell .system-schedulers-embedded,
+.demo-shell .system-scheduler-fallback {
   padding: 8px 10px 10px;
+}
+.demo-shell .system-schedulers-embedded .system-scheduler-rows,
+.demo-shell .system-scheduler-fallback {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.demo-shell .system-schedulers-embedded .system-scheduler-control-row,
+.demo-shell .system-scheduler-fallback .system-list-row {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.demo-shell .system-schedulers-embedded .system-scheduler-main {
+  flex: 1 1 240px;
+}
+.demo-shell .system-scheduler-fallback .system-list-row {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.demo-shell .system-schedulers-embedded .system-inline-feedback {
+  flex-basis: 100%;
 }
 .demo-shell .system-scheduler-rows {
   display: flex;
