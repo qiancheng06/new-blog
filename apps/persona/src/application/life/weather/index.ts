@@ -1,6 +1,7 @@
 import { createAmap } from "../../../infra/life/amap.js"
-import { listReminderStates, readReminderPreferences } from "../../../domain/reminders/store.js"
-import { REMINDER_LOOKBACK_MS, type ReminderCandidate } from "../../../domain/reminders/types.js"
+import { run } from "../../../infra/db/pool.js"
+import { getReminderState, listReminderStates, readReminderPreferences } from "../../../domain/reminders/store.js"
+import type { ReminderCandidate, ReminderStateRow } from "../../../domain/reminders/types.js"
 import { minute, studyDay, timestamp } from "../../../domain/study/time.js"
 import { projectTimetableRange } from "../../../domain/study/timetable.js"
 import { calendarChoices, localDate, preferences, type WeatherSettings } from "./settings.js"
@@ -10,13 +11,12 @@ export { getWeatherSettings, putWeatherSettings, type WeatherSettings } from "./
 type Weather = Awaited<ReturnType<ReturnType<typeof createAmap>["weather"]>>
 type Trip = { key: string; title: string; start: number; place: WeatherSettings["places"][number] }
 
-function trips(settings: WeatherSettings, now: number) {
+function trips(settings: WeatherSettings, now: number, states = listReminderStates()) {
   if (!settings.walkingEnabled) return []
   const prefs = readReminderPreferences()
   if (!prefs.enabled) return []
   const until = now + 48 * 60 * minute
   const items = new Map<string, Trip>()
-  const states = listReminderStates()
   function add(key: string, title: string, start: number, place?: Trip["place"]) {
     const state = states.get(key)
     if (!place || !(start > now && start <= until) || items.has(key) || state?.status === "dismissed" ||
@@ -73,14 +73,36 @@ function departure(trip: Trip, walk: number, buffer: number, weather: Weather, n
 type Departure = ReturnType<typeof departure>
 export type AdjustReminder = (candidate: ReminderCandidate) => ReminderCandidate | null
 
-export function createWeatherService(amap: ReturnType<typeof createAmap>) {
-  // Once due, a weather refresh or route outage must not produce another deliveryKey.
-  // Snooze, dismiss and mute remain owned by the normal state merge after this hook.
-  const projected = new Map<string, { fire: number; start: number; adjusted: boolean }>()
+// Android can deliver an upcoming alarm while Persona is stopped. Record the
+// schedule, not a receipt. A due occurrence keeps its key even for clients
+// that have not received it yet. User actions always win over a concurrent poll.
+function scheduledFire(candidate: ReminderCandidate, state: ReminderStateRow | undefined, now: number) {
+  if (state) {
+    if (state.status !== "active" && state.status !== "muted") return candidate.fireAt
+    if (Date.parse(state.effective_fire_at) <= now || state.effective_fire_at === candidate.fireAt) {
+      return state.effective_fire_at
+    }
+    if (state.status === "muted" && Date.parse(state.muted_until ?? "") > now) return candidate.fireAt
+  }
+  const iso = new Date(now).toISOString()
+  const result = run(
+    `INSERT INTO reminder_states
+       (reminder_key, source_kind, source_id, occurrence_key, effective_fire_at, status, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'active', ?)
+     ON CONFLICT(reminder_key) DO UPDATE SET
+       effective_fire_at = excluded.effective_fire_at, updated_at = excluded.updated_at
+     WHERE (status = 'active' OR (status = 'muted' AND muted_until <= excluded.updated_at))
+       AND effective_fire_at > excluded.updated_at AND effective_fire_at <> excluded.effective_fire_at`,
+    [candidate.reminderKey, candidate.sourceKind, candidate.sourceId, candidate.occurrenceKey, candidate.fireAt, iso],
+  )
+  if (result.changes) return candidate.fireAt
+  return getReminderState(candidate.reminderKey)?.effective_fire_at ?? candidate.fireAt
+}
 
+export function createWeatherService(amap: ReturnType<typeof createAmap>) {
   async function prepare(forCard = false) {
     const settings = preferences()
-    const initial = amap.configured ? trips(settings, Date.now()) : []
+    const initial = amap.configured && settings.walkingEnabled ? trips(settings, Date.now()) : []
     const destinations = new Set(initial.map(item => item.place.point))
     const [weather, walks] = await Promise.all([
       settings.weatherEnabled && (forCard || initial.length) ? amap.weather(settings.city) : null,
@@ -93,34 +115,32 @@ export function createWeatherService(amap: ReturnType<typeof createAmap>) {
     const data = unchanged ? weather : null
     const minutes = new Map(walks)
     const plans = new Map<string, Departure>()
-    const active = new Map((unchanged && amap.configured ? trips(latest, now) : []).map(trip => [trip.key, trip]))
-    for (const trip of active.values()) {
+    const states = listReminderStates()
+    const active = new Set<string>()
+    for (const trip of trips(latest, now, states)) {
+      active.add(trip.key)
+      if (!unchanged) continue
       const walk = minutes.get(trip.place.point)
       if (walk) plans.set(trip.key, departure(trip, walk, latest.bufferMinutes, data, now))
-    }
-    for (const [key, previous] of projected) {
-      if (previous.start + REMINDER_LOOKBACK_MS <= now) projected.delete(key)
     }
     const adjust: AdjustReminder = candidate => {
       if (candidate.sourceKind !== "calendar" && candidate.sourceKind !== "timetable") return candidate
       const key = candidate.reminderKey
-      const previous = projected.get(key)
+      const state = states.get(key)
+      // A mute keeps its status even after expiry. Do not revive the native
+      // alarm when this occurrence leaves the travel window. Explicit snoozes
+      // still use snoozed_until in the normal state merge, even after class starts.
+      const unmuted = state?.status === "muted" && Date.parse(state.muted_until ?? "") <= now &&
+        Date.parse(state.effective_fire_at) <= now
+      if (!active.has(key) && state?.status !== "active" && !unmuted) return candidate
       const start = Date.parse(candidate.scheduledAt)
+      if (start <= now) return state?.effective_fire_at === candidate.fireAt ? candidate : null
       const plan = plans.get(key)
-      if (previous && previous.fire <= now) {
-        if (start <= now) return previous.adjusted ? null : candidate
-        if (previous.fire !== (plan ? Date.parse(plan.departAt) : candidate.fireAtMs)) return null
-      }
-      if (!plan || start !== Date.parse(plan.startsAt)) {
-        // A failed lookup can leave the native reminder in force. Avoid a second
-        // notification if a later retry succeeds after that reminder fell due.
-        if (active.has(key)) projected.set(key, { start, fire: candidate.fireAtMs, adjusted: false })
-        else projected.delete(key)
-        return candidate
-      }
-      const fireAtMs = Date.parse(plan.departAt)
-      projected.set(key, { start, fire: fireAtMs, adjusted: true })
-      return { ...candidate, fireAtMs, fireAt: plan.departAt, body: plan.body + " · " + candidate.body }
+      const revised = plan && start === Date.parse(plan.startsAt)
+        ? { ...candidate, fireAt: plan.departAt, body: plan.body + " · " + candidate.body }
+        : candidate
+      const fireAt = scheduledFire(revised, state, now)
+      return { ...revised, fireAt, fireAtMs: Date.parse(fireAt) }
     }
     const [first] = [...plans.values()].sort((a, b) => a.departAt.localeCompare(b.departAt))
     const { body: _, ...next } = first ?? {}
