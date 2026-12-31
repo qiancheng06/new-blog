@@ -10,7 +10,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 
 const rootDir = resolveProjectRoot(__dirname)
 const schemaPath = resolveSchemaPath()
-const dbDir = resolve(rootDir, process.env.PERSONA_DATA_DIR?.trim() || "data")
+export const dbDir = resolve(rootDir, process.env.PERSONA_DATA_DIR?.trim() || "data")
 
 if (!existsSync(dbDir)) mkdirSync(dbDir, { recursive: true })
 

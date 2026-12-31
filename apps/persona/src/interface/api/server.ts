@@ -1,6 +1,10 @@
 import { effectiveOrcaSyncToken, orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
 import { schedulers, runScheduler, updateScheduler } from "../../application/schedulers.js"
 import { listVideos, saveVideo, updateVideo, VideoError } from "../../application/life-videos.js"
+import { knowledge, type KnowledgeTools } from "../../application/knowledge/index.js"
+import { KnowledgeError, parse, revision } from "../../application/knowledge/input.js"
+import { item, remove, removeCategory, writeCategory } from "../../application/knowledge/store.js"
+import { markdown, syncKnowledgeArchive } from "../../application/knowledge/archive.js"
 import { getWeatherSettings, putWeatherSettings, weatherService } from "../../application/life/weather/index.js"
 import {
   applyReminderAction,
@@ -1160,11 +1164,13 @@ const configReaders = { maimemo: study.maimemoConfig, orca: orcaConfig, telegram
 const adminRoute = /^\/(?:integrations\/(?:(?:maimemo|orca|llm|telegram)\/config|(?:maimemo|llm|telegram)\/test|maimemo\/refresh)|system\/(?:queues\/(?:failures|[^/]+\/(?:retry|clear-failed))|schedulers(?:\/[^/]+(?:\/run)?)?))$/
 const desktopOrigin = "http://tauri.localhost"
 
-function desktopPath(path: string) {
+function desktopPath(path: string, method?: string) {
   if (!path.startsWith("/api/mobile/v1/")) return false
   const route = path.slice("/api/mobile/v1".length)
+  if (route === "/life/videos") return method === "GET" || method === "OPTIONS"
   return /^\/projects(?:\/[^/]+(?:\/(?:orca(?:\/commands)?|details|state|progress(?:\/[^/]+(?:\/revert)?)?))?)?$/.test(route) ||
     adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route) ||
+    /^\/knowledge\/(?:items(?:\/[\da-f-]+(?:\/markdown)?)?|categories(?:\/[\da-f-]+)?|ask)$/.test(route) ||
     route === "/reminders/weather" || route === "/reminders/weather/preferences" ||
     route === "/reminders" || route === "/reminders/preferences" || /^\/reminders\/[^/]+\/action$/.test(route)
 }
@@ -1224,13 +1230,69 @@ function mobileVersion(req: IncomingMessage, fallback?: unknown) {
   }
 }
 
-async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL, apiListening: boolean) {
+async function handleKnowledge(req: IncomingMessage, res: ServerResponse, url: URL, route: string,
+  token: string, deviceId: string, tools?: KnowledgeTools) {
+  const guard = () => {
+    if (authenticateMobileDevice(token, false)?.id !== deviceId) throw new KnowledgeError(401)
+  }
+  const api = knowledge(guard, tools)
+  const method = req.method
+  const params = url.searchParams
+  const path = /^\/knowledge\/items\/([^/]+)(\/markdown)?$/.exec(route)
+  const category = /^\/knowledge\/categories\/([^/]+)$/.exec(route)
+  if (method === "GET") {
+    if (route === "/knowledge/items") return json(res, 200, await api.list(params))
+    if (path) {
+      const card = item(path[1])
+      if (!path[2]) return json(res, 200, { item: card })
+      const text = markdown(card)
+      res.writeHead(200, {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${card.id}.md"`,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      })
+      return res.end(text)
+    }
+  }
+  if (method === "DELETE" && (category || (path && !path[2]))) {
+    if (category) removeCategory(category[1])
+    else {
+      const value = params.get("revision")
+      if (!value || !/^[1-9]\d*$/.test(value) || params.getAll("revision").length !== 1) throw new KnowledgeError()
+      remove(path![1], parse(revision, Number(value)))
+    }
+    syncKnowledgeArchive()
+    res.writeHead(204)
+    return res.end()
+  }
+  if (method === "POST" || method === "PATCH") {
+    const body = await readJsonObject(req, res, false, 512 * 1024)
+    if (!body) return
+    guard()
+    if (JSON.stringify(body).includes(token)) throw new KnowledgeError()
+    if (method === "POST" && route === "/knowledge/items") {
+      const result = await api.create(body)
+      return json(res, result.created ? 201 : 200, result)
+    }
+    if (method === "PATCH" && path && !path[2]) return json(res, 200, await api.update(path[1], body))
+    if (method === "POST" && route === "/knowledge/ask") return json(res, 200, await api.ask(body))
+    if ((method === "POST" && route === "/knowledge/categories") || (method === "PATCH" && category)) {
+      const group = writeCategory(body, category?.[1])
+      syncKnowledgeArchive()
+      return json(res, 200, { category: group })
+    }
+  }
+  return json(res, 404, { error: "not found" })
+}
+
+async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, url: URL, apiListening: boolean, tools?: KnowledgeTools) {
   res.setHeader("Cache-Control", "no-store")
   const path = url.pathname
   const method = req.method
   const v1 = path.startsWith("/api/mobile/v1/")
   const route = path.slice("/api/mobile/v1".length)
-  const forbiddenOrigin = req.headers.origin === desktopOrigin ? !desktopPath(path)
+  const forbiddenOrigin = req.headers.origin === desktopOrigin ? !desktopPath(path, method)
     : req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)
   if (forbiddenOrigin && (!v1 || (method === "POST" && (route === "/pair" || route === "/token/refresh")))) {
     return json(res, 403, { error: "origin not allowed" })
@@ -1303,6 +1365,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
       return await handleProfileAvatar(req, res, url)
     }
     deviceData.add(res)
+    if (route.startsWith("/knowledge/")) return await handleKnowledge(req, res, url, route, token, deviceId, tools)
     if (route === "/life/videos") {
       if (method === "GET") return json(res, 200, { items: listVideos() })
       if (method === "POST") {
@@ -1332,7 +1395,7 @@ async function handleMobileRequest(req: IncomingMessage, res: ServerResponse, ur
     }
     return await handleSharedRoutes(req, res, url, route, apiListening, device.platform)
   } catch (err) {
-    if (err instanceof VideoError) return json(res, err.status, { error: err.message })
+    if (err instanceof KnowledgeError || err instanceof VideoError) return json(res, err.status, { error: err.message })
     if (err instanceof MobileDeviceValidationError) return json(res, 400, { error: err.message })
     if (err instanceof MobileDeviceNotFoundError) return json(res, 404, { error: err.message })
     if (err instanceof CalendarValidationError) return handleCalendarError(err, res)
@@ -1434,7 +1497,8 @@ async function handleProfileAvatar(req: IncomingMessage, res: ServerResponse, ur
   })
 }
 
-async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void) {
+async function handler(req: IncomingMessage, res: ServerResponse, apiListening: boolean, onShutdownRequest?: () => void,
+  tools?: KnowledgeTools) {
   applyCorsHeaders(req, res)
 
   try {
@@ -1458,7 +1522,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       if (url === "/api/reminders" || url.startsWith("/api/reminders/")) res.setHeader("Cache-Control", "no-store")
       return json(res, 403, { error: "origin not allowed" })
     }
-    if (desktopPath(url) && (desktop || !req.headers.origin || config.allowedOrigins.includes(req.headers.origin))) {
+    if (desktopPath(url, req.method) && (desktop || !req.headers.origin || config.allowedOrigins.includes(req.headers.origin))) {
       if (desktop) res.setHeader("Access-Control-Allow-Origin", desktopOrigin)
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Persona-App-Version")
       res.setHeader("Vary", "Origin")
@@ -1470,7 +1534,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
     const planner = /^\/api\/(bot\/)?study\/subjects\/([^/]+)\/outline$/.exec(url)
     if (req.method === "OPTIONS" && !avatar) {
       const origin = req.headers.origin
-      if (desktop ? !desktopPath(url) : origin && !config.allowedOrigins.includes(origin)) {
+      if (desktop ? !desktopPath(url, req.method) : origin && !config.allowedOrigins.includes(origin)) {
         return json(res, 403, { error: "origin not allowed" })
       }
       const suffix = url.replace(/^\/api(?:\/mobile\/v1)?/, "")
@@ -1483,7 +1547,8 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
         res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       } else if (suffix === "/reminders/preferences") {
         res.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS")
-      } else if (suffix === "/reminders" || url === "/api/mobile/v1/reminders/weather") {
+      } else if (suffix === "/reminders" || url === "/api/mobile/v1/reminders/weather" ||
+          (desktop && suffix === "/life/videos")) {
         res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS")
       } else if (/^\/reminders\/[^/]+\/action$/.test(suffix)) {
         res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS")
@@ -1493,7 +1558,7 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
       return
     }
 
-    if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl, apiListening)
+    if (url.startsWith("/api/mobile/")) return await handleMobileRequest(req, res, requestUrl, apiListening, tools)
     const bot = /^\/api\/(bot\/)?projects\/([^/]+)\/progress$/.exec(url)
     const botRoute = req.method === "PUT" ? planner : req.method === "POST" ? bot : null
     if (botRoute && (botRoute[1] || req.headersDistinct.authorization)) {
@@ -2344,10 +2409,12 @@ export interface ApiServerOptions {
   port?: number
   hostname?: string
   onShutdownRequest?: () => void
+  knowledgeTools?: KnowledgeTools
 }
 
-export function createApiServer(options: Pick<ApiServerOptions, "onShutdownRequest"> = {}): Server {
-  const server: Server = createServer((req, res) => handler(req, res, server.listening, options.onShutdownRequest))
+export function createApiServer(options: Pick<ApiServerOptions, "onShutdownRequest" | "knowledgeTools"> = {}): Server {
+  const server: Server = createServer((req, res) =>
+    handler(req, res, server.listening, options.onShutdownRequest, options.knowledgeTools))
   return server
 }
 
