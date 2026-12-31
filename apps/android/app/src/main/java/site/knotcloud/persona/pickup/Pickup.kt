@@ -104,10 +104,14 @@ internal data class PickupBook(
     items = items.filter { it.expires > now && (it.source == null || accepts(it.source, granted)) },
   )
 
-  fun receive(source: String, granted: Boolean, posted: Long, now: Long, signer: () -> String?, read: () -> String): PickupBook {
-    if (!accepts(source, granted) || posted <= 0 || posted > now + MINUTE) return this
-    if (pins.getValue(source) != signer()) return this
-    return merge(PickupParser.read(read()), source, minOf(now, posted), now)
+  fun receive(
+    source: String, granted: Boolean, posted: Long, now: Long, signer: () -> String?,
+    live: () -> Boolean = { true }, read: () -> String,
+  ): PickupBook {
+    if (!accepts(source, granted) || posted <= 0 || posted > now + MINUTE || !live()) return this
+    if (pins.getValue(source) != signer() || !live()) return this
+    val codes = PickupParser.read(read())
+    return if (live()) merge(codes, source, minOf(now, posted), now) else this
   }
 
   fun merge(codes: List<PickupCode>, source: String?, arrived: Long, now: Long): PickupBook {

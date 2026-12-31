@@ -211,6 +211,7 @@ private fun PickupSettings(state: PickupView, edit: EditPickup, open: (String) -
     deliveryApps.forEach { (pkg, name) ->
       val chosen = pkg in book.sources
       FilterChip(chosen, {
+        PickupStore.access.retire()
         scope.launch {
           val pin = if (chosen) null else withContext(Dispatchers.IO) { app.signer(pkg) }
           unavailable = if (pin == null && !chosen) name else null
@@ -228,6 +229,7 @@ private fun PickupSettings(state: PickupView, edit: EditPickup, open: (String) -
   Row(verticalAlignment = Alignment.CenterVertically) {
     Text("自动识别", Modifier.weight(1f))
     Switch(book.enabled, { on ->
+      PickupStore.access.retire()
       edit { current, _, granted -> current.copy(enabled = on && granted && current.sources.isNotEmpty()) }
     }, enabled = state.granted && book.sources.isNotEmpty())
   }

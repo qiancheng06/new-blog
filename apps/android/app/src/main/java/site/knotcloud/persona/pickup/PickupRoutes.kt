@@ -7,6 +7,7 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 
 /** Provided by finance only after explicit selection against its trusted certificate catalogue. */
 data class TrustedBankSource(
@@ -16,7 +17,7 @@ data class TrustedBankSource(
 /** Ephemeral. Consume synchronously, do not persist, log, copy to a worker, or forward. */
 class BankNotice(
   val packageName: String, val channelId: String, val key: String, val postedAt: Long,
-  val title: String, val text: String,
+  val title: String, val text: String, val generation: Long = 0L,
 )
 
 interface FinanceNotificationRoute {
@@ -53,7 +54,7 @@ internal fun eligibleNotice(
 
 internal fun bankNotice(
   sources: List<TrustedBankSource>, pkg: String, channel: String, key: String, posted: Long,
-  granted: () -> Boolean, signer: () -> String?, read: () -> Pair<String, String>?,
+  granted: () -> Boolean, signer: () -> String?, generation: Long = 0L, read: () -> Pair<String, String>?,
 ): BankNotice? {
   if (!granted() || !allowedChannel(channel)) return null
   val source = sources.singleOrNull { it.packageName == pkg } ?: return null
@@ -61,18 +62,70 @@ internal fun bankNotice(
   if (!source.certificateSha256.equals(signer(), true) || !granted()) return null
   val (title, text) = read() ?: return null
   if (text.isBlank() || privateText.containsMatchIn((title + text).filterNot(Char::isWhitespace))) return null
-  return BankNotice(pkg, channel, key, posted, title, text)
+  return BankNotice(pkg, channel, key, posted, title, text, generation)
 }
 
 internal fun keepListener(granted: Boolean, pickup: Boolean, finance: Boolean) = granted && (pickup || finance)
 
+// A negative value is a change in progress. Neither it nor zero is a usable event ticket.
+// Publishing consumes the exact change token, so a delayed completion cannot reopen a later switch.
+internal class NoticeGate {
+  private val epoch = AtomicLong(1L)
+  fun capture() = epoch.get().coerceAtLeast(0L)
+  fun current(ticket: Long) = ticket > 0 && epoch.get() == ticket
+  fun invalidate() = epoch.updateAndGet { -kotlin.math.abs(it) - 1 }
+  fun pending(token: Long) = token < 0 && epoch.get() == token
+  fun publish(token: Long, enabled: Boolean) =
+    token < 0 && epoch.compareAndSet(token, if (enabled) -token else token - 1)
+
+  fun retire() {
+    epoch.updateAndGet { if (it > 0) it + 1 else it - 1 }
+  }
+}
+
+internal fun NoticeGate.deliverBank(
+  generation: Long, pkg: String, channel: String, key: String, posted: Long,
+  granted: () -> Boolean, sources: () -> List<TrustedBankSource>, signer: () -> String?,
+  read: () -> Pair<String, String>?, deliver: (BankNotice) -> Unit,
+) {
+  if (!current(generation) || !granted()) return
+  val selected = sources().singleOrNull { it.packageName == pkg } ?: return
+  val source = selected.copy(channelIds = selected.channelIds.toSet())
+  // sources(), the signer query and Android permission checks can all block. Check the
+  // ticket last, including after extras, before invoking the account-bound callback.
+  fun live() = sources().singleOrNull { it.packageName == pkg } == source && granted() && current(generation)
+  val event = bankNotice(listOf(source), pkg, channel, key, posted, ::live, signer, generation, read) ?: return
+  if (live()) deliver(event)
+}
+
 object PickupRoutes {
   @Volatile private var finance: FinanceNotificationRoute? = null
+  private val gate = NoticeGate()
 
-  /** Install once from Application.onCreate, also on cold service starts. No adapter = disabled. */
-  @Synchronized fun installFinance(route: FinanceNotificationRoute) {
-    check(finance == null || finance === route)
-    finance = route
+  fun invalidateFinance(): Long = gate.invalidate()
+  fun captureFinance(): Long = if (finance == null) 0L else gate.capture()
+  fun isFinanceCurrent(generation: Long) = gate.current(generation)
+
+  internal fun disconnected() {
+    gate.retire()
+    PickupStore.access.retire()
+  }
+
+  internal fun hasAccess(app: Context): Boolean {
+    if (app.listenerGranted()) return true
+    disconnected()
+    return false
+  }
+
+  /** Install from Application.onCreate, also on cold service starts. */
+  fun installFinance(route: FinanceNotificationRoute) {
+    if (finance === route) return
+    val token = invalidateFinance()
+    synchronized(this) {
+      if (!gate.pending(token)) return
+      finance = route
+      gate.publish(token, true)
+    }
   }
 
   private fun banks(app: Context) = runCatching {
@@ -80,36 +133,37 @@ object PickupRoutes {
   }.getOrDefault(emptyList())
 
   @Synchronized internal fun reconcile(app: Context, pickup: Boolean, granted: Boolean) {
+    if (!granted) {
+      if (app.listenerGranted()) return // A delayed disconnect cannot clear a newly granted session.
+      disconnected()
+    }
     val active = granted && banks(app).isNotEmpty()
     if (!active) runCatching { finance?.clearPending(app) }
     if (!keepListener(granted, pickup, active)) PickupListener.stopListening()
   }
 
-  /** Called after finance saves a new selection/switch, including when returning from Android settings. */
-  suspend fun financeChanged(context: Context) = withContext(Dispatchers.IO) {
+  /** Pair with invalidateFinance() before changing accounts, consent or trusted sources. */
+  suspend fun financeChanged(context: Context, generation: Long) = withContext(Dispatchers.IO) {
     val app = context.applicationContext
     val enabled = synchronized(this@PickupRoutes) {
+      if (!gate.pending(generation)) return@withContext
       runCatching { finance?.clearPending(app) }
-      app.listenerGranted() && banks(app).isNotEmpty()
+      val active = app.listenerGranted() && banks(app).isNotEmpty()
+      if (!gate.publish(generation, active)) return@withContext
+      active
     }
-    if (enabled) PickupListener.bind(app)
-    else runCatching { PickupStore.update(app) }.onFailure { reconcile(app, false, app.listenerGranted()) }
+    if (enabled) {
+      if (isFinanceCurrent(-generation)) PickupListener.bind(app)
+    } else runCatching { PickupStore.update(app) }.onFailure { reconcile(app, false, app.listenerGranted()) }
     Unit
   }
 
   @Synchronized internal fun dispatchBank(
     app: Context, pkg: String, channel: String, key: String, posted: Long,
-    connected: () -> Boolean, read: () -> Pair<String, String>?,
+    generation: Long, connected: () -> Boolean, read: () -> Pair<String, String>?,
   ) {
     val route = finance ?: return
-    fun live() = connected() && app.listenerGranted()
-    if (!live()) {
-      route.clearPending(app)
-      return
-    }
-    val selected = banks(app)
-    val event = bankNotice(selected, pkg, channel, key, posted, ::live, { app.signer(pkg) }, read) ?: return
-    if (live() && selected == banks(app)) route.onNotification(app, event)
-    else route.clearPending(app)
+    gate.deliverBank(generation, pkg, channel, key, posted, { connected() && hasAccess(app) },
+      { banks(app) }, { app.signer(pkg) }, read) { route.onNotification(app, it) }
   }
 }
