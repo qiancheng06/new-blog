@@ -8,7 +8,9 @@ import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/cal
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import { HOTKEY_FOCUS_TODO_EVENT } from "@/features/hotkeys/hotkeys"
 import { LifeQuickAdd, LifeVideos, useLifeDay } from "@/features/life/LifeTodos"
-import { deferLifeTodo } from "@/features/life/lifeTodoApi"
+import { deferLifeTodo, lifeDueDate } from "@/features/life/lifeTodoApi"
+import { WeatherCard } from "@/features/life/weather"
+import { useDesktopSession } from "./DesktopPairingGate"
 import lifeStyles from "@/features/life/life.module.css"
 import {
   fetchOrcaSnapshot,
@@ -230,7 +232,7 @@ export function WorkspaceOverview() {
   const { open, waiting } = useMemo(() => {
     const openItems = runtimeTodos
       .filter((todo) => todo.status === "open" &&
-        (!studyDay || !todo.life_kind || !todo.due_date || todo.due_date <= studyDay))
+        (!studyDay || !todo.life_kind || !todo.due_date || todo.due_date <= lifeDueDate(todo, studyDay)))
       .sort((a, b) => (a.due_date || "9999-99-99").localeCompare(b.due_date || "9999-99-99"))
     const waitingItems = runtimeTodos.filter((todo) => todo.status === "waiting")
     return {
@@ -286,7 +288,7 @@ export function WorkspaceOverview() {
     setFeedback("")
     setFeedbackError("")
     try {
-      const next = await deferLifeTodo(todo, shiftLocalDateKey(studyDay, 1))
+      const next = await deferLifeTodo(todo, shiftLocalDateKey(lifeDueDate(todo, studyDay), 1))
       setFeedback(`${next.title} · 已顺延至 ${next.due_date}`)
     } catch {
       setFeedbackError("未能确认顺延，正在刷新待办。若仍未改期，请重试。")
@@ -589,8 +591,8 @@ export function WorkspaceOverview() {
                 <button type="button" className={lifeStyles.action} disabled={Boolean(busyTodoId)}
                   aria-label={`顺延到明天：${todo.title}`} onClick={() => void handleDefer(todo)}>延至明天</button>
               )}
-              <time className={`today-due-pill ${todayKey && todo.due_date && todo.due_date < (todo.life_kind && studyDay || todayKey) ? "overdue-time" : ""}`}>
-                {todo.due_date ? todo.due_date.slice(5) : "未排期"}
+              <time className={`today-due-pill ${todayKey && todo.due_date && todo.due_date < (todo.life_kind && studyDay ? lifeDueDate(todo, studyDay) : todayKey) ? "overdue-time" : ""}`}>
+                {todo.due_date ? todo.due_date.slice(5) + (todo.reminder_time ? " " + todo.reminder_time : "") : "未排期"}
               </time>
             </span>
           </li>
@@ -1188,6 +1190,7 @@ function OverviewCalendar({
 }) {
   const todayKey = now ? toLocalDateKey(now) : ""
   const [cursor, setCursor] = useState<Date | null>(null)
+  const { isDesktop, session } = useDesktopSession()
   const [events, setEvents] = useState<CalendarApiEvent[]>([])
   const [unavailable, setUnavailable] = useState(false)
   const [eventRefreshTick, setEventRefreshTick] = useState(0)
@@ -1343,6 +1346,7 @@ function OverviewCalendar({
           </div>
 
           <div className="today-upcoming-list today-rail-schedule-list">
+            {isDesktop && session?.paired && <WeatherCard key={session.deviceId} />}
             {upcomingList.length > 0 ? (
               upcomingList.map((event) => (
                 <Link key={event.id} href="/calendar" className="today-schedule-block">

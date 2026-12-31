@@ -150,6 +150,7 @@ pub struct Bridge {
     paired: AtomicBool,
     generation: AtomicU64,
     pub reminders_changed: tokio::sync::Notify,
+    pub weread: crate::weread::WeRead,
     pub updates: PathBuf,
     pub updating: Mutex<()>,
     pub maimemo_refresh: Mutex<()>,
@@ -186,6 +187,7 @@ impl Bridge {
             session: Mutex::new(session),
             generation: AtomicU64::new(0),
             reminders_changed: tokio::sync::Notify::new(),
+            weread: Default::default(),
             updates: cache.join("updates"),
             updating: Mutex::new(()),
             maimemo_refresh: Mutex::new(()),
@@ -270,6 +272,7 @@ impl Bridge {
         };
         self.store.save(&session.saved)?;
         let status = session.status();
+        self.weread.clear();
         *slot = Some(session);
         self.paired.store(true, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
@@ -278,6 +281,7 @@ impl Bridge {
     }
 
     fn detach(&self, slot: &mut Option<Session>) -> Result<()> {
+        self.weread.clear();
         *slot = None;
         self.paired.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);

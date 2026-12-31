@@ -76,6 +76,7 @@ export interface ProjectProgressPageResponse {
 
 export interface RuntimeTodo {
   life_kind?: string
+  reminder_time?: string
   id: string
   project_id: string | null
   title: string

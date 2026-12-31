@@ -15,6 +15,7 @@ mod storage;
 mod tests;
 mod tray;
 mod update;
+mod weread;
 
 use api::{ApiResponse, Headers, Query};
 use serde::Serialize;
@@ -242,6 +243,7 @@ async fn desktop_update_preferences(
 }
 
 fn main() {
+    let weread = weread::WeRead::from_process();
     #[cfg(windows)]
     let instance = native::single_instance().expect("无法初始化 Today 单实例服务");
     let builder = tauri::Builder::default();
@@ -249,11 +251,17 @@ fn main() {
     let builder = builder.on_window_event(tray::window_event);
     builder
         .setup(move |app| {
-            app.manage(Bridge::new(
+            let mut bridge = Bridge::new(
                 app.path().app_local_data_dir()?,
                 app.path().app_cache_dir()?,
                 app.package_info().version.to_string(),
-            )?);
+            )?;
+            if bridge.is_paired() {
+                bridge.weread = weread;
+            } else {
+                weread.clear();
+            }
+            app.manage(bridge);
             update::cleanup(&app.state::<Bridge>().updates);
             #[cfg(windows)]
             {
@@ -295,6 +303,7 @@ fn main() {
             desktop_api_request,
             desktop_maimemo_quick_refresh,
             life_video::desktop_open_video_url,
+            weread::desktop_weread,
             desktop_check_update,
             desktop_download_and_install_update,
         ])

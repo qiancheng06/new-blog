@@ -63,3 +63,26 @@
 }
 .review strong, .review a { color: var(--accent); }
 .review a { margin-left: auto; }
+.tools, .localDialog > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.localDialog {
+  margin: auto;
+  width: min(920px, 94vw);
+  max-height: 88vh;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 16px;
+  overscroll-behavior: contain;
+}
+.localDialog[aria-label="微信读书"] { width: min(520px, 94vw); }
+.localDialog > header { justify-content: space-between; }
+.localDialog::backdrop { background: #1117; }

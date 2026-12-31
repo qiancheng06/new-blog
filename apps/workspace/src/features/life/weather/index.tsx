@@ -67,11 +67,10 @@ export function WeatherCard() {
     }
   }, [refresh])
 
-  if (!data?.weatherEnabled && !data?.walkingEnabled) return null
+  if (!data?.configured || (!data.weatherEnabled && !data.walkingEnabled)) return null
   const { current, forecast, next } = data
   const retry = <button type="button" onClick={() => setRefresh(n => n + 1)}>重试</button>
   if (failed) return <div className={styles.box} role="status">出行信息暂不可用 {retry}</div>
-  if (!data.configured) return <div className={styles.box}>高德服务未配置，请联系服务端管理员。</div>
   if (!data.weatherEnabled && !next && !data.routeUnavailable) return null
   return <section className={styles.box} aria-label="天气与出发">
     {data.weatherEnabled && <>
@@ -138,7 +137,7 @@ export function WeatherSettings() {
     void sync(draft)
   }}>
     <strong>天气与出发</strong>
-    <small>仅向高德发送城市编码或步行起终点坐标。不持续定位，不发送日程或课程文字。</small>
+    <small>需先在个人服务端配置高德 Web 服务。仅向高德发送城市编码或步行起终点坐标。不持续定位，不发送日程或课程文字。</small>
     <fieldset disabled={busy}>
       <label className={styles.check}><input type="checkbox" checked={draft.weatherEnabled}
         onChange={e => edit({ weatherEnabled: e.target.checked })} />实况与昼夜预报</label>

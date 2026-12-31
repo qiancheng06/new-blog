@@ -46,6 +46,7 @@ import {
 } from "@/features/workspace/appearance"
 import { useDesktopSession } from "@/features/workspace/DesktopPairingGate"
 import { useLifeShortcut } from "@/features/life/LifeTodos"
+import { WeatherSettings } from "@/features/life/weather"
 import {
   desktopGetPreferences,
   desktopUpdatePreferences,
@@ -722,8 +723,10 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
             </div>
             <InlineToggle label="今日快捷添加待看视频" checked={videoShortcut.enabled} onChange={videoShortcut.update} />
           </div>
+          <p className="desktop-tray-note">晚间复盘可打开本机账单和微信读书。共用电脑或解除配对前，请先在本机账单内清除记录，并在微信读书内停用授权。</p>
         </section>
       )}
+      {isDesktop && session?.paired && <WeatherSettings key={session.deviceId} />}
 
       <div className="ai-settings-page-grid">
         <section className="ai-settings-panel">

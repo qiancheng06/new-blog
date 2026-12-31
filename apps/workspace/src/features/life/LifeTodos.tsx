@@ -6,7 +6,7 @@ import { useDesktopSession } from "../workspace/DesktopPairingGate"
 import { useWorkspaceSnapshot } from "../workspace/WorkspaceDataProvider"
 import { shiftLocalDateKey } from "../workspace/dateUtils"
 import type { DailyReviewData } from "../review/dailyReviewApi"
-import { confirmLifeTodo, lifeDay, lifeTitles } from "./lifeTodoApi"
+import { confirmLifeTodo, lifeDay, lifeDueDate, lifeTitles } from "./lifeTodoApi"
 import styles from "./life.module.css"
 import { VideoInbox } from "./videos"
 import { videoApi } from "./videoApi"
@@ -38,7 +38,8 @@ export function useLifeDay() {
 
 export function useLifeShortcut(kind: "shortcut" | "video" = "shortcut") {
   const { isDesktop, session } = useDesktopSession()
-  const key = isDesktop && session?.deviceId ? `today.life.${kind}.${session.deviceId}` : null
+  const key = isDesktop && session?.paired && session.apiBaseUrl && session.deviceId
+    ? `today.life.${kind}.${JSON.stringify([session.apiBaseUrl, session.deviceId])}` : null
   const [enabled, setEnabled] = useState(false)
   const [error, setError] = useState(false)
   useEffect(() => {
@@ -61,7 +62,7 @@ export function LifeVideos({ reviewDate }: { reviewDate?: string }) {
   const { session } = useDesktopSession()
   const shortcut = useLifeShortcut("video")
   if (!session?.paired) return null
-  return <VideoInbox key={session.deviceId} api={videoApi} date={reviewDate}
+  return <VideoInbox key={JSON.stringify([session.apiBaseUrl, session.deviceId])} api={videoApi} date={reviewDate}
     reviewOnly={Boolean(reviewDate)} shortcut={shortcut.enabled} />
 }
 
@@ -121,7 +122,7 @@ export function LifeReview({ review, date, today }: {
   const { runtimeTodos, runtimeErrors } = useWorkspaceSnapshot()
   if (!review || review.date !== date) return null
   const pending = date === today && !runtimeErrors.todos
-    ? runtimeTodos.filter(t => t.life_kind && t.status === "open" && t.due_date && t.due_date <= date).length : 0
+    ? runtimeTodos.filter(t => t.life_kind && t.status === "open" && t.due_date && t.due_date <= lifeDueDate(t, date)).length : 0
   if (!pending && !review.completed && !review.deferred) return null
   return <section className={styles.review} aria-label="生活回顾">
     <strong>生活回顾 · {date.slice(5)}</strong>
