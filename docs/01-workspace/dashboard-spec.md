@@ -746,13 +746,12 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 ### 1. 去 `+1`、阶段聚焦与可编辑两级大纲树（Item 111）
 - **移除机械 `+1` 计数器**：科目卡片与学习块彻底移除 `0/36 讲 [+1]` 与 `incrementUnits` 交互，改为呈现由大纲树聚合的 `weightedProgressPercent`、听课/刷题/二刷统计（`lectureDoneCount / practiceDoneCount / reviewDoneCount / totalNodes`）与 `needsReviewCount` 薄弱标记。
-- **按 `activationState` 分区聚焦**：
-  - 首屏突出 **`active` 进行中科目**（默认聚焦 `英语一`）；
-  - **`planned` 待开启科目**（数学一 / 政治 / 控制工程）默认收起为单行紧凑条 `待开启科目（3 科 · 数学一 / 政治 / 控制工程）`，展开可预览大纲骨架并一键「开启学习」（`PATCH /api/study/subjects/:id` 传 `{ activationState }`）；
-  - **`completed` 已完成科目**独立折叠分区并支持一键恢复进行。
-- **两级大纲树与薄弱待二刷清单（`StudyOutlinePanel.tsx`）**：
-  - 支持直接新增父模块 / 子章节（`POST /api/study/outline/nodes`）、就地编辑标题与备注（`PATCH /api/study/outline/nodes/:id`）、页内二次确认删除（`DELETE /api/study/outline/nodes/:id`，遇 `409` 有子章节冲突清晰提示中文）；
-  - 每节点提供紧凑三步勾选胶囊 **`听课` / `刷题` / `二刷`** + **`需二刷`** 薄弱标记；`source === 'bot'` 节点展示柔和来源徽标（`规划师 · 考研规划师`）；顶部「薄弱待二刷清单」直接消费 `needsReview[]`，支持点击定位与一键取消薄弱。
+- **科目选择**按 `activationState` 分组。首次进入优先选中首个进行中科目（`active`）。顶栏浮层可预览待开启（`planned`）和已完成（`completed`）科目，也可通过 `PATCH /api/study/subjects/:id` 开启或恢复学习。
+- **知识大纲**（`StudyOutlinePanel.tsx`）按科目显示加权进度（`weightedProgressPercent`）。科目下的模块可折叠，节数取 `children.length`。知识点缩进到所属模块下，按接口返回顺序展示。
+  - **名称与归属**取自节点标题（`title`）、所属科目（`subjectId`）和父模块（`parentId`，模块自身为 `null`）。有备注时显示 `notes`，`source === 'bot'` 时标注规划师来源。
+  - **学习步骤**可分别勾选听课（`lectureDone`）、刷题（`practiceDone`）和二刷（`reviewDone`），无强制顺序。模块与知识点各自记录，点击模块只更新该模块。
+  - **复习标记**「需二刷」（`needsReview`）独立于「二刷」完成状态。顶部清单读取 `needsReview[]`，支持定位和取消标记。墨墨自动追踪节点（`autoTrackedBy === "maimemo"`）显示 `autoProgress` 或同步提示，行内隐藏三步打卡和复习标记按钮。
+  - **管理操作**可用行尾的「…」按钮或右键菜单打开。支持新增模块或在指定模块下新增子章节（`POST /api/study/outline/nodes`）、就地编辑标题与备注（`PATCH /api/study/outline/nodes/:id`）和页内确认删除（`DELETE /api/study/outline/nodes/:id`）。删除仍有子章节的模块时显示 `409` 冲突提示。
 - **学习块大纲绑定与跨页兼容**：
   - 新建/编辑学习块支持可选绑定同科 `outlineNodeId` 与 `outlineStep`（`lecture | practice | review`），时间轴与补学条目展示绑定徽标，完成打卡后同步刷新大纲树与总览；
   - 首页 `/` `28 考研` 紧凑条、`/calendar` 与 `/ai/review` 兼容新字段且无旧 `+1` 残留。

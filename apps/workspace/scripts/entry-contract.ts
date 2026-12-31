@@ -271,6 +271,7 @@ import {
   resolveMaimemoDisplay,
   resolveStudyVocabPercent,
   STUDY_DATA_CHANGED_EVENT,
+  STUDY_OUTLINE_STEP_OPTIONS,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
   updateStudyVocabPlan,
@@ -7220,9 +7221,9 @@ assert(
       && studyPageSource.includes("MaimemoDiagnosisPanel")
       && studyPageSource.includes("outlineNodeId")
       && studyPageSource.includes("outlineStep")
-      && studyOutlinePanelSource.includes("听课")
-      && studyOutlinePanelSource.includes("刷题")
-      && studyOutlinePanelSource.includes("二刷")
+      && STUDY_OUTLINE_STEP_OPTIONS.map(({ label }) => label).join("/") === "听课/刷题/二刷"
+      && studyOutlinePanelSource.includes("STUDY_OUTLINE_STEP_OPTIONS")
+      && studyOutlinePanelSource.includes('aria-haspopup="menu"')
       && studyOutlinePanelSource.includes("需二刷")
       && studyOutlinePanelSource.includes("薄弱待二刷")
       && studyOutlinePanelSource.includes("确认删除")

@@ -10330,7 +10330,7 @@ body {
 }
 .demo-shell .study-outline-head-left h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--ink);
 }
@@ -10412,6 +10412,7 @@ body {
   flex-shrink: 0;
 }
 .demo-shell .study-needs-review-chips {
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -10426,7 +10427,8 @@ body {
   overflow: hidden;
 }
 .demo-shell .study-needs-review-jump {
-  height: 20px;
+  min-height: 20px;
+  overflow-wrap: anywhere;
   padding: 0 7px;
   border: 0;
   background: transparent;
@@ -10438,6 +10440,7 @@ body {
   color: var(--accent-ink);
 }
 .demo-shell .study-needs-review-clear {
+  flex-shrink: 0;
   width: 19px;
   height: 20px;
   display: inline-grid;
@@ -10453,45 +10456,54 @@ body {
   color: var(--red, #b84237);
 }
 
-/* Outline Tree Rows & 3-Step Capsules */
+/* Outline tree. The heading and rows share the same action columns. */
+.demo-shell .study-outline-columns {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 5px 10px;
+  margin-bottom: -8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
 .demo-shell .study-outline-tree,
 .demo-shell .study-outline-children {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
 }
 .demo-shell .study-outline-children {
-  margin-left: 16px;
-  padding-left: 10px;
-  border-left: 1.5px solid var(--line);
-  margin-top: 4px;
+  margin-left: 18px;
+  border-left: 1px solid var(--line-strong);
 }
-.demo-shell .study-outline-module {
-  display: flex;
-  flex-direction: column;
+.demo-shell .study-outline-child-item + .study-outline-child-item {
+  border-top: 1px solid var(--line);
+}
+.demo-shell .study-outline-module + .study-outline-module {
+  margin-top: 5px;
 }
 .demo-shell .study-outline-row {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  padding: 2px 6px 2px 30px;
+  scroll-margin-top: 36px;
+}
+.demo-shell .study-outline-row.is-root {
+  padding: 4px 6px;
   background: var(--surface-2);
-  transition: border-color .15s ease, background-color .15s ease;
+  border-radius: 4px;
 }
-.demo-shell .study-outline-row.is-child {
-  background: var(--canvas-bg);
-  padding: 5px 9px;
-}
-.demo-shell .study-outline-row.is-weak {
-  border-color: color-mix(in srgb, var(--amber, #b7791f) 38%, var(--line));
+.demo-shell .study-outline-row.is-child:is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .demo-shell .study-outline-row.is-highlighted {
-  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
   background: var(--accent-soft);
 }
 .demo-shell .study-outline-row-main {
@@ -10499,18 +10511,19 @@ body {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 4px 10px;
 }
 .demo-shell .study-outline-title-group {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  flex: 1 1 240px;
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
 }
 .demo-shell .study-outline-expand-btn {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -10519,19 +10532,13 @@ body {
   background: transparent;
   color: var(--muted);
   flex-shrink: 0;
-  margin-top: 1px;
 }
 .demo-shell .study-outline-expand-btn:hover {
   background: var(--surface-3);
   color: var(--ink);
 }
-.demo-shell .study-outline-child-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--faint);
-  margin: 6px 5px 0 4px;
-  flex-shrink: 0;
+.demo-shell .study-outline-row.is-root .study-outline-text-col:only-child {
+  padding-left: 28px;
 }
 .demo-shell .study-outline-text-col {
   display: flex;
@@ -10546,18 +10553,19 @@ body {
   gap: 5px;
 }
 .demo-shell .study-outline-title-line strong.is-root-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
 }
 .demo-shell .study-outline-title-line strong.is-child-title {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ink);
 }
 .demo-shell .study-outline-child-count {
-  font-size: 10px;
-  color: var(--faint);
+  margin-left: 3px;
+  font-size: 11px;
+  color: var(--muted);
 }
 .demo-shell .study-outline-bot-badge {
   display: inline-flex;
@@ -10583,7 +10591,6 @@ body {
   font-weight: 600;
 }
 .demo-shell .study-outline-row.is-auto-tracked {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
 }
 .demo-shell .study-outline-auto-progress {
@@ -11210,70 +11217,61 @@ body {
 .demo-shell .study-outline-controls {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex-shrink: 0;
+  gap: 8px;
+  margin-left: auto;
+  text-align: center;
 }
 .demo-shell .study-outline-steps {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, 52px);
 }
-.demo-shell .study-step-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 21px;
-  padding: 0 7px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--canvas-bg);
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 550;
-  cursor: pointer;
-  transition: border-color .12s ease, background-color .12s ease, color .12s ease;
+.demo-shell .study-outline-review {
+  width: 64px;
+  border-inline: 1px solid var(--line);
 }
-.demo-shell .study-step-pill:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-.demo-shell .study-step-pill.is-done {
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-.demo-shell .study-step-pill.is-weak-toggle.is-active {
-  border-color: color-mix(in srgb, var(--amber, #b7791f) 46%, var(--line));
-  background: color-mix(in srgb, var(--amber, #b7791f) 16%, var(--canvas-bg));
-  color: var(--amber, #9c6216);
-  font-weight: 600;
-}
-.demo-shell .study-outline-row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-.demo-shell .study-outline-icon-btn {
-  width: 21px;
-  height: 21px;
+.demo-shell .study-outline-icon-btn,
+.demo-shell .study-outline-controls button {
   display: inline-grid;
   place-items: center;
+  height: 26px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 5px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
   cursor: pointer;
+  scroll-margin-top: 36px;
 }
-.demo-shell .study-outline-icon-btn:hover:not(:disabled) {
-  border-color: var(--line);
-  background: var(--canvas-bg);
-  color: var(--ink);
+.demo-shell .study-outline-icon-btn {
+  width: 24px;
 }
-.demo-shell .study-outline-icon-btn.is-danger:hover:not(:disabled) {
-  color: var(--red, #b84237);
+.demo-shell .study-outline-manage {
+  width: 40px;
+}
+.demo-shell .study-outline-icon-btn:hover:not(:disabled),
+.demo-shell .study-outline-controls button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .study-outline-step span {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.demo-shell .study-outline-step[aria-pressed="true"] span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on, #fff);
+}
+.demo-shell .study-outline-controls .study-outline-review[aria-pressed="true"] {
+  color: var(--amber-ink, var(--amber));
+}
+.demo-shell .study-outline-row .study-inline-confirm {
+  align-self: flex-end;
+  font-size: 12px;
 }
 .demo-shell .study-inline-confirm {
   display: inline-flex;
@@ -15240,9 +15238,8 @@ body.workspace-pointer-reordering * {
 }
 
 .demo-shell .study-outline-row.is-auto-tracked .study-outline-controls {
-  margin-left: auto;
+  min-width: 0;
   justify-content: flex-end;
-  gap: 8px;
 }
 
 .demo-shell .study-outline-row.is-auto-tracked .study-outline-auto-progress {
@@ -15447,7 +15444,6 @@ body.workspace-pointer-reordering * {
 :root[data-theme="dark"] .demo-shell .study-carryover-row,
 :root[data-theme="dark"] .demo-shell .today-study-carryover-item,
 :root[data-theme="dark"] .demo-shell .study-inline-subject-pill,
-:root[data-theme="dark"] .demo-shell .study-step-pill,
 :root[data-theme="dark"] .demo-shell .study-diag-lexicon-cum,
 :root[data-theme="dark"] .demo-shell .system-node-card,
 :root[data-theme="dark"] .demo-shell .system-link-card,
