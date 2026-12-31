@@ -246,14 +246,17 @@ Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'applica
 
 ## 统一智能提醒（W/M 共享）
 
-统一提醒采用确定性读取投影（无服务端新外呼、无新后台定时器、无 OS 推送），基于现有本地 SQLite 读模型与 `reminder_states` 表、`runtime_settings`（`scope="reminders"`）实时计算并同时挂载于 `W = /api` 与 `M = /api/mobile/v1`。
+统一提醒沿用同一个投影和客户端投递机制，基于现有本地 SQLite 读模型与 `reminder_states` 表、`runtime_settings`（`scope="reminders"`）实时计算并同时挂载于 `W = /api` 与 `M = /api/mobile/v1`。
 
-- **鉴权与来源边界**：W 沿用工作台网关与 `PERSONA_ALLOWED_ORIGINS`，允许无 Origin 的可信本机请求，拒绝未授权 Origin（含 `http://tauri.localhost`）及任何设备 Bearer（返回 `403`）。M 要求单个有效已配对设备 Bearer（缺失/错误/过期/吊销返回 `401`），**Windows 与 Android 均可读写全部提醒动作与偏好**（不属于仅 Windows 的管理面）。Tauri 来源 `http://tauri.localhost` 仅允许访问 M 侧 `/reminders`、`/reminders/preferences` 及 `/reminders/:key/action`；对应 `OPTIONS` 预检返回 `204` 与最小 `Access-Control-Allow-Methods`（分别为 `GET, OPTIONS`、`PUT, OPTIONS`、`POST, OPTIONS`）。全部响应统一返回 `Cache-Control: no-store`。
+启用设备出发提醒后，M 端列表 GET 和对应日程、课表动作可按需查询高德步行或天气。匹配行程在合并用户状态前调整时间，用 `reminder_states` 的 active 行维护派生排程，已到期键跨重启保留。用户动作按原逻辑写入状态和审计，优先于自动排程。W 端不查询高德。默认关闭，未配置不增加第三方请求。详见[设备天气设置](mobile-api-v1.md#生活事项与待看)。
+
+- **鉴权与来源边界**：W 沿用工作台网关与 `PERSONA_ALLOWED_ORIGINS`，允许无 Origin 的可信本机请求，拒绝未授权 Origin（含 `http://tauri.localhost`）及任何设备 Bearer（返回 `403`）。M 要求单个有效已配对设备 Bearer（缺失/错误/过期/吊销返回 `401`），**Windows 与 Android 均可读写全部提醒动作与偏好**（不属于仅 Windows 的管理面）。Tauri 来源 `http://tauri.localhost` 在提醒域内允许访问 M 侧 `/reminders`、`/reminders/preferences`、`/reminders/:key/action`、`/reminders/weather` 和 `/reminders/weather/preferences`；对应 `OPTIONS` 预检返回 `204` 与最小 `Access-Control-Allow-Methods`（分别为 `GET, OPTIONS`、`PUT, OPTIONS`、`POST, OPTIONS`、`GET, OPTIONS`、`GET, PUT, OPTIONS`）。全部响应统一返回 `Cache-Control: no-store`。
 - **时间口径与窗口**：全部提醒计算以 `Asia/Shanghai` 与单次获取的 `now` 为准；响应时间字段统一输出 ISO 8601 UTC（`Z`），`reminderKey` 保留各来源规定的原始时间格式。`windowHours` 默认 `48`（整数 `1..168`，非法返回 `400 invalid_reminder_query`）。`due` 包含 `effectiveFireAt <= now` 的活跃项，按 `effectiveFireAt` 降序、`reminderKey` 升序稳定排序，最多 `100` 条；`upcoming` 包含 `now < effectiveFireAt <= now + windowHours` 的活跃项，按 `effectiveFireAt` 升序、`reminderKey` 升序稳定排序，最多 `100` 条；`unreadCount = due.length`。
 - **过期与无幽灵规则**：时间窗类来源（`calendar`、`study_block`、`timetable`）在 `effectiveFireAt` 超过 `now - 24h`（且事件已结束、无 24h 内刚到期的逐条静音）后自然过期不再滞留 `due`；未解决的逾期 `todo` 与未解决的 `orca_needs_you` 在完成/取消/解决/忽略/静音前持续留在 `due`；`vocab_checkin` 与 `sleep_cutoff` 按上海 `03:00` 切日的当前学习日生成，跨 `03:00` 自动滚动至新学习日。已完成、已删除、已归档（含已归档科目的学习块）、不可见（`visibility != 'user'`）、已取消、已调出、已打卡或已解决的来源一律跳过，`reminder_states` 历史行绝不独立生成幽灵提醒。
 - **七类 `sourceKind` 规则**：
   - `calendar`：未删除未完成且 `reminder.kind !== 'none'` 的日程；定时按 `before.minutes` 提前，全天按上海 `allDayAt`；`key = calendar:<id>:<startIso>`（定时为原 `start_at`，全天为 `start_date`），`targetRoute = /calendar`，`severity = normal`。
-  - `todo`：`status IN ('open','waiting')` 且有 `due_date` 且源事件可见；按 `due_date` 的上海 `todoReminderTime` 触发；`key = todo:<id>:<dueDate>`，`targetRoute = /plan?tab=actions`，`severity = normal`。
+  - `todo`：`status IN ('open','waiting')` 且有 `due_date` 且源事件可见；按 `due_date` 的上海 `todoReminderTime` 触发。本人微信核对后按明确时刻提醒，顺延保留时分；`key = todo:<id>:<dueDate>`，`targetRoute = /plan?tab=actions`，`severity = normal`。
+  - 有时间的待看视频复用 `todo` 来源，键为 `todo:<id>:video:<reminder_revision>`，跳转 `/`。改期或完成后旧键失效。
   - `study_block`：活跃计划中 `status='scheduled'` 且所属科目未归档的学习块；按 `starts_at` 提前 `studyBlockLeadMinutes`（支持跨日）；`key = study_block:<id>:<date>`，`targetRoute = /study`，`severity = normal`。
   - `timetable`：当前激活学期真实课次（含周次、单双周及 `timetable_overrides` 取消/调课的调入调出）；按实际课次提前 `timetableLeadMinutes`（支持跨日）；`key = timetable:<courseId>:<date>:<startTime>`，`targetRoute = /study`，`severity = normal`。
   - `vocab_checkin`：仅当 `study_vocab_plan.enabled !== false` 且当前上海学习日（03:00 切日）本地有效打卡未达成（`!checkedInToday`，零上游请求）时，于 `vocabCheckinTime` 提醒「墨墨今日还未打卡」，打卡后立即消失；`key = vocab_checkin:<studyDate>`，`targetRoute = /study`，`severity = normal`。

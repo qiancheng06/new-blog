@@ -1212,10 +1212,15 @@ function OverviewCalendar({
     let active = true
     const monthStart = toLocalDateKey(new Date(year, month, 1))
     const monthEnd = toLocalDateKey(new Date(year, month + 1, 0))
-    void getCalendarRange(monthStart, monthEnd)
+    // Timed events are range-filtered at UTC midnight by Persona. Include the
+    // preceding UTC date so Shanghai's first morning stays beside its departure.
+    void getCalendarRange(shiftLocalDateKey(monthStart, -1), monthEnd)
       .then((data) => {
         if (active) {
-          setEvents(Array.isArray(data?.events) ? data.events : [])
+          const startMs = new Date(year, month, 1).getTime()
+          setEvents(Array.isArray(data?.events) ? data.events.filter(({ schedule }) =>
+            schedule.kind === "allDay" ? schedule.endDate > monthStart : Date.parse(schedule.endsAt) > startMs
+          ) : [])
           setUnavailable(false)
         }
       })

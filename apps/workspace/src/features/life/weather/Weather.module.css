@@ -35,6 +35,8 @@
 .fields { align-items: end; }
 .fields > label { flex: 1 1 145px; }
 .check input { accent-color: var(--green); width: 17px; height: 17px; margin: 0; }
-.trip { display: grid; gap: 4px; }
-.trip:not(:first-child) { border-top: 1px solid var(--line); padding-top: 10px; }
-.trip strong { color: var(--green); font-size: 16px; }
+section.box { padding: 7px 10px; gap: 2px; font-size: 12px; line-height: 1.35; border-radius: 8px; }
+section.box small { font-size: 11px; }
+.trip { display: grid; gap: 1px; }
+.trip:not(:first-child) { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 2px; }
+.trip strong { color: var(--green); font-size: 13px; }

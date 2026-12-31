@@ -37,7 +37,9 @@ Tauri 的 NSIS 模板用产品名生成默认安装目录、卸载注册表项�
 
 ## 前台 IPC 契约
 
-使用 `window.__TAURI__.core.invoke(command, args)`，参数为顶层 camelCase 字段，无参时省略第二个参数。十个命令均返回 Promise。墨墨授权助手将操作结果作为对象返回。其他命令在 Rust 校验失败、超时、网络失败、本地存储错误及会话切换时会 reject 安全提示字符串，不能据此自动重放写请求。
+微信读书由本机 Rust 在获得同意后调用固定网关。只接受周、书架、进度、本人想法四类只读操作和关闭、清除。见[配置与撤权](src-tauri/src/weread/README.md)。更换或解除配对时清除进程内凭证。账单明细由本机选取和解析，见[账本隔离](../workspace/src/features/life/bills/README.md)。两者都不通过 Persona 交换。
+
+使用 `window.__TAURI__.core.invoke(command, args)`，参数为顶层 camelCase 字段，无参时省略第二个参数。十二个命令均返回 Promise。墨墨授权助手将操作结果作为对象返回。其他命令在 Rust 校验失败、超时、网络失败、本地存储错误及会话切换时会 reject 安全提示字符串，不能据此自动重放写请求。
 
 | 命令 | 参数 | 成功值 |
 | --- | --- | --- |
@@ -47,6 +49,8 @@ Tauri 的 NSIS 模板用产品名生成默认安装目录、卸载注册表项�
 | `desktop_session_status` | 无 | `{paired:boolean, apiBaseUrl:string\|null, deviceId:string\|null, deviceName:string\|null}`，未配对时后三项为 null |
 | `desktop_pair` | `{apiBaseUrl:string, pairingCode:string, deviceName:string}` | 与状态相同，成功时四项都有值 |
 | `desktop_unpair` | 无 | `{paired:false}`，远端失败仍清除本地记录 |
+| `desktop_open_video_url` | `{url}` | 通过原生白名单后交给系统浏览器，成功无业务返回值 |
+| `desktop_weread` | `{action}` | 按动作返回裁剪后的查看数据或空值，不返回凭证或原始响应 |
 | `desktop_api_request` | `{method, path, query?, headers?, body?}` | `{status:number, contentType:string, bodyText:string, headers:Record<string,string>}` |
 | `desktop_maimemo_quick_refresh` | 无 | `{ok:boolean, cancelled:boolean, expiresAt:null, testOk:boolean, status:string, message:string}` |
 | `desktop_check_update` | 无 | `{available:boolean, version?:string, versionCode?:number, sizeBytes?:number, sha256?:string, changelog?:string, fileName?:string, publishedAt?:string, message?:string}` |
@@ -137,4 +141,4 @@ Pop-Location
 git diff --check
 ```
 
-Rust 测试仅使用临时目录、合成数据、回环假服务与模拟启动回调。墨墨用例还会在显示前驱动原生弹窗控件，检查掩码、保存、取消、关闭与超时。构建后检查 `src-tauri/gen/schemas/desktop-schema.json`、`capabilities.json` 和 `acl-manifests.json`。应只有 `main-local` 的 5 项窗口操作、2 项事件订阅操作及 10 条应用命令生效。集成验收还需使用正式静态导出检查标题栏、配对与更新提示，并在隔离 Windows 环境验证已批准的正式安装包。不要提交 `target/`、`gen/`、生成的权限文件、静态导出、会话或安装包。
+Rust 测试仅使用临时目录、合成数据、回环假服务与模拟启动回调。墨墨用例还会在显示前驱动原生弹窗控件，检查掩码、保存、取消、关闭与超时。构建后检查 `src-tauri/gen/schemas/desktop-schema.json`、`capabilities.json` 和 `acl-manifests.json`。应只有 `main-local` 的 5 项窗口操作、2 项事件订阅操作及 12 条应用命令生效。集成验收还需使用正式静态导出检查标题栏、配对与更新提示，并在隔离 Windows 环境验证已批准的正式安装包。不要提交 `target/`、`gen/`、生成的权限文件、静态导出、会话或安装包。

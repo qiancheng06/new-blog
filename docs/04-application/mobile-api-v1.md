@@ -65,7 +65,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /todos/:id/state · POST /todos/:id/project | POST /todos/:id/state · POST /todos/:id/project | reason 加 status 或 projectId，null 解除项目关联，返回 {eventId,todo} |
 | 复用上述两个 POST | PATCH /todos/:id · PATCH /todos/:id/project | 前者仅 reason 加 status、projectId 二选一，后者仅 reason 加 projectId |
 | GET /calendar | GET /calendar · GET /calendar/tags | 日历 from、to → {events,tags,timeZone}。M 省略范围默认前 30 天到后 90 天。W 从日历读标签，M 可单读 {tags} |
-| GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | 统一智能提醒投影、单条动作（dismiss/snooze/mute）与偏好设置；Windows 与 Android 均可读写，Tauri 来源允许访问 M 侧三条提醒路径，全量 `Cache-Control: no-store` |
+| GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | 统一智能提醒投影、单条动作（dismiss/snooze/mute）与偏好设置；Windows 与 Android 均可读写，Tauri 来源允许访问 M 侧提醒及出行路径，全量 `Cache-Control: no-store` |
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
@@ -110,7 +110,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 ## Windows 管理入口
 
-以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study、reminders（`/reminders`、`/reminders/preferences`、`/reminders/:key/action`）和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置、调度与提醒偏好 PUT。没有设备管理、脚本上传、进程或发布管理权限。
+以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study、reminders（`/reminders`、`/reminders/preferences`、`/reminders/:key/action`、`/reminders/weather`、`/reminders/weather/preferences`）和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置、调度与提醒偏好 PUT。没有设备管理、脚本上传、进程或发布管理权限。
 
 | 两端方法及后缀 | 请求与响应摘要 |
 | --- | --- |
@@ -424,9 +424,13 @@ VideoDraft 为 `{platform:"bilibili"|"douyin",url,title,purpose:"study"|"leisure
 
 待看不复制为另一个待办或日程。未完成且有提醒时刻的记录投影为 `todo` 来源，受待办开关、全局开关和免打扰控制，目标路由 `/`。通知只显示通用文案。改期、取消、完成停止旧投影，显式恢复沿用原时间或同时指定新时间，修改名称和用途保留原提醒状态。各设备按现有同步周期撤下旧投影，离线时无法保证立即撤消。
 
+本人确认的微信待办复用 `life_kind=message`，含 `reminder_time`（上海 HH:MM），顺延保留时刻，提醒仅用通用标题。本人原消息、附件、凭据均不通过上述接口接收。
+
+设备还可通过 `GET /reminders/weather` 读取配置状态、近期实况、昼夜预报和下一次建议出发。通过 `GET /reminders/weather/preferences` 读取 `{settings,calendar}`，用 `PUT` 传完整 settings 并取得同结构响应。包含 `weatherEnabled,walkingEnabled,city,origin,bufferMinutes,places`，默认两项关闭。城市为手选编码，步行使用用户录入的固定坐标。出发提醒启用后，列表 GET 和日程、课表动作可按需查询高德与维护派生排程，沿用原来源的提醒键、免打扰和动作，开课后不会补发旧出发提示。时间、绑定和失败回退详见[天气与步行](../../apps/persona/src/application/life/weather/README.md)。
+
 ## 统一智能提醒（Web / Windows / Android 共享契约）
 
-Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确定性提醒投影、状态与偏好接口，全部响应固定返回 `Cache-Control: no-store`。**Windows 与 Android 配对设备均拥有完整读写权限**（不受管理面 `windows_required` 限制）。M 必须提供单个有效配对 Bearer（缺失、无效、过期或吊销返回 `401`），不受信任的浏览器 Origin 返回 `403`；W 复用工作台网关与 `PERSONA_ALLOWED_ORIGINS` 并拒绝设备 Bearer 与 `http://tauri.localhost`（`403`）。Tauri 仅可通过 `M` 访问 `/reminders`（`GET`）、`/reminders/:key/action`（`POST`）和 `/reminders/preferences`（`PUT`）及对应 `OPTIONS` 预检。
+Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确定性提醒投影、状态与偏好接口，全部响应固定返回 `Cache-Control: no-store`。**Windows 与 Android 配对设备均拥有完整读写权限**（不受管理面 `windows_required` 限制）。M 必须提供单个有效配对 Bearer（缺失、无效、过期或吊销返回 `401`），不受信任的浏览器 Origin 返回 `403`；W 复用工作台网关与 `PERSONA_ALLOWED_ORIGINS` 并拒绝设备 Bearer 与 `http://tauri.localhost`（`403`）。Tauri 仅可通过 `M` 访问 `/reminders`（`GET`）、`/reminders/:key/action`（`POST`）、`/reminders/preferences`（`PUT`）、`/reminders/weather`（`GET`）和 `/reminders/weather/preferences`（`GET, PUT`）及对应 `OPTIONS` 预检。
 
 ### 接口摘要
 
@@ -457,7 +461,7 @@ Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确�
    }
    ```
 
-   七类 `sourceKind` 与路由：`calendar`（`/calendar`，全天用 `start_date` 拼 key）、`todo`（`/plan?tab=actions`）、`study_block`（`/study`）、`timetable`（`/study`，含取消与调课）、`vocab_checkin`（`/study`，`!checkedInToday` 时提醒「墨墨今日还未打卡」，打卡立即消失）、`sleep_cutoff`（`/study`，默认 `01:00` 次日凌晨提醒「到达停笔就寝时间，收尾薄弱词准备休息」）、`orca_needs_you`（`/plan?tab=projects`，`fireAt = item.updatedAt || snapshot.generatedAt` 稳定回退）。详细口径见[管理与统一提醒契约](management.md#统一智能提醒wm-共享)。
+   七类 `sourceKind` 与路由：`calendar`（`/calendar`，全天用 `start_date` 拼 key）、`todo`（待办 `/plan?tab=actions`，待看 `/`）、`study_block`（`/study`）、`timetable`（`/study`，含取消与调课）、`vocab_checkin`（`/study`，`!checkedInToday` 时提醒「墨墨今日还未打卡」，打卡立即消失）、`sleep_cutoff`（`/study`，默认 `01:00` 次日凌晨提醒「到达停笔就寝时间，收尾薄弱词准备休息」）、`orca_needs_you`（`/plan?tab=projects`，`fireAt = item.updatedAt || snapshot.generatedAt` 稳定回退）。详细口径见[管理与统一提醒契约](management.md#统一智能提醒wm-共享)。
 
 2. **`POST /reminders/:key/action`**
    - 客户端应对 `:key` 单路径段执行一次 `encodeURIComponent`（服务端准确执行一次 `decodeURIComponent`，支持冒号、`%2F`、`+08:00` / `%2B08%3A00`，非法编码返回 `400 {"error":"invalid_reminder_key"}`）。
