@@ -1,6 +1,7 @@
 import { effectiveOrcaSyncToken, orcaConfig, telegramConfig, llmConfig, updateIntegration, testTelegram, testLlm } from "../../application/integrations.js"
 import { schedulers, runScheduler, updateScheduler } from "../../application/schedulers.js"
 import { listVideos, saveVideo, updateVideo, VideoError } from "../../application/life-videos.js"
+import { getWeatherSettings, putWeatherSettings, weatherService } from "../../application/life/weather/index.js"
 import {
   applyReminderAction,
   getReminders,
@@ -1164,6 +1165,7 @@ function desktopPath(path: string) {
   const route = path.slice("/api/mobile/v1".length)
   return /^\/projects(?:\/[^/]+(?:\/(?:orca(?:\/commands)?|details|state|progress(?:\/[^/]+(?:\/revert)?)?))?)?$/.test(route) ||
     adminRoute.test(route) || /^\/(?:status|pair|token\/refresh|session\/revoke|health|study\/.+)$/.test(route) ||
+    route === "/reminders/weather" || route === "/reminders/weather/preferences" ||
     route === "/reminders" || route === "/reminders/preferences" || /^\/reminders\/[^/]+\/action$/.test(route)
 }
 
@@ -1477,9 +1479,11 @@ async function handler(req: IncomingMessage, res: ServerResponse, apiListening: 
         res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       } else if (desktop && /^\/study\/subjects\/[^/]+\/outline$/.test(suffix)) {
         res.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS")
+      } else if (url === "/api/mobile/v1/reminders/weather/preferences") {
+        res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
       } else if (suffix === "/reminders/preferences") {
         res.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS")
-      } else if (suffix === "/reminders") {
+      } else if (suffix === "/reminders" || url === "/api/mobile/v1/reminders/weather") {
         res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS")
       } else if (/^\/reminders\/[^/]+\/action$/.test(suffix)) {
         res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS")
@@ -1657,9 +1661,21 @@ async function handleSharedRoutes(
     if (!device && req.headers.origin !== undefined && !config.allowedOrigins.includes(req.headers.origin)) {
       return json(res, 403, { error: "origin not allowed" })
     }
+    if (device && route === "/reminders/weather" && method === "GET") {
+      return json(res, 200, await weatherService.summary())
+    }
+    if (device && route === "/reminders/weather/preferences") {
+      if (method === "GET") return json(res, 200, getWeatherSettings())
+      if (method === "PUT") {
+        const body = await readJsonObject(req, res)
+        if (body) return json(res, 200, putWeatherSettings(body))
+        return
+      }
+    }
     if (route === "/reminders" && method === "GET") {
       const windowHours = parseReminderWindowHours(url.searchParams)
-      return json(res, 200, getReminders({ windowHours }))
+      const adjust = device ? await weatherService.prepareReminders() : undefined
+      return json(res, 200, getReminders({ windowHours, adjust }))
     }
     if (route === "/reminders/preferences" && method === "PUT") {
       const body = await readJsonObject(req, res)
@@ -1676,7 +1692,11 @@ async function handleSharedRoutes(
       }
       if (!reminderKey.trim()) return json(res, 400, { error: "invalid_reminder_key" })
       const body = await readJsonObject(req, res)
-      if (body) return json(res, 200, applyReminderAction({ reminderKey, input: body }))
+      if (body) {
+        const adjust = device && /^(calendar|timetable):/.test(reminderKey)
+          ? await weatherService.prepareReminders() : undefined
+        return json(res, 200, applyReminderAction({ reminderKey, input: body, adjust }))
+      }
       return
     }
     return json(res, 404, { error: "not found" })

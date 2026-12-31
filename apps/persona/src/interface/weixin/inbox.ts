@@ -72,7 +72,7 @@ function resolve(draft: Draft, action: string, now: number) {
   const event = createWebTodoEvent({ text: title, due_date: date })
   event.timestamp = new Date(now).toISOString()
   Object.assign(event.metadata, {
-    origin: "weixin", input_kind: draft.kind, reminder_time: time, study_date: studyDay(draft.fire_at),
+    origin: "weixin", life_kind: "message", input_kind: draft.kind, reminder_time: time, study_date: studyDay(draft.fire_at),
   })
   if (!captureTodoEvent(insertEvent(event))) throw new Error("todo projection missing")
   run("UPDATE weixin_drafts SET state='confirmed', title='', expires=? WHERE code=?",

@@ -14,7 +14,10 @@ assert(dir && dirname(dir) === tmpdir() && basename(dir).startsWith("persona-con
 "Run node apps/persona/src/interface/weixin/check.mjs")
 
 const { initializeDb, queryOne, run } = await import("../../infra/db/pool.js")
-const { getTodos, createTodo, changeTodoStatus } = await import("../../application/todos.js")
+const { getTodos, createTodo, changeTodoStatus, deferLifeTodo } = await import("../../application/todos.js")
+const { buildOpenTodoContextText } = await import("../../domain/todo/store.js")
+const { getDailyReview } = await import("../../application/daily-review.js")
+const { studyDay } = await import("../../domain/study/time.js")
 const { getReminders, applyReminderAction, updatePreferences } = await import("../../application/reminders.js")
 const { startWeixin } = await import("./index.js")
 const { candidate } = await import("./candidate.js")
@@ -130,6 +133,9 @@ try {
   assert.equal(count(), 1)
   const todo = getTodos().items[0]
   assert.equal(todo.title, "校对报告")
+  assert.equal(todo.life_kind, "message")
+  assert.equal(todo.reminder_time, "01:15")
+  assert(!buildOpenTodoContextText().includes(todo.title))
   assert.equal(todo.due_date, "2027-01-01")
   const event = queryOne("SELECT * FROM events WHERE id=?", [todo.source_event_id])
   assert.equal(event.type, "todo")
@@ -147,6 +153,7 @@ try {
   assert.equal(before.upcoming[0].fireAt, "2026-12-31T17:15:00.000Z")
   assert.equal(before.due.length, 0)
   const due = reminders(at).due[0]
+  assert.equal(due.title, "微信待办")
   assert.equal(due.sourceKind, "todo")
   assert.equal(due.targetRoute, "/plan?tab=actions")
   const prefs = (input: object) => updatePreferences({ input, now: new Date(at) })
@@ -158,7 +165,13 @@ try {
   applyReminderAction({ reminderKey: due.reminderKey, input: { action: "snooze", snoozeMinutes: 10 }, now: new Date(at) })
   assert.equal(reminders(at + minute).due.length, 0)
   assert.equal(reminders(at + 10 * minute).due[0].status, "snoozed")
+  deferLifeTodo(todo.id, { from: todo.due_date, dueDate: "2027-01-02" })
+  assert.equal(reminders(at + 10 * minute).upcoming[0].fireAt, "2027-01-01T17:15:00.000Z")
+  const life = () => getDailyReview({ lifeDate: studyDay() }, true).life
+  assert.equal(life()?.deferred, 1)
   changeTodoStatus({ id: todo.id, status: "done", reason: "已经提交报告" })
+  assert.equal(life()?.completed, 1)
+  assert.equal(reminders(at + 10 * minute).upcoming.length, 0)
   assert.equal(reminders(at + 10 * minute).due.length, 0)
   createTodo({ title: "普通待办", dueDate: todo.due_date })
   assert.equal(reminders(at).upcoming[0].fireAt, "2027-01-01T01:00:00.000Z")

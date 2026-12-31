@@ -8,6 +8,7 @@ export type TodoStatus = "open" | "waiting" | "done" | "cancelled"
 
 export interface TodoRow {
   life_kind?: string
+  reminder_time?: string
   id: string
   source_event_id: string
   project_id: string | null
@@ -65,10 +66,13 @@ const visibleTodo = `EXISTS (SELECT 1 FROM events e WHERE e.id = todos.source_ev
     (json_type(e.metadata, '$.visibility') IS NULL OR json_extract(e.metadata, '$.visibility') = 'user') END)`
 
 const selectTodo = `SELECT todos.*, (SELECT json_extract(e.metadata, '$.life_kind')
-  FROM events e WHERE e.id = todos.source_event_id AND json_valid(e.metadata)) AS life_kind FROM todos`
+  FROM events e WHERE e.id = todos.source_event_id AND json_valid(e.metadata)) AS life_kind,
+  (SELECT json_extract(e.metadata, '$.reminder_time') FROM events e WHERE e.id = todos.source_event_id
+    AND json_valid(e.metadata) AND json_extract(e.metadata, '$.origin') = 'weixin') AS reminder_time FROM todos`
 
 function projectTodo(row: TodoRow): TodoRow {
   if (!row.life_kind) delete row.life_kind
+  if (!row.reminder_time) delete row.reminder_time
   return row
 }
 

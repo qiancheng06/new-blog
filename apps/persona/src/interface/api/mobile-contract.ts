@@ -522,6 +522,27 @@ async function verifyMobileSync(session: Tokens, peer: Tokens) {
 }
 
 async function verifyLife(win: string, phone: string) {
+  const weather = "/v1/reminders/weather"
+  const settings = weather + "/preferences"
+  const origin = "http://tauri.localhost"
+  const options = await fetch(api + settings, { method: "OPTIONS", headers: { Origin: origin } })
+  assert.equal(options.status, 204)
+  assert.equal(options.headers.get("Access-Control-Allow-Methods"), "GET, PUT, OPTIONS")
+  await request(weather, { expected: 401 })
+  await request(settings, { token: phone, origin: "https://untrusted.example", expected: 403 })
+  await request("/api/reminders/weather", { expected: 404 })
+  const disabled = { weatherEnabled: false, walkingEnabled: false, city: "", origin: "", bufferMinutes: 5, places: [] }
+  const initialWeather = await request<{ configured: boolean; next: unknown }>(weather, { token: phone })
+  assert.equal(initialWeather.configured, false)
+  assert.equal(initialWeather.next, null)
+  const readWeather = async () => (await request<{ settings: typeof disabled }>(settings, { token: phone })).settings
+  assert.deepEqual(await readWeather(), disabled)
+  const putWeather = (body: unknown, expected = 200) => request(settings, { origin, token: win, method: "PUT", body, expected })
+  await putWeather({ ...disabled, city: "无效", weatherEnabled: true }, 400)
+  const enabled = { ...disabled, city: "310000", weatherEnabled: true }
+  await putWeather(enabled)
+  assert.deepEqual(await readWeather(), enabled)
+  await putWeather(disabled)
   const { studyDay, addDays } = await import("../../domain/study/time.js")
   const { buildOpenTodoContextText } = await import("../../domain/todo/store.js")
   const { getReminders } = await import("../../application/reminders.js")

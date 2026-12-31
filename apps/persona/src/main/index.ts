@@ -1,3 +1,4 @@
+import { mountWeixin } from "../interface/weixin/index.js"
 import { initializeDb } from "../infra/db/pool.js"
 import { startApiServer, stopApiServer, type ApiServerOptions } from "../interface/api/server.js"
 import { assertRuntimeConfig, config } from "../infra/config/index.js"
@@ -71,6 +72,7 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
     ...options.api,
     onShutdownRequest: () => { void stopRuntime?.() },
   })
+  const weixin = mountWeixin()
   startSchedulers()
   startMaimemoKeepalive()
   let telegram: TelegramModule | undefined
@@ -98,6 +100,7 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
   const stop = (): Promise<void> => {
     if (!stopPromise) {
       closing = true
+      weixin?.close()
       setTelegramReconnect()
       stopPromise = stopPersonaRuntime(apiServer, reconnect())
     }
