@@ -286,9 +286,9 @@ export async function testMaimemoConnection(
 export async function syncMaimemoNow(options: {
   fetcher?: SystemApiFetcher
   signal?: AbortSignal
-} = {}): Promise<unknown> {
+} = {}) {
   const fetcher = options.fetcher ?? getPersonaJson
-  return fetcher<unknown>("/api/study/maimemo?refresh=1", { signal: options.signal })
+  return fetcher<{ status: string; errorMessage: string | null }>("/api/study/maimemo?refresh=1", { signal: options.signal })
 }
 
 // ===== Schedulers =====
@@ -541,14 +541,14 @@ export async function clearSystemQueueFailures(
 export function describeMaimemoConfigError(error: unknown, fallback: string): string {
   if (error instanceof PersonaApiError) {
     const code = (error.code || error.message).trim()
-    if (error.status === 503 || code === "oidc_encryption_key_required") {
+    if (code === "oidc_encryption_key_required") {
       return "服务端尚未配置有效加密密钥，需先在 VM 配置 MAIMEMO_TOKEN_ENCRYPTION_KEY（至少 32 字节随机值）。"
     }
     if (code === "decryption_failed") {
       return "已保存的 OIDC 凭据解密失败，请确认加密密钥或先清除授权后重新导入。"
     }
     if (error.status === 429 || code === "rate_limited") return "测试过于频繁，请 5 秒后再试。"
-    if (code === "unconfigured") return "尚未配置墨墨凭据（请先导入 OIDC refresh_token 或配置静态 API Key）。"
+    if (code === "unconfigured") return "尚未配置墨墨凭据，请先配置静态 API Key。"
     if (code === "invalid_config" || error.status === 400) {
       return "配置参数格式无效，请检查令牌/密钥（不可提交掩码或混用）、每日目标（1–100000）与缓存时间（15–86400）。"
     }
@@ -568,7 +568,7 @@ export function describeMaimemoRefreshError(error: unknown, fallback: string): s
     if (error.status === 409 || code === "configuration_changed") {
       return "刷新期间墨墨配置已变更，请刷新状态后重试。"
     }
-    if (error.status === 503 || code === "oidc_encryption_key_required") {
+    if (code === "oidc_encryption_key_required") {
       return "服务端未配置 MAIMEMO_TOKEN_ENCRYPTION_KEY，无法解密或写入 OIDC 凭据。"
     }
     if (code === "decryption_failed") {

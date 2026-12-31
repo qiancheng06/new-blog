@@ -22,6 +22,7 @@ export interface MaimemoConfigPayload {
   configured: boolean
   source: MaimemoKeySource
   authMode: MaimemoAuthMode
+  authModeConfirmed: boolean
   encryptionConfigured: boolean
   maskedKey: string | null
   hasRefreshToken: boolean
@@ -338,6 +339,13 @@ export function normalizeMaimemoTopology(raw: unknown): MaimemoConfigPayload | n
           ? "static_key"
           : "none"
   const encryptionConfigured = row.encryptionConfigured === true
+  // Legacy display fallbacks above are not evidence that replacing credentials is safe.
+  const authModeConfirmed = rawAuthMode === "oidc_refresh"
+    ? configured && rawSource === "db" && hasRefreshToken && typeof row.encryptionConfigured === "boolean"
+    : row.hasRefreshToken === false && !row.maskedRefreshToken && (
+      (rawAuthMode === "static_key" && configured && (rawSource === "db" || rawSource === "env"))
+      || (rawAuthMode === "none" && row.configured === false && rawSource === "none" && !row.maskedKey)
+    )
   const rawStatus = typeof row.status === "string" ? row.status.trim() : ""
   const status: MaimemoTopologyStatus = rawStatus === "ok"
     || rawStatus === "configured"
@@ -368,6 +376,7 @@ export function normalizeMaimemoTopology(raw: unknown): MaimemoConfigPayload | n
     configured,
     source,
     authMode,
+    authModeConfirmed,
     encryptionConfigured,
     maskedKey: readNullableString(row.maskedKey),
     hasRefreshToken,
