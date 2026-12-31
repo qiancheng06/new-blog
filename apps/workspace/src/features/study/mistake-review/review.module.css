@@ -1,0 +1,102 @@
+.search,
+.editor textarea {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas-bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.search {
+  width: 215px;
+  height: 26px;
+}
+
+.item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.content {
+  min-width: 0;
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+}
+
+.content strong,
+.content details div {
+  white-space: pre-wrap;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 3px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.content summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: 11.5px;
+}
+
+.done,
+.content summary {
+  color: var(--accent-ink);
+}
+
+.due {
+  color: var(--amber);
+}
+
+.editor {
+  margin: auto;
+  padding: 0;
+  width: min(460px, 92vw);
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.editor::backdrop {
+  background: #12231e55;
+}
+
+.editor textarea {
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fields label:first-child {
+  flex: 1 1 175px;
+  min-width: 0;
+}
+
+.editor form > div:last-child {
+  justify-content: flex-end;
+}
+
+.leading {
+  margin-right: auto;
+}
