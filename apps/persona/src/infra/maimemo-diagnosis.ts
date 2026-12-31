@@ -9,7 +9,7 @@ const word = z.object({ voc_id: id, voc_spelling: z.string().trim().min(1), orde
   is_new: z.boolean(), is_finished: z.boolean(), first_response: response.default("STUDY_RESPONSE_UNSPECIFIED") })
 const record = z.object({ voc_id: id, voc_spelling: z.string().optional(), add_date: date.optional(),
   first_study_date: date.optional(), last_study_date: date.optional(), next_study_date: date.optional(),
-  last_response: response.optional(), study_count: count.optional(), tags: z.array(z.string()).nullish() })
+  last_response: response.optional(), study_count: count.optional(), tags: z.union([z.array(z.string()), z.string().transform(tag => [tag])]).nullish() })
 const page = z.object({ total: count.optional(), count: count.optional(), offset: count.optional(), next_offset: count.nullish(),
   today_items: z.array(z.unknown()).optional(), records: z.array(z.unknown()).optional() })
 
@@ -86,11 +86,11 @@ export async function fetchDiagnosis(
   const { rows: words, partial: incompleteWords } = await pages("today", word)
   // Only allow ordinary spellings into the derived output. Never forward echoes.
   const secrets = secretsToRedact().filter(Boolean).map(s => s.toLowerCase())
-  for (const w of words) {
-    const lower = w.voc_spelling.toLowerCase()
-    if (secrets.some(secret => lower.includes(secret))) w.voc_spelling = ""
-  }
   const { rows: records, partial: incompleteRecords } = await pages("records", record)
+  for (const w of [...words, ...records]) {
+    const lower = w.voc_spelling?.toLowerCase()
+    if (lower && secrets.some(secret => lower.includes(secret))) w.voc_spelling = ""
+  }
   let stickingCount = records.filter(r => r.tags?.includes("STICKING")).length
   const needsCount = incompleteRecords || records.some(r => r.tags == null)
   if (needsCount && remaining > 0) {

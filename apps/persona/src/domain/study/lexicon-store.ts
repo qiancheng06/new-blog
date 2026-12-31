@@ -1,5 +1,31 @@
 import { query, run } from "../../infra/db/pool.js"
-import type { CumulativeMasteredCounts, MasteredWordEntry } from "./lexicon.js"
+import { classifyWord, isKnownResponse, type CumulativeMasteredCounts, type MasteredWordEntry } from "./lexicon.js"
+import { shanghai } from "./diagnosis.js"
+import { studyDay } from "./time.js"
+import type { fetchDiagnosis } from "../../infra/maimemo-diagnosis.js"
+
+// StudyRecord is the latest feedback per word, not a daily completion log.
+// Only a timestamp with an offset can place feedback on one side of 03:00.
+export function recordHistoricalFamiliarWords(
+  account: string,
+  records: Awaited<ReturnType<typeof fetchDiagnosis>>["records"],
+  asOf: string,
+) {
+  const today = studyDay(Date.parse(asOf))
+  for (const row of records) {
+    if (!row.voc_spelling || !row.last_response || !isKnownResponse(row.last_response) ||
+      !row.last_study_date?.includes("T") || row.study_count === 0) continue
+    const last = Date.parse(row.last_study_date)
+    if (!Number.isFinite(last)) continue
+    const first = row.first_study_date
+    if (first && (first.includes("T") ? Date.parse(first) > last : first > shanghai(row.last_study_date))) continue
+    const date = studyDay(last)
+    if (date >= today) continue
+    const { canonical, track } = classifyWord(row.voc_spelling)
+    if (!canonical || track === "extended") continue
+    recordMasteredLexiconWords(account, date, [{ canonical, track, masteryState: "familiar" }], asOf)
+  }
+}
 
 export function recordMasteredLexiconWords(
   account: string,
@@ -33,7 +59,10 @@ export function recordMasteredLexiconWords(
            WHEN excluded.updated_at >= study_vocab_mastered_words.updated_at
            THEN excluded.updated_at
            ELSE study_vocab_mastered_words.updated_at
-         END`,
+         END
+       WHERE excluded.first_seen_date < study_vocab_mastered_words.first_seen_date
+          OR excluded.last_seen_date > study_vocab_mastered_words.last_seen_date
+          OR (excluded.mastery_state = 'finished' AND study_vocab_mastered_words.mastery_state = 'familiar')`,
       [account, entry.track, entry.canonical, entry.masteryState, studyDate, studyDate, updatedAt],
     )
   }
