@@ -60,7 +60,7 @@ pub fn desktop_open_video_url(url: String) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn launch_browser(url: &str) -> bool {
+pub(crate) fn launch_browser(url: &str) -> bool {
     use std::ptr::{null, null_mut};
     use windows_sys::{
         core::w,
@@ -69,7 +69,7 @@ fn launch_browser(url: &str) -> bool {
 
     let address: Vec<u16> = url.encode_utf16().chain([0]).collect();
     // SAFETY: address and the verb are NUL-terminated and live through the
-    // call. The only variable input is the allowlisted, ASCII HTTPS address.
+    // call. Callers supply only a validated, serialized HTTPS address.
     unsafe {
         ShellExecuteW(
             null_mut(),
@@ -84,7 +84,7 @@ fn launch_browser(url: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-fn launch_browser(_: &str) -> bool {
+pub(crate) fn launch_browser(_: &str) -> bool {
     false
 }
 

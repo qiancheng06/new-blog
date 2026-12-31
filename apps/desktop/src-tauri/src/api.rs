@@ -250,9 +250,15 @@ pub async fn request(
             if !query.is_empty() {
                 url.query_pairs_mut().extend_pairs(&query);
             }
-            let mut req = client
-                .request(method.clone(), url)
-                .header("Accept", "application/json");
+            let accept = if method == Method::GET
+                && path.starts_with("/api/mobile/v1/knowledge/items/")
+                && path.ends_with("/markdown")
+            {
+                "text/markdown, application/json"
+            } else {
+                "application/json"
+            };
+            let mut req = client.request(method.clone(), url).header("Accept", accept);
             if let Some(key) = &idempotency_key {
                 req = req.header("Idempotency-Key", key);
             }

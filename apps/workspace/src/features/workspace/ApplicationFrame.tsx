@@ -101,6 +101,7 @@ import {
   type WorkspaceTodayCardKey,
 } from "./appearance"
 import { DesktopPairingGate, useDesktopSession } from "./DesktopPairingGate"
+import { KnowledgeEntry } from "../knowledge-library/KnowledgeLibrary"
 import {
   closeWindow,
   getWindowMaximized,
@@ -1036,6 +1037,7 @@ function WorkspaceFrame({ children, className = "" }: ApplicationFrameProps) {
             <form className="command-bar" action="/plan" method="get" data-no-drag="true">
               <Search size={13} aria-hidden="true" />
               <input ref={searchRef} name="q" aria-label="搜索计划" placeholder="搜索计划与待办…" />
+              <KnowledgeEntry search={searchRef} />
               {searchShortcutBadge ? (
                 <kbd data-hotkey-badge="global-search">{searchShortcutBadge}</kbd>
               ) : null}
