@@ -13,7 +13,7 @@ export function maimemoAccount(value = process.env.MAIMEMO_API_TOKEN) {
 const count = z.int().nonnegative()
 const progress = z.object({ finished: count, total: count, study_time: count })
 export const progressSchema = z.union([z.object({ progress }), progress.transform(progress => ({ progress }))])
-function parse(input: unknown) {
+export function parseProgress(input: unknown) {
   const { progress: { finished, total, study_time: studyTimeMs } } = progressSchema.parse(input)
   return {
     finished, total, remaining: Math.max(0, total - finished),
@@ -47,7 +47,7 @@ type Result = {
   configured: boolean
   source: "env" | "db" | "none"
   status: "ok" | "unconfigured" | "stale" | Failure
-  progress: ReturnType<typeof parse> | null
+  progress: ReturnType<typeof parseProgress> | null
   fetchedAt: string | null
   cached: boolean
   stale: boolean
@@ -59,19 +59,54 @@ function ttl() {
   return Number.isFinite(seconds) && seconds > 0 ? Math.max(15, seconds) * 1000 : 90000
 }
 
+type Sample = { order: number; at: string; day: string }
+
 export class Maimemo {
+  private sequence = 0
+  private published = 0
   private result?: Result
 
   private day?: string
-  lastAttempt: { at: string; status: "ok" | Failure } | undefined
+  lastAttempt?: Sample & { status: "ok" | Failure }
   private retryAt = 0
-  private pending?: Promise<Result>
+  private pending?: { day: string; promise: Promise<Result> }
 
   constructor(private today: () => string, private timeoutMs = 8000,
     private token = process.env.MAIMEMO_API_TOKEN, private source: "env" | "db" = "env",
     private cacheMs = ttl(),
     private customFetch?: StudyFetcher,
     private failureMessages: Record<Failure, string> = messages) { this.token = normalizeMaimemoKey(token) }
+
+  // Separate progress and diagnosis requests can finish in reverse order,
+  // even when their clocks show the same millisecond.
+  beginSample(): Sample {
+    return { order: ++this.sequence, at: new Date().toISOString(), day: this.today() }
+  }
+
+  canPublish(sample: Sample) {
+    return sample.day === this.today() && sample.order >= this.published
+  }
+
+  publish(sample: Sample, outcome: NonNullable<Result["progress"]> | Failure): Result {
+    if (!this.canPublish(sample)) {
+      return this.cached() ?? { configured: true, source: this.source, status: "stale", progress: null,
+        fetchedAt: null, cached: false, stale: true, errorMessage: "学习日已变更，请刷新" }
+    }
+    this.published = sample.order
+    if (typeof outcome === "string") {
+      const old = this.result
+      this.result = {
+        configured: true, status: outcome, source: this.source, progress: old?.progress ?? null, fetchedAt: old?.fetchedAt ?? null,
+        cached: !!old?.progress, stale: !!old?.progress, errorMessage: this.failureMessages[outcome],
+      }
+      return this.result.progress ? this.cached()! : this.result
+    }
+    this.day = sample.day
+    return this.result = {
+      configured: true, status: "ok", source: this.source, progress: outcome, fetchedAt: sample.at,
+      cached: false, stale: false, errorMessage: null,
+    }
+  }
 
   // Overview never reads files or starts an upstream request.
   cached(): Result | undefined {
@@ -88,11 +123,17 @@ export class Maimemo {
   }
 
   get(refresh: boolean) {
-    return this.pending ??= this.load(refresh).finally(() => { this.pending = undefined })
+    const day = this.today()
+    if (this.pending?.day === day) return this.pending.promise
+    const promise = this.load(refresh).finally(() => {
+      if (this.pending?.promise === promise) this.pending = undefined
+    })
+    this.pending = { day, promise }
+    return promise
   }
 
   private async load(refresh: boolean): Promise<Result> {
-    const { source, token, customFetch, failureMessages } = this
+    const { source, token, customFetch } = this
     if (!token && !customFetch) {
       return this.result = {
         configured: false, source: "none", status: "unconfigured", progress: null, fetchedAt: null,
@@ -102,35 +143,22 @@ export class Maimemo {
     const old = this.cached()
     if (old && (Date.now() < this.retryAt || (!refresh && old.status === "ok"))) return { ...old, source }
 
-    const day = this.today()
-    let failure: Failure = "error"
+    const sample = this.beginSample()
+    let outcome: NonNullable<Result["progress"]> | Failure = "error"
     try {
       const signal = AbortSignal.timeout(this.timeoutMs)
       const response = customFetch
         ? await customFetch("get_study_progress", signal)
         : await readStudy(token ?? "", "get_study_progress", signal)
-      if (response.ok) {
-        const progress = parse(response.data)
-        this.lastAttempt = { at: new Date().toISOString(), status: "ok" }
-        this.day = day
-        this.result = {
-          configured: true, status: "ok", source, progress, fetchedAt: this.lastAttempt.at,
-          cached: false, stale: false, errorMessage: null,
-        }
-        return day === this.today() ? this.result : this.cached()!
-      }
-      failure = response.failure
+      outcome = response.ok ? parseProgress(response.data) : response.failure
     } catch {
       // Discard upstream bodies, transport details and validation errors.
-    } finally {
+    }
+    if (this.canPublish(sample)) {
       this.retryAt = Date.now() + 15000
+      this.lastAttempt = { ...sample, status: typeof outcome === "string" ? outcome : "ok" }
     }
-    this.lastAttempt = { at: new Date().toISOString(), status: failure }
-    this.result = {
-      configured: true, status: failure, source, progress: old?.progress ?? null, fetchedAt: old?.fetchedAt ?? null,
-      cached: !!old?.progress, stale: !!old?.progress, errorMessage: failureMessages[failure],
-    }
-    return this.result.progress ? this.cached()! : this.result
+    return this.publish(sample, outcome)
   }
 }
 

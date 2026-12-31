@@ -6,6 +6,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { mock } from "node:test"
+import { HIGHSCHOOL_3500_WORDS_RAW } from "../domain/study/data/wordlists.generated.js"
 
 const dir = process.env.PERSONA_DATA_DIR
 assert(dir && dirname(dir) === tmpdir() && basename(dir).startsWith("persona-contract-") &&
@@ -19,28 +20,46 @@ type Scenario = {
   total: number
   studyTimeMs: number
   words: Array<{ voc_id: string; voc_spelling: string; is_new: boolean; is_finished: boolean; first_response: string }>
-  records: Array<{ voc_id: string; add_date: string; next_study_date: string; tags: string[] }>
+  records: Array<{ voc_id: string; voc_spelling?: string; add_date: string; next_study_date?: string; tags: string[] | string;
+    last_study_date?: string; first_study_date?: string; last_response?: string; study_count?: number }>
+  recordsError?: boolean
   status?: number
   partialMissingRecord?: boolean
 }
 
 let scenario: Scenario = { finished: 0, total: 0, studyTimeMs: 0, words: [], records: [] }
 let upstreamCalls = 0
+let pause: { request: string; wait: () => Promise<void> } | undefined
+
+function hold(request: string) {
+  let start!: () => void, release!: () => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  pause = { request, wait: () => { start(); return gate } }
+  return { started, release }
+}
 
 const upstream = createServer(async (req, res) => {
   if (req.method !== "POST") return res.writeHead(404).end()
   upstreamCalls++
   for await (const _chunk of req) { /* drain */ }
-  if (scenario.status && scenario.status !== 200) return res.writeHead(scenario.status).end()
+  const sample = scenario
+  if (pause && req.url?.endsWith(pause.request)) {
+    const gate = pause
+    pause = undefined
+    await gate.wait()
+  }
+  if (sample.status && sample.status !== 200) return res.writeHead(sample.status).end()
+  if (sample.recordsError && req.url?.endsWith("/query_study_records")) return res.writeHead(500).end()
   res.writeHead(200, { "Content-Type": "application/json" })
   if (req.url?.endsWith("/get_study_progress")) {
-    return res.end(JSON.stringify({ data: { progress: { finished: scenario.finished, total: scenario.total, study_time: scenario.studyTimeMs } } }))
+    return res.end(JSON.stringify({ data: { progress: { finished: sample.finished, total: sample.total, study_time: sample.studyTimeMs } } }))
   }
   if (req.url?.endsWith("/get_today_items")) {
-    return res.end(JSON.stringify({ data: { today_items: scenario.words } }))
+    return res.end(JSON.stringify({ data: { today_items: sample.words } }))
   }
   if (req.url?.endsWith("/query_study_records")) {
-    const records = scenario.partialMissingRecord ? scenario.records.slice(0, Math.max(0, scenario.records.length - 1)) : scenario.records
+    const records = sample.partialMissingRecord ? sample.records.slice(0, Math.max(0, sample.records.length - 1)) : sample.records
     return res.end(JSON.stringify({ data: { count: records.length, records } }))
   }
   res.writeHead(404).end()
@@ -52,7 +71,7 @@ const upAddr = upstream.address()
 assert(upAddr && typeof upAddr !== "string")
 process.env.MAIMEMO_API_BASE_URL = `http://127.0.0.1:${upAddr.port}/open`
 
-const { initializeDb, queryOne, run } = await import("../infra/db/pool.js")
+const { initializeDb, query, queryOne, run } = await import("../infra/db/pool.js")
 const { resetMaimemoInMemoryState } = await import("../domain/study/maimemo.js")
 const { startApiServer, stopApiServer } = await import("../interface/api/server.js")
 
@@ -644,10 +663,190 @@ try {
   assert.deepEqual((await call("/study/overview")).vocabPlan.autoCompletion, sundayDone.todayPlan.autoCompletion)
 
   assert(queryOne("SELECT count(*) n FROM events WHERE type='study_vocab_plan_updated'").n >= 5)
+  await verifyVocabSync(winToken)
   console.log("Vocab plan contract passed")
 } finally {
   mock.timers.reset()
   upstream.closeAllConnections()
   upstream.close()
   await stopApiServer(server)
+}
+
+async function verifyVocabSync(token: string) {
+  const configure = (apiKey: string = randomUUID()) => call("/integrations/maimemo/config", { apiKey }, 200, "PUT")
+  const plan = async (refresh = true) => (await call(m + "/study/vocab-plan" + (refresh ? "?refresh=1" : ""),
+    undefined, 200, "GET", token, tauriOrigin)).todayPlan
+  const progress = "/study/maimemo?refresh=1"
+  const overview = async (expected?: any) => {
+    const before = upstreamCalls
+    const { vocabPlan } = await call("/study/overview")
+    assert.equal(upstreamCalls, before)
+    if (expected) {
+      for (const key of ["dataStatus", "degraded", "autoCompletion", "tracks", "lexiconBreakdown"]) {
+        assert.deepEqual(vocabPlan[key], expected[key], key)
+      }
+    }
+    return vocabPlan
+  }
+  mock.timers.setTime(Date.parse("2026-12-28T10:00:00+08:00"))
+  const account = randomUUID()
+  await configure(account)
+  const words = HIGHSCHOOL_3500_WORDS_RAW
+    .trim().split(/\s+/).filter(word => word !== "apple").slice(0, 60)
+  const queue = ["apple", ...words].map((voc_spelling, i) => ({
+    voc_id: String(i), voc_spelling, is_new: true, is_finished: false,
+    first_response: i ? "STUDY_RESPONSE_UNSPECIFIED" : "VAGUE",
+  }))
+  const apple = { voc_id: "0", add_date: "2026-12-28", tags: [] }
+  scenario = { finished: 0, total: 400, studyTimeMs: 300000, words: queue, records: [] }
+  const first = await plan()
+  const hs = first.tracks[0]
+  assert.deepEqual([hs.recommendedWords, hs.recommendedMinutes, hs.completedWords, hs.todayTotal, hs.knownCount,
+    hs.trueNewCount, hs.cumulativeMastered, hs.lexiconTotal, hs.status, first.autoCompletion.percent],
+  [55, 50, 0, 61, 0, 1, 0, 3674, "in_progress", 4])
+  assert.match(hs.detail, /仅含已记录/)
+  assert.doesNotMatch(hs.detail, /掌握|已扫/)
+  await overview(first)
+
+  // A later raw total cannot promote the old queue to a healthy, completed plan.
+  mock.timers.tick(1000)
+  scenario = { ...scenario, finished: 1, total: 1 }
+  assert.equal((await call(progress)).progress.finished, 1)
+  const stale = await overview()
+  assert.equal(stale.dataStatus, "stale")
+  assert.equal(stale.autoCompletion.completed, false)
+  assert.equal(stale.checkedInToday, false)
+  scenario = { ...scenario, words: [{ ...queue[0], is_finished: true }, ...queue.slice(1)], records: [apple] }
+  const recovered = await plan(false)
+  assert.equal(recovered.tracks[0].completedWords, 1)
+  assert.equal(recovered.tracks[0].todayTotal, 61)
+  assert.equal(recovered.tracks[0].cumulativeMastered, 1)
+  assert.equal(recovered.autoCompletion.percent, 100)
+  assert.equal((await overview(recovered)).checkedInToday, true)
+
+  mock.timers.tick(1000)
+  scenario.recordsError = true
+  const failed = await plan()
+  assert.equal(failed.dataStatus, "error")
+  assert.equal(failed.stale && failed.cached, true)
+  assert.equal(failed.asOf, recovered.asOf)
+  assert.equal(failed.autoCompletion.percent, 99)
+  assert.equal((await overview(failed)).checkedInToday, true)
+  assert.equal((await plan(false)).dataStatus, "error")
+  resetMaimemoInMemoryState()
+  await overview(failed)
+  scenario.recordsError = false
+  assert.equal((await plan(false)).autoCompletion.completed, true)
+  mock.timers.tick(90000)
+  assert.equal((await overview()).dataStatus, "stale")
+
+  // Last feedback may extend the evidence window. It is never today's first
+  // answer, proof of completion, or a reason to create an older check-in.
+  const history = (voc_spelling: string, last_response = "FAMILIAR", last_study_date = "2026-12-27T02:59:00+08:00") => ({
+    voc_id: voc_spelling, voc_spelling, last_response, last_study_date, add_date: "2026-11-01", study_count: 20, tags: "STICKING",
+  })
+  scenario = { finished: 0, total: 400, studyTimeMs: 0, words: [], records: [
+    history("apples"), { ...history("center"), first_study_date: "2026-12-27" }, history("centre", "FAMILIAR", "2026-12-27T08:00:00+08:00"), history("alleviate", "WELL_FAMILIAR", "2026-12-27T03:00:00+08:00"),
+    history("go", "VAGUE"), history("book", "FORGET"), history("home", "CANCEL_WELL_FAMILIAR"),
+    history("school", "FAMILIAR", "2026-12-01"), history("food", "FAMILIAR", "2027-01-01T00:00:00Z"),
+    { ...history("tree"), study_count: 0 }, { ...history("sea"), last_study_date: undefined },
+    { ...history("day"), last_response: undefined }, { ...history("boy"), first_study_date: "2026-12-28" },
+  ] }
+  const supplemented = await plan()
+  assert.equal(supplemented.dataStatus, "ok")
+  assert.deepEqual(supplemented.tracks.slice(0, 2).map((t: any) => [t.todayTotal, t.knownCount, t.cumulativeMastered]),
+    [[0, 0, 2], [0, 0, 1]])
+  const evidence = () => query(`SELECT canonical_word, mastery_state, first_seen_date, last_seen_date
+    FROM study_vocab_mastered_words WHERE account=(SELECT account FROM maimemo_config) ORDER BY canonical_word`)
+  assert.deepEqual(evidence().map(row => Object.values(row)), [
+    ["alleviate", "familiar", "2026-12-27", "2026-12-27"],
+    ["apple", "finished", "2026-12-26", "2026-12-28"],
+    ["centre", "familiar", "2026-12-26", "2026-12-27"],
+  ])
+  assert.equal((await overview(await plan())).checkedInDays, 1)
+  await configure()
+  scenario = { finished: 1, total: 1, studyTimeMs: 0, words: [], records: [] }
+  const incomplete = await plan()
+  assert.equal(incomplete.dataStatus, "partial")
+  assert.equal(incomplete.tracks[0].cumulativeMastered, 0)
+  assert.equal((await overview(incomplete)).checkedInToday, false)
+  scenario.studyTimeMs = 899999
+  assert.equal((await overview(await plan())).checkedInToday, false)
+  scenario.studyTimeMs = 900000
+  assert.equal((await overview(await plan())).checkedInToday, true)
+  const english = (await call("/study/overview")).subjects.find((s: any) => s.key === "english1")
+  assert.equal((await call("/study/outline?subjectId=" + english.id)).nodes[0].autoProgress.todayCompleted, false)
+  for (const words of [[], [queue[0]]]) {
+    scenario = { finished: 0, total: 0, studyTimeMs: 0, words, records: [] }
+    const zero = await plan()
+    assert.equal(zero.autoCompletion.totalPlannedWords, 0)
+    assert.equal(zero.autoCompletion.completed, false)
+  }
+  assert.equal((await overview()).checkedInToday, true)
+  scenario = { ...scenario, total: 1, finished: 1, records: [history("go"), history("home", "FAMILIAR", "2026-12-28T03:00:00+08:00")] }
+  const limited = await plan()
+  assert.equal(limited.dataStatus, "partial")
+  assert.equal(limited.tracks[0].cumulativeMastered, 1)
+  await configure(account)
+  assert.equal((await overview()).tracks[0].cumulativeMastered, 2)
+  scenario = { ...scenario, status: 500 }
+  assert.equal((await call(progress)).status, "error")
+  assert.equal((await call("/integrations/maimemo/config")).lastStatus, "error")
+  scenario = { finished: 0, total: 1, studyTimeMs: 0, words: [], records: [] }
+  assert.equal((await plan()).dataStatus, "ok")
+  assert.equal((await call("/study/maimemo")).status, "ok")
+  assert.equal((await call("/integrations/maimemo/config")).lastStatus, "ok")
+
+  // Hold either side of a concurrent refresh. The request that started first
+  // must never overwrite the later sample, even within one millisecond.
+  await configure()
+  scenario = { finished: 0, total: 1, studyTimeMs: 0, words: [], records: [] }
+  const slowTotal = hold("get_study_progress")
+  const oldTotal = call(progress)
+  await slowTotal.started
+  scenario = { finished: 1, total: 1, studyTimeMs: 0, words: [{ ...queue[0], is_finished: true }], records: [apple] }
+  const newer = await plan()
+  slowTotal.release()
+  assert.equal((await oldTotal).progress.finished, 1)
+  assert.equal((await call("/study/overview")).maimemo.progress.finished, 1)
+  await overview(newer)
+  const slowDetails = hold("query_study_records")
+  scenario = { ...scenario, records: [apple, history("go")] }
+  const oldPlan = call("/study/vocab-plan?refresh=1", undefined, 409)
+  await slowDetails.started
+  scenario = { ...scenario, total: 2 }
+  await call(progress)
+  slowDetails.release()
+  await oldPlan
+  assert.equal((await overview()).dataStatus, "stale")
+  assert.equal((await call("/study/overview")).maimemo.progress.total, 2)
+  assert.equal((await overview()).tracks[0].cumulativeMastered, 1)
+
+  mock.timers.setTime(Date.parse("2026-12-29T02:59:59.999+08:00"))
+  const rollover = hold("get_study_progress")
+  const yesterday = call(progress, undefined, 409)
+  await rollover.started
+  mock.timers.tick(1)
+  rollover.release()
+  await yesterday
+  const morning = (await call("/study/overview?date=2026-12-28")).vocabPlan
+  assert.equal(morning.currentStudyDate, "2026-12-29")
+  assert.equal(morning.checkedInToday, false)
+  assert.equal(morning.tracks[0].todayTotal, 0)
+  assert.equal(morning.tracks[0].cumulativeMastered, 1)
+  assert.equal((await call("/integrations/maimemo/config")).today, null)
+
+  scenario = { ...scenario, records: [apple, history("go")] }
+  const switchAccount = hold("query_study_records")
+  const pending = call("/study/vocab-plan?refresh=1", undefined, 409)
+  await switchAccount.started
+  await configure()
+  switchAccount.release()
+  await pending
+  assert.equal((await overview()).tracks[0].cumulativeMastered, 0)
+  scenario.status = 500
+  const coldFailure = await plan()
+  assert.equal(coldFailure.dataStatus, "error")
+  assert.equal(coldFailure.asOf, null)
+  await overview(coldFailure)
 }
