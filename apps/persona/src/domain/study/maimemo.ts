@@ -1,8 +1,8 @@
 import { diagnose } from "./diagnosis.js"
 import { classifyTodayItems, emptyLexiconBreakdown, LEXICON_STATS, type LexiconBreakdown } from "./lexicon.js"
-import { getCumulativeMasteredCounts, recordMasteredLexiconWords } from "./lexicon-store.js"
+import { getCumulativeMasteredCounts, recordHistoricalFamiliarWords, recordMasteredLexiconWords } from "./lexicon-store.js"
 import { fetchDiagnosis, StudyUnavailable } from "../../infra/maimemo-diagnosis.js"
-import { maimemoAccount, messages, normalizeMaimemoKey, oidcMessages, readStudy, type Failure, type StudyFetcher } from "../../infra/maimemo.js"
+import { Maimemo, parseProgress, maimemoAccount, messages, normalizeMaimemoKey, oidcMessages, readStudy, type Failure, type StudyFetcher } from "../../infra/maimemo.js"
 import { exchangeOidcRefreshToken, MaimemoEncryptionKeyError, protectMaimemoSecret, rawMaimemoEncryptionSecret, unprotectMaimemoSecret } from "../../infra/maimemo-oidc.js"
 import { query, queryOne, run, withImmediateTransaction } from "../../infra/db/pool.js"
 import { addDays, studyDay, StudyError } from "./time.js"
@@ -130,6 +130,7 @@ type InFlightRefresh = {
 let inFlightRefresh: InFlightRefresh | undefined
 
 export function resetMaimemoInMemoryState() {
+  active = undefined
   session = undefined
 }
 
@@ -369,9 +370,70 @@ export function createAuthorizedStudyFetcher(expectedOidcRevision?: number, time
   }
 }
 
+let active: { identity: string; client: Maimemo } | undefined
+function progressClient() {
+  const { identity, token, source, row, authMode } = settings()
+  if (active?.identity !== identity) {
+    const cacheMs = row.cache_seconds ? row.cache_seconds * 1000 : undefined
+    const client = authMode === "oidc_refresh"
+      ? new Maimemo(
+        studyDay,
+        8000,
+        "",
+        "db",
+        cacheMs,
+        createAuthorizedStudyFetcher(row.oidc_revision, 8000),
+        oidcMessages,
+      )
+      : new Maimemo(studyDay, 8000, token, source === "none" ? "env" : source, cacheMs)
+    active = { identity, client }
+  }
+  return active
+}
+
+function recordSyncAttempt(account: string, day: string, at: string, status: "ok" | Failure) {
+  // Fence persisted results as well as this process's same-millisecond requests.
+  if (queryOne(`SELECT 1 FROM maimemo_daily_snapshots WHERE account=? AND date=? AND updated_at>?
+                UNION ALL SELECT 1 FROM study_vocab_plan_snapshots WHERE account=? AND date=? AND updated_at>?`,
+  [account, day, at, account, day, at])) {
+    resetMaimemoInMemoryState()
+    throw new StudyError("configuration_changed", 409)
+  }
+  run("UPDATE maimemo_config SET account=?,synced_at=?,sync_status=? WHERE id=1", [account, at, status])
+}
+
+export async function getMaimemo(refresh: boolean) {
+  const { identity, client } = progressClient()
+  const day = studyDay()
+  const previous = client.lastAttempt
+  const result = await client.get(refresh)
+  return withImmediateTransaction(() => {
+    const latest = settings()
+    if (latest.identity !== identity || day !== studyDay()) throw new StudyError("configuration_changed", 409)
+    const attempt = client.lastAttempt
+    if (attempt && attempt !== previous && client.canPublish(attempt)) {
+      const { account } = latest
+      recordSyncAttempt(account, day, attempt.at, attempt.status)
+      if (attempt.status === "ok" && result.progress) {
+        const { finished, total, studyTimeMs } = result.progress
+        saveSnapshot(result.progress, attempt.at)
+        run(`UPDATE study_vocab_plan_snapshots SET data_status='stale',updated_at=?
+             WHERE account=? AND date=? AND data_status='ok' AND updated_at<=?
+               AND (maimemo_finished<>? OR maimemo_total<>? OR study_time_ms<>?)`,
+        [attempt.at, account, day, attempt.at, finished, total, studyTimeMs])
+      } else if (attempt.status !== "ok") {
+        markDiagnosisFailure(account, day, attempt.at, attempt.status)
+      }
+    }
+    return { ...result, carryover: remainingWords() }
+  })
+}
+
+export const cachedMaimemo = () => ({ ...progressClient().client.cached(), carryover: remainingWords() })
+
 type Snapshot = { finished: number; total: number; remaining: number }
 
-export function saveSnapshot(progress: Snapshot & { studyTimeMs: number }, fetchedAt: string) {
+function saveSnapshot(progress: Snapshot & { studyTimeMs: number }, fetchedAt: string) {
   run(`INSERT INTO maimemo_daily_snapshots(account,date,finished,total,remaining,study_time_ms,updated_at)
        VALUES (?,?,?,?,?,?,?) ON CONFLICT(account,date) DO UPDATE SET finished=excluded.finished,
        total=excluded.total,remaining=excluded.remaining,study_time_ms=excluded.study_time_ms,
@@ -407,12 +469,19 @@ type DiagnosisSession = {
   identity: string
   day: string
   snapshot?: Diagnosis
-  lastWords?: WordBreakdown
   pending?: ReturnType<typeof refreshDiagnosis>
 }
 let session: DiagnosisSession | undefined
 
-export function saveVocabPlanSnapshot(entry: {
+function markDiagnosisFailure(account: string, day: string, at: string, status: Failure) {
+  // Keep the last sample's timestamp and contents, even across process restarts.
+  run(`INSERT INTO study_vocab_plan_snapshots(account,date,data_status,updated_at)
+       VALUES(?,?,?,?) ON CONFLICT(account,date) DO UPDATE SET
+       data_status=excluded.data_status, updated_at=excluded.updated_at
+       WHERE excluded.updated_at >= study_vocab_plan_snapshots.updated_at`, [account, day, status, at])
+}
+
+function saveVocabPlanSnapshot(entry: {
   account: string
   date: string
   dataStatus: string
@@ -457,15 +526,7 @@ export function saveVocabPlanSnapshot(entry: {
   )
 }
 
-export function cachedDiagnosisSnapshot() {
-  const { identity, configured } = settings()
-  const day = studyDay()
-  if (!configured || !session || session.identity !== identity || session.day !== day || !session.snapshot) {
-    return undefined
-  }
-  const stale = Date.now() - Date.parse(session.snapshot.asOf) >= 90000
-  return { snapshot: session.snapshot, details: session.lastWords, stale }
-}
+export const DIAGNOSIS_TTL_MS = 90_000
 
 function withLiveCumulative(account: string, breakdown?: LexiconBreakdown): LexiconBreakdown {
   const cumulative = getCumulativeMasteredCounts(account)
@@ -489,13 +550,15 @@ function withLiveCumulative(account: string, breakdown?: LexiconBreakdown): Lexi
 }
 
 async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMode, expectedOidcRevision: number) {
-  const current = () => owner === session && settings().identity === owner.identity && studyDay() === owner.day
+  const { client } = progressClient()
+  const sample = client.beginSample()
+  const current = () => client.canPublish(sample) && owner === session && settings().identity === owner.identity && studyDay() === owner.day
   const failureMessages = authMode === "oidc_refresh" ? oidcMessages : messages
   try {
     const fetcher = createAuthorizedStudyFetcher(expectedOidcRevision, 8000)
     const data = await fetchDiagnosis(fetcher, current, maimemoSecrets)
     if (!current()) throw new StudyError("configuration_changed", 409)
-    const asOf = new Date().toISOString()
+    const asOf = sample.at
     const baseResult = diagnose(asOf, data.progress, data.words, data.records, data.stickingCount, data.partial)
     const { masteredEntries } = classifyTodayItems(data.words)
     const { total, finished, study_time: studyTimeMs } = data.progress
@@ -514,8 +577,10 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
     const result = withImmediateTransaction(() => {
       if (!current()) throw new StudyError("configuration_changed", 409)
       const account = settings().account
-      const date = studyDay(Date.parse(asOf))
+      const date = owner.day
+      recordSyncAttempt(account, date, asOf, "ok")
       saveSnapshot({ total, finished, remaining: total - finished, studyTimeMs }, asOf)
+      recordHistoricalFamiliarWords(account, data.records, asOf)
       recordMasteredLexiconWords(account, date, masteredEntries, asOf)
       const enriched: Diagnosis = {
         ...baseResult,
@@ -536,13 +601,20 @@ async function refreshDiagnosis(owner: DiagnosisSession, authMode: MaimemoAuthMo
       return enriched
     })
     owner.snapshot = result.partial ? undefined : result
-    owner.lastWords = result.partial ? undefined : details
+    client.publish(sample, parseProgress(data.progress))
     return { configured: true, status: result.partial ? "partial" : "ok", cached: false, stale: false,
       errorMessage: result.partial ? "墨墨数据不完整，仅供参考" : null, ...result }
   } catch (error) {
     if (error instanceof StudyError && error.status === 409) throw error
     if (!current()) throw new StudyError("configuration_changed", 409)
     const status = error instanceof StudyUnavailable ? error.failure : "error"
+    withImmediateTransaction(() => {
+      if (!current()) throw new StudyError("configuration_changed", 409)
+      const { account } = settings()
+      recordSyncAttempt(account, owner.day, sample.at, status)
+      markDiagnosisFailure(account, owner.day, sample.at, status)
+    })
+    client.publish(sample, status)
     const old = owner.snapshot
     const oldEnriched = old ? { ...old, lexiconBreakdown: withLiveCumulative(settings().account, old.lexiconBreakdown) } : undefined
     return { configured: true, status, cached: !!oldEnriched, stale: !!oldEnriched, errorMessage: failureMessages[status], ...oldEnriched }
@@ -557,7 +629,9 @@ export async function getDiagnosis(refresh = false) {
   const owner = session
   if (owner.pending) return owner.pending
   const old = owner.snapshot
-  if (!refresh && old && Date.now() - Date.parse(old.asOf) < 90000) {
+  if (!refresh && old && Date.now() - Date.parse(old.asOf) < DIAGNOSIS_TTL_MS &&
+    queryOne(`SELECT 1 FROM study_vocab_plan_snapshots
+              WHERE account=? AND date=? AND as_of=? AND data_status='ok' AND partial=0`, [account, day, old.asOf])) {
     return {
       configured: true,
       status: "ok",

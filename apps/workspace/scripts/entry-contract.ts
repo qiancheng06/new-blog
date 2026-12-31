@@ -269,7 +269,9 @@ import {
   rescheduleStudyCarryoverBatch,
   resolveEffectiveStudyDate,
   resolveMaimemoDisplay,
+  resolveStudyVocabPercent,
   STUDY_DATA_CHANGED_EVENT,
+  STUDY_OUTLINE_STEP_OPTIONS,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
   updateStudyVocabPlan,
@@ -5443,12 +5445,12 @@ assert(
 
 // 5. Verify Today, /study, and /calendar all wire overnight formatting, duration summary, and independent MaiMemo fetch
 assert(
-  overview.includes("fetchMaimemoProgress")
+  overview.includes("useStudyVocabSync(false")
     && overview.includes("data-overview-vocab-summary")
     && !overview.includes("<MaimemoProgressStrip")
     && overview.includes("formatStudyBlockTimeRange")
     && overview.includes("summarizeStudyBlocksDuration")
-    && studyPageSource.includes("fetchMaimemoProgress")
+    && studyPageSource.includes("useStudyVocabSync(true")
     && studyPageSource.includes("<SmartVocabPlanCard")
     && !studyPageSource.includes("<MaimemoProgressStrip")
     && studyPageSource.includes("formatStudyBlockTimeRange")
@@ -7219,9 +7221,9 @@ assert(
       && studyPageSource.includes("MaimemoDiagnosisPanel")
       && studyPageSource.includes("outlineNodeId")
       && studyPageSource.includes("outlineStep")
-      && studyOutlinePanelSource.includes("听课")
-      && studyOutlinePanelSource.includes("刷题")
-      && studyOutlinePanelSource.includes("二刷")
+      && STUDY_OUTLINE_STEP_OPTIONS.map(({ label }) => label).join("/") === "听课/刷题/二刷"
+      && studyOutlinePanelSource.includes("STUDY_OUTLINE_STEP_OPTIONS")
+      && studyOutlinePanelSource.includes('aria-haspopup="menu"')
       && studyOutlinePanelSource.includes("需二刷")
       && studyOutlinePanelSource.includes("薄弱待二刷")
       && studyOutlinePanelSource.includes("确认删除")
@@ -9180,6 +9182,24 @@ assert(
     "VocabPlan normalizer and badges must handle paused state, 5 modes, 4 track statuses, and never misreport completion when degraded/stale",
   )
 
+  const { config, todayPlan } = retriedVocab
+  const zeroProgress = normalizeMaimemoResponse({ ...maimemoOk, progress: { finished: 0, total: 100 } })
+  const emptyProgress = normalizeMaimemoResponse({ ...maimemoOk, progress: { finished: 0, total: 0 } })
+  assert(
+    resolveStudyVocabPercent(retriedVocab, maimemoOk) === 50
+      && resolveStudyVocabPercent(pausedVocab, maimemoOk) === null
+      && resolveStudyVocabPercent(degradedVocab, maimemoOk) === null
+      && resolveStudyVocabPercent({ config, todayPlan: { ...todayPlan, mode: "unconfigured", dataStatus: "unconfigured" } }, maimemoOk) === null
+      && resolveStudyVocabPercent({ config, todayPlan: { ...todayPlan, autoCompletion: pausedVocab.todayPlan.autoCompletion } }, maimemoOk) === null
+      && resolveStudyVocabPercent(null, maimemoOk) === 41
+      && resolveStudyVocabPercent(null, zeroProgress) === 0
+      && resolveStudyVocabPercent(null, emptyProgress) === null
+      && resolveStudyVocabPercent(null, maimemoStale) === null
+      && resolveStudyVocabPercent(null, maimemoUnconfigured) === null
+      && resolveStudyVocabPercent(null, null) === null,
+    "The study tab badge must prefer plan progress and only fall back to current MaiMemo progress when no plan exists",
+  )
+
   let putVocabPath = ""
   let putVocabBody: unknown = null
   const updatedVocab = await updateStudyVocabPlan(
@@ -9313,6 +9333,8 @@ assert(
       && overviewWithVocab.vocabPlan !== null
       && overviewWithVocab.vocabPlan.checkedInToday === true
       && overviewWithVocab.vocabPlan.checkedInDays === 14
+      && !overview.includes("checkin?.checkedInDays")
+      && overview.includes("data-vocab-checked-in-days={streakDays}")
       && overviewWithVocab.vocabPlan.autoCompletion.percent === 68
       && overviewLegacy !== null
       && overviewLegacy.vocabPlan === null
@@ -9485,7 +9507,17 @@ assert(
     "Item 139 (Home) must use independent flex columns, compact empty cards, and a single unified Kaoyan summary bar",
   )
 
-  // 3. Item 139 (/study): 1-line topbar, +N planned popover, activeTargetMinutes, 3-in-1 hero card (max 1 alert), 3 tabs
+  // 3. Item 139 (/study): compact header, vocabulary and diagnosis together, five usable tabs
+  const vocabTabStart = studyPageSource.indexOf('{activeTab === "diagnosis" ? (')
+  const vocabCard = studyPageSource.indexOf("<SmartVocabPlanCard")
+  const diagnosisPanel = studyPageSource.indexOf("<MaimemoDiagnosisPanel")
+  assert(
+    vocabTabStart >= 0 && vocabTabStart < vocabCard && vocabCard < diagnosisPanel
+      && diagnosisPanel < studyPageSource.indexOf('{activeTab === "schedule" ? (')
+      && studyPageSource.lastIndexOf("<SmartVocabPlanCard") === vocabCard
+      && studyPageSource.lastIndexOf("<MaimemoDiagnosisPanel") === diagnosisPanel,
+    "Only the MaiMemo tab should contain the vocabulary card and diagnosis panel, once each",
+  )
   const overviewWithActiveTarget = normalizeStudyOverview({
     plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
     daysUntilExam: 356,
@@ -9541,15 +9573,19 @@ assert(
       && studyPageSource.includes('data-study-subject-switcher="true"')
       && studyPageSource.includes('data-study-planned-popover-trigger="true"')
       && studyPageSource.includes('data-study-tabs="true"')
-      && studyPageSource.includes("知识大纲")
-      && studyPageSource.includes("深度诊断")
-      && studyPageSource.includes("排程与课表")
+      && [...studyPageSource.matchAll(/id: "(\w+)", label: "([^"]+)", icon:/g)]
+        .map(([, id, label]) => `${id}=${label}`).join("|")
+        === "outline=知识大纲|diagnosis=墨墨背词|schedule=排程与课表|mistakes=错题与复习|stats=学习统计"
+      && /role="tab"\s+disabled\s+aria-selected=\{false\}[^>]*>\s*<ClipboardList[^>]*>\s*<span>真题与模考<\/span>/.test(studyPageSource)
+      && studyPageSource.includes("<StudyMistakeReviewPanel subject={selectedSubject} outline={selectedOutline} todayKey={todayKey}")
+      && studyPageSource.includes("<StudyLearningStatsPanel overview={overview} loading={loading} unavailable={unavailable}")
+      && studyPageSource.includes('data-study-tab-vocab-badge="true"')
       && !studyPageSource.includes("study-phased-subjects")
       && !studyPageSource.includes("<MaimemoProgressStrip")
       && smartVocabSourceV160.includes('data-vocab-single-alert="true"')
       && !smartVocabSourceV160.includes("study-vocab-degraded-bar")
       && !studyOutlineSourceV160.includes("study-outline-counts"),
-    "Item 139 (/study) must enforce 1-line header, +N planned popover, activeTargetMinutes & maimemoTotalWords forward compatibility, max 1 merged alert bar, and 3 secondary tabs",
+    "Item 139 (/study) must enforce 1-line header, +N planned popover, activeTargetMinutes & maimemoTotalWords forward compatibility, max 1 merged alert bar, five available tabs and disabled exams",
   )
 
   // 4. Item 138: Orca unconfigured disambiguation, source.syncToken=none, sync_token_required, 64-hex keygen & bridge guide
@@ -9822,10 +9858,10 @@ assert(
   const badgeDynamic = formatVocabTrackCumulativeBadge({ id: "foundation_3500", cumulativeMastered: 15, lexiconTotal: 4123 })
   const badgeDynamicKy = formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 9, lexiconTotal: 1987 })
   assert(
-    badgeHs?.label === "累计已扫 2 / 3674"
-      && badgeKy?.label === "累计已攻克 1 / 2470"
-      && badgeDynamic?.label === "累计已扫 15 / 4123"
-      && badgeDynamicKy?.label === "累计已攻克 9 / 1987"
+    badgeHs?.label === "Today 累计已记录 2 / 3674"
+      && badgeKy?.label === "Today 累计已记录 1 / 2470"
+      && badgeDynamic?.label === "Today 累计已记录 15 / 4123"
+      && badgeDynamicKy?.label === "Today 累计已记录 9 / 1987"
       && formatVocabTrackCumulativeBadge({ id: "foundation_3500" }) === null
       && formatVocabTrackCumulativeBadge({ id: "exam_core", cumulativeMastered: 1, lexiconTotal: 0 }) === null
       && formatVocabTrackCumulativeBadge({ id: "anti_forgetting_review", cumulativeMastered: 1, lexiconTotal: 100 }) === null
@@ -9834,26 +9870,40 @@ assert(
     "SmartVocabPlanCard track cumulative badge must read lexiconTotal dynamically without hardcoded denominators and degrade silently when absent",
   )
 
+  const cumulative = (count: number) => formatVocabTrackCumulativeBadge({
+    id: "foundation_3500", cumulativeMastered: count, lexiconTotal: 3674,
+  })?.percentLabel
+  assert(
+    cumulative(0) === "0%" && cumulative(1) === "<0.1%" && cumulative(4) === "0.1%"
+      && cumulative(3673) === "<100%" && cumulative(3674) === "100%" && cumulative(3675) === undefined,
+    "Only the exact endpoints can read 0% and 100%",
+  )
+  const { checkStudyVocabSync } = await import("./study-vocab-sync-contract")
+  await checkStudyVocabSync(vocabPlanWithLexicon)
   const diagSegments = buildDiagnosisLexiconSegments(diagnosisWithLexicon?.lexiconBreakdown)
+  const combinedSegments = buildDiagnosisLexiconSegments(sampleLexicon, vocabPlanWithLexicon.todayPlan.tracks)
+  assert(
+    combinedSegments?.length === 1 && combinedSegments[0].key === "extended",
+    "The combined tab should show daily and cumulative counts once, retaining extended words",
+  )
   const diagSegmentsDynamic = buildDiagnosisLexiconSegments({
     highschool3500: { lexiconTotal: 4123, todayTotal: 5, todayFinished: 3, todayKnown: 2, todayTrueNew: 1, cumulativeMastered: 88 },
     kaoyanCore: { lexiconTotal: 1987, todayTotal: 4, todayFinished: 2, todayKnown: 1, todayTrueNew: 2, cumulativeMastered: 42 },
     extended: { todayTotal: 3, todayFinished: 2 },
-  })
+  }, vocabPlanWithLexicon.todayPlan.tracks)
   assert(
     diagSegments !== null
       && diagSegments.length === 3
       && diagSegments[0]?.label === "高中 3500"
       && diagSegments[0]?.todayText === "今日 1/3 · 熟 2 / 生 1"
-      && diagSegments[0]?.cumulativeText === "累计 2/3674"
+      && diagSegments[0]?.cumulativeText === "Today 累计已记录 2/3674"
       && diagSegments[1]?.label === "纯考研核心"
       && diagSegments[1]?.todayText === "今日 1/2 · 熟 0 / 生 1"
-      && diagSegments[1]?.cumulativeText === "累计 1/2470"
+      && diagSegments[1]?.cumulativeText === "Today 累计已记录 1/2470"
       && diagSegments[2]?.label === "拓展词"
       && diagSegments[2]?.todayText === "今日 1/2"
       && diagSegments[2]?.cumulativeText === null
-      && diagSegmentsDynamic?.[0]?.cumulativeText === "累计 88/4123"
-      && diagSegmentsDynamic?.[1]?.cumulativeText === "累计 42/1987"
+      && diagSegmentsDynamic?.length === 1 && diagSegmentsDynamic[0].key === "extended"
       && buildDiagnosisLexiconSegments(undefined) === null
       && diagnosisPanelSourceV160.includes('data-diagnosis-lexicon-strip="true"')
       && diagnosisPanelSourceV160.includes("词表精准分轨")

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Copy,
   Flag,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   formatOutlineNodeSourceBadge,
   patchStudyOutlineNode,
   STUDY_ACTIVATION_STATE_OPTIONS,
+  STUDY_OUTLINE_STEP_OPTIONS,
   type StudyOutlineNode,
   type StudyOutlineResponse,
   type StudySubject,
@@ -117,10 +119,11 @@ export function StudyOutlinePanel({
     highlightTimerRef.current = window.setTimeout(() => {
       setHighlightedNodeId(null)
     }, 2200)
-    const target = document.querySelector(`[data-outline-node-id="${CSS.escape(node.id)}"]`)
-    if (target instanceof HTMLElement) {
-      target.scrollIntoView({ behavior: "smooth", block: "nearest" })
-    }
+    // A collapsed parent must render its children before the jump can locate the row.
+    window.requestAnimationFrame(() => {
+      document.querySelector(`[data-outline-node-id="${CSS.escape(node.id)}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    })
   }
 
   async function handleAddRoot(event: FormEvent) {
@@ -259,65 +262,68 @@ export function StudyOutlinePanel({
     const isHighlighted = highlightedNodeId === node.id
     const rowError = nodeError?.nodeId === node.id ? nodeError.text : null
 
+    const kind = isRoot ? "模块" : "知识点"
+    function openNodeMenu(event: React.MouseEvent<HTMLElement> | MouseEvent) {
+      if (isEditing) return
+      openContextMenu(
+        event,
+        [
+          ...(isRoot
+            ? [
+                {
+                  id: "outline-add-child",
+                  label: "新增子章节",
+                  icon: <Plus size={12.5} />,
+                  disabled: isBusy,
+                  onSelect: () => {
+                    setAddingParentId(node.id)
+                    setChildTitle("")
+                    setChildNotes("")
+                    setConfirmDeleteId(null)
+                  },
+                },
+              ]
+            : []),
+          {
+            id: "outline-edit",
+            label: `编辑${kind}`,
+            icon: <Pencil size={12.5} />,
+            disabled: isBusy,
+            onSelect: () => {
+              setEditDraft({ id: node.id, title: node.title, notes: node.notes ?? "" })
+              setConfirmDeleteId(null)
+            },
+          },
+          {
+            id: "outline-copy-title",
+            label: "复制标题",
+            icon: <Copy size={12.5} />,
+            onSelect: () => writeClipboardText(node.title),
+          },
+          { type: "separator", id: "outline-sep-1" },
+          {
+            id: "outline-delete",
+            label: `删除${kind}`,
+            icon: <Trash2 size={12.5} />,
+            danger: true,
+            disabled: isBusy,
+            onSelect: () => {
+              setConfirmDeleteId(node.id)
+              setNodeError(null)
+            },
+          },
+        ],
+        { label: `${kind}：${node.title}` },
+      )
+    }
+
     return (
       <div
         className={`study-outline-row${isRoot ? " is-root" : " is-child"}${isAutoMaimemo ? " is-auto-tracked" : ""}${node.needsReview ? " is-weak" : ""}${isHighlighted ? " is-highlighted" : ""}`}
         data-outline-node-id={node.id}
         data-outline-depth={isRoot ? "0" : "1"}
         data-outline-auto-tracked={isAutoMaimemo ? "maimemo" : undefined}
-        onContextMenu={(event) => {
-          if (isEditing) return
-          openContextMenu(
-            event,
-            [
-              ...(isRoot
-                ? [
-                    {
-                      id: "outline-add-child",
-                      label: "新增子节点",
-                      icon: <Plus size={12.5} />,
-                      disabled: isBusy,
-                      onSelect: () => {
-                        setAddingParentId(node.id)
-                        setChildTitle("")
-                        setChildNotes("")
-                        setConfirmDeleteId(null)
-                      },
-                    },
-                  ]
-                : []),
-              {
-                id: "outline-edit",
-                label: "编辑节点",
-                icon: <Pencil size={12.5} />,
-                disabled: isBusy,
-                onSelect: () => {
-                  setEditDraft({ id: node.id, title: node.title, notes: node.notes ?? "" })
-                  setConfirmDeleteId(null)
-                },
-              },
-              {
-                id: "outline-copy-title",
-                label: "复制标题",
-                icon: <Copy size={12.5} />,
-                onSelect: () => writeClipboardText(node.title),
-              },
-              { type: "separator", id: "outline-sep-1" },
-              {
-                id: "outline-delete",
-                label: "删除节点",
-                icon: <Trash2 size={12.5} />,
-                danger: true,
-                disabled: isBusy,
-                onSelect: () => {
-                  setConfirmDeleteId(node.id)
-                  setNodeError(null)
-                },
-              },
-            ],
-            { label: `大纲节点：${node.title}` },
-          )
-        }}
+        onContextMenu={openNodeMenu}
       >
         {isEditing && editDraft ? (
           <form className="study-outline-inline-edit" onSubmit={(event) => void handleSaveEdit(event)}>
@@ -326,6 +332,7 @@ export function StudyOutlinePanel({
               maxLength={120}
               required
               value={editDraft.title}
+              autoFocus
               aria-label="编辑大纲节点标题"
               placeholder="节点标题"
               onChange={(event) => setEditDraft((prev) => (prev ? { ...prev, title: event.target.value } : null))}
@@ -356,7 +363,7 @@ export function StudyOutlinePanel({
         ) : (
           <div className="study-outline-row-main">
             <div className="study-outline-title-group">
-              {isRoot ? (
+              {isRoot && childCount > 0 ? (
                 <button
                   type="button"
                   className="study-outline-expand-btn"
@@ -366,15 +373,31 @@ export function StudyOutlinePanel({
                 >
                   {isCollapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
                 </button>
-              ) : (
-                <span className="study-outline-child-dot" aria-hidden="true" />
-              )}
+              ) : null}
 
               <div className="study-outline-text-col">
                 <div className="study-outline-title-line">
                   <strong className={isRoot ? "is-root-title" : "is-child-title"}>{node.title}</strong>
-                  {isRoot && childCount > 0 ? (
+                  {isRoot ? (
                     <span className="study-outline-child-count tabular-nums">{childCount} 节</span>
+                  ) : null}
+                  {isRoot ? (
+                    <button
+                      type="button"
+                      className="study-outline-icon-btn"
+                      title="新增子章节"
+                      aria-expanded={addingParentId === node.id}
+                      aria-label={`在 ${node.title} 下新增子章节`}
+                      disabled={isBusy}
+                      onClick={() => {
+                        setAddingParentId((curr) => (curr === node.id ? null : node.id))
+                        setChildTitle("")
+                        setChildNotes("")
+                        setConfirmDeleteId(null)
+                      }}
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                    </button>
                   ) : null}
                   {botBadge ? (
                     <span className="study-outline-bot-badge" data-outline-source="bot">
@@ -424,122 +447,80 @@ export function StudyOutlinePanel({
                   )}
                 </div>
               ) : (
-                <div className="study-outline-steps" role="group" aria-label={`${node.title} 三步打卡`}>
+                <>
+                  <div className="study-outline-steps" role="group" aria-label={`${kind}「${node.title}」三步打卡`}>
+                    {STUDY_OUTLINE_STEP_OPTIONS.map(({ value, label }) => {
+                      const field = `${value}Done` as const
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          className="study-outline-step"
+                          aria-label={label}
+                          title={`${kind}「${node.title}」· ${label}`}
+                          aria-pressed={node[field]}
+                          disabled={isBusy}
+                          onClick={() => void handleToggleFlag(node, field)}
+                        >
+                          <span aria-hidden="true">{node[field] && <Check size={11} strokeWidth={3} />}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
                   <button
                     type="button"
-                    className={`study-step-pill${node.lectureDone ? " is-done" : ""}`}
-                    aria-pressed={node.lectureDone}
-                    disabled={isBusy}
-                    onClick={() => void handleToggleFlag(node, "lectureDone")}
-                  >
-                    {node.lectureDone ? <Check size={9.5} aria-hidden="true" /> : null}
-                    听课
-                  </button>
-                  <button
-                    type="button"
-                    className={`study-step-pill${node.practiceDone ? " is-done" : ""}`}
-                    aria-pressed={node.practiceDone}
-                    disabled={isBusy}
-                    onClick={() => void handleToggleFlag(node, "practiceDone")}
-                  >
-                    {node.practiceDone ? <Check size={9.5} aria-hidden="true" /> : null}
-                    刷题
-                  </button>
-                  <button
-                    type="button"
-                    className={`study-step-pill${node.reviewDone ? " is-done" : ""}`}
-                    aria-pressed={node.reviewDone}
-                    disabled={isBusy}
-                    onClick={() => void handleToggleFlag(node, "reviewDone")}
-                  >
-                    {node.reviewDone ? <Check size={9.5} aria-hidden="true" /> : null}
-                    二刷
-                  </button>
-                  <button
-                    type="button"
-                    className={`study-step-pill is-weak-toggle${node.needsReview ? " is-active" : ""}`}
+                    className="study-outline-review"
+                    aria-label={`${node.title} 需二刷`}
                     aria-pressed={node.needsReview}
                     title={node.needsReview ? "取消需二刷薄弱标记" : "标记为需二刷薄弱项"}
                     disabled={isBusy}
                     onClick={() => void handleToggleFlag(node, "needsReview")}
                   >
-                    <Flag size={9.5} aria-hidden="true" />
-                    需二刷
+                    <Flag size={14} fill={node.needsReview ? "currentColor" : "none"} aria-hidden="true" />
                   </button>
-                </div>
+                </>
               )}
 
-              <div className="study-outline-row-actions">
-                {isRoot ? (
-                  <button
-                    type="button"
-                    className="study-outline-icon-btn"
-                    title="新增子章节"
-                    aria-label={`在 ${node.title} 下新增子章节`}
-                    disabled={isBusy}
-                    onClick={() => {
-                      setAddingParentId((curr) => (curr === node.id ? null : node.id))
-                      setChildTitle("")
-                      setChildNotes("")
-                      setConfirmDeleteId(null)
-                    }}
-                  >
-                    <Plus size={11.5} aria-hidden="true" />
-                  </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  className="study-outline-icon-btn"
-                  title="编辑标题与备注"
-                  aria-label={`编辑 ${node.title}`}
-                  disabled={isBusy}
-                  onClick={() => {
-                    setEditDraft({ id: node.id, title: node.title, notes: node.notes ?? "" })
-                    setConfirmDeleteId(null)
-                  }}
-                >
-                  <Pencil size={11} aria-hidden="true" />
-                </button>
-
-                {isDeleting ? (
-                  <div className="study-inline-confirm" role="group" aria-label={`确认删除 ${node.title}`}>
-                    <button
-                      type="button"
-                      className="study-confirm-danger-btn"
-                      disabled={isBusy}
-                      onClick={() => void handleConfirmDelete(node)}
-                    >
-                      确认删除
-                    </button>
-                    <button
-                      type="button"
-                      className="study-confirm-cancel-btn"
-                      disabled={isBusy}
-                      onClick={() => setConfirmDeleteId(null)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="study-outline-icon-btn is-danger"
-                    title="删除节点"
-                    aria-label={`删除 ${node.title}`}
-                    disabled={isBusy}
-                    onClick={() => {
-                      setConfirmDeleteId(node.id)
-                      setNodeError(null)
-                    }}
-                  >
-                    <Trash2 size={11} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+              <button
+                type="button"
+                className="study-outline-icon-btn study-outline-manage"
+                aria-haspopup="menu"
+                aria-label={`管理${kind}「${node.title}」`}
+                title={`编辑或删除${kind}`}
+                disabled={isBusy}
+                onClick={event => {
+                  const { left, bottom } = event.currentTarget.getBoundingClientRect()
+                  openNodeMenu(new MouseEvent("contextmenu", { clientX: left, clientY: bottom }))
+                }}
+              >
+                <MoreHorizontal size={16} aria-hidden="true" />
+              </button>
             </div>
           </div>
         )}
+
+        {isDeleting ? (
+          <div className="study-inline-confirm" role="group" aria-label={`确认删除 ${node.title}`}>
+            <span>删除此{kind}？</span>
+            <button
+              type="button"
+              className="study-confirm-danger-btn"
+              disabled={isBusy}
+              onClick={() => void handleConfirmDelete(node)}
+            >
+              确认删除
+            </button>
+            <button
+              type="button"
+              autoFocus
+              className="study-confirm-cancel-btn"
+              disabled={isBusy}
+              onClick={() => setConfirmDeleteId(null)}
+            >
+              取消
+            </button>
+          </div>
+        ) : null}
 
         {rowError ? (
           <div className="study-outline-row-error" role="alert">
@@ -669,6 +650,7 @@ export function StudyOutlinePanel({
             required
             value={rootTitle}
             placeholder="输入父模块名称，如：完形填空与新题型"
+            autoFocus
             aria-label="父模块标题"
             onChange={(event) => setRootTitle(event.target.value)}
           />
@@ -690,6 +672,19 @@ export function StudyOutlinePanel({
             </button>
           </div>
         </form>
+      ) : null}
+
+      {nodes.length > 0 ? (
+        <div className="study-outline-columns" aria-hidden="true">
+          <span>模块与知识点</span>
+          <div className="study-outline-controls">
+            <div className="study-outline-steps">
+              {STUDY_OUTLINE_STEP_OPTIONS.map(({ value, label }) => <span key={value}>{label}</span>)}
+            </div>
+            <span className="study-outline-review">需二刷</span>
+            <span className="study-outline-manage">管理</span>
+          </div>
+        </div>
       ) : null}
 
       {loading && !outline ? (
@@ -721,6 +716,7 @@ export function StudyOutlinePanel({
                       required
                       value={childTitle}
                       placeholder={`在「${moduleNode.title}」下新增子章节`}
+                      autoFocus
                       aria-label="子章节标题"
                       onChange={(event) => setChildTitle(event.target.value)}
                     />

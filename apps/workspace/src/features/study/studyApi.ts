@@ -291,8 +291,8 @@ export interface MaimemoProgress {
   total: number
   remaining: number
   completionPercent: number
-  studyTimeMs: number
-  studyMinutes: number
+  studyTimeMs: number | null
+  studyMinutes: number | null
 }
 
 export interface MaimemoCarryoverSummary {
@@ -838,10 +838,16 @@ export function flattenStudyOutlineNodes(
   return out
 }
 
+export function formatVocabPercent(percent: number): string {
+  if (!Number.isFinite(percent)) return "—"
+  if (percent > 0 && percent < 0.1) return "<0.1%"
+  if (percent > 0 && percent < 1) return percent.toFixed(1) + "%"
+  if (percent < 100 && Math.round(percent) === 100) return "<100%"
+  return Math.round(percent) + "%"
+}
+
 export function formatMaimemoRatePercent(ratio: number): string {
-  if (!Number.isFinite(ratio)) return "0%"
-  const clamped = Math.max(0, Math.min(1, ratio))
-  return `${Math.round(clamped * 100)}%`
+  return formatVocabPercent(Math.max(0, Math.min(1, ratio)) * 100)
 }
 
 export function formatMaimemoBatchKindLabel(kind: MaimemoBatchKind): string {
@@ -1421,15 +1427,10 @@ export function normalizeMaimemoProgress(raw: unknown): MaimemoProgress | null {
   const remaining = typeof row.remaining === "number" && Number.isFinite(row.remaining) && row.remaining >= 0
     ? Math.trunc(row.remaining)
     : Math.max(0, total - finished)
-  const completionPercent = typeof row.completionPercent === "number" && Number.isFinite(row.completionPercent)
-    ? Math.max(0, Math.min(100, Math.round(row.completionPercent)))
-    : total > 0
-      ? Math.min(100, Math.round((100 * finished) / total))
-      : 0
-  const studyTimeMs = readNonNegativeInt(row.studyTimeMs, 0)
-  const studyMinutes = typeof row.studyMinutes === "number" && Number.isFinite(row.studyMinutes) && row.studyMinutes >= 0
-    ? Math.trunc(row.studyMinutes)
-    : Math.round(studyTimeMs / 60000)
+  const completionPercent = total > 0 ? Math.min(100, (100 * finished) / total) : 0
+  const studyTimeMs = readOptionalNonNegativeInt(row.studyTimeMs) ?? null
+  const studyMinutes = readOptionalNonNegativeInt(row.studyMinutes)
+    ?? (studyTimeMs == null ? null : Math.round(studyTimeMs / 60000))
   return {
     finished,
     total,
@@ -1566,6 +1567,25 @@ export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse 
   }
 }
 
+/** Match the plan card's automatic settlement, falling back only on legacy servers. */
+export function resolveStudyVocabPercent(
+  plan: VocabPlanResponse | null,
+  maimemo: MaimemoProgressResponse | null,
+): number | null {
+  if (!plan) {
+    const display = resolveMaimemoDisplay(maimemo)
+    return display.mode === "ok" && maimemo?.progress && maimemo.progress.total > 0 ? display.percent : null
+  }
+  const { mode, dataStatus, degraded, autoCompletion } = plan.todayPlan
+  if (!plan.config.enabled || mode === "unconfigured" || dataStatus !== "ok" || degraded) return null
+  return autoCompletion.totalPlannedWords > 0 ? autoCompletion.percent : null
+}
+
+function progressHeadline(p: MaimemoProgress) {
+  const words = p.total > 0 ? `${p.finished}/${p.total} 词（${formatVocabPercent(p.completionPercent)}）` : "今日无目标"
+  return `墨墨 ${words}${p.studyMinutes == null ? "" : "· " + p.studyMinutes + " 分钟"}`
+}
+
 export function resolveMaimemoDisplay(
   data: MaimemoProgressResponse | null,
   options: { loading?: boolean } = {},
@@ -1614,11 +1634,11 @@ export function resolveMaimemoDisplay(
     const p = data.progress
     return {
       mode: "stale",
-      headline: `墨墨 ${p.finished}/${p.total} 词（${p.completionPercent}%）· ${p.studyMinutes} 分钟`,
+      headline: progressHeadline(p),
       badge: "缓存",
       fetchedTimeLabel,
       detail: data.errorMessage || "进度为缓存快照",
-      percent: p.completionPercent,
+      percent: p.total > 0 ? p.completionPercent : null,
       remainingWords: p.remaining,
       showRetry: false,
     }
@@ -1628,11 +1648,11 @@ export function resolveMaimemoDisplay(
     const p = data.progress
     return {
       mode: "ok",
-      headline: `墨墨 ${p.finished}/${p.total} 词（${p.completionPercent}%）· ${p.studyMinutes} 分钟`,
+      headline: progressHeadline(p),
       badge: null,
       fetchedTimeLabel,
       detail: null,
-      percent: p.completionPercent,
+      percent: p.total > 0 ? p.completionPercent : null,
       remainingWords: p.remaining,
       showRetry: false,
     }
@@ -2428,14 +2448,8 @@ function readMaimemoRecommendationLevel(value: unknown): MaimemoRecommendationLe
 export function normalizeMaimemoDiagnosisSummary(raw: unknown): MaimemoDiagnosisSummary | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
-  if (
-    typeof row.finished !== "number"
-    || !Number.isFinite(row.finished)
-    || typeof row.total !== "number"
-    || !Number.isFinite(row.total)
-  ) {
-    return null
-  }
+  if (!hasMetrics(row, ["finished", "total", "studyMinutes", "trueNewCount", "knownRate", "trueNewDensity",
+    "newCount", "reviewCount", "unstartedCount", "inProgressCount"])) return null
   return {
     finished: readNonNegativeInt(row.finished, 0),
     total: readNonNegativeInt(row.total, 0),
@@ -2454,7 +2468,8 @@ export function normalizeMaimemoDiagnosisBatch(raw: unknown): MaimemoDiagnosisBa
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
   const addedAt = readString(row.addedAt)
-  if (!addedAt) return null
+  if (!addedAt || !hasMetrics(row, ["total", "finished", "wellFamiliar", "familiar", "vague", "forget",
+    "unstarted", "knownRate", "trueNewDensity"])) return null
   return {
     addedAt,
     total: readNonNegativeInt(row.total, 0),
@@ -2473,18 +2488,14 @@ export function normalizeMaimemoDiagnosisBatch(raw: unknown): MaimemoDiagnosisBa
 export function normalizeMaimemoDiagnosisForecast(raw: unknown): MaimemoDiagnosisForecast | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
+  if (!hasMetrics(row, ["next7dTotal", "stickingCount"]) || !Array.isArray(row.next3Days)) return null
   const next3Days: MaimemoForecastDay[] = []
-  if (Array.isArray(row.next3Days)) {
-    for (const item of row.next3Days) {
-      if (!item || typeof item !== "object") continue
-      const d = item as Record<string, unknown>
-      const date = readString(d.date)
-      if (!date) continue
-      next3Days.push({
-        date,
-        due: readNonNegativeInt(d.due, 0),
-      })
-    }
+  for (const item of row.next3Days) {
+    if (!item || typeof item !== "object") return null
+    const d = item as Record<string, unknown>
+    const date = readString(d.date)
+    if (!date || !hasMetrics(d, ["due"])) return null
+    next3Days.push({ date, due: readNonNegativeInt(d.due, 0) })
   }
   return {
     next3Days,
@@ -2493,6 +2504,10 @@ export function normalizeMaimemoDiagnosisForecast(raw: unknown): MaimemoDiagnosi
     stickingCount: readNonNegativeInt(row.stickingCount, 0),
     riskLevel: readMaimemoRiskLevel(row.riskLevel),
   }
+}
+
+function hasMetrics(row: Record<string, unknown>, keys: string[]) {
+  return keys.every(key => typeof row[key] === "number" && Number.isFinite(row[key]) && row[key] >= 0)
 }
 
 function readOptionalNonNegativeInt(value: unknown): number | undefined {
@@ -2504,7 +2519,7 @@ function normalizeLexiconTrackBreakdown(raw: unknown): LexiconTrackBreakdown | n
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
   const lexiconTotal = readOptionalNonNegativeInt(row.lexiconTotal)
-  if (lexiconTotal === undefined) return null
+  if (!lexiconTotal || !hasMetrics(row, ["todayTotal", "todayFinished", "todayKnown", "todayTrueNew", "cumulativeMastered"])) return null
   return {
     lexiconTotal,
     todayTotal: readNonNegativeInt(row.todayTotal, 0),
@@ -2518,7 +2533,7 @@ function normalizeLexiconTrackBreakdown(raw: unknown): LexiconTrackBreakdown | n
 function normalizeExtendedLexiconBreakdown(raw: unknown): ExtendedLexiconBreakdown | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const row = raw as Record<string, unknown>
-  if (readOptionalNonNegativeInt(row.todayTotal) === undefined && readOptionalNonNegativeInt(row.todayFinished) === undefined) {
+  if (readOptionalNonNegativeInt(row.todayTotal) === undefined || readOptionalNonNegativeInt(row.todayFinished) === undefined) {
     return null
   }
   return {
@@ -2620,6 +2635,9 @@ export function normalizeMaimemoDiagnosisResponse(raw: unknown): MaimemoDiagnosi
           : null
 
   const lexiconBreakdown = normalizeLexiconBreakdown(obj.lexiconBreakdown)
+  const incomplete = status === "ok" && (!summary || !Array.isArray(obj.batches)
+    || batches.length !== obj.batches.length || (obj.forecast != null && !forecast)
+    || (obj.lexiconBreakdown != null && !lexiconBreakdown))
 
   return {
     configured,
@@ -2628,7 +2646,7 @@ export function normalizeMaimemoDiagnosisResponse(raw: unknown): MaimemoDiagnosi
     stale,
     errorMessage: errorMessage ?? fallbackErr,
     asOf,
-    partial,
+    partial: partial || incomplete,
     summary,
     batches,
     forecast,
@@ -2808,11 +2826,11 @@ export function normalizeVocabAutoCompletion(
   const studyMinutes = readNonNegativeInt(row.studyMinutes, 0)
   const estimatedRemainingMinutes = readNonNegativeInt(row.estimatedRemainingMinutes, 0)
   const rawPercent = typeof row.percent === "number" && Number.isFinite(row.percent)
-    ? Math.max(0, Math.min(100, Math.round(row.percent)))
+    ? Math.max(0, Math.min(100, row.percent))
     : 0
   const degraded = options.degraded === true
   const completed = !degraded && totalPlannedWords > 0 && row.completed === true
-  const percent = degraded && totalPlannedWords > 0 ? Math.min(99, rawPercent) : rawPercent
+  const percent = completed ? rawPercent : Math.min(99, rawPercent)
   return {
     percent,
     completed,
@@ -2889,6 +2907,24 @@ export function normalizeVocabPlanConfig(raw: unknown): VocabPlanConfig | null {
   }
 }
 
+function hasCompleteVocabSnapshot(tp: Record<string, unknown>) {
+  const auto = tp.autoCompletion as Record<string, unknown> | undefined
+  if (!tp.asOf || !Array.isArray(tp.tracks) || !tp.tracks.length || typeof auto?.completed !== "boolean"
+    || !hasMetrics(auto, ["percent", "finishedWords", "totalPlannedWords", "trueNewCount", "trueNewCap",
+      "studyMinutes", "estimatedRemainingMinutes"])) return false
+
+  const tracks = tp.tracks
+  if (!["foundation_3500", "exam_core"].every(id => tracks.some(track => track?.id === id))) return false
+  return tracks.every(track => {
+    if (!track?.title || !track.id || !hasMetrics(track, ["recommendedWords", "recommendedMinutes"])) return false
+    if (track.id !== "foundation_3500" && track.id !== "exam_core") return true
+    // Older servers omit the entire set. A subset cannot describe today's queue.
+    const keys = ["todayTotal", "completedWords", "knownCount", "trueNewCount", "cumulativeMastered", "lexiconTotal"]
+    return !keys.some(key => key in track) || (hasMetrics(track, keys) && track.lexiconTotal > 0
+      && track.completedWords <= track.todayTotal && track.cumulativeMastered <= track.lexiconTotal)
+  })
+}
+
 export function normalizeVocabPlanResponse(raw: unknown): VocabPlanResponse | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
@@ -2899,12 +2935,15 @@ export function normalizeVocabPlanResponse(raw: unknown): VocabPlanResponse | nu
   const tp = obj.todayPlan as Record<string, unknown>
   const dataStatus = readString(tp.dataStatus) || (config.enabled ? "unconfigured" : "disabled")
   const stale = tp.stale === true
-  const partial = tp.partial === true
+  const partial = tp.partial === true || !tp.dataStatus || (
+    config.enabled && dataStatus === "ok" && !hasCompleteVocabSnapshot(tp)
+  )
   const degraded = tp.degraded === true || stale || partial || (config.enabled && dataStatus !== "ok" && dataStatus !== "unconfigured" && dataStatus !== "disabled")
+  const autoCompletion = normalizeVocabAutoCompletion(tp.autoCompletion, { degraded, defaultCap: config.trueNewDailyCap })
   const rawMode = readVocabPlanMode(tp.mode)
   const mode: VocabPlanMode = !config.enabled
     ? "unconfigured"
-    : degraded && rawMode === "goal_completed"
+    : rawMode === "goal_completed" && !autoCompletion.completed
       ? "normal_dual_track"
       : rawMode
   const tracks = (Array.isArray(tp.tracks) ? tp.tracks : [])
@@ -2927,10 +2966,7 @@ export function normalizeVocabPlanResponse(raw: unknown): VocabPlanResponse | nu
       stale,
       partial,
       asOf: readNullableString(tp.asOf),
-      autoCompletion: normalizeVocabAutoCompletion(tp.autoCompletion, {
-        degraded,
-        defaultCap: config.trueNewDailyCap,
-      }),
+      autoCompletion,
       tracks,
       ...(lexiconBreakdown ? { lexiconBreakdown } : {}),
       riskBanner: normalizeVocabRiskBanner(tp.riskBanner),
@@ -2986,7 +3022,9 @@ export async function fetchStudyVocabPlan(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const raw = await fetcher<unknown>(path)
-      return normalizeVocabPlanResponse(raw)
+      const plan = normalizeVocabPlanResponse(raw)
+      if (!plan) throw new PersonaApiError("背词计划数据不完整")
+      return plan
     } catch (error) {
       if (error instanceof PersonaApiError && error.status === 404) {
         return null

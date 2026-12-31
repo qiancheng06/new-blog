@@ -1,0 +1,150 @@
+.panel {
+  container-type: inline-size;
+  font-size: 12px;
+}
+
+.panel > span,
+.panel header span,
+.trend,
+.table thead {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.filters,
+.summary,
+.trend figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.filters select {
+  max-width: 180px;
+  height: 27px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 0 6px;
+  background: var(--surface-2);
+}
+
+.summary,
+.empty {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--muted);
+  column-gap: 28px;
+}
+
+.summary strong {
+  margin-left: 6px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.summary span:first-child strong,
+.trend b {
+  color: var(--accent-ink);
+}
+
+.trend {
+  --planned: color-mix(in srgb, var(--accent) 25%, var(--surface-2));
+  margin: 4px 0;
+}
+
+.trend span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  background: var(--accent);
+}
+
+.trend span:last-of-type::before {
+  background: var(--planned);
+}
+
+.trend small {
+  margin-left: auto;
+  font-size: inherit;
+}
+
+.trend ol {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: center;
+  font-size: 10.5px;
+}
+
+.trend li:hover {
+  background: var(--surface-2);
+}
+
+.trend li div {
+  position: relative;
+  height: 78px;
+  margin: 4px 0;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.trend i {
+  position: absolute;
+  inset: auto 0 0;
+  margin: auto;
+  width: min(60%, 38px);
+  border-radius: 4px 4px 0 0;
+  background: var(--planned);
+}
+
+.trend i + i {
+  background: var(--accent);
+}
+
+.trend time {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.table {
+  border-collapse: collapse;
+  text-align: right;
+}
+
+.table :is(th, td) {
+  padding: 6px 4px;
+  border-top: 1px solid var(--line);
+  font-weight: 500;
+}
+
+.table th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.table th span {
+  display: inline-block;
+}
+
+.table td {
+  white-space: nowrap;
+}
+
+@container (max-width: 900px) {
+  .trend [data-days="30"] b { display: none; }
+  .trend [data-days="30"] li:last-child time { float: right; }
+  .trend [data-days="30"] li:first-child time { float: left; }
+}
+
+@container (max-width: 500px) {
+  .trend [data-days="14"] li:nth-child(even):not(:last-child) time,
+  .trend [data-days="14"] li:nth-child(13) time { display: none; }
+}
