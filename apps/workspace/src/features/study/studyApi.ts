@@ -1566,6 +1566,20 @@ export function normalizeMaimemoResponse(raw: unknown): MaimemoProgressResponse 
   }
 }
 
+/** Match the plan card's automatic settlement, falling back only on legacy servers. */
+export function resolveStudyVocabPercent(
+  plan: VocabPlanResponse | null,
+  maimemo: MaimemoProgressResponse | null,
+): number | null {
+  if (!plan) {
+    const display = resolveMaimemoDisplay(maimemo)
+    return display.mode === "ok" && maimemo?.progress && maimemo.progress.total > 0 ? display.percent : null
+  }
+  const { mode, dataStatus, degraded, autoCompletion } = plan.todayPlan
+  if (!plan.config.enabled || mode === "unconfigured" || dataStatus !== "ok" || degraded) return null
+  return autoCompletion.totalPlannedWords > 0 ? autoCompletion.percent : null
+}
+
 export function resolveMaimemoDisplay(
   data: MaimemoProgressResponse | null,
   options: { loading?: boolean } = {},

@@ -87,7 +87,7 @@ export interface SmartVocabSingleAlert {
 
 /**
  * Collapses riskBanner + degraded/stale/partial notices into AT MOST ONE single-line
- * lightweight alert so the hero focus card never stacks multiple yellow/red banners.
+ * lightweight alert so the plan card never stacks multiple yellow/red banners.
  */
 export function buildSmartVocabSingleAlert(input: {
   riskBanner: VocabRiskBanner | null
@@ -140,8 +140,7 @@ export interface SmartVocabPlanCardProps {
   maimemoCarryover?: MaimemoCarryoverSummary | null
   maimemoLoading?: boolean
   studyDate?: string
-  diagnosisRiskBadge?: { label: string; tone: "safe" | "watch" | "alert" } | null
-  onOpenDiagnosis?: () => void
+  onOpenDiagnosis: () => void
   loading: boolean
   refreshing: boolean
   onRefresh: () => void
@@ -176,7 +175,7 @@ function buildDraftFromConfig(plan: VocabPlanResponse): VocabPlanFormDraft {
 }
 
 /**
- * 3-in-1 Hero Focus Card for /study: unifies Smart Vocab Plan, live MaiMemo progress,
+ * Combines the smart vocabulary plan, live MaiMemo progress,
  * single collapsed reference rhythm, single deduplicated alert line, and quick Diagnosis trigger.
  */
 export function SmartVocabPlanCard({
@@ -185,7 +184,6 @@ export function SmartVocabPlanCard({
   maimemoCarryover = null,
   maimemoLoading = false,
   studyDate,
-  diagnosisRiskBadge = null,
   onOpenDiagnosis,
   loading,
   refreshing,
@@ -218,14 +216,26 @@ export function SmartVocabPlanCard({
   const carryoverHint = formatMaimemoCarryoverHint(effectiveCarryover)
   const rhythm = getMaimemoReferenceRhythm(studyDate || plan?.todayPlan.currentStudyDate)
 
+  const diagnosisButton = (
+    <button
+      type="button"
+      className="study-maimemo-rhythm-btn"
+      data-vocab-open-diagnosis="true"
+      onClick={onOpenDiagnosis}
+    >
+      <Activity size={10.5} aria-hidden="true" />
+      <span>深度诊断</span>
+    </button>
+  )
+
   if (loading && !plan && maimemoLoading && !maimemo) {
     return (
       <section
         className="study-vocab-plan-card study-focus-hero-card is-loading"
         data-smart-vocab-plan="loading"
-        aria-label="今日背词与墨墨焦点"
+        aria-label="今日背词任务"
       >
-        <p className="study-vocab-plan-placeholder">正在加载今日背词与墨墨焦点…</p>
+        <p className="study-vocab-plan-placeholder">正在加载今日背词任务…</p>
       </section>
     )
   }
@@ -238,33 +248,18 @@ export function SmartVocabPlanCard({
         className={`study-vocab-plan-card study-focus-hero-card is-fallback mode-${display.mode}`}
         data-smart-vocab-plan="fallback"
         data-maimemo-mode={display.mode}
-        aria-label="今日背词与墨墨焦点"
+        aria-label="今日背词任务"
       >
         <header className="study-vocab-head">
           <div className="study-vocab-head-left">
             <Sparkles size={13} aria-hidden="true" />
-            <strong>今日背词与墨墨焦点</strong>
+            <strong>今日背词任务</strong>
             {display.badge ? (
               <span className="study-vocab-phase-chip">{display.badge}</span>
             ) : null}
           </div>
           <div className="study-vocab-head-actions">
-            {onOpenDiagnosis ? (
-              <button
-                type="button"
-                className="study-maimemo-rhythm-btn"
-                data-vocab-open-diagnosis="true"
-                onClick={onOpenDiagnosis}
-              >
-                <Activity size={10.5} aria-hidden="true" />
-                <span>深度诊断</span>
-                {diagnosisRiskBadge ? (
-                  <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskBadge.tone}`}>
-                    {diagnosisRiskBadge.label}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
+            {diagnosisButton}
             <button
               type="button"
               className={`study-maimemo-rhythm-btn${rhythmOpen ? " is-open" : ""}`}
@@ -444,12 +439,7 @@ export function SmartVocabPlanCard({
             </div>
           </div>
           <div className="study-vocab-paused-actions">
-            {onOpenDiagnosis ? (
-              <button type="button" className="study-maimemo-rhythm-btn" onClick={onOpenDiagnosis}>
-                <Activity size={10.5} aria-hidden="true" />
-                <span>深度诊断</span>
-              </button>
-            ) : null}
+            {diagnosisButton}
             <button
               type="button"
               className="study-btn-primary"
@@ -498,13 +488,13 @@ export function SmartVocabPlanCard({
       data-vocab-plan-enabled="true"
       data-vocab-plan-mode={todayPlan.mode}
       data-vocab-plan-degraded={isDataDegraded ? "true" : "false"}
-      aria-label="今日背词与墨墨焦点"
+      aria-label="今日背词任务"
     >
       {/* Top header with unified lightweight action bar */}
       <header className="study-vocab-head">
         <div className="study-vocab-head-left">
           <Sparkles size={13} aria-hidden="true" />
-          <strong>今日背词与墨墨焦点</strong>
+          <strong>今日背词任务</strong>
           <span className="study-vocab-phase-chip">{formatVocabPlanPhaseLabel(config.phase)}</span>
           <span className={`study-vocab-mode-pill tone-${modeBadge.tone}`} data-vocab-mode-badge={todayPlan.mode}>
             {todayPlan.mode === "goal_completed" ? <CheckCircle2 size={10.5} aria-hidden="true" /> : null}
@@ -519,22 +509,7 @@ export function SmartVocabPlanCard({
         </div>
 
         <div className="study-vocab-head-actions">
-          {onOpenDiagnosis ? (
-            <button
-              type="button"
-              className="study-maimemo-rhythm-btn"
-              data-vocab-open-diagnosis="true"
-              onClick={onOpenDiagnosis}
-            >
-              <Activity size={10.5} aria-hidden="true" />
-              <span>深度诊断</span>
-              {diagnosisRiskBadge ? (
-                <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskBadge.tone}`}>
-                  {diagnosisRiskBadge.label}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
+          {diagnosisButton}
           <button
             type="button"
             className={`study-maimemo-rhythm-btn${rhythmOpen ? " is-open" : ""}`}

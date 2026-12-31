@@ -759,7 +759,7 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 
 ### 2. 墨墨深度诊断面板（Item 114）
 - **接入与刷新重试（`MaimemoDiagnosisPanel.tsx` + `studyApi.ts`）**：
-  - 融入 `/study` 英语一主区一体化墨墨卡，对接 `GET /api/study/maimemo/diagnosis` 与 `?refresh=1`；
+  - 面板位于 `/study` 的「墨墨背词」标签页，紧接今日背词任务，对接 `GET /api/study/maimemo/diagnosis` 与 `?refresh=1`；
   - 遇 `409 configuration_changed` 自动丢弃本地旧诊断状态并**自动重试一次**（最多重试 1 次防死循环）。
 - **严谨状态降级**：
   - `unconfigured` 简洁引导前往 `/system` 配置墨墨 Key，**绝不渲染 `0` 指标**；
@@ -933,11 +933,12 @@ OpenCV `cv2.QRCodeDetector` 对 `1440×900` 浅色与深色主题下的真实浏
 - **独立双列 Flex 栈**：`.today-center-grid[data-independent-cols="true"]` 改为独立左右双纵向 Flex 列，左列卡片与右列卡片各自紧贴堆叠、彻底消灭跨列高度差导致的大片空白，完整保留中间列宽拖拽分割线（`PaneResizeHandle`）、列内卡片高度拖拽与同列/跨列 Pointer Events 拖拽重排。
 - **空态瘦身与单一进度条**：`今日待办`、`待跟进`（`data-followup-empty="true"`）、`日程` 为空时收紧为紧凑单行空态；`28 考研` 卡片将原两条重复叠放的墨墨进度条合并为唯一一条清爽进度摘要条（`data-overview-vocab-summary="true"`），列表舒展且底部零半行裁切。
 
-### 3. 考研 `/study` 1 行顶栏 + 3 合 1 焦点主卡 + 3 Tab 拆分（Item 139 `/study`）
+### 3. 考研 `/study` 顶栏与三个标签页（Item 139 后续调整）
 
-- **1 行极简顶栏（`data-study-single-header="true"`）**：砍掉全宽 `英语一` 大卡与全宽 `待开启科目` 横条，收口为标题、初试倒计时、`03:00 切日`、阶段胶囊与行内科目切换胶囊（旁置 `+N 待开启` 轻量浮层预览骨架/一键开启/恢复已完成科目），右侧统一展示唯一口径 `本周 X / Y`（`resolveStudyWeekTargetMinutes` 优先取 `weekSummary.activeTargetMinutes`）与连续天数。
-- **3 合 1 焦点主卡（`SmartVocabPlanCard.tsx`）**：合并原智能背词规划卡与独立墨墨横条（删除下方重复墨墨条），顶部整合今日进度条（前向兼容 `autoCompletion.maimemoTotalWords`）与 `深度诊断`、`参考节奏`、`规划参数`、`刷新` 轻量按钮组；通过 `buildSmartVocabSingleAlert` 合并风险预警与降级提示，全卡最多展示 1 条单行提示条（彻底杜绝黄框轰炸）。
-- **3 个次级 Tab（`data-study-tabs="true"`）**：支持点击与键盘左右/Home/End 切换——`知识大纲`（默认，精简头部冗余统计并修齐墨墨自动追踪进度条对齐）、`深度诊断`（独立承载 4 块深度诊断，主卡右上角按钮一键直达聚焦）、`排程与课表`（承载时间块日/周视图、弹性补学队列与一键排程，存在待补学项时在 Tab 旁显示数字角标）。
+- **共用顶栏**保留初试倒计时、切日时间、科目切换、待开启科目、连续天数和本周进度（目标优先取 `weekSummary.activeTargetMinutes`）。阶段可按日期自动定位，点击阶段名手动切换会暂停自动定位。
+- **标签导航**支持点击、左右方向键、`Home` 和 `End`。默认打开「知识大纲」。「排程与课表」展示日周视图、弹性补学队列和一键排程，有待补学项时显示数量。两页都直接展示各自内容，背词任务仅在「墨墨背词」中展开。旧链接及恢复状态沿用 `diagnosis` 标识。
+- **进度角标**仅在未选中「墨墨背词」时显示。读取今日自动结算的 `autoCompletion.percent`，缺少规划时可用墨墨实时进度。加载中、规划暂停、数据降级或没有有效目标时隐藏角标。
+- **墨墨背词**上方为今日背词任务，保留四步任务、双轨进度、参考节奏、规划参数和刷新入口。`buildSmartVocabSingleAlert` 将风险与降级提示合并为一条。点击「深度诊断」直接定位到下方诊断面板，查看词量、批次、复习负载及同根词和建议。
 
 ### 4. `/system` 与 Web 急救面板 Orca 协同修缮与一键傻瓜化（Item 138）
 

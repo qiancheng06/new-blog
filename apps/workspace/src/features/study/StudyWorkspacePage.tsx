@@ -39,7 +39,6 @@ import {
   fetchStudyVocabPlan,
   flattenStudyOutlineNodes,
   formatCarryoverBatchSummary,
-  formatMaimemoRiskBadge,
   formatStudyBlockTimeRange,
   formatStudyClockHm,
   formatStudyCutoffBadge,
@@ -54,6 +53,7 @@ import {
   patchStudySubject,
   rescheduleStudyCarryoverBatch,
   resolveEffectiveStudyDate,
+  resolveStudyVocabPercent,
   resolveStudyWeekTargetMinutes,
   STUDY_DATA_CHANGED_EVENT,
   STUDY_OUTLINE_STEP_OPTIONS,
@@ -91,7 +91,7 @@ export type StudySecondaryTab = "outline" | "diagnosis" | "schedule"
 
 const STUDY_SECONDARY_TABS: ReadonlyArray<{ id: StudySecondaryTab; label: string }> = [
   { id: "outline", label: "知识大纲" },
-  { id: "diagnosis", label: "深度诊断" },
+  { id: "diagnosis", label: "墨墨背词" },
   { id: "schedule", label: "排程与课表" },
 ]
 
@@ -161,7 +161,7 @@ export function StudyWorkspacePage() {
   const [outlineLoading, setOutlineLoading] = useState(false)
 
   const subjectPopoverRef = useRef<HTMLDivElement>(null)
-  const tabPanelRef = useRef<HTMLDivElement>(null)
+  const diagnosisRef = useRef<HTMLDivElement>(null)
   const tabBtnRefs = useRef<Record<StudySecondaryTab, HTMLButtonElement | null>>({
     outline: null,
     diagnosis: null,
@@ -235,17 +235,6 @@ export function StudyWorkspacePage() {
       window.removeEventListener("keydown", onKeyDown)
     }
   }, [subjectPopoverOpen])
-
-  const openDiagnosisTab = useCallback(() => {
-    setActiveTab("diagnosis")
-    if (!diagnosis && !diagnosisLoading) {
-      void loadDiagnosis(false)
-    }
-    window.requestAnimationFrame(() => {
-      tabPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
-      tabBtnRefs.current.diagnosis?.focus()
-    })
-  }, [diagnosis, diagnosisLoading])
 
   const [vocabPlan, setVocabPlan] = useState<VocabPlanResponse | null>(null)
   const [vocabPlanLoading, setVocabPlanLoading] = useState(true)
@@ -600,10 +589,7 @@ export function StudyWorkspacePage() {
     [batchCarryoverResult],
   )
 
-  const diagnosisRiskPreview = useMemo(() => {
-    if (!diagnosis || !diagnosis.configured || !diagnosis.forecast) return null
-    return formatMaimemoRiskBadge(diagnosis.forecast.riskLevel)
-  }, [diagnosis])
+  const vocabPercent = vocabPlanLoading ? null : resolveStudyVocabPercent(vocabPlan, maimemo)
 
   async function handleCarryoverSingle(block: StudyCarryoverBlock, action: StudyCarryoverAction) {
     if (busyCarryoverId || batchCarryoverBusy) return
@@ -1021,6 +1007,31 @@ export function StudyWorkspacePage() {
   const previewingInactiveSubject =
     selectedSubject && selectedSubject.activationState !== "active" ? selectedSubject : null
 
+  // Keep the original diagnosis tab ID for existing links and restored views.
+  useEffect(() => {
+    function restoreTab() {
+      const { hash, search } = window.location
+      const requested = hash.match(/^#study-tab(?:panel)?-(.+)$/)?.[1] ?? new URLSearchParams(search).get("tab")
+      setActiveTab(STUDY_SECONDARY_TABS.find(tab => tab.id === requested)?.id ?? "outline")
+    }
+    restoreTab()
+    window.addEventListener("hashchange", restoreTab)
+    window.addEventListener("popstate", restoreTab)
+    return () => {
+      window.removeEventListener("hashchange", restoreTab)
+      window.removeEventListener("popstate", restoreTab)
+    }
+  }, [])
+
+  function selectTab(tab: StudySecondaryTab) {
+    setActiveTab(tab)
+    const url = new URL(window.location.href)
+    if (url.hash.startsWith("#study-tab")) url.hash = ""
+    if (tab === "outline") url.searchParams.delete("tab")
+    else url.searchParams.set("tab", tab)
+    window.history.replaceState(window.history.state, "", url)
+  }
+
   function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) {
     let nextIdx = currentIdx
     if (event.key === "ArrowRight") {
@@ -1036,13 +1047,12 @@ export function StudyWorkspacePage() {
     }
     event.preventDefault()
     const nextTab = STUDY_SECONDARY_TABS[nextIdx]!
-    setActiveTab(nextTab.id)
+    selectTab(nextTab.id)
     tabBtnRefs.current[nextTab.id]?.focus()
   }
 
   return (
     <main className="study-page" aria-label="28 考研大纲与强时间盒工作台">
-      {/* 1. 单行极简顶栏（含行内科目切换与 +N 待开启浮层 + 唯一本周口径） */}
       <header className="study-hero-bar study-hero-single-line" data-study-single-header="true">
         <div className="study-hero-left">
           <h1>{overview?.plan.title ?? "2028 考研"}</h1>
@@ -1154,7 +1164,7 @@ export function StudyWorkspacePage() {
                                   className="study-action-chip"
                                   onClick={() => {
                                     setSelectedSubjectId(subject.id)
-                                    setActiveTab("outline")
+                                    selectTab("outline")
                                     setSubjectPopoverOpen(false)
                                   }}
                                 >
@@ -1202,7 +1212,7 @@ export function StudyWorkspacePage() {
                                   className="study-action-chip"
                                   onClick={() => {
                                     setSelectedSubjectId(subject.id)
-                                    setActiveTab("outline")
+                                    selectTab("outline")
                                     setSubjectPopoverOpen(false)
                                   }}
                                 >
@@ -1393,32 +1403,6 @@ export function StudyWorkspacePage() {
         </p>
       ) : null}
 
-      {/* 2. 首屏唯一视觉重心：3 合 1 今日背词与墨墨焦点主卡 */}
-      <SmartVocabPlanCard
-        plan={vocabPlan}
-        maimemo={maimemo}
-        maimemoCarryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
-        maimemoLoading={maimemoLoading}
-        studyDate={anchorDate}
-        diagnosisRiskBadge={diagnosisRiskPreview}
-        onOpenDiagnosis={openDiagnosisTab}
-        loading={vocabPlanLoading}
-        refreshing={vocabPlanRefreshing || maimemoRefreshing}
-        onRefresh={() => {
-          void loadVocabPlan(true)
-          void loadMaimemo(true)
-          void loadDiagnosis(true)
-        }}
-        onUpdated={async (next) => {
-          setVocabPlan(next)
-          await Promise.all([
-            loadData(),
-            selectedSubjectId ? loadOutlineForSubject(selectedSubjectId, false) : Promise.resolve(),
-          ])
-        }}
-      />
-
-      {/* 3. 次级分 Tab 导航（默认「知识大纲」） */}
       <div className="study-secondary-tabs" data-study-tabs="true" role="tablist" aria-label="考研次级视图">
         {STUDY_SECONDARY_TABS.map((tab, idx) => {
           const isSelected = activeTab === tab.id
@@ -1436,21 +1420,16 @@ export function StudyWorkspacePage() {
               tabIndex={isSelected ? 0 : -1}
               data-study-tab={tab.id}
               className={`study-secondary-tab${isSelected ? " is-active" : ""}`}
-              onClick={() => {
-                setActiveTab(tab.id)
-                if (tab.id === "diagnosis" && !diagnosis && !diagnosisLoading) {
-                  void loadDiagnosis(false)
-                }
-              }}
+              onClick={() => selectTab(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, idx)}
             >
               {tab.id === "outline" ? <BookOpen size={12.5} aria-hidden="true" /> : null}
               {tab.id === "diagnosis" ? <Activity size={12.5} aria-hidden="true" /> : null}
               {tab.id === "schedule" ? <CalendarDays size={12.5} aria-hidden="true" /> : null}
               <span>{tab.label}</span>
-              {tab.id === "diagnosis" && diagnosisRiskPreview ? (
-                <span className={`study-diagnosis-mini-dot tone-${diagnosisRiskPreview.tone}`}>
-                  {diagnosisRiskPreview.label}
+              {tab.id === "diagnosis" && !isSelected && vocabPercent !== null ? (
+                <span className="study-tab-badge tabular-nums" data-study-tab-vocab-badge="true" title="今日背词进度">
+                  {vocabPercent}%
                 </span>
               ) : null}
               {tab.id === "schedule" && hasCarryover && carryover ? (
@@ -1467,9 +1446,7 @@ export function StudyWorkspacePage() {
         })}
       </div>
 
-      {/* 4. 分 Tab 次级内容区 */}
       <div
-        ref={tabPanelRef}
         id={`study-tabpanel-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`study-tab-${activeTab}`}
@@ -1499,12 +1476,42 @@ export function StudyWorkspacePage() {
         ) : null}
 
         {activeTab === "diagnosis" ? (
-          <MaimemoDiagnosisPanel
-            diagnosis={diagnosis}
-            loading={diagnosisLoading}
-            refreshing={diagnosisRefreshing}
-            onRefresh={() => void loadDiagnosis(true)}
-          />
+          <>
+            <SmartVocabPlanCard
+              plan={vocabPlan}
+              maimemo={maimemo}
+              maimemoCarryover={maimemo?.carryover ?? overview?.maimemoCarryover ?? null}
+              maimemoLoading={maimemoLoading}
+              studyDate={anchorDate}
+              onOpenDiagnosis={() => {
+                diagnosisRef.current?.focus({ preventScroll: true })
+                diagnosisRef.current?.scrollIntoView({ block: "start" })
+              }}
+              loading={vocabPlanLoading}
+              refreshing={vocabPlanRefreshing || maimemoRefreshing}
+              onRefresh={() => {
+                void loadVocabPlan(true)
+                void loadMaimemo(true)
+                void loadDiagnosis(true)
+              }}
+              onUpdated={async (next) => {
+                setVocabPlan(next)
+                await Promise.all([
+                  loadData(),
+                  selectedSubjectId ? loadOutlineForSubject(selectedSubjectId, false) : Promise.resolve(),
+                ])
+              }}
+            />
+            <div ref={diagnosisRef} tabIndex={-1} role="region" aria-label="墨墨深度诊断">
+              <MaimemoDiagnosisPanel
+                diagnosis={diagnosis}
+                todayPlan={vocabPlan?.config.enabled ? vocabPlan.todayPlan : undefined}
+                loading={diagnosisLoading}
+                refreshing={diagnosisRefreshing}
+                onRefresh={() => void loadDiagnosis(true)}
+              />
+            </div>
+          </>
         ) : null}
 
         {activeTab === "schedule" ? (

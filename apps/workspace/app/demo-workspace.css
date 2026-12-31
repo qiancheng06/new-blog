@@ -11440,24 +11440,14 @@ body {
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
-.demo-shell .study-diagnosis-mini-dot {
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 15px;
-}
-.demo-shell .study-diagnosis-mini-dot.tone-safe,
 .demo-shell .study-diagnosis-badge.tone-safe {
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
-.demo-shell .study-diagnosis-mini-dot.tone-watch,
 .demo-shell .study-diagnosis-badge.tone-watch {
   background: color-mix(in srgb, var(--amber, #b7791f) 16%, var(--surface-2));
   color: var(--amber, #9c6216);
 }
-.demo-shell .study-diagnosis-mini-dot.tone-alert,
 .demo-shell .study-diagnosis-badge.tone-alert {
   background: color-mix(in srgb, var(--red, #b84237) 14%, var(--surface-2));
   color: var(--red, #b84237);
@@ -14914,7 +14904,7 @@ body.workspace-pointer-reordering * {
 
 /* ==========================================================================
    Item 139 (/study): 1-Line Minimal Header, Inline Subject Switcher Popover,
-   3-in-1 Hero Focus Card, Single Alert Bar, 3 Secondary Tabs & Outline Fix
+   Vocabulary Plan, Single Alert Bar, 3 Secondary Tabs & Outline Fix
    ========================================================================== */
 .demo-shell .study-hero-bar.study-hero-single-line {
   display: flex;
@@ -15113,7 +15103,7 @@ body.workspace-pointer-reordering * {
   justify-content: flex-end;
 }
 
-/* 3-in-1 Hero Card single lightweight alert bar (zero stacked yellow boxes) */
+/* Vocabulary plan alert */
 .demo-shell .study-vocab-single-alert {
   display: flex;
   align-items: center;
@@ -15166,7 +15156,7 @@ body.workspace-pointer-reordering * {
   font-weight: 400;
 }
 
-/* Secondary 3-Tab Bar below Hero Focus Card */
+/* Study view tabs */
 .demo-shell .study-secondary-tabs {
   display: flex;
   align-items: center;
@@ -15194,6 +15184,12 @@ body.workspace-pointer-reordering * {
   font-weight: 500;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+/* Keep the next tab in place when the progress badge gives way to the full card. */
+.demo-shell .study-secondary-tab[data-study-tab="diagnosis"] {
+  min-width: 134px;
+  justify-content: center;
 }
 
 .demo-shell .study-secondary-tab:hover {

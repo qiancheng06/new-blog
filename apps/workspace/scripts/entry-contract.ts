@@ -269,6 +269,7 @@ import {
   rescheduleStudyCarryoverBatch,
   resolveEffectiveStudyDate,
   resolveMaimemoDisplay,
+  resolveStudyVocabPercent,
   STUDY_DATA_CHANGED_EVENT,
   studyOutlineStepLabel,
   summarizeStudyBlocksDuration,
@@ -9180,6 +9181,24 @@ assert(
     "VocabPlan normalizer and badges must handle paused state, 5 modes, 4 track statuses, and never misreport completion when degraded/stale",
   )
 
+  const { config, todayPlan } = retriedVocab
+  const zeroProgress = normalizeMaimemoResponse({ ...maimemoOk, progress: { finished: 0, total: 100 } })
+  const emptyProgress = normalizeMaimemoResponse({ ...maimemoOk, progress: { finished: 0, total: 0 } })
+  assert(
+    resolveStudyVocabPercent(retriedVocab, maimemoOk) === 50
+      && resolveStudyVocabPercent(pausedVocab, maimemoOk) === null
+      && resolveStudyVocabPercent(degradedVocab, maimemoOk) === null
+      && resolveStudyVocabPercent({ config, todayPlan: { ...todayPlan, mode: "unconfigured", dataStatus: "unconfigured" } }, maimemoOk) === null
+      && resolveStudyVocabPercent({ config, todayPlan: { ...todayPlan, autoCompletion: pausedVocab.todayPlan.autoCompletion } }, maimemoOk) === null
+      && resolveStudyVocabPercent(null, maimemoOk) === 41
+      && resolveStudyVocabPercent(null, zeroProgress) === 0
+      && resolveStudyVocabPercent(null, emptyProgress) === null
+      && resolveStudyVocabPercent(null, maimemoStale) === null
+      && resolveStudyVocabPercent(null, maimemoUnconfigured) === null
+      && resolveStudyVocabPercent(null, null) === null,
+    "The study tab badge must prefer plan progress and only fall back to current MaiMemo progress when no plan exists",
+  )
+
   let putVocabPath = ""
   let putVocabBody: unknown = null
   const updatedVocab = await updateStudyVocabPlan(
@@ -9485,7 +9504,17 @@ assert(
     "Item 139 (Home) must use independent flex columns, compact empty cards, and a single unified Kaoyan summary bar",
   )
 
-  // 3. Item 139 (/study): 1-line topbar, +N planned popover, activeTargetMinutes, 3-in-1 hero card (max 1 alert), 3 tabs
+  // 3. Item 139 (/study): compact header, vocabulary and diagnosis together in one of three tabs
+  const vocabTabStart = studyPageSource.indexOf('{activeTab === "diagnosis" ? (')
+  const vocabCard = studyPageSource.indexOf("<SmartVocabPlanCard")
+  const diagnosisPanel = studyPageSource.indexOf("<MaimemoDiagnosisPanel")
+  assert(
+    vocabTabStart >= 0 && vocabTabStart < vocabCard && vocabCard < diagnosisPanel
+      && diagnosisPanel < studyPageSource.indexOf('{activeTab === "schedule" ? (')
+      && studyPageSource.lastIndexOf("<SmartVocabPlanCard") === vocabCard
+      && studyPageSource.lastIndexOf("<MaimemoDiagnosisPanel") === diagnosisPanel,
+    "Only the MaiMemo tab should contain the vocabulary card and diagnosis panel, once each",
+  )
   const overviewWithActiveTarget = normalizeStudyOverview({
     plan: { id: "p", title: "2028 考研", examYear: 2028, examDate: "2027-12-18", targetSchool: null, targetMajor: null, stage: "foundation", dailyTargetMinutes: 360, createdAt: "", updatedAt: "" },
     daysUntilExam: 356,
@@ -9542,7 +9571,8 @@ assert(
       && studyPageSource.includes('data-study-planned-popover-trigger="true"')
       && studyPageSource.includes('data-study-tabs="true"')
       && studyPageSource.includes("知识大纲")
-      && studyPageSource.includes("深度诊断")
+      && studyPageSource.includes('id: "diagnosis", label: "墨墨背词"')
+      && studyPageSource.includes('data-study-tab-vocab-badge="true"')
       && studyPageSource.includes("排程与课表")
       && !studyPageSource.includes("study-phased-subjects")
       && !studyPageSource.includes("<MaimemoProgressStrip")
@@ -9835,11 +9865,17 @@ assert(
   )
 
   const diagSegments = buildDiagnosisLexiconSegments(diagnosisWithLexicon?.lexiconBreakdown)
+  const combinedSegments = buildDiagnosisLexiconSegments(sampleLexicon, vocabPlanWithLexicon.todayPlan.tracks)
+  assert(
+    combinedSegments?.every(segment => segment.cumulativeText === null)
+      && combinedSegments[0].todayText === "今日 1/3 · 熟 2 / 生 1",
+    "The combined tab should show matching cumulative counts only on the tracks and retain daily diagnosis details",
+  )
   const diagSegmentsDynamic = buildDiagnosisLexiconSegments({
     highschool3500: { lexiconTotal: 4123, todayTotal: 5, todayFinished: 3, todayKnown: 2, todayTrueNew: 1, cumulativeMastered: 88 },
     kaoyanCore: { lexiconTotal: 1987, todayTotal: 4, todayFinished: 2, todayKnown: 1, todayTrueNew: 2, cumulativeMastered: 42 },
     extended: { todayTotal: 3, todayFinished: 2 },
-  })
+  }, vocabPlanWithLexicon.todayPlan.tracks)
   assert(
     diagSegments !== null
       && diagSegments.length === 3

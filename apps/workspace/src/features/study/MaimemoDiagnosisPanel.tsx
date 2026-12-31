@@ -19,7 +19,10 @@ import {
   formatMaimemoRatePercent,
   formatMaimemoRiskBadge,
   type LexiconBreakdown,
+  type LexiconTrackBreakdown,
   type MaimemoDiagnosisResponse,
+  type VocabTodayPlan,
+  type VocabTrack,
 } from "./studyApi"
 
 export interface DiagnosisLexiconSegment {
@@ -36,25 +39,28 @@ export interface DiagnosisLexiconSegment {
  */
 export function buildDiagnosisLexiconSegments(
   breakdown: LexiconBreakdown | undefined,
+  tracks: VocabTrack[] = [],
 ): DiagnosisLexiconSegment[] | null {
   if (!breakdown) return null
   const { highschool3500, kaoyanCore, extended } = breakdown
+  function cumulativeText(id: string, { cumulativeMastered, lexiconTotal }: LexiconTrackBreakdown) {
+    // The plan and diagnosis can refresh independently. Keep distinct snapshots visible.
+    if (lexiconTotal <= 0 || tracks.some(track => track.id === id
+      && track.cumulativeMastered === cumulativeMastered && track.lexiconTotal === lexiconTotal)) return null
+    return `累计 ${cumulativeMastered}/${lexiconTotal}`
+  }
   return [
     {
       key: "highschool3500",
       label: "高中 3500",
       todayText: `今日 ${highschool3500.todayFinished}/${highschool3500.todayTotal} · 熟 ${highschool3500.todayKnown} / 生 ${highschool3500.todayTrueNew}`,
-      cumulativeText: highschool3500.lexiconTotal > 0
-        ? `累计 ${highschool3500.cumulativeMastered}/${highschool3500.lexiconTotal}`
-        : null,
+      cumulativeText: cumulativeText("foundation_3500", highschool3500),
     },
     {
       key: "kaoyanCore",
       label: "纯考研核心",
       todayText: `今日 ${kaoyanCore.todayFinished}/${kaoyanCore.todayTotal} · 熟 ${kaoyanCore.todayKnown} / 生 ${kaoyanCore.todayTrueNew}`,
-      cumulativeText: kaoyanCore.lexiconTotal > 0
-        ? `累计 ${kaoyanCore.cumulativeMastered}/${kaoyanCore.lexiconTotal}`
-        : null,
+      cumulativeText: cumulativeText("exam_core", kaoyanCore),
     },
     {
       key: "extended",
@@ -67,6 +73,7 @@ export function buildDiagnosisLexiconSegments(
 
 export interface MaimemoDiagnosisPanelProps {
   diagnosis: MaimemoDiagnosisResponse | null
+  todayPlan?: VocabTodayPlan
   loading: boolean
   refreshing: boolean
   onRefresh: () => void
@@ -76,6 +83,7 @@ const FORECAST_SCALE_CEILING = 250
 
 export function MaimemoDiagnosisPanel({
   diagnosis,
+  todayPlan,
   loading,
   refreshing,
   onRefresh,
@@ -104,9 +112,11 @@ export function MaimemoDiagnosisPanel({
           <span className="study-diagnosis-state-text">
             {diagnosis?.errorMessage || "尚未配置墨墨 API Key，无法生成词量与复习压力诊断"}
           </span>
-          <Link href="/system" className="study-diagnosis-link-btn">
-            前往系统配置 →
-          </Link>
+          {todayPlan?.mode !== "unconfigured" ? (
+            <Link href="/system" className="study-diagnosis-link-btn">
+              前往系统配置 →
+            </Link>
+          ) : null}
         </div>
       </div>
     )
@@ -151,7 +161,10 @@ export function MaimemoDiagnosisPanel({
 
   const summary = diagnosis.summary
   const forecast = diagnosis.forecast
-  const lexiconSegments = buildDiagnosisLexiconSegments(diagnosis.lexiconBreakdown)
+  const lexiconSegments = buildDiagnosisLexiconSegments(diagnosis.lexiconBreakdown, todayPlan?.tracks)
+  const auto = todayPlan?.autoCompletion
+  const sameProgress = auto && summary && auto.finishedWords === summary.finished
+    && auto.totalPlannedWords === summary.total && auto.studyMinutes === summary.studyMinutes
   const maxForecastDue = forecast
     ? Math.max(FORECAST_SCALE_CEILING, ...forecast.next3Days.map((day) => day.due))
     : FORECAST_SCALE_CEILING
@@ -246,7 +259,7 @@ export function MaimemoDiagnosisPanel({
         <article className="study-diag-card" data-diagnosis-block="summary">
           <header className="study-diag-card-head">
             <h3>真生词 vs 总词量</h3>
-            {summary ? (
+            {summary && !sameProgress ? (
               <span className="study-diag-sub tabular-nums">
                 {summary.finished}/{summary.total} 词 · {summary.studyMinutes} 分钟
               </span>
@@ -335,11 +348,6 @@ export function MaimemoDiagnosisPanel({
         <article className="study-diag-card" data-diagnosis-block="forecast">
           <header className="study-diag-card-head">
             <h3>未来 3 天复习负载</h3>
-            {forecast && riskBadge ? (
-              <span className={`study-diagnosis-badge tone-${riskBadge.tone}`}>
-                {riskBadge.label}
-              </span>
-            ) : null}
           </header>
 
           {forecast ? (
