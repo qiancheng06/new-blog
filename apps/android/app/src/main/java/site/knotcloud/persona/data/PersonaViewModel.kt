@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import site.knotcloud.persona.video.Videos
+import site.knotcloud.persona.knowledge.Knowledge
 import site.knotcloud.persona.video.IncomingShare
 import site.knotcloud.persona.pickup.PickupStore
 import site.knotcloud.persona.PersonaApplication
@@ -57,6 +58,8 @@ class PersonaViewModel internal constructor(
     private set
   internal lateinit var videos: Videos
     private set
+  internal lateinit var knowledge: Knowledge
+    private set
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   internal val quickAdd = QuickAdd()
@@ -101,6 +104,7 @@ class PersonaViewModel internal constructor(
     memories = Memories(viewModelScope, api)
     projects = Projects(viewModelScope, api)
     study = Study(viewModelScope, api)
+    knowledge = Knowledge(viewModelScope, api)
     videos = Videos(viewModelScope, api) {
       todos.refresh()
       syncReminders()
@@ -155,6 +159,7 @@ class PersonaViewModel internal constructor(
     projects.clear()
     study.clear()
     videos.clear()
+    knowledge.clear()
     todos.clear()
   }
 
