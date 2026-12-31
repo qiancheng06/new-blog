@@ -1,0 +1,26 @@
+// Apply from app/build.gradle.kts. Only the build host fetches the pinned OCR inputs.
+def output = layout.buildDirectory.dir('generated/pickup')
+def engine = output.map { it.file('tesseract4android-4.9.0.aar') }
+def model = output.map { it.file('assets/pickup/chi_sim.traineddata') }
+def prepare = tasks.register('preparePickupOcr') {
+    outputs.files(engine, model)
+    doLast {
+        def fetch = { file, url, hash ->
+            def target = file.get().asFile
+            def digest = { bytes -> java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+            if (target.exists() && digest(target.bytes) == hash) return
+            if (gradle.startParameter.offline) throw new GradleException("Missing verified pickup input: " + target.name)
+            def bytes = new URL(url).getBytes(connectTimeout: 20000, readTimeout: 60000)
+            if (digest(bytes) != hash) throw new GradleException("Invalid pickup input: " + target.name)
+            target.parentFile.mkdirs()
+            target.bytes = bytes
+        }
+        fetch(engine, 'https://jitpack.io/cz/adaptech/tesseract4android/tesseract4android/4.9.0/tesseract4android-4.9.0.aar',
+            'bce5d6413a1a5ae3d7240033fbbc851ba3217d0a08d9769400e17a077f42cb2a')
+        fetch(model, 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/chi_sim.traineddata',
+            'a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730')
+    }
+}
+android.sourceSets.main.assets.srcDir(output.map { it.dir('assets') })
+dependencies.add('implementation', files(engine).builtBy(prepare))
+tasks.named('preBuild').configure { dependsOn prepare }

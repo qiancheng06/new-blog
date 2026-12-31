@@ -22,6 +22,8 @@ require(apiBase == emulatorBase || (endpoint.scheme == "https" && endpoint.host 
 android {
   namespace = "site.knotcloud.persona"
   compileSdk = 35
+  sourceSets["main"].java.srcDir("../finance/src/main")
+  sourceSets["test"].java.srcDir("../finance/src/test")
   defaultConfig {
     applicationId = "site.knotcloud.persona"
     minSdk = 26
@@ -82,3 +84,5 @@ dependencies {
   testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
   testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
+
+apply(from = "src/main/java/site/knotcloud/persona/pickup/pickup.gradle")

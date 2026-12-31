@@ -1,0 +1,18 @@
+// Optional tests only. The app already compiles the real ledger, rules and pickup router.
+beforeProject { project ->
+  if (project.path != ':app') return
+  project.pluginManager.withPlugin('com.android.application') {
+    def dir = project.rootProject.file('finance')
+    if (project.hasProperty('financeSdk')) {
+      project.android.sourceSets.test.java.srcDir(new File(dir, 'render'))
+      project.android.sourceSets.test.java.srcDir(new File(dir, 'integration'))
+      project.android.testOptions.unitTests.includeAndroidResources = true
+      project.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
+      project.tasks.withType(Test).configureEach {
+        systemProperty 'robolectric.offline', 'true'
+        systemProperty 'robolectric.dependency.dir', project.property('financeSdk')
+        systemProperty 'finance.output', project.layout.buildDirectory.dir('finance').get().asFile
+      }
+    }
+  }
+}
