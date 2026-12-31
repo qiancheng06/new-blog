@@ -24,6 +24,7 @@ internal sealed interface PairingStep {
 internal class Pairing(
   private val scope: CoroutineScope,
   private val session: Session,
+  private val beforeReplace: suspend () -> Unit = {},
   private val onPaired: () -> Unit,
 ) {
   private val ui = MutableStateFlow<PairingStep>(PairingStep.Closed)
@@ -90,6 +91,7 @@ internal class Pairing(
         ensureActive()
         require(response.deviceId.isNotBlank() && response.refreshToken.isNotBlank() &&
           response.accessToken.isNotEmpty() && response.accessToken.all { it in '!'..'~' })
+        if (session.isPaired()) beforeReplace()
         session.save(response, server)
       } catch (error: Exception) {
         val reason = when (error) {

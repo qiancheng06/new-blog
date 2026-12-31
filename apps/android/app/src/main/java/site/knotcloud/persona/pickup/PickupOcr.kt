@@ -1,40 +1,21 @@
 package site.knotcloud.persona.pickup
 
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
-import android.os.Process
 import android.util.AtomicFile
 import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 
 private val ocrLock = Mutex()
 
-// Never persist the URI, open file:// paths, download a model at runtime or write a screenshot.
-internal suspend fun recognizePickup(context: Context, image: Uri): List<PickupCode> = withContext(Dispatchers.IO) {
+// Decode the checked bytes exactly once without reopening a sender-controlled URI.
+internal suspend fun recognizePickup(context: Context, bytes: ByteArray): List<PickupCode> = withContext(Dispatchers.IO) {
   ocrLock.withLock {
-    require(image.scheme == "content" && image.authority?.substringAfterLast('@') != "${context.packageName}.fileprovider")
-    require(context.checkUriPermission(image, Process.myPid(), Process.myUid(),
-      Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED)
-    val bytes = requireNotNull(context.contentResolver.openInputStream(image)).use { input ->
-      val buffer = ByteArray(32 * 1024)
-      val out = ByteArrayOutputStream()
-      while (true) {
-        val count = input.read(buffer)
-        if (count < 0) break
-        require(out.size() + count <= 12 * 1024 * 1024)
-        out.write(buffer, 0, count)
-      }
-      out.toByteArray()
-    }
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     require(options.outWidth in 1..16384 && options.outHeight in 1..16384)

@@ -13,10 +13,12 @@ import androidx.compose.ui.platform.LocalContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlinx.coroutines.*
+import site.knotcloud.persona.pickup.secureDialog
 
 internal sealed interface IncomingShare {
   class Text(val value: String) : IncomingShare
   class Image(val uri: Uri, val type: String) : IncomingShare
+  class Pickup(val text: String? = null, val image: ByteArray? = null) : IncomingShare
   class Invalid : IncomingShare
 }
 
@@ -86,7 +88,7 @@ internal fun PickupConfirmation(image: IncomingShare.Image, accept: (ByteArray) 
   var loading by remember { mutableStateOf(false) }
   var error by remember { mutableStateOf(false) }
   val cancel = { scope.cancel(); close() }
-  AlertDialog(onDismissRequest = cancel, title = { Text("在本机识别取件截图？") },
+  AlertDialog(properties = secureDialog, onDismissRequest = cancel, title = { Text("在本机识别取件截图？") },
     text = { Text(if (error) "图片不可读取，请重新分享有效截图。" else "只读取本次分享的一张图片，最大 8 MB。") },
     dismissButton = { TextButton(cancel) { Text("取消") } },
     confirmButton = {

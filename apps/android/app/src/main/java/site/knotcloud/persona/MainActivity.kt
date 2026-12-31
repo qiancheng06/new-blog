@@ -33,6 +33,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -51,6 +52,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import site.knotcloud.persona.data.*
 import site.knotcloud.persona.video.*
+import site.knotcloud.persona.pickup.*
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   private val persona by viewModels<PersonaViewModel> { PersonaViewModel.factory(applicationContext) }
@@ -75,9 +78,10 @@ class MainActivity : ComponentActivity() {
 
   private fun receive(incoming: Intent) {
     when (incoming.action) {
-      ReminderScheduler.OPEN -> {
+      ReminderScheduler.OPEN, OPEN_PICKUPS -> {
         setIntent(Intent(this, MainActivity::class.java))
-        if (incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) reminder = incoming
+        if (incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0)
+          reminder = if (incoming.action == OPEN_PICKUPS) Intent(OPEN_PICKUPS) else incoming
       }
       Intent.ACTION_VIEW -> {
         setIntent(Intent(this, MainActivity::class.java))
@@ -105,7 +109,7 @@ class MainActivity : ComponentActivity() {
     }
     try {
       // A notification may restart a reclaimed task with saved navigation state.
-      if (state == null || intent.action == ReminderScheduler.OPEN) receive(intent)
+      if (state == null || intent.action == ReminderScheduler.OPEN || intent.action == OPEN_PICKUPS) receive(intent)
       else if (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) setIntent(Intent(this, MainActivity::class.java))
       setContent {
         PersonaTheme {
@@ -152,8 +156,6 @@ private val destinations = listOf(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
-  pickupImage: ((ByteArray) -> Unit)? = null,
-  pickupText: ((String) -> Unit)? = null,
   reminder: Intent? = null, handled: () -> Unit = {}) {
   val personaState by persona.state.collectAsState()
   val nav = rememberNavController()
@@ -173,6 +175,12 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
   val notices = remember { SnackbarHostState() }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
+  val scope = rememberCoroutineScope()
+  LifecycleResumeEffect(context) {
+    // Reconcile revoked listener access even if neither lazily composed panel is visible.
+    val refresh = scope.launch { runCatching { PickupStore.update(context) } }
+    onPauseOrDispose { refresh.cancel() }
+  }
 
   key(personaState.calendarKey) {
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -190,19 +198,19 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
 
   val videos = persona.videos
   val share = persona.share
+  val link = remember(share) { (share as? IncomingShare.Text)?.value?.let(::parseVideoLink) }
   LaunchedEffect(share) {
-    if (share == null || (share is IncomingShare.Image && pickupImage != null)) return@LaunchedEffect
-    if (share is IncomingShare.Text) {
-      val link = parseVideoLink(share.value)
+    if (share == null) return@LaunchedEffect
+    if (link != null) {
       snapshotFlow { editor.draft }.first { it == null }
-      videos.state.first { !it.open || (!it.writing && link != null && (it.draft == null || it.link?.key == link.key)) }
+      videos.state.first { !it.open || (!it.writing && (it.draft == null || it.link?.key == link.key)) }
       if (persona.share !== share) return@LaunchedEffect
-      if (link != null) videos.open(link)
-      else editor.open(AddMode.Capture, calendar.state.value.page.date, share.value)
-    } else {
-      notices.showSnackbar("不支持此分享，请发送 8192 字以内的纯文本。")
+      videos.open(link)
+      persona.consumeShare(share)
+    } else if (share is IncomingShare.Invalid) {
+      notices.showSnackbar("请分享 8192 字以内的纯文本，或一张可读取的 PNG、JPEG、WebP 图片。")
+      persona.consumeShare(share)
     }
-    persona.consumeShare(share)
   }
 
   LaunchedEffect(editor) {
@@ -221,6 +229,12 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
   }
   var target by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(reminder) {
+    if (reminder?.action == OPEN_PICKUPS) {
+      target = "pickups"
+      navigate("settings")
+      handled()
+      return@LaunchedEffect
+    }
     val id = reminder?.data?.lastPathSegment ?: return@LaunchedEffect
     val cache = ReminderStore(context).current()
     if (cache != null && cache.owner == personaState.calendarKey) {
@@ -248,14 +262,14 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
           composable("today") {
             key(personaState.calendarKey) {
               TodayScreen(calendar, persona.todos, persona.study, now, add, { videos.open() }, wide,
-                target?.takeUnless { it == "projects" }, { target = null }) { ChatScreen(persona, calendar, true) }
+                target?.takeUnless { it == "projects" || it == "pickups" }, { target = null }) { ChatScreen(persona, calendar, true) }
             }
           }
           composable("tools") { ToolsScreen() }
           composable("chat") { ChatScreen(persona, calendar) }
           composable("settings") {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-              Box(Modifier.widthIn(max = 720.dp)) { SettingsScreen(persona, target == "projects") { target = null } }
+              Box(Modifier.widthIn(max = 720.dp)) { SettingsScreen(persona, target) { target = null } }
             }
           }
         }
@@ -263,10 +277,38 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
     }
   }
 
-  editor.draft?.let { QuickAddSheet(it, persona, calendar, today, pickupText) }
+  editor.draft?.let { draft ->
+    QuickAddSheet(draft, persona, calendar, today,
+      if (share == null) { text -> persona.receiveShare(IncomingShare.Pickup(text = text)) } else null)
+  }
   VideoSheet(videos, now, personaState.paired)
-  if (share is IncomingShare.Image && pickupImage != null) key(share) {
-    PickupConfirmation(share, { if (persona.share === share) pickupImage(it) }) { persona.consumeShare(share) }
+  val videoState by videos.state.collectAsState()
+  if (share != null && link == null && editor.draft == null && !videoState.open) key(share) {
+    val close = { persona.consumeShare(share) }
+    when (share) {
+      is IncomingShare.Text -> AlertDialog(properties = secureDialog, onDismissRequest = close,
+        title = { Text("处理分享文字") },
+        text = { Text("取件与取餐仅在本机识别。选随手记后，可在编辑页确认保存到工作台。") },
+        confirmButton = {
+          TextButton({ persona.toPickup(share, IncomingShare.Pickup(text = share.value)) }) { Text("取件与取餐") }
+        },
+        dismissButton = {
+          Row {
+            TextButton(close) { Text("取消") }
+            TextButton({
+              if (persona.share === share) {
+                editor.open(AddMode.Capture, calendar.state.value.page.date, share.value)
+                close()
+              }
+            }) { Text("随手记") }
+          }
+        })
+      is IncomingShare.Image -> PickupConfirmation(share, {
+        persona.toPickup(share, IncomingShare.Pickup(image = it))
+      }, close)
+      is IncomingShare.Pickup -> PickupImport(share.text, share.image, close)
+      is IncomingShare.Invalid -> Unit
+    }
   }
 }
 
@@ -557,13 +599,20 @@ private fun ChatBubble(fromUser: Boolean, text: String) {
 }
 
 @Composable
-private fun SettingsScreen(viewModel: PersonaViewModel, showProjects: Boolean, handled: () -> Unit) {
+private fun SettingsScreen(viewModel: PersonaViewModel, target: String?, handled: () -> Unit) {
   val state by viewModel.state.collectAsState()
   val context = LocalContext.current
   val error = state.error?.takeIf { state.operation == Operation.Connection }
+  val scroll = rememberScrollState()
+  LaunchedEffect(target) {
+    if (target == "pickups") {
+      scroll.scrollTo(0)
+      handled()
+    }
+  }
 
   Column(
-    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
     Text("Settings", style = MaterialTheme.typography.headlineMedium)
@@ -578,7 +627,8 @@ private fun SettingsScreen(viewModel: PersonaViewModel, showProjects: Boolean, h
         }
       }
     }
-    if (state.paired) key(viewModel.projects) { ProjectSettings(viewModel.projects, showProjects, handled) }
+    PickupPanel(settings = true)
+    if (state.paired) key(viewModel.projects) { ProjectSettings(viewModel.projects, target == "projects", handled) }
     state.calendarKey?.let { ReminderSettingsCard(it) }
     if (state.paired) key(viewModel.memories) { MemorySettings(viewModel.memories) }
     Card {

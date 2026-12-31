@@ -1,6 +1,5 @@
 package site.knotcloud.persona.pickup
 
-import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,9 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Only mount after explicit choice of pickup. The host owns the transient grant until onDismiss. */
+/** The shared entry has already checked the temporary grant, MIME and byte limit. */
 @Composable
-internal fun PickupImport(text: String? = null, image: Uri? = null, onDismiss: () -> Unit) {
+internal fun PickupImport(text: String? = null, image: ByteArray? = null, onDismiss: () -> Unit) {
   if (!pickupUnlocked()) return
   val context = LocalContext.current
   val scope = rememberCoroutineScope()

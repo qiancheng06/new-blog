@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import site.knotcloud.persona.video.Videos
 import site.knotcloud.persona.video.IncomingShare
+import site.knotcloud.persona.pickup.PickupStore
 import java.io.File
 import java.util.UUID
 
@@ -38,6 +39,7 @@ class PersonaViewModel internal constructor(
   internal val updates: AppUpdates,
   private val chatFile: File,
   private val syncReminders: () -> Unit,
+  private val clearPickups: suspend () -> Unit,
   private val clearCalendar: () -> Unit,
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
@@ -69,7 +71,11 @@ class PersonaViewModel internal constructor(
     if (share === value) share = null
   }
 
-  internal val pairing = Pairing(viewModelScope, session) {
+  internal fun toPickup(source: IncomingShare, input: IncomingShare.Pickup) {
+    if (share === source) share = input
+  }
+
+  internal val pairing = Pairing(viewModelScope, session, clearPickups) {
     resetDevice()
     clearCalendar()
     bindDevice()
@@ -151,6 +157,7 @@ class PersonaViewModel internal constructor(
   }
 
   fun disconnect() = launch {
+    clearPickups()
     resetDevice()
     val api = apiProvider()
     val revoked = runCatching { api?.revoke() }.isSuccess
@@ -185,7 +192,8 @@ class PersonaViewModel internal constructor(
         val app = context.applicationContext
         val session = Session(TokenStore(app))
         return PersonaViewModel(session, { if (session.isPaired()) session.client().api else null },
-          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json"), { SyncWorker.enqueue(app) }) {
+          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json"), { SyncWorker.enqueue(app) },
+          { PickupStore.clear(app) }) {
           SyncWorker.cancel(app)
           CalendarRepository.get(app).clear()
         } as T

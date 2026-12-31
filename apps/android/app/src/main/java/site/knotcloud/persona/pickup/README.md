@@ -2,32 +2,12 @@
 
 此目录是 app 内的独立 Kotlin 包。它不创建云端待办或日程，不使用 Mobile API。到站提醒复用 Today 提醒渠道、不可变 PendingIntent 标志和本地 ReminderStore 的总开关及免打扰快照。未配对或没有该快照时仅依赖本机设置。上海 03:00 换日按 wordDay 统计当前保留记录中的已取数。取餐 2 小时、包裹 72 小时自动移除，按通知发布时间或主动保存时间计算，并非商家承诺的有效期。
 
-## 集成人操作
+## 应用接入
 
-1. 把 service.xml 的单个 service 放入现有 application，queries.xml 的 queries 放在 manifest 直接子级，已有 queries 则合并 package。不要注册另一份分享 Activity 或监听服务。app/build.gradle.kts 最后添加如下行。
-
-```kotlin
-apply(from = "src/main/java/site/knotcloud/persona/pickup/pickup.gradle")
-```
-
-2. 现有 Today 列表可插入 `item { PickupPanel() }`，无待领取时隐藏。在设置或生活页滚动容器挂 `PickupPanel(settings = true)`，该入口常驻。宽度达到 600dp 时待领取列表分两栏。通知点击使用 `OPEN_PICKUPS`，在 MainActivity 的初始 Intent 及 onNewIntent 分支消费该 action，清空旧 Intent 并导航到常驻入口。不要转给 ReminderScheduler.OPEN。
-3. 在共用 ACTION_SEND 分流中由用户选择本机取件，支持 text/plain 或有临时读取权限的单张 content:// 图片。不要预先交给随手记、联网解析、日志或可恢复状态。消费后清空原 Intent，取消、失败及未命中都不回落到自动上传。按每次分享独立的内存对象挂载，例子如下。
-
-```kotlin
-import site.knotcloud.persona.pickup.*
-
-pendingPickup?.let { input ->
-  key(input) {
-    PickupImport(
-      text = input.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
-      image = IntentCompat.getParcelableExtra(input, Intent.EXTRA_STREAM, Uri::class.java),
-      onDismiss = { pendingPickup = null },
-    )
-  }
-}
-```
-
-4. 切换本机使用者、断开或清除设备数据时，在已有 IO 清理路径调用 `PickupStore.clear(context)`。手动清除可在设置完成，即使密文失效也可执行。清除只影响本机取件，系统授权由用户在通知读取设置中另行撤销。
+- AndroidManifest.xml 已合并 service.xml 中的唯一 PickupListener 和 queries.xml 中的七个来源。两份片段仅供核对，不再单独注册。app/build.gradle.kts 已应用 pickup.gradle。
+- Today 挂载 PickupPanel，无待领取时隐藏。Settings 常驻 PickupPanel(settings = true)，列表可用宽度达到 600 dp 时分两栏。MainActivity 冷启动及重入均消费 OPEN_PICKUPS，定位设置页顶部。该动作不会打开号码详情或转入日历提醒。应用恢复前台时复核授权。
+- MainActivity 是唯一 ACTION_SEND 入口。受支持的视频优先走待看。其他纯文本先选「取件与取餐」或「随手记」，也可在随手记手动粘贴后点「在本机识别取件信息」。用户确认读取单张截图后，统一入口检查授权、类型和大小，向 PickupImport 传入校验过的字节，不再打开来源 URI。每次分享只在内存中持有，取消、失败和未命中都不会自动上传或进入随手记。
+- 断开设备或有效的新连接替换旧绑定前调用 PickupStore.clear。手动清除可在设置完成，即使密文失效也可执行。清除只影响本机取件，系统授权由用户在通知读取设置中另行撤销。
 
 ## 唯一通知入口与可选记账适配器
 
@@ -43,5 +23,6 @@ pendingPickup?.let { input ->
 
 - 默认均关闭。用户选择来源、在系统授予通知读取、返回明确开启自动识别。到站提醒另行开启，发通知还受系统权限和渠道开关控制。无需短信、无障碍、相册权限。授权可覆盖其他应用的通知，服务只处理允许来源的新事件，不补读历史。缺失、折叠、隐藏、被系统过滤或格式不明确的通知可能漏收，可主动分享并确认。
 - 原文和截图不写盘。Android Keystore 独立 AES-GCM 密钥保护本机设置及最多 128 条记录。只有解锁前台的安全弹窗显示地点及号码。提醒始终为通用文案且锁屏不可见。延期 15 分钟，受 WorkManager 批处理、免打扰等影响可能晚到。失败未记作已送达，后续工作和回前台重新评估。完成项隐藏，保留至过期用于防重。相同类型、号码且地点相同或一方缺失时合并，不能区分完全相同的两件物品。
-- 构建时从 JitPack 读取 [Tesseract4Android 4.9.0](https://github.com/adaptech-cz/Tesseract4Android)，从 [tessdata_fast 4.1.0](https://github.com/tesseract-ocr/tessdata_fast) 读取简体中文模型，校验固定 SHA-256，随包提供。首次构建需能读取上述公开依赖，后续保留 build/generated/pickup 可离线重跑。应用不下载模型。发布时保留上游许可和原生库声明。按截图场景识别，限制 12 MiB，解码约 400 万像素以内。
-- 隔离副本接线后执行 `gradlew.bat :app:testDebugUnitTest --tests "site.knotcloud.persona.pickup.*" :app:mergeDebugAssets :app:mergeDebugNativeLibs`。合成单测覆盖正文访问顺序、拒绝和撤权、重复、漏收、延迟、过期、误判、延期、免打扰及密文篡改。真实系统绑定、厂商通知差异、Android Keystore 和 native OCR 仍需授权的隔离设备走查。
+- 构建时从 JitPack 读取 [Tesseract4Android 4.9.0](https://github.com/adaptech-cz/Tesseract4Android)，从 [tessdata_fast 4.1.0](https://github.com/tesseract-ocr/tessdata_fast) 读取简体中文模型，校验固定 SHA-256，随包提供。首次构建需能读取上述公开依赖，后续保留 build/generated/pickup 可离线重跑。应用不下载模型。发布时保留上游许可和原生库声明。按截图场景识别，上限 8 MiB、2000 万像素，缩采样后解码约 400 万像素以内。
+- 在 apps/android 使用已校验的 OCR 输入及离线 Gradle 缓存，运行 `gradlew.bat --offline :app:assembleDebug :app:testDebugUnitTest`。检查最终清单只有一个接收分享的 Activity 和一个由系统绑定的通知监听服务，APK 中包含中文模型和本机 ABI 对应的原生库。合成单测覆盖正文访问顺序、拒绝和撤权、重复、漏收、延迟、过期、误判、延期、免打扰及密文篡改。
+- 在断网、未配对的 API 36 空白模拟器上，用自建来源和临时读取授权分享合成 PNG。原生离线 OCR 正确识别，确认后本机保存，冷启可读。未带授权的图片被拒绝，无匹配文字只能取消。合成取件和取餐文字重复保存不会增加条数，完成后只保留统计。安全弹窗在截屏中遮挡正文。系统读取未授权时无法开启识别，授权并选来源后手动开启，撤权返回后自动关闭。发通知权限保持拒绝，不投递通知。实际厂商通知、真机表现和记账适配器联测不在该次验证内。

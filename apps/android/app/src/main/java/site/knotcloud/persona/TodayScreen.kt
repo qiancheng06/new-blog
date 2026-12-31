@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
+import site.knotcloud.persona.pickup.PickupPanel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -139,7 +140,12 @@ internal fun TodayScreen(
       overview?.pending?.let { pending ->
         item { CarryoverCard(pending, study, plan.ready, compact = true) }
       }
-      item { CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show) }
+      item {
+        Column {
+          PickupPanel(Modifier.padding(bottom = 10.dp))
+          CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show)
+        }
+      }
       state.error?.let { error ->
         item {
           Row(verticalAlignment = Alignment.CenterVertically) {

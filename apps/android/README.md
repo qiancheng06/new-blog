@@ -51,7 +51,9 @@ Application 处理 Event、版本校验和持久化。
 | 对话管理 | `GET/POST /chat/conversations`、`PATCH/DELETE /chat/conversations/{conversationId}` | Chat 历史、搜索、新建、重命名、归档和恢复 |
 | 聊天与历史 | `GET /chat/sync`、`POST /chat`、`POST /chat/actions/{actionId}/confirm`、`/dismiss` 和 `/undo` | Chat 多端历史、回复及日程、待办和记忆提案卡片，支持撤销对话创建的待办 |
 | 记忆与偏好 | `GET /memory/proposals?status=pending`、`POST /memory/proposals/{id}/review`、`GET /memory/profile?state=active`、`POST /memory/profile` 和 `/memory/profile/pin` | 已配对的 Settings → 记忆与偏好 |
-| 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享 |
+| 速记 | `POST /captures` | 中央 `＋` → 随手记、系统文本分享后选择随手记 |
+| 视频待看 | `GET/POST /life/videos`、`PATCH /life/videos/{id}` | Today 待办 → 视频待看、分享或粘贴 B站和抖音链接 |
+| 取件与取餐 | 仅本机 | Today 有待领取时显示，Settings 常驻，主动分享文字或图片 |
 | 待办 | `GET /todos`、`POST /todos`、`PATCH /todos/{id}` | Today 全局清单、中央 `＋` → 待办 |
 | 日历同步 | `GET /calendar?from=…&to=…` | Today 手动刷新、跨月浏览、WorkManager |
 | 考研计划 | `GET /study/overview`、`PATCH /study/plan`、`PATCH /study/subjects/{id}` | Today 顶部胶囊 → 阶段和科目进度 |
@@ -71,7 +73,13 @@ Application 处理 Event、版本校验和持久化。
 未配对时 Chat / Capture 使用本地演示回执，Today 显示示例数据并标注「演示数据」。日程和待办需要配对，随手记的本地演示只在当前会话保留。Settings 可打开系统通知设置。
 配对后 Today 立即从服务端读取日历，已连接但没有日程的日期会显示空状态。
 日历缓存保存在应用私有存储中，按配对设备隔离。会话凭据由 Android Keystore 加密保存。
-断开设备时清除本机凭据、日历和聊天缓存、提醒及演示速记。若服务端未确认撤销，请在工作台设备列表中撤销该设备。
+断开设备时清除本机凭据、日历和聊天缓存、提醒及演示速记。断开和换绑也会清除本机取件记录与来源选择。若服务端未确认撤销，请在工作台设备列表中撤销该设备。
+
+### 主动分享与本机识别
+
+MainActivity 是唯一系统分享入口。纯文本中识别到单条有效视频链接时直接打开[待看预览](app/src/main/java/site/knotcloud/persona/video/README.md)。其他文字先选择「取件与取餐」或「随手记」，选择前不把正文放入编辑器。单张 PNG、JPEG 或 WebP 截图仅在确认后读取，在本机离线识别。识别失败、取消或无匹配都不会转存随手记。应用不主动读取剪贴板。
+
+[取件与取餐](app/src/main/java/site/knotcloud/persona/pickup/README.md)无需配对。系统通知读取、来源选择、自动识别和到站提醒相互独立，默认关闭。选择可信的已安装来源并手动授权、开启自动识别后，唯一的 PickupListener 才处理新通知。撤权会停止自动识别并移除自动记录，手动确认的记录仍保留。地点和号码仅在解锁后的安全弹窗中显示。已合入[银行识别规则](app/src/main/java/site/knotcloud/persona/finance/rules/README.md)，未装配账本适配器时不读取银行正文，不提供账本入口。
 
 ### 窗口布局
 
@@ -120,7 +128,7 @@ Today 右上角可手动刷新日历与待办。下方「待办」是全局清�
 
 - **日程**可修改日期、全天或起止时间、标签与备注。标题必填，最多 80 字，备注最多 500 字。成功后选中目标日期，回显日程和圆点并刷新。
 - **待办**提交必填 `title`（最多 500 字）和可选 `dueDate`。可选无日期、设备当地今天、明天或指定日期。收到回执即合入全局清单并重排。
-- **随手记**支持笔记、想法、日记。系统分享纯文本直接进入随手记，重试同一类型和内容时复用 `requestId`。
+- **随手记**支持笔记、想法、日记。分享后明确选择随手记才预填文本，重试同一类型和内容时复用 `requestId`。
 
 表单明确失败时保留草稿供修改或重试。日程和待办新建没有幂等键，超时等结果不明时只回读，在核对目标日期或全局清单之前禁止再次提交。回读失败可手动刷新。同标题数量仅作核对提示。
 
@@ -208,7 +216,7 @@ Chat 与工作台和 Windows 同步个人对话。点顶栏历史图标或标题
 
 ## 开发与验证
 
-在 Android Studio 中打开本目录，使用 JDK 17、Android SDK 35 和仓库内的 Gradle Wrapper。
+在 Android Studio 中打开本目录，使用 JDK 17、Android SDK 35 和仓库内的 Gradle Wrapper。首次构建还需准备 [OCR 运行库和中文模型](app/src/main/java/site/knotcloud/persona/pickup/README.md)，由 pickup.gradle 校验固定摘要并打包，应用运行时无需下载。
 Windows PowerShell 可在本目录下执行以下命令（确保 `JAVA_HOME` 指向 JDK 17）。
 
 ```powershell

@@ -123,7 +123,14 @@ class PairingTest {
         val updates = UpdateClient(otherSession)
         val base = "http://localhost:${target.port}/gateway/"
         var paired = 0
-        val pairing = Pairing(this, session) { paired++ }
+        var cleared = 0
+        val pairing = Pairing(this, session, beforeReplace = {
+          assertEquals(previous.device.base, session.baseUrl())
+          cleared++
+        }) {
+          assertEquals(1, cleared)
+          paired++
+        }
         pairing.deepLink(url(base))
         val first = pairing.step.value as PairingStep.Confirm
         pairing.close()
@@ -159,6 +166,7 @@ class PairingTest {
             assertEquals("test-access", session.accessToken())
             assertEquals("test-refresh", session.refreshToken())
             assertEquals(0, paired)
+            assertEquals(0, cleared)
           }
         }
         assertEquals(1, paired)
