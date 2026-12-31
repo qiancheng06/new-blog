@@ -70,9 +70,9 @@ export function WeatherCard() {
   if (!data?.configured || (!data.weatherEnabled && !data.walkingEnabled)) return null
   const { current, forecast, next } = data
   const retry = <button type="button" onClick={() => setRefresh(n => n + 1)}>重试</button>
-  if (failed) return <div className={styles.box} role="status">出行信息暂不可用 {retry}</div>
+  if (failed) return <div className={styles.box} data-weather-card role="status">出行信息暂不可用 {retry}</div>
   if (!data.weatherEnabled && !next && !data.routeUnavailable) return null
-  return <section className={styles.box} aria-label="天气与出发">
+  return <section className={styles.box} data-weather-card aria-label="天气与出发">
     {data.weatherEnabled && <>
       <div className={styles.row}>
         <strong>{data.city || "天气"} · {current ? current.text : "暂无有效实况"}</strong>

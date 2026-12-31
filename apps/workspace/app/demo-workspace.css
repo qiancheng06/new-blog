@@ -3702,6 +3702,21 @@ body {
   flex: 0.90 1 0;
   min-height: 170px;
 }
+/* A travel card needs room for its departure time and the original event.
+   Other rail layouts and manually sized columns retain their existing sizes. */
+@media (min-width: 961px) {
+  .demo-shell .today-rail-stack:has(.today-rail-calendar [data-weather-card]) {
+    overflow-y: auto;
+  }
+  .demo-shell .today-rail-calendar:has([data-weather-card]),
+  .demo-shell .today-rail-calendar .today-rail-schedule-list:has([data-weather-card]) {
+    flex: 0 0 auto;
+  }
+  .demo-shell .today-rail-calendar .today-rail-schedule-list:has([data-weather-card]) {
+    max-height: 230px;
+    overflow-y: auto;
+  }
+}
 .demo-shell .today-rail-calendar .today-mini-cal .calendar-week {
   gap: 1px;
   font-size: 10px;
