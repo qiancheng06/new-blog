@@ -1,11 +1,12 @@
 import { config } from "../infra/config/index.js"
 import { recordChatActivity } from "../domain/conversation-job/personal.js"
-import { query, withTransaction } from "../infra/db/pool.js"
-import { insertEvent, type EventRow } from "../domain/event/store.js"
+import { query, queryOne, run, withTransaction, withImmediateTransaction } from "../infra/db/pool.js"
+import { EventIdentityConflictError, insertEvent, insertEventOnce, type EventRow } from "../domain/event/store.js"
 import {
   createTodoProjectAssignmentEvent,
   createTodoStateChangeEvent,
   createWebTodoEvent,
+  createWorkspaceEventId,
 } from "../domain/event/types.js"
 import {
   countTodos,
@@ -22,6 +23,7 @@ import {
 } from "../domain/todo/store.js"
 import {
   normalizeTodoDueDate,
+  isTodoDueDate,
   normalizeTodoTitle,
   TodoValueError,
 } from "../domain/todo/validation.js"
@@ -56,6 +58,76 @@ export interface TodoBackfillResult {
 export class TodoValidationError extends Error {}
 export class TodoNotFoundError extends Error {}
 export class TodoConflictError extends Error {}
+
+const lifeTitles = {
+  message: "回复消息", parcel: "取件", meal: "取餐", departure: "准备出发",
+  bill: "核对账单", reading: "阅读",
+}
+
+function manualLifeTodo(kind: string, dueDate: string) {
+  return queryOne<{ id: string }>(`SELECT t.id FROM todos t JOIN events e ON t.source_event_id=e.id
+    WHERE t.due_date=? AND json_valid(e.metadata) AND json_extract(e.metadata, '$.life_kind')=?
+      AND json_extract(e.metadata, '$.manual')=1 AND json_extract(e.metadata, '$.visibility')='user'`,
+    [dueDate, kind])
+}
+
+// "daily" identifies one manual shortcut per kind and initial date. Imports
+// supply a stable opaque key per confirmed item, independent of its due date.
+export function confirmLifeTodo(input: Record<string, unknown>) {
+  const { lifeKind, dueDate, requestId } = input
+  if (Object.keys(input).some(k => !["lifeKind", "dueDate", "requestId"].includes(k)) ||
+      typeof lifeKind !== "string" || !Object.hasOwn(lifeTitles, lifeKind) ||
+      typeof dueDate !== "string" || !isTodoDueDate(dueDate) ||
+      typeof requestId !== "string" || !/^(?:daily|[a-f0-9]{64}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(requestId)) {
+    throw new TodoValidationError("invalid life todo")
+  }
+  const key = requestId === "daily" ? "daily:" + dueDate : requestId
+  const source = createWebTodoEvent({ text: lifeTitles[lifeKind as keyof typeof lifeTitles], due_date: dueDate })
+  source.id = createWorkspaceEventId(`life-todo:${lifeKind}:${key}`)
+  source.metadata.life_kind = lifeKind
+  if (requestId === "daily") source.metadata.manual = true
+  return withImmediateTransaction(() => {
+    try {
+      if (requestId === "daily" && !queryOne("SELECT id FROM events WHERE id = ?", [source.id])) {
+        const existing = manualLifeTodo(lifeKind, dueDate)
+        if (existing) {
+          const todo = getTodo(existing.id)
+          return { todo, eventId: todo.source_event_id, created: false }
+        }
+      }
+      const { event, inserted } = insertEventOnce(source)
+      const todo = ensureTodoForEvent(event)
+      if (!todo) throw new Error("life todo projection failed")
+      return { todo: getTodo(todo.id), eventId: event.id, created: inserted }
+    } catch (error) {
+      if (error instanceof EventIdentityConflictError) throw new TodoConflictError("life todo already confirmed")
+      throw error
+    }
+  })
+}
+
+export function deferLifeTodo(id: string, input: Record<string, unknown>) {
+  const { from, dueDate } = input
+  if (Object.keys(input).length !== 2 || typeof from !== "string" || !isTodoDueDate(from) ||
+      typeof dueDate !== "string" || !isTodoDueDate(dueDate) || dueDate <= from) {
+    throw new TodoValidationError("invalid deferral")
+  }
+  return withImmediateTransaction(() => {
+    const todo = getTodo(id)
+    if (!todo.life_kind || todo.status !== "open" || todo.due_date !== from) {
+      throw new TodoConflictError("todo changed, refresh before deferring")
+    }
+    if (queryOne("SELECT id FROM events WHERE id=? AND json_extract(metadata,'$.manual')=1", [todo.source_event_id])
+        && manualLifeTodo(todo.life_kind, dueDate)) throw new TodoConflictError("life todo already scheduled")
+    const event = insertEvent({
+      source: "web", type: "todo_deferred", timestamp: new Date().toISOString(),
+      payload: { todo_id: id, source_event_id: todo.source_event_id, previous_due_date: from, due_date: dueDate },
+      metadata: { purpose: "todo_management", visibility: "user" },
+    })
+    run("UPDATE todos SET due_date = ?, updated_at = datetime('now') WHERE id = ?", [dueDate, id])
+    return { todo: getTodo(id), eventId: event.id }
+  })
+}
 
 export function captureTodoEvent(event: EventRow): TodoRow | null {
   try {

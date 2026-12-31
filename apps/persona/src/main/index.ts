@@ -1,4 +1,6 @@
+import { mountWeixin } from "../interface/weixin/index.js"
 import { initializeDb } from "../infra/db/pool.js"
+import { syncKnowledgeArchive } from "../application/knowledge/archive.js"
 import { startApiServer, stopApiServer, type ApiServerOptions } from "../interface/api/server.js"
 import { assertRuntimeConfig, config } from "../infra/config/index.js"
 import { drainBackgroundTasks } from "../application/background-tasks.js"
@@ -30,6 +32,7 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
   console.log("persona-os starting...")
   initializeDb()
   const { clearedLlm } = loadIntegrations()
+  syncKnowledgeArchive(true)
   loadSchedulers()
   config.dailySummaryEnabled = options.dailySummary ?? config.dailySummaryEnabled
   config.obsidianSnapshotEnabled = options.obsidianSnapshot ?? config.obsidianSnapshotEnabled
@@ -71,6 +74,7 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
     ...options.api,
     onShutdownRequest: () => { void stopRuntime?.() },
   })
+  const weixin = mountWeixin()
   startSchedulers()
   startMaimemoKeepalive()
   let telegram: TelegramModule | undefined
@@ -98,6 +102,7 @@ export function startPersonaRuntime(options: PersonaRuntimeOptions = {}): Person
   const stop = (): Promise<void> => {
     if (!stopPromise) {
       closing = true
+      weixin?.close()
       setTelegramReconnect()
       stopPromise = stopPersonaRuntime(apiServer, reconnect())
     }

@@ -1,0 +1,67 @@
+.card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+}
+
+.card > header, .row, .totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.card > header > strong { font-size: 15px; }
+.card > header > svg { color: var(--green); }
+.card p, .card small, .card label, .totals {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.card button, .card select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 9px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.card button:hover:enabled, .card button[aria-pressed="true"] {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 11%, var(--panel));
+  border-color: color-mix(in srgb, var(--green) 48%, transparent);
+}
+
+.card button:disabled { opacity: .48; cursor: default; }
+.card .clear { margin-left: auto; color: var(--muted); background: none; border: none; font-size: 12px; }
+.card .primary { color: var(--panel); background: var(--green); }
+.card input { vertical-align: middle; accent-color: var(--green); }
+.row > small { margin-right: auto; }
+.row button { padding-inline: 7px; font-size: 12px; }
+.amount { font-size: 22px; line-height: 1.25; }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.days button { flex-direction: column; gap: 3px; padding: 5px 0; border-color: transparent; font-size: 12px; }
+.plot { display: flex; align-items: end; height: 32px; color: var(--muted); }
+.plot span { width: 9px; background: var(--green); border-radius: 4px 4px 2px 2px; }
+.totals { column-gap: 12px; }
+.totals span:first-child { color: var(--text); }
+.books { display: grid; min-width: 0; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.books select { width: 100%; min-width: 0; }
+.books .row { justify-content: space-between; }
+.notes { padding: 10px; background: var(--surface); border-radius: 8px; }
+.notes p { margin-top: 6px; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; }

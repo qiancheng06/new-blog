@@ -1,0 +1,60 @@
+.panel {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  font: 13px/1.55 var(--font-ui, "Microsoft YaHei UI", sans-serif);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.panel :is(h2,h3,p) { margin: 0; }
+.panel h2 { font-size: 18px; }
+.panel h3 { font-size: 15px; }
+.panel :is(p,small,th), .row > span { color: var(--muted); }
+.panel small { display: block; font-size: 12px; }
+.panel [role=status]:empty { display: none; }
+.row, .badge, .panel button { display: flex; align-items: center; gap: 6px; }
+.row { flex-wrap: wrap; gap: 10px; }
+.row .badge { color: var(--green); margin-right: auto; font-size: 12px; }
+.panel :is(button,input:not([type=checkbox]),select) {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: inherit;
+  font: inherit;
+  min-height: 32px;
+}
+.panel input:not([type=checkbox]) { width: 124px; }
+.panel input[hidden] { display: none; }
+.panel :is(button,select,summary) { cursor: pointer; }
+.panel button:disabled { opacity: .55; cursor: default; }
+.panel button:not(:disabled):hover, .panel button[aria-pressed=true] { border-color: var(--green); }
+.panel button.primary { background: var(--green); color: var(--accent-on, var(--panel)); margin-left: auto; font-weight: 600; }
+.panel .danger, .panel .danger small { color: var(--red); }
+.scroll { overflow: auto; max-height: 370px; }
+.panel table { text-align: left; border-collapse: collapse; min-width: 680px; width: 100%; }
+.panel :is(td,th) { border-bottom: 1px solid var(--line); padding: 8px; }
+.panel th { background: var(--surface); position: sticky; top: 0; font-weight: 500; }
+.panel td:nth-child(2) { width: 150px; }
+.panel td:nth-child(3) { width: 30%; }
+.panel td:last-child { width: 16%; }
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(120px,1fr));
+  padding: 14px;
+  gap: 12px;
+  background: var(--surface);
+  border-radius: 10px;
+  color: var(--muted);
+}
+.metrics strong { display: block; color: var(--text); font-size: 20px; }
+.metrics div:first-child strong { color: var(--green); }
+.bar { display: grid; grid-template-columns: 44px 1fr minmax(80px,auto); align-items: center; text-align: right; gap: 12px; }
+.bar span, .bar i { display: block; border-radius: 5px; height: 7px; background: var(--surface-strong); }
+.bar i { background: var(--green); }
+.panel summary { color: var(--amber); }

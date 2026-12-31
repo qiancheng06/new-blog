@@ -1,0 +1,88 @@
+.action, .dialog button, .dialog input {
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+.action, .dialog button { cursor: pointer; }
+.action {
+  color: var(--accent);
+  font-size: 11px;
+  border: 0;
+  white-space: nowrap;
+  padding: 3px;
+}
+.action:hover, .dialog button:hover, .dialog button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.dialog {
+  margin: auto;
+  width: min(340px, 90vw);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel, #fffcf6);
+  color: var(--text, #29352f);
+  padding: 20px;
+  box-shadow: 0 12px 50px #0002;
+  font-size: 14px;
+}
+.videoDialog {
+  margin: auto;
+  width: min(452px, 92vw);
+  border: 0;
+  border-radius: 10px;
+  padding: 0;
+  max-height: 88vh;
+  white-space: normal;
+}
+.videoDialog::backdrop, .dialog::backdrop { background: #1116; }
+.dialog form { display: grid; gap: 14px; }
+.dialog label, .dialog footer { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.dialog label { justify-content: space-between; }
+.dialog footer { justify-content: flex-end; }
+.dialog button.primary { background: var(--accent); color: var(--accent-on, white); }
+.dialog p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.dialog p[role="alert"] { color: var(--red); }
+.grid { display: grid; gap: 6px; grid-template-columns: repeat(3, 1fr); }
+.review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 8px;
+  font-size: 12px;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+.review strong, .review a { color: var(--accent); }
+.review a { margin-left: auto; }
+.tools, .localDialog > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.localDialog {
+  margin: auto;
+  width: min(920px, 94vw);
+  max-height: 88vh;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 16px;
+  overscroll-behavior: contain;
+}
+.localDialog[aria-label="微信读书"] { width: min(520px, 94vw); }
+.localDialog > header { justify-content: space-between; }
+.localDialog::backdrop { background: #1117; }

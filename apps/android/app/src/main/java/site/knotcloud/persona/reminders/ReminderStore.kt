@@ -14,6 +14,7 @@ import java.time.*
 
 internal fun ReminderItem.at() = runCatching { Instant.parse(effectiveFireAt).toEpochMilli() }.getOrNull()
 internal fun destination(route: String) = when (route) {
+  "/" -> "today"
   "/calendar" -> "calendar"
   "/plan?tab=actions" -> "todos"
   "/study" -> "study"

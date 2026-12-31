@@ -21,6 +21,9 @@
     "allow-desktop-unpair",
     "allow-desktop-api-request",
     "allow-desktop-maimemo-quick-refresh",
+    "allow-desktop-open-video-url",
+    "allow-desktop-open-knowledge-article",
+    "allow-desktop-weread",
     "allow-desktop-check-update",
     "allow-desktop-download-and-install-update"
   ]

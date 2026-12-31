@@ -106,12 +106,8 @@ private fun PhoneHeader(study: Study, state: StudyState, plan: StudyOverview, ba
     RefreshButton(state.loading || state.writing, "刷新学习计划", study::refresh)
   }
   Row(verticalAlignment = Alignment.CenterVertically) {
-    for ((key, label) in listOf("foundation" to "基础", "reinforcement" to "强化", "sprint" to "冲刺")) {
-      val active = plan.plan.stage == key
-      FilterChip(active, { if (!active) study.stage(key) }, { Text(label) }, enabled = state.ready)
-      Spacer(Modifier.width(4.dp))
-    }
-    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+    StageNavigation(plan.plan, state.ready, study::stage, Modifier.weight(1f))
+    Box(Modifier.widthIn(max = 108.dp), contentAlignment = Alignment.CenterEnd) {
       var menu by remember { mutableStateOf(false) }
       TextButton({ menu = true }) {
         Text(state.focus?.name ?: "科目", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)

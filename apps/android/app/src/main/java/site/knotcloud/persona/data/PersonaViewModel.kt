@@ -1,6 +1,9 @@
 package site.knotcloud.persona.data
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,6 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import site.knotcloud.persona.video.Videos
+import site.knotcloud.persona.knowledge.Knowledge
+import site.knotcloud.persona.video.IncomingShare
+import site.knotcloud.persona.pickup.PickupStore
+import site.knotcloud.persona.PersonaApplication
 import java.io.File
 import java.util.UUID
 
@@ -32,6 +40,9 @@ class PersonaViewModel internal constructor(
   private val apiProvider: () -> MobileApi?,
   internal val updates: AppUpdates,
   private val chatFile: File,
+  private val syncReminders: () -> Unit,
+  private val clearPickups: suspend () -> Unit,
+  private val changeAccount: AccountChange,
   private val clearCalendar: () -> Unit,
 ) : ViewModel() {
   private val _state = MutableStateFlow(PersonaUiState())
@@ -45,10 +56,31 @@ class PersonaViewModel internal constructor(
     private set
   internal lateinit var study: Study
     private set
+  internal lateinit var videos: Videos
+    private set
+  internal lateinit var knowledge: Knowledge
+    private set
   private var captureRetry: CaptureRequest? = null
   val todos = Todos(viewModelScope, apiProvider)
   internal val quickAdd = QuickAdd()
-  internal val pairing = Pairing(viewModelScope, session) {
+  internal var share by mutableStateOf<IncomingShare?>(null)
+    private set
+
+  internal fun receiveShare(value: IncomingShare): Boolean {
+    if (share != null || _state.value.busy && _state.value.operation == Operation.Connection) return false
+    share = value
+    return true
+  }
+
+  internal fun consumeShare(value: IncomingShare) {
+    if (share === value) share = null
+  }
+
+  internal fun toPickup(source: IncomingShare, input: IncomingShare.Pickup) {
+    if (share === source) share = input
+  }
+
+  internal val pairing = Pairing(viewModelScope, session, clearPickups, changeAccount) {
     resetDevice()
     clearCalendar()
     bindDevice()
@@ -72,6 +104,11 @@ class PersonaViewModel internal constructor(
     memories = Memories(viewModelScope, api)
     projects = Projects(viewModelScope, api)
     study = Study(viewModelScope, api)
+    knowledge = Knowledge(viewModelScope, api)
+    videos = Videos(viewModelScope, api) {
+      todos.refresh()
+      syncReminders()
+    }
     _state.value = PersonaUiState(
       paired = paired,
       mode = if (paired) ConnectionMode.Live else ConnectionMode.Demo,
@@ -113,6 +150,7 @@ class PersonaViewModel internal constructor(
   }
 
   private fun resetDevice() {
+    share = null
     updates.bind(null)
     quickAdd.reset()
     captureRetry = null
@@ -120,17 +158,22 @@ class PersonaViewModel internal constructor(
     memories.clear()
     projects.clear()
     study.clear()
+    videos.clear()
+    knowledge.clear()
     todos.clear()
   }
 
   fun disconnect() = launch {
-    resetDevice()
-    val api = apiProvider()
-    val revoked = runCatching { api?.revoke() }.isSuccess
-    session.clear()
-    clearCalendar()
-    bindDevice()
-    if (!revoked) _state.value = _state.value.copy(error = "已断开本机连接。请在工作台确认设备已撤销。")
+    changeAccount {
+      clearPickups()
+      resetDevice()
+      val api = apiProvider()
+      val revoked = runCatching { api?.revoke() }.isSuccess
+      session.clear()
+      clearCalendar()
+      bindDevice()
+      if (!revoked) _state.value = _state.value.copy(error = "已断开本机连接。请在工作台确认设备已撤销。")
+    }
   }
 
   private fun launch(
@@ -155,10 +198,11 @@ class PersonaViewModel internal constructor(
     fun factory(context: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
       @Suppress("UNCHECKED_CAST")
       override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        val app = context.applicationContext
+        val app = context.applicationContext as PersonaApplication
         val session = Session(TokenStore(app))
         return PersonaViewModel(session, { if (session.isPaired()) session.client().api else null },
-          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json")) {
+          AppUpdates.get(app, session), File(app.noBackupFilesDir, "chat.json"), { SyncWorker.enqueue(app) },
+          { PickupStore.clear(app) }, app::changeAccount) {
           SyncWorker.cancel(app)
           CalendarRepository.get(app).clear()
         } as T

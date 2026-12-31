@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { mock } from "node:test"
 import { verifyClientReleases } from "./client-releases-contract.js"
 import type { TodoRow } from "../../domain/todo/store.js"
+import type { VideoItem } from "../../application/life-videos.js"
+import type { RemindersResponse } from "../../domain/reminders/types.js"
 import type { ChatAction, SyncedAction } from "../../application/chat-actions.js"
 import type { syncChat } from "../../application/chat-sync.js"
 import type { listChatConversations } from "../../application/chat-conversations.js"
@@ -236,6 +238,7 @@ try {
   await verifyDeviceWorkspace(renewed.accessToken, token)
   const { verifyStudy } = await import("../../application/study-contract.js")
   await verifyStudy(address.port, token)
+  await verifyLife(renewed.accessToken, token)
   await verifyDeviceAuth(undefined)
   await verifyDeviceAuth("invalid")
   run("UPDATE mobile_access_tokens SET expires_at = ?", [past])
@@ -516,6 +519,138 @@ async function verifyMobileSync(session: Tokens, peer: Tokens) {
   initializeDb()
   assert.deepEqual((await sync(expired.latestSyncSeq, token)).turns, [])
   assert.deepEqual((await sync(baseline)).turns.map(t => t.actions[0].status), ["dismissed", "confirmed", "expired"])
+}
+
+async function verifyLife(win: string, phone: string) {
+  const weather = "/v1/reminders/weather"
+  const settings = weather + "/preferences"
+  const origin = "http://tauri.localhost"
+  const options = await fetch(api + settings, { method: "OPTIONS", headers: { Origin: origin } })
+  assert.equal(options.status, 204)
+  assert.equal(options.headers.get("Access-Control-Allow-Methods"), "GET, PUT, OPTIONS")
+  await request(weather, { expected: 401 })
+  await request(settings, { token: phone, origin: "https://untrusted.example", expected: 403 })
+  await request("/api/reminders/weather", { expected: 404 })
+  const disabled = { weatherEnabled: false, walkingEnabled: false, city: "", origin: "", bufferMinutes: 5, places: [] }
+  const initialWeather = await request<{ configured: boolean; next: unknown }>(weather, { token: phone })
+  assert.equal(initialWeather.configured, false)
+  assert.equal(initialWeather.next, null)
+  const readWeather = async () => (await request<{ settings: typeof disabled }>(settings, { token: phone })).settings
+  assert.deepEqual(await readWeather(), disabled)
+  const putWeather = (body: unknown, expected = 200) => request(settings, { origin, token: win, method: "PUT", body, expected })
+  await putWeather({ ...disabled, city: "无效", weatherEnabled: true }, 400)
+  const enabled = { ...disabled, city: "310000", weatherEnabled: true }
+  await putWeather(enabled)
+  assert.deepEqual(await readWeather(), enabled)
+  await putWeather(disabled)
+  const { studyDay, addDays } = await import("../../domain/study/time.js")
+  const { buildOpenTodoContextText } = await import("../../domain/todo/store.js")
+  const { getReminders } = await import("../../application/reminders.js")
+  const { generateDailySummary, getCurrentDailySummaryDate } = await import("../../application/daily-summary.js")
+  const today = studyDay()
+  const tomorrow = addDays(today, 1)
+  const todos = "/v1/todos"
+  const videos = "/v1/life/videos"
+  const prefs = (body: unknown) => request("/v1/reminders/preferences", { token: win, method: "PUT", body })
+  await prefs({ enabled: true, todoEnabled: true, mutedUntil: null })
+  const reminders = async (id: string) => {
+    const { due, upcoming } = await request<RemindersResponse>("/v1/reminders?windowHours=72", { token: phone })
+    return [...due, ...upcoming].filter(row => row.sourceId === id)
+  }
+  const task = { lifeKind: "parcel", dueDate: today, requestId: "daily" }
+  const created = await request<{ todo: TodoRow }>(todos, { token: win, body: task, expected: 201 })
+  const { id, title } = created.todo
+  assert.equal(created.todo.life_kind, "parcel")
+  assert.equal(title, "取件")
+  assert(!buildOpenTodoContextText(100).includes(title))
+  await request(todos, { token: win, body: { ...task, title: "original" }, expected: 400 })
+  const defer = { from: today, dueDate: tomorrow }
+  const path = todos + "/" + id
+  const key = (await reminders(id))[0].reminderKey
+  await request(path + "/defer", { token: win, body: defer })
+  const same = await request<{ todo: TodoRow }>(todos, { token: phone, body: { ...task, dueDate: tomorrow } })
+  assert.equal(same.todo.id, id)
+  await request("/v1/reviews/daily?lifeDate=9999-12-31", { token: win, expected: 400 })
+  await request(path + "/defer", { token: phone, body: defer, expected: 409 })
+  assert.deepEqual((await reminders(id)).map(r => r.reminderKey), ["todo:" + id + ":" + tomorrow])
+  await request("/v1/reminders/" + encodeURIComponent(key) + "/action", { token: phone, body: { action: "dismiss" }, expected: 404 })
+  const review = () => request<{ life: { completed: number; deferred: number } }>(
+    "/v1/reviews/daily?lifeDate=" + today, { token: win })
+  assert.equal((await review()).life.deferred, 1)
+  await request(path + "/state", { token: phone, body: { status: "done", reason: "完成" } })
+  assert.equal((await review()).life.completed, 1)
+  assert.equal((await review()).life.deferred, 0)
+  assert.deepEqual(await reminders(id), [])
+  const replay = await request<{ todo: TodoRow }>(todos, { token: win, body: task })
+  assert.equal(replay.todo.id, id)
+  assert.equal(replay.todo.status, "done")
+  assert.equal(replay.todo.due_date, tomorrow)
+  const date = getCurrentDailySummaryDate()
+  const before = (await generateDailySummary({ date })).eventCount
+  await request(todos, { token: win, body: { ...task, lifeKind: "meal" }, expected: 201 })
+  assert.equal((await generateDailySummary({ date })).eventCount, before)
+
+  const draft = { platform: "bilibili", url: "https://www.bilibili.com/video/BV1aA2345678",
+    title: "合成短片", purpose: "study", remindAt: new Date(Date.now() + 600_000).toISOString() }
+  type Saved = { item: VideoItem; created: boolean }
+  await request(videos, { expected: 401 })
+  await request(videos, { token: win, body: draft, origin: "https://example.invalid", expected: 403 })
+  for (const url of ["https://b23.tv.evil.test/a", "https://a@b23.tv/s", "https://b23.tv/a/../b",
+    "http://b23.tv/b", "https://b23.tv/sk-abcdefghi", draft.url + "?p=2&p=3", draft.url + "?p=0", "https://www.douyin.com/video/123"]) {
+    await request(videos, { token: win, body: { ...draft, url }, expected: 400 })
+  }
+  await request(videos, { token: win, body: { ...draft, videoKey: "override" }, expected: 400 })
+  await request(videos, { token: win, body: { ...draft, remindAt: "2027-01-01T02:00:00" }, expected: 400 })
+  const { item } = await request<Saved>(videos, { token: win, body: draft, expected: 201 })
+  assert.equal(item.videoKey, "bilibili:BV1aA2345678:p1")
+  const duplicate = await request<Saved>(videos, { token: phone, body: { ...draft, title: "其他",
+    url: draft.url + "/?p=1&t=90&spm_id_from=discard#hash", remindAt: null } })
+  assert.deepEqual(duplicate, { created: false, item })
+  const other = await request<Saved>(videos, { token: phone, body: { ...draft, url: draft.url + "?p=2" }, expected: 201 })
+  assert.notEqual(item.id, other.item.id)
+  const short = { ...draft, platform: "douyin", url: "https://V.DOUYIN.COM/AbC_9-/?share=discard#hash", remindAt: null }
+  const savedShort = await request<Saved>(videos, { token: phone, body: short, expected: 201 })
+  assert.equal(savedShort.item.videoKey, "short:https://v.douyin.com/AbC_9-")
+  assert.deepEqual((await request<Saved>(videos, { token: win, body: short })).item, savedShort.item)
+  const dy = await request<Saved>(videos, { token: win, body: { ...short, title: "抖音 · 1234567890123456789",
+    url: "https://www.douyin.com/video/1234567890123456789" }, expected: 201 })
+  assert.equal(dy.item.videoKey, "douyin:1234567890123456789")
+  await request(videos, { token: win, body: { ...short, title: "敏感 1234567890123456789" }, expected: 400 })
+  const patchPath = videos + "/" + item.id
+  const patch = (revision: number, input: unknown, expected = 200) => request<{ item: VideoItem }>(patchPath,
+    { token: phone, method: "PATCH", body: { revision, ...input as object }, expected })
+  const [initial] = await reminders(item.id)
+  assert.equal(initial.targetRoute, "/")
+  assert(!JSON.stringify(initial).includes(draft.title))
+  const later = new Date(Date.now() + 3600_000).toISOString()
+  await Promise.all([win, phone].map(token => fetch(api + patchPath, { method: "PATCH",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: 1, remindAt: later }) }))).then(rs => {
+    assert.deepEqual(rs.map(r => r.status).sort(), [200, 409])
+  })
+  const changed = await reminders(item.id)
+  assert.equal(changed.length, 1)
+  assert.notEqual(changed[0].reminderKey, initial.reminderKey)
+  assert.equal(changed[0].effectiveFireAt, later)
+  await patch(1, { status: "done" }, 409)
+  await patch(2, { url: short.url }, 400)
+  const done = (await patch(2, { status: "done" })).item
+  assert(done.completedAt)
+  assert.deepEqual(await reminders(item.id), [])
+  assert.deepEqual((await request<Saved>(videos, { token: win, body: draft })).item, done)
+  const restored = (await patch(3, { status: "pending" })).item
+  assert.equal(restored.completedAt, null)
+  assert.deepEqual((await request<{ items: VideoItem[] }>(videos, { token: win })).items.find(v => v.id === item.id), restored)
+  assert.equal((await reminders(item.id)).length, 1)
+  await prefs({ mutedUntil: later })
+  assert.equal((await reminders(item.id))[0].muted, true)
+  await prefs({ mutedUntil: null, todoEnabled: false })
+  assert.deepEqual(await reminders(item.id), [])
+  await prefs({ todoEnabled: true })
+  await patch(4, { remindAt: null })
+  assert.deepEqual(await reminders(item.id), [])
+  assert(!getReminders().upcoming.some(r => r.sourceId === item.id))
+  assert.equal(queryOne("SELECT COUNT(*) n FROM events WHERE payload LIKE '%合成短片%' OR payload LIKE '%BV1aA2345678%'").n, 0)
 }
 
 async function verifyMobileTodos(token: string) {

@@ -103,7 +103,7 @@ export function overview({ date, weekStart, currentStudyDate, courseDate }: Retu
     subjects: subjectViews,
     activeSemester: table.activeSemester, todayBlocks: day, todayCourses: projectTimetableRange(courseDate, courseDate, table),
     weekSummary: mergedWeekSummary, streakDays, carryover: carryover(plan.id, date),
-    vocabPlan: getVocabPlanOverview(date),
+    vocabPlan: getVocabPlanOverview(),
   }
 }
 

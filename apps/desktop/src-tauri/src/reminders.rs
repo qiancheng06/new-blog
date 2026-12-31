@@ -20,7 +20,9 @@ pub struct Reminder {
 impl Reminder {
     pub fn route(&self) -> Option<&str> {
         match self.target_route.as_str() {
-            r @ ("/calendar" | "/plan?tab=actions" | "/study" | "/plan?tab=projects") => Some(r),
+            r @ ("/" | "/calendar" | "/plan?tab=actions" | "/study" | "/plan?tab=projects") => {
+                Some(r)
+            }
             _ => None,
         }
     }

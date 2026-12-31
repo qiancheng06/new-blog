@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import site.knotcloud.persona.data.*
+import site.knotcloud.persona.pickup.PickupPanel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -35,7 +36,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun TodayScreen(
   calendar: CalendarViewModel, todos: Todos, study: Study, now: Instant, add: (AddMode) -> Unit,
-  wide: Boolean, target: String?, handled: () -> Unit, companion: @Composable () -> Unit,
+  videos: () -> Unit, wide: Boolean, target: String?, handled: () -> Unit, companion: @Composable () -> Unit,
 ) {
   val list by todos.state.collectAsState()
   val state by calendar.state.collectAsState()
@@ -139,7 +140,12 @@ internal fun TodayScreen(
       overview?.pending?.let { pending ->
         item { CarryoverCard(pending, study, plan.ready, compact = true) }
       }
-      item { CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show) }
+      item {
+        Column {
+          PickupPanel(Modifier.padding(bottom = 10.dp))
+          CalendarGrid(page, today, days.filterValues { it.isNotEmpty() }.keys, calendar::show)
+        }
+      }
       state.error?.let { error ->
         item {
           Row(verticalAlignment = Alignment.CenterVertically) {
@@ -181,6 +187,7 @@ internal fun TodayScreen(
             Text(if (list.available) "全局清单 · ${groups.active.size} 项未完成" else "全局清单",
               style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
           }
+          TextButton(onClick = videos) { Text("视频待看") }
           TextButton(onClick = { add(AddMode.Todo) }) { Text("＋新建") }
         }
         todoHint(demo, list)?.let {

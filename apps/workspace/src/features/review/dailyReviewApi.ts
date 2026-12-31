@@ -59,6 +59,7 @@ export interface DailyReviewStudySummary {
 }
 
 export interface DailyReviewData {
+  life?: { date: string; completed: number; deferred: number }
   date: string
   timeZone: string
   captures: DailyReviewPage<CaptureRecord>
@@ -315,6 +316,7 @@ export function normalizeDailyReviewResponse(raw: unknown, fallbackDate: string)
   }
 
   const studySummary = normalizeDailyReviewStudySummary(obj.studySummary)
+  const life = obj.life && typeof obj.life === "object" ? obj.life as Record<string, unknown> : null
 
   return {
     date,
@@ -323,6 +325,8 @@ export function normalizeDailyReviewResponse(raw: unknown, fallbackDate: string)
     dailySummary,
     pendingProposals,
     studySummary,
+    ...(life ? { life: { date: readString(life.date), completed: readNonNegativeInt(life.completed, 0),
+      deferred: readNonNegativeInt(life.deferred, 0) } } : {}),
     degraded: false,
   }
 }
@@ -387,6 +391,7 @@ export function assembleFallbackDailyReview(
 export async function fetchDailyReview(
   date: string,
   options: {
+    lifeDate?: string
     limit?: number
     captureOffset?: number
     proposalOffset?: number
@@ -404,6 +409,7 @@ export async function fetchDailyReview(
     captureOffset: String(captureOffset),
     proposalOffset: String(proposalOffset),
   })
+  if (options.lifeDate) params.set("lifeDate", options.lifeDate)
 
   try {
     const payload = await fetcher<unknown>(`/api/reviews/daily?${params.toString()}`)

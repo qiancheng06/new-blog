@@ -39,6 +39,7 @@ interface TodoReminderRow {
   id: string
   title: string
   due_date: string
+  reminder_time: string | null
   status: "open" | "waiting"
 }
 
@@ -152,8 +153,11 @@ function collectCalendarCandidates(): ReminderCandidate[] {
 
 function collectTodoCandidates(prefs: ReminderPreferences): ReminderCandidate[] {
   const rows = query<TodoReminderRow>(
-    `SELECT todos.id, todos.title, todos.due_date, todos.status
-     FROM todos
+    `SELECT todos.id, todos.title, todos.due_date, todos.status,
+       CASE WHEN json_valid(origin.metadata) THEN
+         CASE WHEN json_extract(origin.metadata, '$.origin') = 'weixin'
+         THEN json_extract(origin.metadata, '$.reminder_time') END END AS reminder_time
+     FROM todos JOIN events origin ON origin.id = todos.source_event_id
      WHERE todos.status IN ('open', 'waiting')
        AND todos.due_date IS NOT NULL
        AND ${VISIBLE_TODO_SQL}`,
@@ -163,7 +167,8 @@ function collectTodoCandidates(prefs: ReminderPreferences): ReminderCandidate[] 
   for (const row of rows) {
     let fireAtMs: number
     try {
-      fireAtMs = instant(row.due_date, prefs.todoReminderTime)
+      const time = row.reminder_time
+      fireAtMs = instant(row.due_date, typeof time === "string" && HHMM_REGEX.test(time) ? time : prefs.todoReminderTime)
     } catch {
       continue
     }
@@ -173,7 +178,7 @@ function collectTodoCandidates(prefs: ReminderPreferences): ReminderCandidate[] 
       sourceKind: "todo",
       sourceId: row.id,
       occurrenceKey: row.due_date,
-      title: row.title,
+      title: row.reminder_time ? "微信待办" : row.title,
       body: row.status === "waiting"
         ? `等待中待办 · 截止日期 ${row.due_date}`
         : `待办截止日期 ${row.due_date}`,
@@ -187,6 +192,19 @@ function collectTodoCandidates(prefs: ReminderPreferences): ReminderCandidate[] 
     })
   }
 
+  // Exact-time watch tasks use the same preference, action and delivery pipeline.
+  // Editing the title must not resurrect a dismissed occurrence.
+  for (const { id, fireAt, revision } of query<{ id: string; fireAt: string; revision: number }>(
+    `SELECT id, remind_at AS fireAt, reminder_revision AS revision FROM life_videos
+     WHERE completed_at IS NULL AND remind_at IS NOT NULL`,
+  )) {
+    const occurrenceKey = "video:" + revision
+    candidates.push({
+      reminderKey: `todo:${id}:${occurrenceKey}`, sourceKind: "todo", sourceId: id, occurrenceKey,
+      title: "待看视频", body: "打开今日查看", scheduledAt: fireAt, fireAt, fireAtMs: Date.parse(fireAt),
+      sourceEndMs: null, expiresAfterLookback: false, targetRoute: "/", severity: "normal",
+    })
+  }
   return candidates
 }
 
@@ -509,6 +527,7 @@ function mergeCandidateWithState(
 export function projectReminders(options: {
   now?: Date
   windowHours?: number
+  adjust?: (item: ReminderCandidate) => ReminderCandidate | null
 } = {}): RemindersResponse {
   const nowDate = options.now ?? new Date()
   const nowMs = nowDate.getTime()
@@ -548,7 +567,9 @@ export function projectReminders(options: {
   const dueEntries: Array<{ effectiveFireAtMs: number; item: ReminderItemDto }> = []
   const upcomingEntries: Array<{ effectiveFireAtMs: number; item: ReminderItemDto }> = []
 
-  for (const candidate of candidates) {
+  for (const original of candidates) {
+    const candidate = options.adjust ? options.adjust(original) : original
+    if (!candidate) continue
     const merged = mergeCandidateWithState(
       candidate,
       states.get(candidate.reminderKey),

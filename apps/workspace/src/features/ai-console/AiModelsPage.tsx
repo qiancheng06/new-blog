@@ -52,10 +52,10 @@ export function AiModelsPage({ embedded = false }: { embedded?: boolean }) {
             ) : null}
           </header>
           <div className="ai-mode-segments" role="group" aria-label="连接方式">
-            <button type="button" className={settings.connectionMode === "server" ? "active" : ""} onClick={() => setSettings({ ...settings, connectionMode: "server" })}>
+            <button type="button" aria-pressed={settings.connectionMode === "server"} className={settings.connectionMode === "server" ? "active" : ""} onClick={() => setSettings({ ...settings, connectionMode: "server" })}>
               <Server size={18} /><span>服务端默认</span>
             </button>
-            <button type="button" className={settings.connectionMode === "custom" ? "active" : ""} onClick={() => setSettings({ ...settings, connectionMode: "custom" })}>
+            <button type="button" aria-pressed={settings.connectionMode === "custom"} className={settings.connectionMode === "custom" ? "active" : ""} onClick={() => setSettings({ ...settings, connectionMode: "custom" })}>
               <Unplug size={18} /><span>OpenAI 兼容接口</span>
             </button>
           </div>
@@ -90,16 +90,25 @@ export function AiModelsPage({ embedded = false }: { embedded?: boolean }) {
         </section>
 
         <section className="ai-settings-panel ai-test-panel">
-          <header><TestTube2 size={15} /><div><strong>连接测试</strong></div></header>
+          <header>
+            <TestTube2 size={15} />
+            <div><strong>连接测试</strong></div>
+            <button className="ai-primary-button ai-panel-head-action" type="button" disabled={Boolean(settingsError) || testing} onClick={() => void testConnection()}>
+              <PlugZap size={16} />{testing ? "测试中" : "测试连接"}
+            </button>
+          </header>
           <dl className="ai-connection-summary">
-            <div><dt>连接</dt><dd>{settings.connectionMode === "custom" ? "兼容接口" : "Persona 服务端"}</dd></div>
-            <div><dt>模型</dt><dd>{settings.connectionMode === "custom" ? settings.model || "未填写" : "服务端默认"}</dd></div>
+            {settings.connectionMode === "custom" ? (
+              <div className="ai-connection-field"><dt>兼容接口</dt><dd>{settings.endpoint || "未填写"}</dd></div>
+            ) : (
+              <div><dt>连接</dt><dd>Persona 服务端</dd></div>
+            )}
+            <div className={settings.connectionMode === "custom" ? "ai-connection-field" : undefined}>
+              <dt>模型</dt><dd>{settings.connectionMode === "custom" ? settings.model || "未填写" : "服务端默认"}</dd>
+            </div>
             <div><dt>采样</dt><dd>{settings.temperature.toFixed(1)} / {settings.topP.toFixed(2)}</dd></div>
             <div><dt>输出上限</dt><dd>{settings.maxTokens} tokens</dd></div>
           </dl>
-          <button className="ai-primary-button" type="button" disabled={Boolean(settingsError) || testing} onClick={() => void testConnection()}>
-            <PlugZap size={16} />{testing ? "测试中" : "测试连接"}
-          </button>
           {testResult ? (
             <div className={`ai-test-result ${testResult.ok ? "success" : "failed"}`} role="status">
               <strong>{testResult.ok ? "连接成功" : "连接失败"}</strong>

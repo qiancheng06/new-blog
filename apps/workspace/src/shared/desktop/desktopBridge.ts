@@ -396,6 +396,18 @@ export async function desktopApiRequest(
   return response
 }
 
+export async function desktopOpenVideoUrl(url: string): Promise<void> {
+  const invoke = getTauriInvoke()
+  if (!invoke || !isDesktopBundle()) throw new Error("请在桌面应用中打开视频")
+  await invoke("desktop_open_video_url", { url })
+}
+
+export async function desktopOpenKnowledgeArticle(id: string, url: string): Promise<void> {
+  const invoke = getTauriInvoke()
+  if (!invoke || !isDesktopBundle()) throw new Error("请在桌面应用中打开资料")
+  await invoke("desktop_open_knowledge_article", { id, url })
+}
+
 export async function desktopCheckUpdate(
   win?: TauriDesktopHostLike | null,
 ): Promise<DesktopUpdateCheckResult | null> {

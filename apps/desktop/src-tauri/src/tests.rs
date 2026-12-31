@@ -859,13 +859,14 @@ fn delivery_is_bounded_scoped_and_mutable() {
         serde_json::from_value::<Projection>(json!({
             "unreadCount":3,"muted":muted,"due":[
               {"deliveryKey":"key@1","targetRoute":"/study","title":"A"},
+              {"deliveryKey":"key@4","targetRoute":"/","title":"Video"},
               {"deliveryKey":"key@2","targetRoute":"//evil.test","title":"B"},
               {"deliveryKey":"key@3","targetRoute":"/calendar","muted":true,"title":"C"}
             ]
         }))
         .unwrap()
     };
-    assert_eq!(projection(false).active().len(), 1);
+    assert_eq!(projection(false).active().len(), 2);
     assert!(projection(true).active().is_empty());
 }
 

@@ -1391,6 +1391,13 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .system-node-detail { font-size: 11.5px; line-height: 1.4; }
 .demo-shell .system-node-meta { font-size: 11px; }
 .demo-shell .system-detail-grid { gap: 10px; }
+.demo-shell .system-overview-stack > .system-detail-grid {
+  grid-template-columns: minmax(0, 1fr);
+  container: system-details / inline-size;
+}
+.demo-shell .system-overview-stack .system-detail-grid .system-section-head {
+  padding-block: 6px;
+}
 .demo-shell .system-list-row { padding: 8px 12px; }
 .demo-shell .system-list-row strong { font-size: 12.5px; font-weight: 550; }
 .demo-shell .system-list-row small { font-size: 11px; }
@@ -1408,7 +1415,6 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
 .demo-shell .ai-settings-page-grid { gap: 10px; }
 .demo-shell .ai-runtime-control { margin-bottom: 10px; }
 .demo-shell .ai-runtime-control-row { min-height: 40px; padding-top: 10px; }
-.demo-shell .ai-mode-segments button,
 .demo-shell .ai-theme-segments button { min-height: 46px; }
 .demo-shell .ai-instructions-panel,
 .demo-shell .ai-settings-instructions { margin-top: 10px; }
@@ -2115,8 +2121,12 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); -w
     grid-template-rows: auto minmax(0, 1fr);
     gap: 10px;
   }
+  .demo-shell .review-workspace:has(> .memory-overview-strip),
   .demo-shell .review-workspace.has-study-summary {
     grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .demo-shell .review-workspace.has-study-summary:has(> .memory-overview-strip) {
+    grid-template-rows: auto auto auto minmax(0, 1fr);
   }
   .demo-shell .review-columns {
     height: 100%;
@@ -3691,6 +3701,21 @@ body {
 .demo-shell .today-rail-calendar {
   flex: 0.90 1 0;
   min-height: 170px;
+}
+/* A travel card needs room for its departure time and the original event.
+   Other rail layouts and manually sized columns retain their existing sizes. */
+@media (min-width: 961px) {
+  .demo-shell .today-rail-stack:has(.today-rail-calendar [data-weather-card]) {
+    overflow-y: auto;
+  }
+  .demo-shell .today-rail-calendar:has([data-weather-card]),
+  .demo-shell .today-rail-calendar .today-rail-schedule-list:has([data-weather-card]) {
+    flex: 0 0 auto;
+  }
+  .demo-shell .today-rail-calendar .today-rail-schedule-list:has([data-weather-card]) {
+    max-height: 230px;
+    overflow-y: auto;
+  }
 }
 .demo-shell .today-rail-calendar .today-mini-cal .calendar-week {
   gap: 1px;
@@ -6413,36 +6438,110 @@ body {
   font-size: 11px;
   font-weight: 600;
 }
-.demo-shell .study-stage-pills {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface-2);
+.demo-shell .study-stages {
+  --stage-green: #047857;
+  display: flex;
+  align-items: center;
+  max-width: 100%;
 }
-.demo-shell .study-stage-pill {
-  height: 22px;
-  padding: 0 8px;
+:root[data-theme="dark"] .demo-shell .study-stages { --stage-green: #6ee7b7; }
+.demo-shell .study-stages [role="group"] {
+  display: flex;
+  overflow-x: auto;
+  max-width: min(360px, 60vw);
+  scrollbar-width: thin;
+}
+.demo-shell .study-stages button {
   border: 0;
-  border-radius: 5px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-  transition: background-color .14s ease, color .14s ease;
+  font-size: 12px;
+  padding: 6px;
 }
-.demo-shell .study-stage-pill:hover:not(:disabled) {
+.demo-shell .study-stages button:hover:not([aria-current]) { color: var(--ink); }
+.demo-shell .study-stages .study-stage {
+  position: relative;
+  min-width: 48px;
+  max-width: 112px;
+  flex: none;
+  height: 38px;
+  padding: 14px 6px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  outline-offset: -2px;
+}
+.demo-shell .study-stage::before, .demo-shell .study-stage::after {
+  content: "";
+  position: absolute;
+  background: var(--line-strong);
+  top: 8px;
+  left: 0;
+  right: 0;
+  height: 2px;
+}
+.demo-shell .study-stage:first-child::before { left: 50%; }
+.demo-shell .study-stage:last-child::before { right: 50%; }
+.demo-shell .study-stage::after {
+  inset: 9px auto auto 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  background: var(--faint);
+}
+.demo-shell .study-stage.past::before, .demo-shell .study-stage.past::after { background: var(--stage-green); }
+.demo-shell .study-stage[aria-current] { color: var(--stage-green); font-weight: 700; }
+.demo-shell .study-stage[aria-current]:not(:first-child)::before {
+  background: linear-gradient(to right, var(--stage-green) 50%, var(--line-strong) 50%);
+}
+.demo-shell .study-stage[aria-current]:last-child::before { background: var(--stage-green); }
+.demo-shell .study-stage[aria-current]::after {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 3px solid var(--stage-green);
+  background: var(--surface);
+}
+.demo-shell .study-stage-editor {
+  margin: auto;
+  width: min(440px, 92vw);
+  max-height: 80vh;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
   color: var(--ink);
+  background: var(--surface);
+  font-size: 13px;
 }
-.demo-shell .study-stage-pill.active {
-  background: var(--accent);
-  color: var(--accent-on, #FCFAF6);
-  font-weight: 600;
+.demo-shell .study-stage-editor::backdrop { background: #12231e55; }
+.demo-shell .study-stage-editor form, .demo-shell .study-stage-editor section {
+  display: grid;
+  gap: 12px;
 }
-:root[data-theme="dark"] .demo-shell .study-stage-pill.active {
-  color: #091310;
+.demo-shell .study-stage-editor section { max-height: 45vh; overflow: auto; }
+.demo-shell .study-stage-editor section div, .demo-shell .study-stage-editor footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
+.demo-shell .study-stage-editor section input {
+  min-width: 0;
+  flex: 1;
+  padding: 7px;
+  background: var(--surface-2);
+  color: var(--ink);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.demo-shell .study-stage-editor button:first-child { margin-right: auto; }
+.demo-shell .study-stage-editor button[type="submit"] {
+  background: #047857;
+  border-radius: 6px;
+  padding: 7px 16px;
+  color: white;
+}
+.demo-shell .study-stage-editor button:disabled { opacity: .45; }
 .demo-shell .study-goal-meta {
   display: flex;
   align-items: center;
@@ -9458,26 +9557,51 @@ body {
 .demo-shell .system-queues-section.has-failures {
   border-color: rgba(180, 67, 55, 0.32);
 }
-.demo-shell .system-queues-compact-strip {
+.demo-shell .system-queue-summaries {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 10px 10px;
+  gap: 8px 24px;
+  padding: 8px 12px;
 }
-.demo-shell .system-queue-chip {
-  display: inline-flex;
+.demo-shell .system-queue-summary,
+.demo-shell .system-queue-counts {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  font-size: 11px;
-  color: var(--muted);
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.demo-shell .system-queue-chip strong {
-  color: var(--ink);
-  font-weight: 600;
+.demo-shell .system-queue-summary {
+  justify-content: space-between;
+}
+.demo-shell [data-queue-expanded="true"] .system-queue-summaries {
+  display: grid;
+  gap: 0;
+  padding: 0;
+}
+.demo-shell [data-queue-expanded="true"] .system-queue-summary {
+  padding: 7px 12px;
+}
+@container system-details (min-width: 880px) {
+  .demo-shell [data-queue-expanded="true"] .system-queue-summaries {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    padding: 7px 0;
+  }
+  .demo-shell [data-queue-expanded="true"] .system-queue-summary {
+    padding-block: 0;
+  }
+  .demo-shell .system-queue-summary + .system-queue-summary {
+    border-left: 1px solid var(--line);
+  }
+}
+@container system-details (880px <= width < 1120px) {
+  .demo-shell [data-queue-expanded="true"] .system-queue-counts {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
 }
 .demo-shell .system-queue-row-right {
   display: flex;
@@ -9580,6 +9704,38 @@ body {
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
+}
+.demo-shell .system-overview-stack .system-queue-failure-main {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.demo-shell .system-overview-stack .system-queue-failure-meta {
+  font-variant-numeric: tabular-nums;
+}
+.demo-shell .system-overview-stack .system-queue-filter-pill.active {
+  background: var(--accent);
+  color: var(--accent-on);
+  border-color: transparent;
+}
+.demo-shell .system-overview-stack .system-queue-filter-pill small {
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+@container system-details (min-width: 660px) {
+  .demo-shell .system-detail-grid .system-queue-failure-main {
+    display: grid;
+    grid-template-columns: 164px minmax(0, 1fr) 180px;
+    align-items: center;
+    gap: 12px;
+  }
+}
+@container system-details (max-width: 380px) {
+  .demo-shell .system-detail-grid .system-queue-failure-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 /* 4-Tier Memory Panorama Overview Strip */
@@ -10256,7 +10412,7 @@ body {
 }
 .demo-shell .study-outline-head-left h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--ink);
 }
@@ -10338,6 +10494,7 @@ body {
   flex-shrink: 0;
 }
 .demo-shell .study-needs-review-chips {
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -10352,7 +10509,8 @@ body {
   overflow: hidden;
 }
 .demo-shell .study-needs-review-jump {
-  height: 20px;
+  min-height: 20px;
+  overflow-wrap: anywhere;
   padding: 0 7px;
   border: 0;
   background: transparent;
@@ -10364,6 +10522,7 @@ body {
   color: var(--accent-ink);
 }
 .demo-shell .study-needs-review-clear {
+  flex-shrink: 0;
   width: 19px;
   height: 20px;
   display: inline-grid;
@@ -10379,45 +10538,54 @@ body {
   color: var(--red, #b84237);
 }
 
-/* Outline Tree Rows & 3-Step Capsules */
+/* Outline tree. The heading and rows share the same action columns. */
+.demo-shell .study-outline-columns {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 5px 10px;
+  margin-bottom: -8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
 .demo-shell .study-outline-tree,
 .demo-shell .study-outline-children {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
 }
 .demo-shell .study-outline-children {
-  margin-left: 16px;
-  padding-left: 10px;
-  border-left: 1.5px solid var(--line);
-  margin-top: 4px;
+  margin-left: 18px;
+  border-left: 1px solid var(--line-strong);
 }
-.demo-shell .study-outline-module {
-  display: flex;
-  flex-direction: column;
+.demo-shell .study-outline-child-item + .study-outline-child-item {
+  border-top: 1px solid var(--line);
+}
+.demo-shell .study-outline-module + .study-outline-module {
+  margin-top: 5px;
 }
 .demo-shell .study-outline-row {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  padding: 2px 6px 2px 30px;
+  scroll-margin-top: 36px;
+}
+.demo-shell .study-outline-row.is-root {
+  padding: 4px 6px;
   background: var(--surface-2);
-  transition: border-color .15s ease, background-color .15s ease;
+  border-radius: 4px;
 }
-.demo-shell .study-outline-row.is-child {
-  background: var(--canvas-bg);
-  padding: 5px 9px;
-}
-.demo-shell .study-outline-row.is-weak {
-  border-color: color-mix(in srgb, var(--amber, #b7791f) 38%, var(--line));
+.demo-shell .study-outline-row.is-child:is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .demo-shell .study-outline-row.is-highlighted {
-  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
   background: var(--accent-soft);
 }
 .demo-shell .study-outline-row-main {
@@ -10425,18 +10593,19 @@ body {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 4px 10px;
 }
 .demo-shell .study-outline-title-group {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  flex: 1 1 240px;
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
 }
 .demo-shell .study-outline-expand-btn {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -10445,19 +10614,13 @@ body {
   background: transparent;
   color: var(--muted);
   flex-shrink: 0;
-  margin-top: 1px;
 }
 .demo-shell .study-outline-expand-btn:hover {
   background: var(--surface-3);
   color: var(--ink);
 }
-.demo-shell .study-outline-child-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--faint);
-  margin: 6px 5px 0 4px;
-  flex-shrink: 0;
+.demo-shell .study-outline-row.is-root .study-outline-text-col:only-child {
+  padding-left: 28px;
 }
 .demo-shell .study-outline-text-col {
   display: flex;
@@ -10472,18 +10635,19 @@ body {
   gap: 5px;
 }
 .demo-shell .study-outline-title-line strong.is-root-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
 }
 .demo-shell .study-outline-title-line strong.is-child-title {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ink);
 }
 .demo-shell .study-outline-child-count {
-  font-size: 10px;
-  color: var(--faint);
+  margin-left: 3px;
+  font-size: 11px;
+  color: var(--muted);
 }
 .demo-shell .study-outline-bot-badge {
   display: inline-flex;
@@ -10509,7 +10673,6 @@ body {
   font-weight: 600;
 }
 .demo-shell .study-outline-row.is-auto-tracked {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
 }
 .demo-shell .study-outline-auto-progress {
@@ -10904,6 +11067,21 @@ body {
   font-size: 10.5px;
   color: var(--muted);
 }
+.demo-shell .study-vocab-track-queue,
+.demo-shell .study-vocab-track-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.demo-shell .study-vocab-track-queue {
+  display: grid;
+  margin-block: 2px;
+}
+.demo-shell .study-vocab-track-queue strong {
+  color: var(--ink);
+  font-size: 13px;
+}
 .demo-shell .study-vocab-track-detail {
   margin: 0;
   font-size: 10.5px;
@@ -10927,9 +11105,7 @@ body {
   color: var(--accent-ink);
 }
 .demo-shell .study-vocab-track-cumulative-label {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  text-wrap: pretty;
   font-weight: 500;
 }
 .demo-shell .study-vocab-track-cumulative-pct {
@@ -11136,70 +11312,61 @@ body {
 .demo-shell .study-outline-controls {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex-shrink: 0;
+  gap: 8px;
+  margin-left: auto;
+  text-align: center;
 }
 .demo-shell .study-outline-steps {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, 52px);
 }
-.demo-shell .study-step-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 21px;
-  padding: 0 7px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--canvas-bg);
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 550;
-  cursor: pointer;
-  transition: border-color .12s ease, background-color .12s ease, color .12s ease;
+.demo-shell .study-outline-review {
+  width: 64px;
+  border-inline: 1px solid var(--line);
 }
-.demo-shell .study-step-pill:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-.demo-shell .study-step-pill.is-done {
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-.demo-shell .study-step-pill.is-weak-toggle.is-active {
-  border-color: color-mix(in srgb, var(--amber, #b7791f) 46%, var(--line));
-  background: color-mix(in srgb, var(--amber, #b7791f) 16%, var(--canvas-bg));
-  color: var(--amber, #9c6216);
-  font-weight: 600;
-}
-.demo-shell .study-outline-row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-.demo-shell .study-outline-icon-btn {
-  width: 21px;
-  height: 21px;
+.demo-shell .study-outline-icon-btn,
+.demo-shell .study-outline-controls button {
   display: inline-grid;
   place-items: center;
+  height: 26px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 5px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
   cursor: pointer;
+  scroll-margin-top: 36px;
 }
-.demo-shell .study-outline-icon-btn:hover:not(:disabled) {
-  border-color: var(--line);
-  background: var(--canvas-bg);
-  color: var(--ink);
+.demo-shell .study-outline-icon-btn {
+  width: 24px;
 }
-.demo-shell .study-outline-icon-btn.is-danger:hover:not(:disabled) {
-  color: var(--red, #b84237);
+.demo-shell .study-outline-manage {
+  width: 40px;
+}
+.demo-shell .study-outline-icon-btn:hover:not(:disabled),
+.demo-shell .study-outline-controls button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.demo-shell .study-outline-step span {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.demo-shell .study-outline-step[aria-pressed="true"] span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on, #fff);
+}
+.demo-shell .study-outline-controls .study-outline-review[aria-pressed="true"] {
+  color: var(--amber-ink, var(--amber));
+}
+.demo-shell .study-outline-row .study-inline-confirm {
+  align-self: flex-end;
+  font-size: 12px;
 }
 .demo-shell .study-inline-confirm {
   display: inline-flex;
@@ -11366,24 +11533,14 @@ body {
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
-.demo-shell .study-diagnosis-mini-dot {
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 15px;
-}
-.demo-shell .study-diagnosis-mini-dot.tone-safe,
 .demo-shell .study-diagnosis-badge.tone-safe {
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
-.demo-shell .study-diagnosis-mini-dot.tone-watch,
 .demo-shell .study-diagnosis-badge.tone-watch {
   background: color-mix(in srgb, var(--amber, #b7791f) 16%, var(--surface-2));
   color: var(--amber, #9c6216);
 }
-.demo-shell .study-diagnosis-mini-dot.tone-alert,
 .demo-shell .study-diagnosis-badge.tone-alert {
   background: color-mix(in srgb, var(--red, #b84237) 14%, var(--surface-2));
   color: var(--red, #b84237);
@@ -12309,8 +12466,33 @@ body.workspace-pane-resizing-row * {
 .demo-shell .system-inline-switch.on span {
   transform: translateX(13px);
 }
-.demo-shell .system-schedulers-embedded {
+.demo-shell .system-schedulers-embedded,
+.demo-shell .system-scheduler-fallback {
   padding: 8px 10px 10px;
+}
+.demo-shell .system-schedulers-embedded .system-scheduler-rows,
+.demo-shell .system-scheduler-fallback {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.demo-shell .system-schedulers-embedded .system-scheduler-control-row,
+.demo-shell .system-scheduler-fallback .system-list-row {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.demo-shell .system-schedulers-embedded .system-scheduler-main {
+  flex: 1 1 240px;
+}
+.demo-shell .system-scheduler-fallback .system-list-row {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.demo-shell .system-schedulers-embedded .system-inline-feedback {
+  flex-basis: 100%;
 }
 .demo-shell .system-scheduler-rows {
   display: flex;
@@ -14840,7 +15022,7 @@ body.workspace-pointer-reordering * {
 
 /* ==========================================================================
    Item 139 (/study): 1-Line Minimal Header, Inline Subject Switcher Popover,
-   3-in-1 Hero Focus Card, Single Alert Bar, 3 Secondary Tabs & Outline Fix
+   Vocabulary Plan, Single Alert Bar, 3 Secondary Tabs & Outline Fix
    ========================================================================== */
 .demo-shell .study-hero-bar.study-hero-single-line {
   display: flex;
@@ -15039,7 +15221,7 @@ body.workspace-pointer-reordering * {
   justify-content: flex-end;
 }
 
-/* 3-in-1 Hero Card single lightweight alert bar (zero stacked yellow boxes) */
+/* Vocabulary plan alert */
 .demo-shell .study-vocab-single-alert {
   display: flex;
   align-items: center;
@@ -15092,7 +15274,7 @@ body.workspace-pointer-reordering * {
   font-weight: 400;
 }
 
-/* Secondary 3-Tab Bar below Hero Focus Card */
+/* Study view tabs */
 .demo-shell .study-secondary-tabs {
   display: flex;
   align-items: center;
@@ -15122,7 +15304,19 @@ body.workspace-pointer-reordering * {
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.demo-shell .study-secondary-tab:hover {
+/* Keep the next tab in place when the progress badge gives way to the full card. */
+.demo-shell .study-secondary-tab[data-study-tab="diagnosis"] {
+  min-width: 134px;
+  justify-content: center;
+}
+
+.demo-shell .study-secondary-tab:disabled {
+  cursor: not-allowed;
+  color: color-mix(in srgb, var(--muted) 55%, var(--faint));
+  opacity: 1;
+}
+
+.demo-shell .study-secondary-tab:hover:not(:disabled) {
   color: var(--ink);
   background: color-mix(in srgb, var(--canvas-bg) 60%, transparent);
 }
@@ -15170,9 +15364,8 @@ body.workspace-pointer-reordering * {
 }
 
 .demo-shell .study-outline-row.is-auto-tracked .study-outline-controls {
-  margin-left: auto;
+  min-width: 0;
   justify-content: flex-end;
-  gap: 8px;
 }
 
 .demo-shell .study-outline-row.is-auto-tracked .study-outline-auto-progress {
@@ -15377,7 +15570,6 @@ body.workspace-pointer-reordering * {
 :root[data-theme="dark"] .demo-shell .study-carryover-row,
 :root[data-theme="dark"] .demo-shell .today-study-carryover-item,
 :root[data-theme="dark"] .demo-shell .study-inline-subject-pill,
-:root[data-theme="dark"] .demo-shell .study-step-pill,
 :root[data-theme="dark"] .demo-shell .study-diag-lexicon-cum,
 :root[data-theme="dark"] .demo-shell .system-node-card,
 :root[data-theme="dark"] .demo-shell .system-link-card,
@@ -15454,7 +15646,7 @@ body.workspace-pointer-reordering * {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.36);
 }
 
-:root[data-theme="dark"] .demo-shell .study-secondary-tab:hover {
+:root[data-theme="dark"] .demo-shell .study-secondary-tab:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.04);
   color: #F3F4F6;
 }

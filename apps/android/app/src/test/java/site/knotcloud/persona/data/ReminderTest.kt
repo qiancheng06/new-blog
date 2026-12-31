@@ -80,6 +80,7 @@ class ReminderTest {
       ActionState(key, later.deliveryKey, later.effectiveFireAt), snooze = true).items.single().deliveryKey)
     assertNotEquals(ReminderScheduler.id(cache, item), ReminderScheduler.id(cache.copy(owner = "dev@other"), item))
     assertNull(destination("//outside.test"))
+    assertEquals("today", destination("/"))
     assertEquals(listOf("calendar","todos","study","projects"),
       listOf("/calendar","/plan?tab=actions","/study","/plan?tab=projects").map(::destination))
     val full = (0..256).fold(restored) { state, i -> state.record("$i").record("$i") }

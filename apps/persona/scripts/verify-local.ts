@@ -20,6 +20,7 @@ const steps: Step[] = [
   { name: "No-network API smoke test", script: "smoke:api" },
   { name: "No-network API contract test", script: "contract:api" },
   { name: "Mobile pairing and device management contract test", script: "contract:mobile" },
+  { name: "Private knowledge library contract test", script: "contract:knowledge" },
   { name: "No-network Telegram contract test", script: "contract:telegram" },
   { name: "Telegram durable idempotency contract test", script: "contract:telegram-idempotency" },
   { name: "Todo lifecycle contract test", script: "contract:todos" },

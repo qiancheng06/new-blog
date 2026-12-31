@@ -1,4 +1,5 @@
 import { findLiveReminderCandidate, projectReminders } from "../domain/reminders/projection.js"
+import type { AdjustReminder } from "./life/weather/index.js"
 import {
   parseReminderAction,
   parseReminderWindowHours,
@@ -21,16 +22,19 @@ export {
 }
 
 export function getReminders(options: {
+  adjust?: AdjustReminder
   windowHours?: number
   now?: Date
 } = {}): RemindersResponse {
   return projectReminders({
+    adjust: options.adjust,
     now: options.now ?? new Date(),
     windowHours: options.windowHours,
   })
 }
 
 export function applyReminderAction(options: {
+  adjust?: AdjustReminder
   reminderKey: string
   input: unknown
   now?: Date
@@ -42,7 +46,8 @@ export function applyReminderAction(options: {
   const action = parseReminderAction(options.input)
   const nowMs = (options.now ?? new Date()).getTime()
   const prefs = readReminderPreferences()
-  const candidate = findLiveReminderCandidate(reminderKey, nowMs, prefs)
+  const raw = findLiveReminderCandidate(reminderKey, nowMs, prefs)
+  const candidate = raw && options.adjust ? options.adjust(raw) : raw
   if (!candidate) {
     throw new ReminderNotFoundError("reminder_not_found")
   }

@@ -193,6 +193,14 @@ Profile、Topics、Timeline 与 Daily Notes 的可重建投影。Schema 触发�
 带标签的评估数据。审查后加 `--apply`；自动清理只删除来源关联的 timeline 行，
 并把 Events/Profile/Topics 报告给人工治理审查。
 
+## 个人知识库归档
+
+每个单用户实例独占服务端数据目录。将其置于私有文件系统，限制服务账号访问，不得与 Vault、公开站点、其他工作区重叠或通过链接互指。SQLite 的 `knowledge_items`、`knowledge_categories` 是[设备知识库](../04-application/mobile-api-v1.md#个人知识库)的恢复来源。独立的 FTS5 trigram 表 `knowledge_search` 由触发器维护，优先排列中文连续短语，离线分词再对所选资料排序。私有审计事件仅含标识与版本，不把正文加入记忆。
+
+服务端按 UUID 在同一数据目录的 `knowledge-private/` 内用临时文件原子替换 Markdown。归档目录拒绝联接，目标文件拒绝符号链接及多重硬链接。目录和文件创建模式分别为 0700 和 0600，Windows 还需父目录 ACL 限制。避免直接编辑副本，启动时从 SQLite 重建。写入失败不回滚已提交的资料，`archive_pending=1` 在下次写入或启动重试，日志只给通用警告。设备下载按当前记录生成。
+
+删除资料为软删除，立即退出列表和索引，副本在投影成功后移除。数据库及历史备份仍可能保留原文。恢复时将 SQLite 备份还原到独立且空的私有目录，再启动对应版本，避免旧目录残留备份时点之后的文件。隔离测试 `npm.cmd run contract:knowledge` 覆盖备份读回、重建、路径拒绝和失败重试。
+
 ## Obsidian Vault 路径
 
 Workspace 同步与 VitePress 从 `OBSIDIAN_VAULT_PATH` 读取外部 Obsidian vault。
@@ -228,7 +236,7 @@ Markdown。存在同名文件但没有恰好一个有效托管块时，视为冲
 - [release-readiness.md](release-readiness.md)（P0-04 发布前就绪核查、新域名 3 步切换上线清单与最终发布检查项，已同步至 `develop` 基线 `aad8866`）
 - [deployment.md](deployment.md)（架构安全边界与局域网/替代部署）
 - [orca-sync.md](orca-sync.md)（Orca Level-2 只读快照本地脱敏、推送配置与 Windows 定时任务指南）
-- [cd-options.md](cd-options.md)（CD 方案决策） · [client-releases-cicd.md](client-releases-cicd.md)（Android/Windows 客户端 `v*` 发版 CI/CD、签名治理与 VM 原子发布） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
+- [cd-options.md](cd-options.md)（CD 方案决策） · [client-releases-cicd.md](client-releases-cicd.md)（Android/Windows 客户端按需独立发布、回退与联合发版 CI/CD、签名治理与 VM 原子发布） · [ci-cd-learning-guide.md](ci-cd-learning-guide.md)（CI/CD 实战拆解）
 - [../00-overview/current-architecture.md](../00-overview/current-architecture.md)
 - [../00-overview/deployment-and-client-architecture.md](../00-overview/deployment-and-client-architecture.md)
 - [../06-governance/debug-playbook.md](../06-governance/debug-playbook.md)

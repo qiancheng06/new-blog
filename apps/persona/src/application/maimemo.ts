@@ -5,9 +5,7 @@ import {
   maimemoSecrets,
   oidcErrorMessage,
   refreshMaimemoOidc,
-  remainingWords,
   resetMaimemoInMemoryState,
-  saveSnapshot,
   settings,
 } from "../domain/study/maimemo.js"
 import { studyDay, StudyError } from "../domain/study/time.js"
@@ -16,48 +14,7 @@ import { Maimemo, maimemoAccount, messages, normalizeMaimemoKey, oidcMessages, p
 import { isMaimemoEncryptionEnabled, MaimemoEncryptionKeyError, protectMaimemoSecret } from "../infra/maimemo-oidc.js"
 import { queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 
-export { getDiagnosis } from "../domain/study/maimemo.js"
-
-let active: { identity: string; client: Maimemo } | undefined
-function current() {
-  const { identity, token, source, row, authMode } = settings()
-  if (active?.identity !== identity) {
-    const cacheMs = row.cache_seconds ? row.cache_seconds * 1000 : undefined
-    const client = authMode === "oidc_refresh"
-      ? new Maimemo(
-        studyDay,
-        8000,
-        "",
-        "db",
-        cacheMs,
-        createAuthorizedStudyFetcher(row.oidc_revision, 8000),
-        oidcMessages,
-      )
-      : new Maimemo(studyDay, 8000, token, source === "none" ? "env" : source, cacheMs)
-    active = { identity, client }
-  }
-  return active
-}
-
-export async function getMaimemo(refresh: boolean) {
-  const { identity, client } = current()
-  const result = await client.get(refresh)
-  return withImmediateTransaction(() => {
-    const latest = settings()
-    if (latest.identity !== identity) throw new StudyError("configuration_changed", 409)
-    const attempt = client.lastAttempt
-    if (attempt && (attempt.at !== latest.row.synced_at || attempt.status !== latest.row.sync_status)) {
-      run("UPDATE maimemo_config SET account=?,synced_at=?,sync_status=? WHERE id=1",
-        [latest.account, attempt.at, attempt.status])
-    }
-    if (result.status === "ok" && !result.cached && result.progress && result.fetchedAt) {
-      saveSnapshot(result.progress, result.fetchedAt)
-    }
-    return { ...result, carryover: remainingWords() }
-  })
-}
-
-export const cachedMaimemo = () => ({ ...current().client.cached(), carryover: remainingWords() })
+export { cachedMaimemo, getMaimemo, getDiagnosis } from "../domain/study/maimemo.js"
 
 export function maimemoConfig() {
   const { row, configured, account, source, authMode, decryptionError } = settings()
@@ -259,7 +216,6 @@ export function updateMaimemo(input: unknown) {
     if (clearSyncMeta) {
       run("UPDATE maimemo_config SET account=NULL,synced_at=NULL,sync_status=NULL WHERE id=1")
     }
-    active = undefined
     resetMaimemoInMemoryState()
     return maimemoConfig()
   })

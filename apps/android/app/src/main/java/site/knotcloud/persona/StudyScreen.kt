@@ -203,14 +203,7 @@ internal fun StudyDetails(study: Study, state: StudyState, overview: StudyOvervi
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("距初试 ${overview.daysUntilExam} 天", style = MaterialTheme.typography.headlineMedium)
           Text("初试 ${overview.plan.examDate} · 连续学习 ${overview.streakDays} 天", style = MaterialTheme.typography.bodyMedium)
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((key, label) in listOf("foundation" to "基础", "reinforcement" to "强化", "sprint" to "冲刺")) {
-              val active = overview.plan.stage == key
-              FilterChip(active, { if (!active) study.stage(key) }, { Text(label) }, enabled = state.ready,
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = colors.surface),
-                leadingIcon = if (active) {{ Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) }} else null)
-            }
-          }
+          StageNavigation(overview.plan, state.ready, study::stage, Modifier.fillMaxWidth())
         }
       }
     }

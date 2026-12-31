@@ -65,12 +65,12 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 | POST /todos/:id/state · POST /todos/:id/project | POST /todos/:id/state · POST /todos/:id/project | reason 加 status 或 projectId，null 解除项目关联，返回 {eventId,todo} |
 | 复用上述两个 POST | PATCH /todos/:id · PATCH /todos/:id/project | 前者仅 reason 加 status、projectId 二选一，后者仅 reason 加 projectId |
 | GET /calendar | GET /calendar · GET /calendar/tags | 日历 from、to → {events,tags,timeZone}。M 省略范围默认前 30 天到后 90 天。W 从日历读标签，M 可单读 {tags} |
-| GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | 统一智能提醒投影、单条动作（dismiss/snooze/mute）与偏好设置；Windows 与 Android 均可读写，Tauri 来源允许访问 M 侧三条提醒路径，全量 `Cache-Control: no-store` |
+| GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | GET /reminders · POST /reminders/:key/action · PUT /reminders/preferences | 统一智能提醒投影、单条动作（dismiss/snooze/mute）与偏好设置；Windows 与 Android 均可读写，Tauri 来源允许访问 M 侧提醒及出行路径，全量 `Cache-Control: no-store` |
 | POST /calendar/events · POST /calendar/events/bulk | POST /calendar/events · POST /calendar/events/bulk | 单条 title、tagId、schedule、reminder? 等 → 201 {event}。批量 {events} 1–104 项，同事务、同 seriesId → 201 {events} |
 | PATCH、DELETE /calendar/events/:id | PATCH、DELETE /calendar/events/:id | version 加变更字段或删除范围 scope，版本冲突 409 |
 | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | POST /calendar/tags · PATCH、DELETE /calendar/tags/:id | 创建 label、tone、sortOrder?，更新带 version，均返回 {tag}。删除须 version、不同且有效的 fallbackTagId，返回 movedEventCount 等 |
-| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。返回 dayCutoffHour=3、实际 currentStudyDate 与 `vocabPlan`（零上游请求，与 `GET /study/vocab-plan` 共享 `autoCompletion`、`tracks` 及 `lexiconBreakdown`），streakDays 自动合并墨墨达标或 ≥15 分钟打卡日并按学习日去重。计划修改返回 {plan} |
-| GET、PUT /study/vocab-plan | GET、PUT /study/vocab-plan | 200 `{config,todayPlan}`，支持 `?refresh=1`，两端与 Tauri 均支持 PUT 预检。`mode` 恒为 5 种枚举之一（停用时 `enabled:false` + `mode:"unconfigured"` + `dataStatus:"disabled"`）；`todayPlan` 附带 `tracks`（含高中 3500 / 纯考研词结构化实测计数）与 `lexiconBreakdown`。详见[英语一自动词汇规划与结算](study-plan.md#英语一自动词汇规划与结算) |
+| GET /study/overview · PATCH /study/plan | GET /study/overview · PATCH /study/plan | 先读概览初始化四科，date、weekStart 可选。返回 dayCutoffHour=3、实际 currentStudyDate 与 `vocabPlan`（零上游请求，与 `GET /study/vocab-plan` 共享 `autoCompletion`、`tracks` 及 `lexiconBreakdown`），streakDays 自动合并墨墨达标或 ≥15 分钟打卡日并按学习日去重。计划修改返回 {plan}。计划增量字段 `stages/stageId/autoStage` 与旧 `stage` 并存，读写规则见[共享阶段导航](study-plan.md#共享阶段导航) |
+| GET、PUT /study/vocab-plan | GET、PUT /study/vocab-plan | 200 `{config,todayPlan}`，支持 `?refresh=1`，两端与 Tauri 均支持 PUT 预检。`mode` 恒为 5 种枚举之一（停用时 `enabled:false` + `mode:"unconfigured"` + `dataStatus:"disabled"`）；`todayPlan` 附带 `tracks`（含高中 3500 / 纯考研词结构化实测计数）与 `lexiconBreakdown`。进度变化、过期、失败或明细不全时按 `dataStatus`、`degraded` 和原采样时间显示，禁止按新鲜达标解释。详见[英语一自动词汇规划与结算](study-plan.md#英语一自动词汇规划与结算) |
 | POST /study/subjects · PATCH /study/subjects/:id | POST /study/subjects · PATCH /study/subjects/:id | 新增 201、修改 200，返回 {subject}。进度和分钟均为整数 |
 | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | GET /study/outline?subjectId=... · PUT /study/subjects/:id/outline | 200 {subjectId,activationState,nodes,progress,needsReview}，整科写支持 replace 和 merge |
 | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | POST /study/outline/nodes · PATCH、DELETE /study/outline/nodes/:id | 201/200 {node}，删除 200 {id,deleted}。详见[三步大纲](study-plan.md#科目聚焦与三步大纲) |
@@ -110,7 +110,7 @@ W = `/api`，M = `/api/mobile/v1`，表中路径分别拼接对应前缀，标�
 
 ## Windows 管理入口
 
-以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study、reminders（`/reminders`、`/reminders/preferences`、`/reminders/:key/action`）和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置、调度与提醒偏好 PUT。没有设备管理、脚本上传、进程或发布管理权限。
+以下后缀同时挂 W 和 M，成功 200。M 要求已认证设备记录 platform=windows，Android 访问新增管理路由 403 `{"error":"windows_required"}`，保留学习与脱敏 status。平台头、请求体、UA 和 Origin 都不能改变已配对设备权限。配对码须仅交给可信设备。原生请求可无 Origin。浏览器来源 `http://tauri.localhost` 仅可访问下列 M 管理路径及 M 的 pair、token/refresh、session/revoke、health、study、reminders（`/reminders`、`/reminders/preferences`、`/reminders/:key/action`、`/reminders/weather`、`/reminders/weather/preferences`）和已开放项目路径，OPTIONS 204 允许 Authorization、Content-Type 和相应方法，包括配置、调度与提醒偏好 PUT。没有设备管理、脚本上传、进程或发布管理权限。
 
 | 两端方法及后缀 | 请求与响应摘要 |
 | --- | --- |
@@ -407,9 +407,59 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 
 仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
 
+## 个人知识库
+
+根路径 `/api/mobile/v1/knowledge`。沿用配对设备 Bearer、撤销和禁止缓存规则，同一 Persona 实例的设备共享个人库，工作区由服务端数据目录决定。客户端不能指定其他用户、数据库或文件路径。Windows 的 Tauri 来源可访问以下接口和只读 `GET /api/mobile/v1/life/videos`。旧客户端无需改动。
+
+| 操作 | 请求和结果 |
+| --- | --- |
+| 列表 | `GET /items?q=&categoryId=&tag=&date=` 返回 `{items:Card[],categories:Category[]}`。可选条件取交集。分类包含后代，字符串 null 表示待整理。标签精确匹配。date 为归档时刻所属的上海 03:00 学习日 YYYY-MM-DD。无查询按归档倒序，有查询按离线文字匹配排序。 |
+| 主动归档 | `POST /items` 传 url 或 videoId，二者同时提供须对应同一视频。可附可编辑字段和 extract。首次 201，重复 200，均回 `{item:Card,created:boolean}`。重复直接返回已有资料，保留编辑且不采集。 |
+| 查看与编辑 | `GET /items/{id}` 或 `PATCH /items/{id}` 返回 `{item:Card}`。PATCH 必须传当前 revision，可修改 title、content、note、tags、categoryId，或传 extract 重试。 |
+| 删除与导出 | `DELETE /items/{id}?revision=当前版本` 成功 204。过期编辑或删除返回 409，请重读。`GET /items/{id}/markdown` 返回 UTF-8 text/markdown 附件。 |
+| 分类 | `POST /categories` 传 `{name,parentId}`，`PATCH /categories/{id}` 传其中一项或两项，均回 200 `{category:Category}`。禁止成环。`DELETE /categories/{id}` 回 204，直属资料转待整理并增加版本，子分类上移一级。 |
+| 提问 | `POST /ask` 传 `{question:string}`（最多 512 字符），回 `{answer:string,sources:{id,title,url,quote}[]}`。仅引用正文或字幕中的连续原文。无依据时明确提示且 sources 为空。 |
+
+```ts
+type Category = { id: string, name: string, parentId: string | null }
+type Card = {
+  id: string, revision: number, url: string, videoId: string | null,
+  source: "bilibili" | "douyin" | "web", title: string, content: string, note: string,
+  summary: string, points: string[], tags: string[], categoryId: string | null,
+  status: "link" | "ready" | "failed", createdAt: string, updatedAt: string
+}
+```
+
+时间为 UTC ISO，缺失文本为空串，待整理及顶层父分类用 null。未知输入字段忽略。请求体上限 512 KiB，网址 2048 字符，标题 200，正文 100000，批注 10000，标签最多 20 个、每个 40 字符，分类名 80，查询词 200。无效输入 400，超大请求 413，已删除或不存在 404。
+
+默认只保存用户提供的内容。仅用户本次明确同意提取公开页面时传 `extract:true`，只在缺正文时调用[网页与字幕提取](../../apps/persona/src/application/knowledge/extract/README.md)。视频只接受公开 WebVTT（直接提供或静态页面同源字幕轨）。失败或未取得正文时保留链接并标记 failed，POST 或 PATCH 响应顶层附可选 `reason:string` 供当次展示，可手动补录。原因不进入摘要、搜索和归档。link 表示未形成摘要，ready 表示已有离线摘录。链接、简介和标题不能代替正文生成摘要。编辑正文重算摘要与要点，已有正文不会被网络重试替换。详细能力见[离线分析说明](../../apps/persona/src/application/knowledge/insight/README.md)。
+
+视频沿用下文待看的身份规则。按身份动态关联 videoId，归档、编辑或删除资料不改变待看和提醒。网页以 HTTP(S) 规范地址去重，移除常见跟踪参数及普通片段，保留路由片段和文章参数。客户端须按不可信纯文本展示，打开原链接由本人触发。隔离验收运行 `npm.cmd run contract:knowledge`。
+
+## 生活事项与待看
+
+以下路径相对 `/api/mobile/v1`，依靠现有配对设备 Bearer，设备共享同一个 Persona 实例的个人数据，不接受客户端指定用户。使用本机原生请求，响应禁止缓存。服务端不主动访问任何视频站点。
+
+| 操作 | 请求和结果 |
+| --- | --- |
+| 确认生活事项 | `POST /todos` 只传 `{lifeKind,dueDate,requestId}`。类别限 `message / parcel / meal / departure / bill / reading`，日期为 YYYY-MM-DD。服务端生成固定标题。请求标识为不含原文的小写 UUID 或 64 位小写十六进制，手动快捷项使用 `daily` 按初始日期归并。同类别同键重放返回当前状态，变更初始参数返回 409。首次 201、重复 200，均返回 `{todo,eventId,created}`，待办含 `life_kind`。 |
+| 顺延 | `POST /todos/:id/defer` 传 `{from,dueDate}`，必须是当前开放生活待办、匹配原日期且新日期更晚。追加不可变审计，原位改期。成功 200 返回 `{todo,eventId}`，状态或原日期过期返回 409，请重读。完成沿用 `/state`。 |
+| 晚间回顾 | `GET /reviews/daily?date=YYYY-MM-DD&lifeDate=YYYY-MM-DD` 可按需附带 `life:{date,completed,deferred}`。仅生活回顾按上海 03:00 切日。 |
+| 列表 | `GET /life/videos` 返回 `{items:VideoItem[]}`。 |
+| 保存 | `POST /life/videos` 直接传 VideoDraft，首次 201、重复 200，均返回 `{item,created}`。同一视频不覆盖、不自动恢复。 |
+| 修改 | `PATCH /life/videos/:id` 传当前 `revision` 和至少一个 `title / purpose / remindAt / status` 字段，返回 200 `{item}`。省略时间保持，显式 null 取消。过期版本 409 须重读，非法 400，缺失 404。 |
+
+VideoDraft 为 `{platform:"bilibili"|"douyin",url,title,purpose:"study"|"leisure",remindAt:string|null}`。名称为 1–200 字的非敏感内容，时间为 UTC ISO 8601（Z），客户端按上海时区显示。VideoItem 另有 UUID `id`、`videoKey`、`status:"pending"|"done"`、从 1 开始的 `revision` 和 UTC `completedAt`（未完成为 null）。仅支持官方 HTTPS 视频路径，B 站按 `bilibili:BV号:p整数` 保留大小写，默认 P1，时间定位 t 不影响身份。抖音按 `douyin:数字ID`。短链 `b23.tv` 和 `v.douyin.com` 使用 `short:` 加去跟踪、去片段、去尾斜线的完整地址，保留路径大小写，不展开跳转，不保证长短链互认。
+
+待看不复制为另一个待办或日程。未完成且有提醒时刻的记录投影为 `todo` 来源，受待办开关、全局开关和免打扰控制，目标路由 `/`。通知只显示通用文案。改期、取消、完成停止旧投影，显式恢复沿用原时间或同时指定新时间，修改名称和用途保留原提醒状态。各设备按现有同步周期撤下旧投影，离线时无法保证立即撤消。
+
+本人确认的微信待办复用 `life_kind=message`，含 `reminder_time`（上海 HH:MM），顺延保留时刻，提醒仅用通用标题。本人原消息、附件、凭据均不通过上述接口接收。
+
+设备还可通过 `GET /reminders/weather` 读取配置状态、近期实况、昼夜预报和下一次建议出发。通过 `GET /reminders/weather/preferences` 读取 `{settings,calendar}`，用 `PUT` 传完整 settings 并取得同结构响应。包含 `weatherEnabled,walkingEnabled,city,origin,bufferMinutes,places`，默认两项关闭。城市为手选编码，步行使用用户录入的固定坐标。出发提醒启用后，列表 GET 和日程、课表动作可按需查询高德与维护派生排程，沿用原来源的提醒键、免打扰和动作，开课后不会补发旧出发提示。时间、绑定和失败回退详见[天气与步行](../../apps/persona/src/application/life/weather/README.md)。
+
 ## 统一智能提醒（Web / Windows / Android 共享契约）
 
-Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确定性提醒投影、状态与偏好接口，全部响应固定返回 `Cache-Control: no-store`。**Windows 与 Android 配对设备均拥有完整读写权限**（不受管理面 `windows_required` 限制）。M 必须提供单个有效配对 Bearer（缺失、无效、过期或吊销返回 `401`），不受信任的浏览器 Origin 返回 `403`；W 复用工作台网关与 `PERSONA_ALLOWED_ORIGINS` 并拒绝设备 Bearer 与 `http://tauri.localhost`（`403`）。Tauri 仅可通过 `M` 访问 `/reminders`（`GET`）、`/reminders/:key/action`（`POST`）和 `/reminders/preferences`（`PUT`）及对应 `OPTIONS` 预检。
+Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确定性提醒投影、状态与偏好接口，全部响应固定返回 `Cache-Control: no-store`。**Windows 与 Android 配对设备均拥有完整读写权限**（不受管理面 `windows_required` 限制）。M 必须提供单个有效配对 Bearer（缺失、无效、过期或吊销返回 `401`），不受信任的浏览器 Origin 返回 `403`；W 复用工作台网关与 `PERSONA_ALLOWED_ORIGINS` 并拒绝设备 Bearer 与 `http://tauri.localhost`（`403`）。Tauri 仅可通过 `M` 访问 `/reminders`（`GET`）、`/reminders/:key/action`（`POST`）、`/reminders/preferences`（`PUT`）、`/reminders/weather`（`GET`）和 `/reminders/weather/preferences`（`GET, PUT`）及对应 `OPTIONS` 预检。
 
 ### 接口摘要
 
@@ -440,7 +490,7 @@ Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确�
    }
    ```
 
-   七类 `sourceKind` 与路由：`calendar`（`/calendar`，全天用 `start_date` 拼 key）、`todo`（`/plan?tab=actions`）、`study_block`（`/study`）、`timetable`（`/study`，含取消与调课）、`vocab_checkin`（`/study`，`!checkedInToday` 时提醒「墨墨今日还未打卡」，打卡立即消失）、`sleep_cutoff`（`/study`，默认 `01:00` 次日凌晨提醒「到达停笔就寝时间，收尾薄弱词准备休息」）、`orca_needs_you`（`/plan?tab=projects`，`fireAt = item.updatedAt || snapshot.generatedAt` 稳定回退）。详细口径见[管理与统一提醒契约](management.md#统一智能提醒wm-共享)。
+   七类 `sourceKind` 与路由：`calendar`（`/calendar`，全天用 `start_date` 拼 key）、`todo`（待办 `/plan?tab=actions`，待看 `/`）、`study_block`（`/study`）、`timetable`（`/study`，含取消与调课）、`vocab_checkin`（`/study`，`!checkedInToday` 时提醒「墨墨今日还未打卡」，打卡立即消失）、`sleep_cutoff`（`/study`，默认 `01:00` 次日凌晨提醒「到达停笔就寝时间，收尾薄弱词准备休息」）、`orca_needs_you`（`/plan?tab=projects`，`fireAt = item.updatedAt || snapshot.generatedAt` 稳定回退）。详细口径见[管理与统一提醒契约](management.md#统一智能提醒wm-共享)。
 
 2. **`POST /reminders/:key/action`**
    - 客户端应对 `:key` 单路径段执行一次 `encodeURIComponent`（服务端准确执行一次 `decodeURIComponent`，支持冒号、`%2F`、`+08:00` / `%2B08%3A00`，非法编码返回 `400 {"error":"invalid_reminder_key"}`）。
@@ -465,7 +515,7 @@ Web（`W = /api`）与配对设备（`M = /api/mobile/v1`）共用同一套确�
 
 Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile v1 必须使用单个有效设备 Bearer，缺失、无效、撤销均返回 401，不回退 Web。两端学习接口 no-store。概览首次初始化四科。两端支持 `POST /study/blocks/:id/carryover` 与 `POST /study/carryover/reschedule`，相对路径分别加 /api 和 /api/mobile/v1。详见[动作、响应和冲突规则](study-plan.md#弹性补学)。时间盒按 date 归属，dayOffset 为实际开始日期相对 date 的天数（0 或 1）。统计使用 durationMinutes，冲突看实际起止。建议背词节奏仅供展示。
 
-`GET /api/study/maimemo` 与 `GET /api/mobile/v1/study/maimemo` 均支持 `?refresh=1`。概览冷启动时 maimemo 仅有 carryover，不读凭据文件或等待上游，客户端另发专用 GET，刷新后概览附带内存结果。墨墨始终指当前学习日，与概览 date 参数无关。专用 GET 成功和业务降级均 HTTP 200。
+`GET /api/study/maimemo` 与 `GET /api/mobile/v1/study/maimemo` 均支持 `?refresh=1`。概览冷启动时 maimemo 仅有 carryover，不读凭据文件或等待上游，客户端另发专用 GET，刷新后概览附带内存结果。墨墨始终指当前学习日，与概览 date 参数无关。专用 GET 成功和业务降级均 HTTP 200。跨学习日或切换配置的在途请求返回 409 configuration_changed。进度与诊断按采样开始顺序更新同一进度缓存。
 
 - configured 表示读到非空凭据，source 为 db、env 或 none，优先级及管理权限见[服务拓扑契约](management.md)。未配置时 status=unconfigured，progress、fetchedAt、errorMessage 为 null。
 - status=ok 时 errorMessage 为 null。finished、total、studyTimeMs 为非负整数，remaining 最低为 0，completionPercent 四舍五入到整数、最高 100、总量为零时为 0。studyMinutes 为毫秒除 60000 后四舍五入。fetchedAt 是最近成功的 UTC ISO 时间。
@@ -526,14 +576,14 @@ Web 使用既有受保护网关和可信 Origin，不接受设备凭据。Mobile
 
 ### 落地口径
 
-- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海学习日隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 03:00 余词口径。诊断明细不落盘。
+- 每次按 DB 优先、MAIMEMO_API_TOKEN 兜底。凭据摘要、配置修订及上海学习日隔离内存快照与在途请求。完整结果缓存 90 秒，命中时 cached=true、stale=false。强刷跳过 TTL，同一在途请求合并。成功读取的进度复用现有每日快照与 03:00 余词口径。原始响应不落盘，仅保存派生快照与有证据的规范词头。
 - Today 对外保持 GET。后端只读调用墨墨 POST JSON RPC，默认路径前缀为 `https://open.maimemo.com/open/api/v1/memo/study/`。get_study_progress 发送空对象，取 progress 或直接返回的三个字段。get_today_items 取 today_items，query_study_records 取 records，两者均传空 voc_ids、spellings 和 limit=1000。记录默认 as_count=false，标签缺失或记录不完整时在预算内用 tags=["STICKING"] 和 as_count=true 补查 count。三路均优先读取 data，缺失或为 null 时读取外层。
-- 官方 SDK 1.3.1 未声明 offset。仅在响应明确提供 next_offset 或回显 offset 时续页，按 voc_id 去重。满页无法确认完整性、重复、缺行或仅有非零计数而无明细时提示 partial。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
-- 按 voc_id 去重，保留首条有效记录。重复、无效行、缺页、页数截断、总量或完成数不一致、今日词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
+- 官方 SDK 1.3.1 未声明 offset。仅在响应明确提供 next_offset 或回显 offset 时续页，按 voc_id 去重。满页无法确认完整性、缺行或仅有非零计数而无明细时提示 partial。一次诊断限 8 秒、进度外合计 16 页。进度、配置测试与诊断每次发出前共用 SQLite 滑动窗口，同凭据 10 秒 20 次、60 秒 40 次、5 小时 2000 次，含失败、强刷和分页，窗口左开右闭。
+- 按 voc_id 去重，保留首条有效记录。安全去重后仍覆盖完成数且仅未完成词缺记录时不降级。无效行、缺页、页数截断、无法覆盖完成数或已完成词缺关联均标 status=partial、partial=true、errorMessage=墨墨数据不完整，仅供参考，cached 和 stale 为 false。只统计有效行，缺关联词计入今日汇总但不分批，预计到期和顽固词数可能低估，不缓存为完整结果。
 - finished、total 来自 progress，studyMinutes 为 study_time 毫秒除以 60000 后四舍五入。is_new 区分新增和复习。未完成按首次未答和已答拆分。整体和按 add_date 精确时刻升序的各批均以 WELL_FAMILIAR、FAMILIAR、VAGUE、FORGET 四类首次回答之和作分母，前两类合计为熟词，后两类合计为真生词。未答不入分母，分母零时两率为零。熟词率 ≥65% 为 screening，真生词密度 ≥65% 且 WELL_FAMILIAR 占已答 <5% 为 high_density，其余 mixed。
 - D 为 asOf 所在的上海学习日（03:00 换日），上游 next_study_date 仍按其上海公历日期归桶，排除超过 365 天的 WELL_FAMILIAR。next3Days 补齐明日起三天，累计分别覆盖 D+1 至 D+3 和 D+1 至 D+7。优先判 avalanche_risk（前三天任一天 ≥250 或今日未完成复习词 ≥250），先停新保复习。其次判 watch（七天任一天 ≥150，包括后四天 ≥250，或今日真生词 >100，或 screening 后任一批真生词密度 ≥65%，或部分数据），其余 safe。
 - 从当日模糊、忘记及未完成词中以词缀和不规则词族启发式匹配，按组大小和字母顺序取最多八组，每组 2–3 词，允许空数组。建议 level 为 info、watch 或 alert。诊断与建议均由 TypeScript 计算，不调用模型。
-- 响应附带确定性 `lexiconBreakdown`（与 `GET /study/vocab-plan` 的 `todayPlan.lexiconBreakdown` 及 `GET /study/overview` 的 `vocabPlan.lexiconBreakdown` 严格同构），内置两份可溯源大纲纯词头并静态编译进产物（高中 `highschool-3500.txt` 3,674 词来自 MIT 许可的 `skywind3000/ECDICT` `gk` 标签；考研 `kaoyan-5500.txt` 5,523 词来自 CC BY-NC-SA 4.0 许可的 `exam-data/NETEMVocabulary` 主词表；两表交集 3,053 词优先归入 `highschool_3500`，纯考研差集 `kaoyanCore.lexiconTotal` 为 2,470）。仅持久化账户维度已达熟悉或完成的高中/纯考研规范词头至 `study_vocab_mastered_words`，不落盘拓展词或私密内容，同 OIDC 账户轮换保留、换账号隔离。详见[大纲词表分类、累计掌握与编译保障](study-plan.md#大纲词表分类累计掌握与编译保障)。
+- 响应附带确定性 `lexiconBreakdown`（与 `GET /study/vocab-plan` 的 `todayPlan.lexiconBreakdown` 及 `GET /study/overview` 的 `vocabPlan.lexiconBreakdown` 严格同构），内置两份可溯源大纲纯词头并静态编译进产物（高中 `highschool-3500.txt` 3,674 词来自 MIT 许可的 `skywind3000/ECDICT` `gk` 标签；考研 `kaoyan-5500.txt` 5,523 词来自 CC BY-NC-SA 4.0 许可的 `exam-data/NETEMVocabulary` 主词表；两表交集 3,053 词优先归入 `highschool_3500`，纯考研差集 `kaoyanCore.lexiconTotal` 为 2,470）。仅持久化账户维度已达熟悉或完成的高中/纯考研规范词头至 `study_vocab_mastered_words`，不落盘拓展词或私密内容，同 OIDC 账户轮换保留、换账号隔离。兼容字段 `cumulativeMastered` 表示累计熟悉或已完成（仅含已记录，规范词头去重）。仅以带时区、可归属此前学习日的逐词上次熟悉反馈补记熟悉，无法覆盖的历史保持未知。详见[大纲词表分类、累计掌握与编译保障](study-plan.md#大纲词表分类累计掌握与编译保障)。
 - 仅可信个人会话按本轮墨墨速度、背词进度、复习压力或高中 3500 / 纯考研词分轨与累计掌握等线索按需开放 `get_maimemo_diagnosis({})`。工具按不可信引用提供紧凑数据（含与 `GET /study/maimemo/diagnosis` 同构的 `lexiconBreakdown`（`highschool3500` / `kaoyanCore` / `extended`），严格控在 1500 字符预算内且不截断 JSON），普通聊天和 get_workspace_status 的 all 不读取诊断。自定义端点和 Hermes 不开放。只有实际提供时，双端聊天 POST、重放及 sync 的 injectedMemories 才可含 `{"tier":"study","id":"maimemo-diagnosis","label":"墨墨背词诊断"}`，按固定 id 与 label 复核。查询不可用时不添加引用。
 
 离线验收使用 `node apps/persona/scripts/sync-wordlists.mjs --check`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/lexicon-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/maimemo-oidc-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/vocab-plan-contract.ts`、`node apps/persona/scripts/run-contract.mjs apps/persona/src/application/reminders-contract.ts` 与 `npm.cmd run contract:api`。

@@ -46,11 +46,17 @@ import {
 import { shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "@/features/workspace/followUpApi"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
+import { LifeReview, LifeVideos, useLifeDay } from "@/features/life/LifeTodos"
+import { LocalReview } from "@/features/life/LocalReview"
+import { KnowledgeEntry } from "@/features/knowledge-library/KnowledgeLibrary"
+import { RUNTIME_WORK_CHANGED_EVENT } from "@/features/workspace/runtimeWorkApi"
 
 export function AiReviewPage() {
   const [todayKey, setTodayKey] = useState(() => toLocalDateKey(new Date()))
   const [selectedDate, setSelectedDate] = useState(() => toLocalDateKey(new Date()))
   const userPinnedDateRef = useRef(false)
+  const studyDay = useLifeDay()
+  const lifeDate = studyDay && (selectedDate === todayKey ? studyDay : selectedDate)
 
   useLocalNow((nextDateKey) => {
     setTodayKey(nextDateKey)
@@ -98,7 +104,7 @@ export function AiReviewPage() {
     const seq = ++requestSeqRef.current
     setLoading(true)
     try {
-      const next = await fetchDailyReview(targetDate, { limit: 50 })
+      const next = await fetchDailyReview(targetDate, { limit: 50, lifeDate })
       if (seq !== requestSeqRef.current) return
       setReview(next)
       setUnavailable(false)
@@ -111,7 +117,7 @@ export function AiReviewPage() {
         setLoading(false)
       }
     }
-  }, [])
+  }, [lifeDate])
 
   useEffect(() => {
     setSummaryNotice("")
@@ -131,11 +137,13 @@ export function AiReviewPage() {
     window.addEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
     window.addEventListener(MEMORY_OVERVIEW_CHANGED_EVENT, onExternalRefresh)
     window.addEventListener(STUDY_DATA_CHANGED_EVENT, onExternalRefresh)
+    window.addEventListener(RUNTIME_WORK_CHANGED_EVENT, onExternalRefresh)
     return () => {
       window.removeEventListener(CAPTURES_CHANGED_EVENT, onExternalRefresh)
       window.removeEventListener(MEMORY_PROPOSALS_CHANGED_EVENT, onExternalRefresh)
       window.removeEventListener(MEMORY_OVERVIEW_CHANGED_EVENT, onExternalRefresh)
       window.removeEventListener(STUDY_DATA_CHANGED_EVENT, onExternalRefresh)
+      window.removeEventListener(RUNTIME_WORK_CHANGED_EVENT, onExternalRefresh)
     }
   }, [selectedDate, loadReview, loadOverview])
 
@@ -511,6 +519,10 @@ export function AiReviewPage() {
           ) : null}
 
           <div className="review-card-scroll review-summary-scroll" aria-live="polite">
+            {lifeDate && <KnowledgeEntry date={lifeDate} />}
+            {lifeDate && <LocalReview studyDate={lifeDate} />}
+            {!unavailable && studyDay && lifeDate && <LifeReview review={review?.life} date={lifeDate} today={studyDay} />}
+            {lifeDate && <LifeVideos reviewDate={lifeDate} />}
             {loading && !review ? (
               <p className="today-empty">加载中…</p>
             ) : unavailable ? (

@@ -319,6 +319,69 @@ CREATE TABLE IF NOT EXISTS todos (
 CREATE INDEX IF NOT EXISTS idx_todos_status_due
   ON todos(status, due_date ASC, created_at DESC);
 
+-- A Persona database is single-owner. All paired clients share a video identity.
+CREATE TABLE IF NOT EXISTS life_videos (
+  id TEXT PRIMARY KEY,
+  video_key TEXT NOT NULL UNIQUE,
+  platform TEXT NOT NULL CHECK (platform IN ('bilibili','douyin')),
+  url TEXT NOT NULL,
+  title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 200),
+  purpose TEXT NOT NULL CHECK (purpose IN ('study','leisure')),
+  remind_at TEXT,
+  completed_at TEXT,
+  revision INTEGER NOT NULL DEFAULT 1,
+  reminder_revision INTEGER NOT NULL DEFAULT 1,
+  event_id TEXT NOT NULL REFERENCES events(id)
+);
+
+-- Same single-owner boundary as life_videos. No client-supplied tenant or file paths.
+CREATE TABLE IF NOT EXISTS knowledge_categories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  parent_id TEXT REFERENCES knowledge_categories(id) CHECK(parent_id <> id)
+);
+CREATE INDEX IF NOT EXISTS knowledge_parent ON knowledge_categories(parent_id);
+
+CREATE TABLE IF NOT EXISTS knowledge_items (
+  id TEXT PRIMARY KEY,
+  source_key TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('web','bilibili','douyin')),
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  note TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  points TEXT NOT NULL,
+  tags TEXT NOT NULL,
+  category_id TEXT REFERENCES knowledge_categories(id),
+  status TEXT NOT NULL CHECK(status IN ('link','ready','failed')),
+  revision INTEGER NOT NULL CHECK(revision > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT,
+  archive_pending INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS knowledge_source ON knowledge_items(source_key) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS knowledge_created ON knowledge_items(created_at DESC) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS knowledge_pending ON knowledge_items(id) WHERE archive_pending = 1;
+
+-- Separate from memory_search. Trigrams support unsegmented Chinese substrings.
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_search USING fts5(
+  id UNINDEXED, title, url, content, note, summary, tags, tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS knowledge_insert AFTER INSERT ON knowledge_items WHEN NEW.deleted_at IS NULL BEGIN
+  INSERT INTO knowledge_search VALUES(NEW.id, NEW.title, NEW.url, NEW.content, NEW.note, NEW.summary, NEW.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS knowledge_update
+AFTER UPDATE OF title,content,note,summary,tags,deleted_at ON knowledge_items BEGIN
+  DELETE FROM knowledge_search WHERE id = OLD.id;
+  INSERT INTO knowledge_search SELECT NEW.id, NEW.title, NEW.url, NEW.content, NEW.note, NEW.summary, NEW.tags
+    WHERE NEW.deleted_at IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS knowledge_delete AFTER DELETE ON knowledge_items BEGIN
+  DELETE FROM knowledge_search WHERE id = OLD.id;
+END;
+
 CREATE TABLE IF NOT EXISTS profile (
   id TEXT PRIMARY KEY,
   pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
@@ -777,7 +840,8 @@ CREATE TABLE IF NOT EXISTS study_plans (
   stage TEXT NOT NULL DEFAULT 'foundation' CHECK(stage IN ('foundation','reinforcement','sprint')),
   daily_target_minutes INTEGER NOT NULL DEFAULT 360 CHECK(daily_target_minutes BETWEEN 0 AND 1440),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  stage_schedule TEXT
 );
 
 CREATE TABLE IF NOT EXISTS study_subjects (

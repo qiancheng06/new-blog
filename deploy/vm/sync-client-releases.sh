@@ -5,7 +5,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   sync-client-releases.sh <staging_dir> <target_releases_dir>
-  sync-client-releases.sh --staging-dir <dir> --target-dir <dir>
+  sync-client-releases.sh --staging-dir <dir> --target-dir <dir> [--request publish|rollback|joint <android_version_or_empty> <windows_version_or_empty>]
 EOF
   exit 2
 }
@@ -13,9 +13,19 @@ EOF
 staging_dir=""
 target_dir=""
 positional=()
+operation=""
+declare -A requested=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --request)
+      [[ $# -ge 4 && ( "$2" == publish || "$2" == rollback || "$2" == joint ) ]] || usage
+      [[ -n "$3" || -n "$4" ]] || usage
+      operation="$2"
+      requested[android]="$3"
+      requested[windows]="$4"
+      shift 4
+      ;;
     --staging-dir)
       [[ $# -ge 2 ]] || usage
       staging_dir="$2"
@@ -327,6 +337,9 @@ PY
 
 # Phase 1: Validate all present platforms before mutating target_dir.
 platforms_to_publish=()
+declare -A sources=()
+declare -A old_files=()
+declare -A old_versions=()
 declare -A validated_file_name=()
 declare -A validated_version=()
 declare -A validated_version_code=()
@@ -335,9 +348,21 @@ declare -A validated_sha256=()
 
 for platform in android windows; do
   platform_staging="$staging_dir/$platform"
-  if [[ ! -e "$platform_staging" ]]; then
+  if [[ -n "$operation" ]]; then
+    expected="${requested[$platform]}"
+    if [[ -z "$expected" ]]; then
+      [[ ! -e "$platform_staging" ]] || { echo "Unexpected $platform artifact" >&2; exit 1; }
+      continue
+    fi
+    [[ "$expected" =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] || usage
+    expected_code=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
+    if [[ "$operation" == rollback ]]; then
+      platform_staging="$target_dir/.history/$platform/$expected"
+    fi
+  elif [[ ! -e "$platform_staging" ]]; then
     continue
   fi
+  sources[$platform]="$platform_staging"
   if [[ ! -d "$platform_staging" ]]; then
     echo "ERROR: staging path is not a directory: $platform_staging" >&2
     exit 1
@@ -350,6 +375,42 @@ for platform in android windows; do
     exit 1
   fi
 
+  if [[ -n "$operation" ]]; then
+    if [[ "${fields[1]}" != "$expected" || "${fields[2]}" != "$expected_code" ]]; then
+      echo "Unexpected $platform version or versionCode" >&2
+      exit 1
+    fi
+    live="$target_dir/$platform"
+    highest=0
+    if [[ -e "$live/manifest.json" ]]; then
+      if current="$(validate_platform_staging "$platform" "$live")"; then
+        mapfile -t previous <<< "$current"
+        [[ "${previous[1]}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+        highest="${previous[2]}"
+        old_files[$platform]="${previous[0]}"
+        old_versions[$platform]="${previous[1]}"
+      elif [[ "$operation" != rollback ]]; then
+        exit 1
+      else
+        echo "Restoring $platform without archiving corrupt live files" >&2
+      fi
+    fi
+    # Devices may still run a withdrawn build. Never reuse its versionCode.
+    for archive in "$target_dir/.history/$platform"/*; do
+      [[ -d "$archive" && "${archive##*/}" =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] || continue
+      archived_code=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
+      if (( archived_code > highest )); then highest="$archived_code"; fi
+    done
+    if [[ "$operation" != rollback && "$highest" -ge "$expected_code" ]]; then
+      if [[ "$operation" == joint ]]; then
+        echo "Keeping $platform (joint version $expected is not newer than versionCode $highest)"
+        continue
+      fi
+      echo "Refusing non-increasing $platform release" >&2
+      exit 1
+    fi
+  fi
+
   platforms_to_publish+=("$platform")
   validated_file_name["$platform"]="${fields[0]}"
   validated_version["$platform"]="${fields[1]}"
@@ -359,6 +420,7 @@ for platform in android windows; do
 done
 
 if [[ ${#platforms_to_publish[@]} -eq 0 ]]; then
+  if [[ "$operation" == joint ]]; then exit 0; fi
   echo "ERROR: no supported platform directories (android, windows) found under $staging_dir" >&2
   exit 1
 fi
@@ -381,7 +443,7 @@ fi
 shopt -s nullglob
 
 for platform in "${platforms_to_publish[@]}"; do
-  platform_staging="$staging_dir/$platform"
+  platform_staging="${sources[$platform]}"
   target_platform_dir="$target_dir/$platform"
   file_name="${validated_file_name[$platform]}"
   version="${validated_version[$platform]}"
@@ -404,6 +466,17 @@ for platform in "${platforms_to_publish[@]}"; do
   chmod 0644 -- "$active_tmp_dir/$file_name" "$active_tmp_dir/manifest.json"
   if [[ "$(id -u)" -eq 0 ]]; then
     chown 1000:1000 -- "$active_tmp_dir/$file_name" "$active_tmp_dir/manifest.json" 2>/dev/null || true
+  fi
+
+  # Keep the original manifest and bytes together, outside the live catalog.
+  if [[ -n "${old_files[$platform]:-}" ]]; then
+    history="$target_dir/.history/$platform"
+    archive="$history/${old_versions[$platform]}"
+    if [[ ! -e "$archive" ]]; then
+      mkdir -p -- "$history" "$active_tmp_dir/archive"
+      cp -- "$target_platform_dir/manifest.json" "$target_platform_dir/${old_files[$platform]}" "$active_tmp_dir/archive/"
+      mv -T -- "$active_tmp_dir/archive" "$archive"
+    fi
   fi
 
   # Atomic rename on the same filesystem: publish binary first, then manifest.json.

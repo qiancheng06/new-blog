@@ -720,7 +720,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                     />
                   </div>
                 ) : (
-                  <div className="system-list">
+                  <div className="system-scheduler-fallback">
                     {snapshot.schedulers.map((scheduler) => (
                       <div key={scheduler.id} className="system-list-row">
                         <div>
@@ -760,64 +760,48 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                   </button>
                 </header>
 
-                {!queueExpanded ? (
-                  <div className="system-queues-compact-strip">
-                    {snapshot.queues.map((queue) => (
-                      <span key={queue.id} className={`system-queue-chip tone-${queue.tone}`}>
-                        <strong>{formatQueueLabel(queue.id)}</strong>
-                        <span>
+                <div className="system-queue-summaries">
+                  {snapshot.queues.map((queue) => (
+                    <div key={queue.id} className="system-queue-summary">
+                      <div className="system-queue-counts">
+                        <strong>{queueExpanded ? queue.label : formatQueueLabel(queue.id)}</strong>
+                        <span className={`system-badge tone-${queue.tone}`}>
                           {queue.pending === null && queue.failed === null
                             ? "未上报"
-                            : `待 ${queue.pending ?? 0} / 败 ${queue.failed ?? 0}`}
+                            : `待执行 ${queue.pending ?? 0} · 失败 ${queue.failed ?? 0}`}
                         </span>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="system-queues-expanded">
-                    <div className="system-list">
-                      {snapshot.queues.map((queue) => (
-                        <div key={queue.id} className="system-list-row">
-                          <div>
-                            <strong>{queue.label}</strong>
-                            {queue.detail ? <small>{queue.detail}</small> : null}
-                          </div>
-                          <div className="system-queue-row-right">
-                            <span className={`system-badge tone-${queue.tone}`}>
-                              {queue.pending === null && queue.failed === null
-                                ? "未上报"
-                                : `待 ${queue.pending ?? 0} / 败 ${queue.failed ?? 0}`}
-                            </span>
-                            {(queue.failed ?? 0) > 0 ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="system-mini-btn"
-                                  disabled={queueBusyKey !== ""}
-                                  onClick={() => void handleRetryQueue(queue.id, { all: true })}
-                                >
-                                  <RotateCcw size={11} aria-hidden="true" />
-                                  <span>批量重试</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="system-mini-btn danger"
-                                  disabled={queueBusyKey !== ""}
-                                  onClick={() => setPendingQueueClear({
-                                    queue: queue.id,
-                                    label: `${queue.label}全部失败记录`,
-                                  })}
-                                >
-                                  <Trash2 size={11} aria-hidden="true" />
-                                  <span>清理失败</span>
-                                </button>
-                              </>
-                            ) : null}
-                          </div>
+                      </div>
+                      {queueExpanded && (queue.failed ?? 0) > 0 ? (
+                        <div className="system-queue-row-right">
+                          <button
+                            type="button"
+                            className="system-mini-btn"
+                            disabled={queueBusyKey !== ""}
+                            onClick={() => void handleRetryQueue(queue.id, { all: true })}
+                          >
+                            <RotateCcw size={11} aria-hidden="true" />
+                            <span>批量重试</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="system-mini-btn danger"
+                            disabled={queueBusyKey !== ""}
+                            onClick={() => setPendingQueueClear({
+                              queue: queue.id,
+                              label: `${queue.label}全部失败记录`,
+                            })}
+                          >
+                            <Trash2 size={11} aria-hidden="true" />
+                            <span>清理失败</span>
+                          </button>
                         </div>
-                      ))}
+                      ) : null}
                     </div>
+                  ))}
+                </div>
 
+                {queueExpanded ? (
+                  <div className="system-queues-expanded">
                     <div className="system-queue-failures-box">
                       <div className="system-queue-filter-bar" role="group" aria-label="按队列筛选失败明细">
                         {QUEUE_FILTER_OPTIONS.map((opt) => {
@@ -886,8 +870,8 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                                 <div className="system-queue-failure-head">
                                   <span className="system-queue-tag">{formatQueueLabel(item.queue)}</span>
                                   <strong>{formatQueueKindLabel(item.kind)}</strong>
-                                  <span className="system-queue-error-code">{formatQueueFailureError(item.errorMessage)}</span>
                                 </div>
+                                <span className="system-queue-error-code">{formatQueueFailureError(item.errorMessage)}</span>
                                 <small className="system-queue-failure-meta">
                                   尝试 {item.attempts} 次
                                   {item.updatedAt ? ` · ${formatEventTime(item.updatedAt)}` : ""}
@@ -925,7 +909,7 @@ function SystemWorkspaceInner({ initialTab = "overview" }: { initialTab?: System
                       )}
                     </div>
                   </div>
-                )}
+                ) : null}
               </section>
             </div>
 
