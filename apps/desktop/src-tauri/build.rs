@@ -9,6 +9,7 @@ fn main() {
         "desktop_api_request",
         "desktop_maimemo_quick_refresh",
         "desktop_open_video_url",
+        "desktop_open_knowledge_article",
         "desktop_weread",
         "desktop_check_update",
         "desktop_download_and_install_update",

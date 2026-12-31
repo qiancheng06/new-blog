@@ -24,7 +24,7 @@ import java.time.LocalTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VideoSheet(videos: Videos, now: Instant, paired: Boolean) {
+internal fun VideoSheet(videos: Videos, now: Instant, paired: Boolean, archive: (VideoDraft, String?) -> Unit) {
   val state by videos.state.collectAsState()
   if (!state.open) return
   val colors = MaterialTheme.colorScheme
@@ -58,7 +58,7 @@ internal fun VideoSheet(videos: Videos, now: Instant, paired: Boolean) {
           }
           if (state.draft != null) {
             key(state.link?.key) {
-              VideoPreview(videos, state, now, Modifier.weight(1f).verticalScroll(rememberScrollState()))
+              VideoPreview(videos, state, now, Modifier.weight(1f).verticalScroll(rememberScrollState()), archive)
             }
           }
         }
@@ -120,7 +120,8 @@ private fun VideoList(videos: Videos, state: VideoState, now: Instant, modifier:
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VideoPreview(videos: Videos, state: VideoState, now: Instant, modifier: Modifier) {
+private fun VideoPreview(videos: Videos, state: VideoState, now: Instant, modifier: Modifier,
+  archive: (VideoDraft, String?) -> Unit) {
   val draft = state.draft ?: return
   val item = state.editing
   val link = state.link ?: return
@@ -166,6 +167,9 @@ private fun VideoPreview(videos: Videos, state: VideoState, now: Instant, modifi
         OutlinedButton({ videos.postpone() }, enabled = enabled) { Text("延后 15 分钟") }
         Button(videos::complete, enabled = enabled) { Text("看完了") }
       }
+    }
+    OutlinedButton({ archive(draft, item?.id) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
+      Text(if (item == null) "预览并存入知识库" else "转存知识库")
     }
     Spacer(Modifier.height(4.dp))
   }

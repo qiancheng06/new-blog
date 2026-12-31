@@ -10,6 +10,7 @@ import { confirmLifeTodo, lifeDay, lifeDueDate, lifeTitles } from "./lifeTodoApi
 import styles from "./life.module.css"
 import { VideoInbox } from "./videos"
 import { videoApi } from "./videoApi"
+import { KnowledgeEntry } from "../knowledge-library/KnowledgeLibrary"
 
 export function useLifeDay() {
   const { isDesktop } = useDesktopSession()
@@ -63,7 +64,7 @@ export function LifeVideos({ reviewDate }: { reviewDate?: string }) {
   const shortcut = useLifeShortcut("video")
   if (!session?.paired) return null
   return <VideoInbox key={JSON.stringify([session.apiBaseUrl, session.deviceId])} api={videoApi} date={reviewDate}
-    reviewOnly={Boolean(reviewDate)} shortcut={shortcut.enabled} />
+    reviewOnly={Boolean(reviewDate)} shortcut={shortcut.enabled} knowledge={KnowledgeEntry} />
 }
 
 export function LifeQuickAdd({ today, onSaved }: { today: string; onSaved: (message: string) => void }) {

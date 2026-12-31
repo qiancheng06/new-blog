@@ -407,6 +407,35 @@ W 为 `/api`，M 为 `/api/mobile/v1`。两端在 `personal:main` 和 `personal:
 
 仓库根目录的 `npm.cmd run contract:mobile` 使用独立 SQLite 和本机临时端口，覆盖旧库迁移、配对、轮换、撤销、Windows 与 Android 多设备及 Web 隔离、路由权限、写入审计、隐私、头像与临时 Vault 归档。客户端对接还可参考 [HTTP 冒烟测试](api-smoke-test.md)。
 
+## 个人知识库
+
+根路径 `/api/mobile/v1/knowledge`。沿用配对设备 Bearer、撤销和禁止缓存规则，同一 Persona 实例的设备共享个人库，工作区由服务端数据目录决定。客户端不能指定其他用户、数据库或文件路径。Windows 的 Tauri 来源可访问以下接口和只读 `GET /api/mobile/v1/life/videos`。旧客户端无需改动。
+
+| 操作 | 请求和结果 |
+| --- | --- |
+| 列表 | `GET /items?q=&categoryId=&tag=&date=` 返回 `{items:Card[],categories:Category[]}`。可选条件取交集。分类包含后代，字符串 null 表示待整理。标签精确匹配。date 为归档时刻所属的上海 03:00 学习日 YYYY-MM-DD。无查询按归档倒序，有查询按离线文字匹配排序。 |
+| 主动归档 | `POST /items` 传 url 或 videoId，二者同时提供须对应同一视频。可附可编辑字段和 extract。首次 201，重复 200，均回 `{item:Card,created:boolean}`。重复直接返回已有资料，保留编辑且不采集。 |
+| 查看与编辑 | `GET /items/{id}` 或 `PATCH /items/{id}` 返回 `{item:Card}`。PATCH 必须传当前 revision，可修改 title、content、note、tags、categoryId，或传 extract 重试。 |
+| 删除与导出 | `DELETE /items/{id}?revision=当前版本` 成功 204。过期编辑或删除返回 409，请重读。`GET /items/{id}/markdown` 返回 UTF-8 text/markdown 附件。 |
+| 分类 | `POST /categories` 传 `{name,parentId}`，`PATCH /categories/{id}` 传其中一项或两项，均回 200 `{category:Category}`。禁止成环。`DELETE /categories/{id}` 回 204，直属资料转待整理并增加版本，子分类上移一级。 |
+| 提问 | `POST /ask` 传 `{question:string}`（最多 512 字符），回 `{answer:string,sources:{id,title,url,quote}[]}`。仅引用正文或字幕中的连续原文。无依据时明确提示且 sources 为空。 |
+
+```ts
+type Category = { id: string, name: string, parentId: string | null }
+type Card = {
+  id: string, revision: number, url: string, videoId: string | null,
+  source: "bilibili" | "douyin" | "web", title: string, content: string, note: string,
+  summary: string, points: string[], tags: string[], categoryId: string | null,
+  status: "link" | "ready" | "failed", createdAt: string, updatedAt: string
+}
+```
+
+时间为 UTC ISO，缺失文本为空串，待整理及顶层父分类用 null。未知输入字段忽略。请求体上限 512 KiB，网址 2048 字符，标题 200，正文 100000，批注 10000，标签最多 20 个、每个 40 字符，分类名 80，查询词 200。无效输入 400，超大请求 413，已删除或不存在 404。
+
+默认只保存用户提供的内容。仅用户本次明确同意提取公开页面时传 `extract:true`，只在缺正文时调用[网页与字幕提取](../../apps/persona/src/application/knowledge/extract/README.md)。视频只接受公开 WebVTT（直接提供或静态页面同源字幕轨）。失败或未取得正文时保留链接并标记 failed，POST 或 PATCH 响应顶层附可选 `reason:string` 供当次展示，可手动补录。原因不进入摘要、搜索和归档。link 表示未形成摘要，ready 表示已有离线摘录。链接、简介和标题不能代替正文生成摘要。编辑正文重算摘要与要点，已有正文不会被网络重试替换。详细能力见[离线分析说明](../../apps/persona/src/application/knowledge/insight/README.md)。
+
+视频沿用下文待看的身份规则。按身份动态关联 videoId，归档、编辑或删除资料不改变待看和提醒。网页以 HTTP(S) 规范地址去重，移除常见跟踪参数及普通片段，保留路由片段和文章参数。客户端须按不可信纯文本展示，打开原链接由本人触发。隔离验收运行 `npm.cmd run contract:knowledge`。
+
 ## 生活事项与待看
 
 以下路径相对 `/api/mobile/v1`，依靠现有配对设备 Bearer，设备共享同一个 Persona 实例的个人数据，不接受客户端指定用户。使用本机原生请求，响应禁止缓存。服务端不主动访问任何视频站点。

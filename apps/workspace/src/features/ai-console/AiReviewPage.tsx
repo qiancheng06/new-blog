@@ -48,6 +48,7 @@ import { MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "@/fe
 import { useLocalNow } from "@/features/workspace/useLocalNow"
 import { LifeReview, LifeVideos, useLifeDay } from "@/features/life/LifeTodos"
 import { LocalReview } from "@/features/life/LocalReview"
+import { KnowledgeEntry } from "@/features/knowledge-library/KnowledgeLibrary"
 import { RUNTIME_WORK_CHANGED_EVENT } from "@/features/workspace/runtimeWorkApi"
 
 export function AiReviewPage() {
@@ -518,6 +519,7 @@ export function AiReviewPage() {
           ) : null}
 
           <div className="review-card-scroll review-summary-scroll" aria-live="polite">
+            {lifeDate && <KnowledgeEntry date={lifeDate} />}
             {lifeDate && <LocalReview studyDate={lifeDate} />}
             {!unavailable && studyDay && lifeDate && <LifeReview review={review?.life} date={lifeDate} today={studyDay} />}
             {lifeDate && <LifeVideos reviewDate={lifeDate} />}

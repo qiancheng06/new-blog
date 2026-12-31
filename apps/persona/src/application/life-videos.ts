@@ -19,7 +19,7 @@ export class VideoError extends Error {
   }
 }
 
-function identify({ platform, url }: z.infer<typeof draft>) {
+export function identifyVideo({ platform, url }: Pick<VideoItem, "platform" | "url">) {
   // Validate the authority and raw path before URL normalization can resolve dot segments.
   const parts = /^https:\/\/([a-z0-9.]+)(\/[^?#\s\\]*)(?:\?([^#]*))?(?:#.*)?$/i.exec(url)
   if (!parts) throw new VideoError()
@@ -74,7 +74,7 @@ export function saveVideo(input: unknown) {
   const parsed = draft.safeParse(input)
   if (!parsed.success) throw new VideoError()
   const { platform, title, purpose, remindAt } = parsed.data
-  const { url, videoKey } = identify(parsed.data)
+  const { url, videoKey } = identifyVideo(parsed.data)
   if (unsafeDisplayText(url)) throw new VideoError()
   validateTitle(title, videoKey)
   return withImmediateTransaction(() => {
