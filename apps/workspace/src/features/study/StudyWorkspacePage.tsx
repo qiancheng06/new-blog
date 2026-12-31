@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Clock3,
   Flame,
   Link2,
@@ -1444,6 +1445,17 @@ export function StudyWorkspacePage() {
             </button>
           )
         })}
+        <button
+          type="button"
+          className="study-secondary-tab"
+          role="tab"
+          disabled
+          aria-selected={false}
+          title="暂未开放"
+        >
+          <ClipboardList size={12.5} aria-hidden="true" />
+          <span>真题与模考</span>
+        </button>
       </div>
 
       <div
