@@ -777,7 +777,8 @@ CREATE TABLE IF NOT EXISTS study_plans (
   stage TEXT NOT NULL DEFAULT 'foundation' CHECK(stage IN ('foundation','reinforcement','sprint')),
   daily_target_minutes INTEGER NOT NULL DEFAULT 360 CHECK(daily_target_minutes BETWEEN 0 AND 1440),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  stage_schedule TEXT
 );
 
 CREATE TABLE IF NOT EXISTS study_subjects (

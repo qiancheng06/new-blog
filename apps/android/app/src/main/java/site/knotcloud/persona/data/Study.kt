@@ -164,7 +164,7 @@ internal class Study(private val scope: CoroutineScope, private var api: StudyAp
     ui.value.dates?.let { show(it, refresh = true) }
   }
 
-  fun stage(value: String) = perform { patchPlan(StageChange(value)); null }
+  fun stage(change: StageChange) = perform { patchPlan(change); null }
 
   fun carry(block: PendingBlock, action: CarryAction) {
     if (ui.value.overview?.pending?.blocks?.contains(block) != true) return

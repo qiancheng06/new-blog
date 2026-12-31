@@ -59,9 +59,12 @@ interface StudyApi {
   suspend fun generate(@Body request: GenerateRequest): GeneratedSchedule
 }
 
+@Serializable data class StudyStage(val id: String, val name: String, val startDate: String? = null)
+
 @Serializable data class StudyPlan(
   val id: String, val title: String, val examYear: Int, val examDate: String, val stage: String,
   val dailyTargetMinutes: Int, val targetSchool: String? = null, val targetMajor: String? = null,
+  val stages: List<StudyStage>? = null, val stageId: String? = null, val autoStage: Boolean = false,
 )
 
 @Serializable data class StudySubject(
@@ -128,7 +131,10 @@ interface StudyApi {
   val rescheduled: List<CarryReceipt>, val unplaced: List<Unplaced>,
 )
 
-@Serializable data class StageChange(val stage: String)
+@Serializable data class StageChange(
+  val stage: String? = null, val stageId: String? = null,
+  val stages: List<StudyStage>? = null, val autoStage: Boolean? = null,
+)
 @Serializable data class ActivationChange(val activationState: String)
 @Serializable data class PlanResponse(val plan: StudyPlan)
 @Serializable data class SubjectResponse(val subject: StudySubject)

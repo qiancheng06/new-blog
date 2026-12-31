@@ -2,6 +2,10 @@
 
 Today 使用 Tauri 2 和 WebView2 加载随安装包发布的 Workspace 静态页面。应用标识为 `site.knotcloud.persona.workspace`。设备配对、Mobile v1 请求、会话存储和 NSIS 更新由 Rust 处理。业务数据与鉴权仍由 Persona 服务端负责，桌面端不需要服务端密钥、SQLite 或 Vault。
 
+## 考研阶段导航
+
+静态导出的 `/study/` 在倒计时旁展示阶段节点，翡翠绿圆环与名称指示当前阶段。点击或键盘选择后立即保存并暂停按日期定位。铅笔入口可增删阶段、改名和调整开始日期，首次填写日期默认启用自动定位。Android 刷新后读取同一计划。旧服务仅显示三个固定阶段。沿用现有 Mobile v1 请求桥和窗口权限。
+
 ## 打包与启动
 
 [tauri.conf.json](src-tauri/tauri.conf.json) 的 `frontendDist` 固定为 `../frontend`。仓库里的 [index.html](frontend/index.html) 只提示如何导出，保留可拖动的标题栏和窗口按钮。正式构建需在一次性构建目录中，先将 **apps/workspace/out/ 的内容**完整复制到 **apps/desktop/frontend/**，包括根 `index.html`、路由 HTML、`_next/` 和公共资源。不要多套一层 `out`，也不要提交导出物。页面应使用同源静态资源和页内确认框，关闭 PWA 注册、外部登录跳转和直接 API fetch。

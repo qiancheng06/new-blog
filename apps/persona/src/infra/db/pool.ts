@@ -59,6 +59,7 @@ export function initializeDb(): void {
     }
     const newOutline = !queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='study_outline_nodes'")
     _db.exec(sql)
+    ensureColumn("study_plans", "stage_schedule", "TEXT")
     const newState = ensureColumn("study_subjects", "activation_state",
       "TEXT NOT NULL DEFAULT 'active' CHECK(activation_state IN ('active','planned','completed'))")
     ensureColumn("study_blocks", "outline_node_id", "TEXT REFERENCES study_outline_nodes(id)")
@@ -238,7 +239,7 @@ function rebuildMemorySearchIndex(): void {
 }
 
 function ensureColumn(
-  tableName: "maimemo_config" | "study_blocks" | "study_subjects" | "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
+  tableName: "study_plans" | "maimemo_config" | "study_blocks" | "study_subjects" | "analysis_jobs" | "projects" | "working_state" | "profile" | "topics" | "timeline_events" | "memory_proposals" | "conversation_jobs" | "background_jobs" | "daily_notes" | "calendar_events" | "workspace_history_migrations" | "mobile_devices",
   columnName: string,
   definition: string,
 ): boolean {

@@ -59,6 +59,33 @@ export async function verifyStudy(port: number, token?: string) {
   assert.deepEqual(initial, again)
   assert.equal(queryOne("SELECT count(*) AS n FROM study_plans").n, 1)
   assert.equal(queryOne("SELECT count(*) AS n FROM events WHERE type='study_initialized'").n, 1)
+  assert.equal(initial.plan.autoStage, false)
+  assert.equal(initial.plan.stageId, "foundation")
+  const defaults = initial.plan.stages
+  assert.deepEqual(defaults.map((s: any) => s.name), ["基础", "强化", "冲刺"])
+  const custom = [{ ...defaults[0], name: "打底" }, { id: "extra", name: "精读", startDate: "2000-01-01" },
+    { ...defaults[2], startDate: "2999-01-01" }]
+  await call("/study/plan", "PATCH", { stages: custom, autoStage: true })
+  const shared = (await admin(view)).plan
+  assert.deepEqual(shared.stages, custom)
+  assert.equal(shared.stageId, "extra")
+  assert.equal(shared.stage, "reinforcement")
+  const postponed = custom.map(row => row.id === "extra" ? { ...row, startDate: "2998-01-01" } : row)
+  await admin("/study/plan", "PATCH", { stages: postponed })
+  assert.equal((await call(view)).plan.stageId, "foundation")
+  await admin("/study/plan", "PATCH", { stageId: "sprint" })
+  assert.equal((await call(view)).plan.autoStage, false)
+  assert.equal((await call(view)).plan.stageId, "sprint")
+  await call("/study/plan", "PATCH", { stage: "foundation" })
+  assert.equal((await admin(view)).plan.stageId, "foundation")
+  await call("/study/plan", "PATCH", { stageId: "extra" })
+  await admin("/study/plan", "PATCH", { stages: defaults })
+  assert.equal((await call(view)).plan.stageId, "reinforcement")
+  for (const invalid of [{ stages: [] }, { stages: custom.slice().reverse() }, { stageId: "gone" },
+    { stages: [defaults[0], defaults[0]] }, { stages: [{ id: "x", name: "  " }] }]) {
+    await call("/study/plan", "PATCH", invalid, 400)
+  }
+  await call("/study/plan", "PATCH", { stage: "foundation" })
   assert.equal(initial.plan.targetSchool, null)
   assert.equal(initial.plan.targetMajor, null)
   assert.equal(initial.plan.dailyTargetMinutes, 360)
