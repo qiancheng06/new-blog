@@ -15,6 +15,7 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import site.knotcloud.persona.BuildConfig
+import site.knotcloud.persona.video.VideoApi
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
@@ -166,7 +167,8 @@ internal class MobileClient(session: Session, val device: RequestDevice) {
       when {
         request.method == "GET" -> reads
         request.url.encodedPath.endsWith("/orca/commands") ||
-          endpoint == StudyApi::class.java || endpoint == ReminderApi::class.java -> freshWrites
+          endpoint == StudyApi::class.java || endpoint == ReminderApi::class.java ||
+          endpoint == VideoApi::class.java -> freshWrites
         else -> writes
       }.newCall(request)
     })

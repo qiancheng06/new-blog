@@ -1,9 +1,12 @@
 package site.knotcloud.persona.video
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Test
 import retrofit2.HttpException
@@ -33,6 +36,7 @@ class VideoApiTest {
   private fun MockWebServer.expect(method: String, expected: String? = null) {
     val request = takeRequest()
     assertEquals(method, request.method)
+    if (method != "GET") assertEquals("Video writes must start on a fresh connection", 0, request.sequenceNumber)
     assertEquals(if (method == "PATCH") "$path/$id" else path, request.path)
     assertEquals("Bearer test-access", request.getHeader("Authorization"))
     val body = request.body.readUtf8()
@@ -44,6 +48,9 @@ class VideoApiTest {
     MockWebServer().use { server ->
       val api = server.api()
       val item = item(1, "示例课程", null)
+      server.reply(200, """{"items":[]}""")
+      assertTrue(api.videos().items.isEmpty())
+      server.expect("GET")
       server.reply(201, """{"item":$item,"created":true}""")
       val saved = api.saveVideo(draft)
       assertTrue(saved.created)
@@ -59,6 +66,28 @@ class VideoApiTest {
       server.reply(200, """{"items":[$item]}""")
       assertEquals(saved.item, api.videos().items.single())
       server.expect("GET")
+      assertEquals(4, server.requestCount)
+    }
+  }
+
+  @Test fun lostPatchResponseReadsBackCommittedRevisionWithoutReplaying() = runBlocking {
+    MockWebServer().use { server ->
+      var syncs = 0
+      val videos = Videos(this, server.api()) { syncs++ }
+      server.reply(200, """{"items":[${item(1, "示例课程", null)}]}""")
+      videos.open(requireNotNull(parseVideoLink(url)))
+      withTimeout(5000) { videos.state.first { !it.busy } }
+      server.expect("GET")
+      val at = "2027-01-02T11:00:00Z"
+      server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+      server.reply(200, """{"items":[${item(2, "示例课程", at)}]}""")
+      videos.postpone(java.time.Instant.parse("2027-01-02T10:45:00Z"))
+      val state = withTimeout(5000) { videos.state.first { !it.busy } }
+      assertEquals(2, state.editing?.revision)
+      assertEquals(at, state.draft?.remindAt)
+      server.expect("PATCH", """{"revision":1,"remindAt":"$at"}""")
+      server.expect("GET")
+      assertEquals(1, syncs)
       assertEquals(3, server.requestCount)
     }
   }
