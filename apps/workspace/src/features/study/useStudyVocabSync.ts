@@ -141,8 +141,14 @@ export function createStudyVocabSync(
     const diagnosis = complete || (detail?.status === "unconfigured" && inactive) ? detail : null
     const lastDiagnosis = diagnosis ? diagnosis.asOf : state.lastDiagnosis
 
+    // The parallel overview may have read SQLite before the first live plan
+    // recorded a check-in. Only the overview decides whether a day qualifies.
+    const mayHaveCheckedIn = kind !== "saved" && today && !today.stale && !today.cached && auto &&
+      (auto.completed || auto.studyMinutes >= 15 || (auto.maimemoTotalWords != null &&
+        auto.maimemoTotalWords > 0 && auto.finishedWords >= auto.maimemoTotalWords))
+
     commit({
-      day, revision: state.revision + Number(recheck),
+      day, revision: state.revision + Number(Boolean(recheck || mayHaveCheckedIn)),
       plan: error ? null : plan, legacy: error ? null : legacy,
       diagnosis: error ? null : diagnosis, lastDiagnosis, lastSuccess, error, refreshing: false, loading: false,
     })

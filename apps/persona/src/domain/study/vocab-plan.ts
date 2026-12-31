@@ -918,7 +918,7 @@ function buildLocalVocabPlanInput(account: string, currentStudyDate: string): Pl
   // Keep an entire sample together. Newer independent totals are available
   // through /maimemo but cannot re-date an old queue or certify its counts.
   const sample = persisted?.asOf ? persisted : null
-  const asOf = sample?.asOf ?? snapshot?.updated_at ?? checkin?.updated_at ?? null
+  const asOf = sample?.asOf ?? null
   const studyTimeMs = sample?.studyTimeMs ?? snapshot?.study_time_ms ?? checkin?.study_time_ms ?? 0
   const mismatch = sample && snapshot && snapshot.updated_at >= sample.asOf! &&
     (snapshot.finished !== sample.finished || snapshot.total !== sample.total || snapshot.study_time_ms !== sample.studyTimeMs)

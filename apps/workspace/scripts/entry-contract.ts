@@ -9333,6 +9333,8 @@ assert(
       && overviewWithVocab.vocabPlan !== null
       && overviewWithVocab.vocabPlan.checkedInToday === true
       && overviewWithVocab.vocabPlan.checkedInDays === 14
+      && !overview.includes("checkin?.checkedInDays")
+      && overview.includes("data-vocab-checked-in-days={streakDays}")
       && overviewWithVocab.vocabPlan.autoCompletion.percent === 68
       && overviewLegacy !== null
       && overviewLegacy.vocabPlan === null

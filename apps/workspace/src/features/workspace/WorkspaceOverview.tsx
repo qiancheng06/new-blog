@@ -1515,7 +1515,7 @@ function OverviewStudyStrip({
             const hasActivePlan = vocab.plan?.config.enabled && vocabPlan?.mode !== "unconfigured"
             const auto = hasActivePlan ? vocabPlan?.autoCompletion : null
             const barPercent = vocab.percent
-            const streakDays = overview?.streakDays || checkin?.checkedInDays || 0
+            const streakDays = overview?.streakDays ?? 0
             const mode = vocab.warning ? "stale" : vocabPlan ? vocabPlan.dataStatus : fallback.mode
             const toneClass = vocabPlanBadge ? `tone-${vocabPlanBadge.tone}` : vocab.warning ? "tone-review" : "tone-muted"
             const modeLabel = vocabPlanBadge?.label ?? "墨墨背单词"
@@ -1553,7 +1553,7 @@ function OverviewStudyStrip({
                     {streakDays > 0 ? (
                       <span
                         className="today-vocab-streak-badge"
-                        data-vocab-checked-in-days={checkin?.checkedInDays ?? streakDays}
+                        data-vocab-checked-in-days={streakDays}
                       >
                         连卡 {streakDays} 天
                       </span>

@@ -849,4 +849,16 @@ async function verifyVocabSync(token: string) {
   assert.equal(coldFailure.dataStatus, "error")
   assert.equal(coldFailure.asOf, null)
   await overview(coldFailure)
+
+  // An independent total is not a successful plan sample.
+  mock.timers.tick(10_000)
+  await configure()
+  scenario = { finished: 0, total: 61, studyTimeMs: 300000, words: queue, records: [] }
+  assert.equal((await call(progress)).status, "ok")
+  scenario.status = 503
+  const totalsOnly = await plan()
+  assert.equal(totalsOnly.dataStatus, "error")
+  assert.equal(totalsOnly.asOf, null)
+  assert.equal(totalsOnly.cached, false)
+  await overview(totalsOnly)
 }

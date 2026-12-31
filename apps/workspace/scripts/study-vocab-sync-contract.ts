@@ -19,11 +19,14 @@ export async function checkStudyVocabSync(example: VocabPlanResponse) {
       return plan
     }
     const before = snapshot()
+    before.todayPlan.cached = false
+    before.todayPlan.autoCompletion.studyMinutes = 16
     assert.equal(studyDay(), "2026-12-31")
     assert.equal(formatStudySample(before.todayPlan.asOf!), "2027-01-01 02:59")
     const first = owner.load()
     requests.shift()!.resolve(before)
     await first
+    assert.equal(state.revision, 1, "the first live plan may have qualified after the overview read")
     assert.equal(state.lastSuccess, before.todayPlan.asOf)
     now += 1000
     assert.equal(studyDay(), "2027-01-01")

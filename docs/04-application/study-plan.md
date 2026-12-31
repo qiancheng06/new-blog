@@ -421,7 +421,7 @@ targetDate 默认当前学习日，手动指定时段则默认按开始时间归
 
 `GET /study/vocab-plan` 复用深度诊断单飞与 90 秒缓存，避免重复拉取 `get_study_progress` 或超额请求；`GET /study/overview` 的 `vocabPlan` 与 `GET /study/vocab-plan` 的 `todayPlan` **共用同一计算函数（`computeVocabTodayPlan`）、同一上海 03:00 学习日与同一账户隔离数据源**。每次诊断完成后在同一事务内按 `(account, date)` 持久化精简快照表 `study_vocab_plan_snapshots`，`GET /study/overview` 仅读取本地 SQLite 与内存缓存、绝不发起上游请求；在相同数据下，两接口（Web `/api` 与 Mobile `/api/mobile/v1`）的 `autoCompletion.percent`、`totalPlannedWords`、`remainingWords`、`estimatedRemainingMinutes`、`maimemoTotalWords`、`maimemoFinishedWords` 逐项严格相等，且在强刷、进程重启、跨 03:00 切日、旧快照回退与切换账户后均不分叉、不泄漏。
 
-- `asOf` 为这轮采样开始时刻。独立进度与诊断并发时，先发后到的旧进度复用更新的结果，已被新结果取代的在途诊断返回 409，客户端可重新读取。配置变更或跨日的响应不得写入当前快照、打卡或累计。
+- `asOf` 为这轮计划采样开始时刻。仅有独立总量或打卡记录时为 `null`，客户端不得把这些记录的更新时间显示为上次成功采样。独立进度与诊断并发时，先发后到的旧进度复用更新的结果，已被新结果取代的在途诊断返回 409，客户端可重新读取。配置变更或跨日的响应不得写入当前快照、打卡或累计。
 - 独立进度的完成数、总量或毫秒数变化后，`maimemo` 提供新总量，计划保留原样本及原采样时间并标记 `stale`，直到重新取得匹配的明细。完整快照超过 90 秒也按过期处理。失败保留当天已有样本并记录失败状态，部分结果保留有效行并标记 `partial`。两者都不能命中健康缓存，普通读取可重新采样。只有总量或打卡记录的旧库按降级展示。
 - 即使概览按历史 `date` 查询，`vocabPlan.currentStudyDate` 和 `checkedInToday` 仍对应当前上海学习日。历史查询的学习块、连续天数保持查询日口径。
 
