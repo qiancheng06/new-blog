@@ -1,36 +1,32 @@
-# 本机分卡账本试用
+# Android 本机分卡账本
 
-当前作为独立源码目录交付，默认应用和正式清单不变。试用使用原项目的 Compose、PersonaTheme 和财务业务代码。仅在预览构建中提供 `fixtures`，其中取件为接口空壳，解析器只接受 `demo.*` 下的少量自造动账句式。示例从这些通知经过解析、核对与手动确认生成，退出即丢弃，不能说明真实银行通知覆盖率。
+从 Tools → 本机账本进入待核对页。配对用户可从 Settings → 账本隐私直接管理权限。未配对只可试用内存示例，退出后丢弃，不能开启通知读取。示例和正式页面都使用应用中的解析规则。fixtures 目录的旧替身、清单和独立 Activity 不进应用或测试。
+
+## 应用接入
+
+- app/build.gradle.kts 已加入 finance/src/main 和 finance/src/test。PersonaApplication.onCreate 创建唯一 FinanceRoute 并交给 PickupRoutes.installFinance，冷启动时也安装。FinanceScreen 与唯一的 PickupListener 共用它。取件和账本各自开关，系统授权覆盖两路。撤权后开关关闭，再次授权需手动启用。
+- 仅对 bankPackages 中的候选银行声明五个精确 queries。包名仅用于缩小候选范围。首次使用由用户核实来源，确认银行和当前安装包单签名 SHA-256，后续事件逐条比对。没有厂商证书目录，签名变更、无法核实、微信或支付宝应用通知不接收。未验证任何实际银行。
+- Pairing 在收到有效回执后、断开在清理旧数据前，通过 PersonaApplication.changeAccount 同步调用 finance.invalidate()。Session.save 或 Session.clear 释放会话锁后，在 finally 中执行 finance.gateChanged，即使变更失败也重新核对。普通令牌刷新不切换账户。来源、开关和清除操作同样在修改前失效。取件路由先验证事件代次才允许读取正文，账本回调和写入前再次检查权限、当前账户和代次。
+- 会话按 Session.calendarKey() 的服务器地址和设备标识分区。每个分区使用独立 AndroidKeyStore AES-GCM 密钥，密文在 noBackupFilesDir 下原子替换。切换前要彻底删除请先清除账本。清除只销毁当前分区密钥及数据，不改变取件开关。停收设置写入失败后本进程保持停收，应重试保存。
 
 ## 本地验证
 
-在 `apps/android` 使用 JDK 17、SDK 35 和已缓存依赖。仅对 Debug 使用预览脚本。
+在 apps/android 使用 JDK 17、SDK 35、已缓存的依赖和已校验的 OCR 原件。
 
 ```powershell
-.\gradlew.bat --offline -I finance/preview.gradle :app:testDebugUnitTest --tests 'site.knotcloud.persona.finance.*' :app:assembleDebug
+.\gradlew.bat --offline :app:testDebugUnitTest :app:assembleDebug
 ```
 
-预览包名为 `site.knotcloud.persona.financepreview`，唯一启动页是本机账本示例，未注册通知监听。进入后可从「未归卡」选卡、分类、确认，在「分卡账本」点卡查看明细。点「疑似重复」选择合并，在「已处理」拆分或撤销。「隐私」展示独立授权、来源和清除操作。试用不会跳到系统授权页面。
+使用空白隔离模拟器，在 Tools 打开示例，选「未归卡」补充卡片、分类并确认，查看「分卡账本」，在「已处理」撤销或拆分。返回后重新打开应复原。通知联测只用合成数据，不在个人设备执行，不投递真实通知。
 
-可选的无设备 Compose 验证使用已缓存的 Robolectric 4.14.1 和 Android 15 测试运行时。将已核验的 `android-all-instrumented-15-robolectric-12650502-i7.jar` 放入本地 `build/probe`，执行以下命令。输出在 `app/build/finance`，只包含示例。运行时、截图与 APK 不提交。
+可选的 Robolectric 4.14.1 测试需本地 build/probe 中预置已核验的 android-all-instrumented-15-robolectric-12650502-i7.jar。下列命令启用 render 和 integration 的测试源码，不替换应用清单、服务或规则。渲染结果写入 app/build/finance。
 
 ```powershell
 $sdk = (Resolve-Path build/probe).Path
 .\gradlew.bat --offline -I finance/preview.gradle "-PfinanceSdk=$sdk" :app:testDebugUnitTest --tests 'site.knotcloud.persona.finance.*'
 ```
 
-## 正式接入边界
-
-1. 引入同一基线的 `finance.rules` 和唯一的 `pickup.PickupListener`，取件须含支持代次失效的 `PickupRoutes`。在上面的无设备命令加 `-PfinanceIntegrated`，会排除全部替身与示例清单，附加 `integration` 中的合成签名、权限和分流联测。正式接入只把 `finance/src/main` 和 `finance/src/test` 分别加入 app 的 main、test Kotlin 源集，如下所示。正常构建无需预览脚本。
-
-   ```kotlin
-   android.sourceSets["main"].java.srcDir("../finance/src/main")
-   android.sourceSets["test"].java.srcDir("../finance/src/test")
-   ```
-2. Application 创建一个进程共享的 `FinanceRoute(applicationContext)`，交给 `PickupRoutes.installFinance(route)`。同一实例用于今日、设置或复盘的二级页面 `FinanceScreen(route, state.calendarKey, onBack, privacy = true/false)`。未配对只打开内存示例。实际设置使用 Android 8+ 的通知访问状态，拒绝时仍可手工核对已保存记录。
-3. 保留取件的唯一清单入口。Android 11+ 只为 `bankPackages` 中支持的包声明逐项 `<queries><package android:name="…" /></queries>`，不查询整个应用列表。包名只是候选，正式发布前逐项核实。用户自主选择已安装的应用、确认关联银行和当前签名，单签名 SHA-256 绑定。首次信任依赖用户核对安装来源，未内置银行权威证书目录。签名不符或无法读取均停收，不接微信或支付宝应用。
-4. 会话切换或断开前，宿主先同步取 `val token = route.invalidate()`，修改会话后在 `finally` 调用挂起函数 `route.gateChanged(context, token)`，释放会话锁后执行。切换时关闭旧页面，传入新的 owner。账本内部已对来源、开关、清除和从授权页返回做相同处理。取件入口丢弃失效代次，账本在处理与写入前复核代次、授权、签名和当前账户。撤权时关闭账本总开关，恢复系统权限后须重新启用。停收设置写入失败后本进程保持停收，应重试保存。未完成宿主挂接前不能视作系统通知联调通过。
-5. 会话按 `Session.calendarKey()` 的服务器和设备标识分区。每个分区单独使用 AndroidKeyStore AES-GCM，密文以同目录临时文件替换保存至 noBackupFilesDir。清除只销毁当前分区密钥及数据，不修改取件开关。JVM 测试使用临时目录和临时 AES 密钥，未验证实体设备密钥库。
+在断网 API 36 空白模拟器上，用独立测试程序向实际应用的 PickupRoutes.dispatchBank 传入合成事件。本地签名的空包只用来校验来源，不包含银行代码。取件开启时关闭记账再开启、切换来源或切换账户后，旧事件的读取次数为零。关闭取件后新的合法事件读取一次，重复投递只留一条待核对。设备标识及服务地址分别隔离。撤销再授予系统权限，两边开关保持关闭，已确认记录仍在。手动确认、分类、分卡汇总、撤销及示例退出已在界面核验。没有投递系统通知或调用真实服务。
 
 ## 数据语义
 

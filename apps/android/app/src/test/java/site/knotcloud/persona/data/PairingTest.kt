@@ -69,6 +69,38 @@ class PairingTest {
     }
   }
 
+  @Test fun changingAccountBracketsCleanupAndWriteEvenWhenCleanupFails() = runBlocking {
+    MockWebServer().use { server ->
+      tokens.base = "http://localhost:${server.port}/"
+      val steps = mutableListOf<String>()
+      var failCleanup = true
+      val pairing = Pairing(this, session, beforeReplace = {
+        steps += "clear"
+        if (failCleanup) throw IOException()
+      }, changeAccount = { change ->
+        steps += "invalidate"
+        try { change() } finally {
+          assertFalse(Thread.holdsLock(Session::class.java))
+          steps += "resume"
+        }
+      }) { steps += "bound" }
+      server.enqueue(MockResponse().setBody(success))
+      pairing.manual()
+      pairing.submitManual(code)
+      assertTrue(pairing.done() is PairingStep.Failed)
+      assertEquals("test-access", session.accessToken())
+      assertEquals(listOf("invalidate", "clear", "resume"), steps)
+      steps.clear()
+      failCleanup = false
+      server.enqueue(MockResponse().setBody(success))
+      pairing.manual()
+      pairing.submitManual(code)
+      assertEquals(PairingStep.Closed, pairing.done())
+      assertEquals("new-access", session.accessToken())
+      assertEquals(listOf("invalidate", "clear", "resume", "bound"), steps)
+    }
+  }
+
   @Test fun duplicateFramesAndIntentDoNotReplayThePair() = runBlocking {
     MockWebServer().use { server ->
       tokens.base = "http://localhost:${server.port}/persona-api/"

@@ -20,11 +20,14 @@ internal sealed interface PairingStep {
   class Failed(val message: String) : PairingStep
 }
 
+internal typealias AccountChange = suspend (suspend () -> Unit) -> Unit
+
 // All transitions run on the main thread. Only a live scanner or dialog may submit.
 internal class Pairing(
   private val scope: CoroutineScope,
   private val session: Session,
   private val beforeReplace: suspend () -> Unit = {},
+  private val changeAccount: AccountChange = { it() },
   private val onPaired: () -> Unit,
 ) {
   private val ui = MutableStateFlow<PairingStep>(PairingStep.Closed)
@@ -91,8 +94,10 @@ internal class Pairing(
         ensureActive()
         require(response.deviceId.isNotBlank() && response.refreshToken.isNotBlank() &&
           response.accessToken.isNotEmpty() && response.accessToken.all { it in '!'..'~' })
-        if (session.isPaired()) beforeReplace()
-        session.save(response, server)
+        changeAccount {
+          if (session.isPaired()) beforeReplace()
+          session.save(response, server)
+        }
       } catch (error: Exception) {
         val reason = when (error) {
           is SSLException -> "无法建立安全连接，请检查服务器证书。"

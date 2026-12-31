@@ -1,20 +1,11 @@
-// Isolated opt-in source sets until pickup and rules land together.
+// Optional tests only. The app already compiles the real ledger, rules and pickup router.
 beforeProject { project ->
   if (project.path != ':app') return
   project.pluginManager.withPlugin('com.android.application') {
     def dir = project.rootProject.file('finance')
-    project.android.sourceSets.main.java.srcDir(new File(dir, 'src/main'))
-    project.android.sourceSets.test.java.srcDir(new File(dir, 'src/test'))
-    if (!project.hasProperty('financeIntegrated')) {
-      project.android.sourceSets.debug.java.srcDir(new File(dir, 'fixtures'))
-      project.android.sourceSets.main.manifest.srcFile(new File(dir, 'fixtures/AndroidManifest.xml'))
-      project.android.buildTypes.debug.applicationIdSuffix '.financepreview'
-    }
     if (project.hasProperty('financeSdk')) {
       project.android.sourceSets.test.java.srcDir(new File(dir, 'render'))
-      if (project.hasProperty('financeIntegrated')) {
-        project.android.sourceSets.test.java.srcDir(new File(dir, 'integration'))
-      }
+      project.android.sourceSets.test.java.srcDir(new File(dir, 'integration'))
       project.android.testOptions.unitTests.includeAndroidResources = true
       project.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
       project.tasks.withType(Test).configureEach {

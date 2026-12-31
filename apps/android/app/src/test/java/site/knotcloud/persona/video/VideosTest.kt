@@ -106,6 +106,33 @@ class VideosTest {
     assertEquals(5, api.syncs)
   }
 
+  @Test fun rescheduleCancelAndCompleteEachRefreshOnceDespiteDoubleTap() = runTest {
+    val api = Fake(item)
+    val videos = api.bind(this)
+    videos.open(link)
+    runCurrent()
+    val later = now.plusSeconds(3600).toString()
+    val moved = item.copy(revision = 2, remindAt = later)
+    val cancelled = moved.copy(revision = 3, remindAt = null)
+    for (next in listOf(moved, cancelled)) {
+      api.update = { next }
+      videos.edit(next.draft())
+      repeat(2) { videos.confirm(now) }
+      runCurrent()
+    }
+    api.update = { cancelled.copy(revision = 4, status = "done", completedAt = now.toString()) }
+    repeat(2) { videos.complete() }
+    runCurrent()
+    assertEquals(listOf(
+      """{"revision":1,"remindAt":"$later"}""",
+      """{"revision":2,"remindAt":null}""",
+      """{"revision":3,"status":"done"}""",
+    ).map { Json.parseToJsonElement(it) }, api.patches)
+    assertEquals(3, api.syncs)
+    assertTrue(api.posts.isEmpty())
+    assertEquals(now.toString(), videos.state.value.items.single().completedAt)
+  }
+
   @Test fun conflictReloadsNewerRevisionWithoutRepeatingTheWrite() = runTest {
     val api = Fake(item)
     val videos = api.bind(this)

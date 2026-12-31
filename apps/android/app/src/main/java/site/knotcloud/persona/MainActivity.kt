@@ -53,6 +53,7 @@ import androidx.navigation.compose.*
 import site.knotcloud.persona.data.*
 import site.knotcloud.persona.video.*
 import site.knotcloud.persona.pickup.*
+import site.knotcloud.persona.finance.FinanceScreen
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -175,6 +176,7 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
   val notices = remember { SnackbarHostState() }
   val update by persona.updates.state.collectAsState()
   val context = LocalContext.current.applicationContext
+  val finance = (context as PersonaApplication).finance
   val scope = rememberCoroutineScope()
   LifecycleResumeEffect(context) {
     // Reconcile revoked listener access even if neither lazily composed panel is visible.
@@ -221,6 +223,7 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
   }
 
   val navigate: (String) -> Unit = { route ->
+    if (nav.currentDestination?.route == "ledger/{privacy}") nav.popBackStack()
     if (route != nav.currentDestination?.route) nav.navigate(route) {
       popUpTo("today") { saveState = true }
       launchSingleTop = true
@@ -248,16 +251,17 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
     handled()
   }
   val hasUpdate = personaState.paired && update.release != null
+  val ledger = currentRoute == "ledger/{privacy}"
   BoxWithConstraints(Modifier.fillMaxSize()) {
     val wide = useRail(maxWidth.value)
     Scaffold(
       snackbarHost = { SnackbarHost(notices) },
       bottomBar = {
-        if (!wide && !WindowInsets.isImeVisible) PersonaBottomBar(currentRoute, hasUpdate, navigate) { add(AddMode.Event) }
+        if (!ledger && !wide && !WindowInsets.isImeVisible) PersonaBottomBar(currentRoute, hasUpdate, navigate) { add(AddMode.Event) }
       },
     ) { padding ->
       Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-        if (wide) PersonaRail(currentRoute, hasUpdate, navigate) { add(AddMode.Event) }
+        if (!ledger && wide) PersonaRail(currentRoute, hasUpdate, navigate) { add(AddMode.Event) }
         NavHost(navController = nav, startDestination = "today", modifier = Modifier.weight(1f)) {
           composable("today") {
             key(personaState.calendarKey) {
@@ -265,11 +269,19 @@ internal fun PersonaApp(persona: PersonaViewModel, calendar: CalendarViewModel,
                 target?.takeUnless { it == "projects" || it == "pickups" }, { target = null }) { ChatScreen(persona, calendar, true) }
             }
           }
-          composable("tools") { ToolsScreen() }
+          composable("tools") {
+            ToolsScreen(personaState.paired) { nav.navigate("ledger/false") { launchSingleTop = true } }
+          }
+          composable("ledger/{privacy}") { entry ->
+            FinanceScreen(finance, personaState.calendarKey, { nav.popBackStack() },
+              privacy = entry.arguments?.getString("privacy") == "true")
+          }
           composable("chat") { ChatScreen(persona, calendar) }
           composable("settings") {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-              Box(Modifier.widthIn(max = 720.dp)) { SettingsScreen(persona, target) { target = null } }
+              Box(Modifier.widthIn(max = 720.dp)) {
+                SettingsScreen(persona, target, { nav.navigate("ledger/true") { launchSingleTop = true } }) { target = null }
+              }
             }
           }
         }
@@ -599,7 +611,7 @@ private fun ChatBubble(fromUser: Boolean, text: String) {
 }
 
 @Composable
-private fun SettingsScreen(viewModel: PersonaViewModel, target: String?, handled: () -> Unit) {
+private fun SettingsScreen(viewModel: PersonaViewModel, target: String?, privacy: () -> Unit, handled: () -> Unit) {
   val state by viewModel.state.collectAsState()
   val context = LocalContext.current
   val error = state.error?.takeIf { state.operation == Operation.Connection }
@@ -628,6 +640,7 @@ private fun SettingsScreen(viewModel: PersonaViewModel, target: String?, handled
       }
     }
     PickupPanel(settings = true)
+    if (state.paired) LedgerEntry("账本隐私", "银行来源、通知读取与本机数据", privacy)
     if (state.paired) key(viewModel.projects) { ProjectSettings(viewModel.projects, target == "projects", handled) }
     state.calendarKey?.let { ReminderSettingsCard(it) }
     if (state.paired) key(viewModel.memories) { MemorySettings(viewModel.memories) }

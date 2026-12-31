@@ -84,7 +84,20 @@ class FinanceDispatchTest {
     send(month)
     assertEquals(0, reads)
     settings { copy(enabled = true) }
+    PickupRoutes.reconcile(context, pickup = true, granted = true)
+    val delayed = PickupRoutes.captureFinance()
+    assertNotEquals(0L, delayed)
+    settings { copy(enabled = false) }
+    PickupRoutes.reconcile(context, pickup = true, granted = true)
+    val disabled = PickupRoutes.captureFinance()
+    settings { copy(enabled = true) }
+    send(month, token = delayed)
+    send(month, token = disabled)
+    assertEquals(0, reads)
+    assertTrue(book().entries.isEmpty())
+    val fresh = PickupRoutes.captureFinance()
     PickupRoutes.reconcile(context, pickup = false, granted = true)
+    assertTrue(PickupRoutes.isFinanceCurrent(fresh))
     send(month, channel = "chat")
     install(2)
     send(month)

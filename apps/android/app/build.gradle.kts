@@ -22,6 +22,8 @@ require(apiBase == emulatorBase || (endpoint.scheme == "https" && endpoint.host 
 android {
   namespace = "site.knotcloud.persona"
   compileSdk = 35
+  sourceSets["main"].java.srcDir("../finance/src/main")
+  sourceSets["test"].java.srcDir("../finance/src/test")
   defaultConfig {
     applicationId = "site.knotcloud.persona"
     minSdk = 26
