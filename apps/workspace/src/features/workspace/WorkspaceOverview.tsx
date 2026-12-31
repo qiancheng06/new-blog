@@ -7,7 +7,7 @@ import { ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronDown, ChevronLeft, Ch
 import { getCalendarRange, type CalendarApiEvent } from "@/features/calendar/calendarApi"
 import { DailySummaryPanel } from "@/features/daily-summary/DailySummaryPanel"
 import { HOTKEY_FOCUS_TODO_EVENT } from "@/features/hotkeys/hotkeys"
-import { LifeQuickAdd, useLifeDay } from "@/features/life/LifeTodos"
+import { LifeQuickAdd, LifeVideos, useLifeDay } from "@/features/life/LifeTodos"
 import { deferLifeTodo } from "@/features/life/lifeTodoApi"
 import lifeStyles from "@/features/life/life.module.css"
 import {
@@ -222,10 +222,10 @@ export function WorkspaceOverview() {
 
   const todayKey = now ? toLocalDateKey(now) : ""
   const studyDay = useLifeDay()
-  const lifeAdd = studyDay && <LifeQuickAdd today={studyDay} onSaved={message => {
+  const lifeAdd = studyDay && <><LifeVideos /><LifeQuickAdd today={studyDay} onSaved={message => {
     setFeedbackError("")
     setFeedback(message)
-  }} />
+  }} /></>
 
   const { open, waiting } = useMemo(() => {
     const openItems = runtimeTodos

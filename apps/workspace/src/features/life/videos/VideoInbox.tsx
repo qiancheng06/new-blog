@@ -6,17 +6,20 @@ import { notifyRuntimeWorkChanged } from "../../workspace/runtimeWorkApi"
 import { parseVideoShare, type VideoLink } from "./videoLink"
 import { reminderIso, reviewDate, savedLink, shanghaiTime, videosOn, type VideoApi, type VideoDraft, type VideoItem, type VideoPatch } from "./video"
 import styles from "./videos.module.css"
+import lifeStyles from "../life.module.css"
 
 export interface VideoInboxProps {
   api: VideoApi
   /** Selected Shanghai calendar date, or study date in review. */
   date?: string
   reviewOnly?: boolean
+  /** In Today, keep saved items accessible even if the empty shortcut is hidden. */
+  shortcut?: boolean
 }
 
 type View = "day" | "all" | "review"
 
-export function VideoInbox({ api, date, reviewOnly = false }: VideoInboxProps) {
+export function VideoInbox({ api, date, reviewOnly = false, shortcut }: VideoInboxProps) {
   const [today, setToday] = useState("")
   useEffect(() => {
     if (date) return
@@ -27,10 +30,11 @@ export function VideoInbox({ api, date, reviewOnly = false }: VideoInboxProps) {
   }, [date, reviewOnly])
 
   const day = date || today
-  return day ? <Inbox key={day + reviewOnly} api={api} day={day} reviewOnly={reviewOnly} /> : null
+  return day ? <Inbox key={day + reviewOnly} api={api} day={day} reviewOnly={reviewOnly} shortcut={shortcut} /> : null
 }
 
-function Inbox({ api, day, reviewOnly }: { api: VideoApi; day: string; reviewOnly: boolean }) {
+function Inbox({ api, day, reviewOnly, shortcut }: { api: VideoApi; day: string; reviewOnly: boolean; shortcut?: boolean }) {
+  const dialog = useRef<HTMLDialogElement>(null)
   const [items, setItems] = useState<VideoItem[] | null>(null)
   const [view, setView] = useState<View>(reviewOnly ? "review" : "day")
   const [text, setText] = useState("")
@@ -104,7 +108,11 @@ function Inbox({ api, day, reviewOnly }: { api: VideoApi; day: string; reviewOnl
       update={patch => write(async () => ({ item: await api.update(item.id, item.revision, patch) }))} />
   }
 
-  return (
+  const compact = shortcut !== undefined && !reviewOnly
+  const pending = items?.filter(item => item.status === "pending").length ?? 0
+  if (reviewOnly && !visible.length && !message && !loadError) return null
+  if (!shortcut && !items?.length && shortcut !== undefined && !message) return null
+  const content = (
     <section className={styles.inbox} aria-label={reviewOnly ? "视频回顾" : "视频待看"}>
       <div className={styles.bar}>
         <ListVideo size={17} aria-hidden />
@@ -112,6 +120,7 @@ function Inbox({ api, day, reviewOnly }: { api: VideoApi; day: string; reviewOnl
         <span>{day}</span>
         <button type="button" className={styles.end} aria-label="刷新视频" disabled={loading || busy}
           onClick={() => { report(""); setReload(n => n + 1) }}><RefreshCw size={14} /></button>
+        {compact && <button type="button" onClick={() => dialog.current?.close()}>关闭</button>}
       </div>
       {!reviewOnly && (
         <fieldset disabled={busy}>
@@ -147,6 +156,15 @@ function Inbox({ api, day, reviewOnly }: { api: VideoApi; day: string; reviewOnl
       </fieldset>
     </section>
   )
+  if (!compact) return content
+  return <>
+    <button type="button" className={lifeStyles.action} aria-label="视频待看" onClick={() => {
+      if (!busy) setReload(n => n + 1)
+      dialog.current?.showModal()
+    }}>待看{pending ? " " + pending : ""}</button>
+    <dialog className={lifeStyles.videoDialog} aria-label="管理视频待看" ref={dialog}
+      onClose={() => { setText(""); report(""); setView("day") }}>{content}</dialog>
+  </>
 }
 
 function VideoForm({ link, day, item, disabled, submit, cancel }: {

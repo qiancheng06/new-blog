@@ -11,5 +11,6 @@
 - 今日由 `WorkspaceOverview.tsx` 的待办标题和 `todoListContent` 承载。保留原五张卡片的 ID、双列顺序、折叠、高度和换位。未交付模块不占位。
 - 已获确认的来源使用 `apps/workspace/src/features/life/lifeTodoApi.ts`。例如 `await confirmLifeTodo({ lifeKind: "message", dueDate, requestId })`。首次确认前由来源生成并保留不带原文的稳定请求标识，重试复用初始参数，后续用返回的 `todo.id` 操作。同一来源不要再创建普通待办或本地通知。聊天原文、通知正文、取件码、地址、支付信息和账号留在来源端。
 - 复盘在 `AiReviewPage.tsx` 的 `review-summary-scroll` 内挂载，设置在 `AiSettingsPage.tsx` 的智能提醒下方。只有桌面会请求学习日统计。
-- 待看使用 `apps/workspace/src/features/life/videoApi.ts` 的 `videoApi` 注入组件。仅同步明确选择保存的规范视频和名称。打开链接需本地受限命令，不能回退任意浏览器跳转。视频选择具体时刻后仅走统一提醒。组件和受限原生命令由视频模块提供，汇合前无可点击入口。
+- 「系统 → 设置 → 今日快捷添加待看视频」独立控制空列表入口，默认关闭。已保存视频保留「待看」按钮，按钮数字为全部未完成数。「当日」按上海自然日显示，「全部待看」含未定时项。晚间复盘只展示对应学习日完成的视频。手动同步的名称和规范地址会写到个人实例，勿填隐私内容。视频不会计入学习时长。
+- [Windows 视频组件](../../apps/workspace/src/features/life/videos/README.md)在今日待办标题处和晚间复盘内挂载。由 `apps/workspace/src/features/life/videoApi.ts` 注入 `videoApi`，视频选择具体时刻后仅走统一提醒。外链打开依赖 Windows 受限命令，失败仅显示规范地址供复制。
 - 接口、权限和返回值见 [Mobile API v1](../04-application/mobile-api-v1.md#生活事项与待看)。

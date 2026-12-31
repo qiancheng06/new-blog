@@ -71,6 +71,7 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
   const { settings, setSettings, online, refreshHealth } = useAiConsole()
   const { isDesktop, session, unpairDesktop } = useDesktopSession()
   const lifeShortcut = useLifeShortcut()
+  const videoShortcut = useLifeShortcut("video")
   const runtimeExternallyManaged = process.env.NEXT_PUBLIC_PERSONA_RUNTIME_MODE === "external" || isDesktop
   const [appearance, setAppearance] = useState<WorkspaceAppearanceConfig>(defaultWorkspaceAppearance)
   const [runtimeAction, setRuntimeAction] = useState<"start" | "stop" | null>(null)
@@ -712,6 +713,14 @@ export function AiSettingsPage({ embedded = false }: { embedded?: boolean }) {
               {lifeShortcut.error && <small role="alert">本机设置无法保存，请检查存储权限。</small>}
             </div>
             <InlineToggle label="今日快捷添加生活待办" checked={lifeShortcut.enabled} onChange={lifeShortcut.update} />
+          </div>
+          <div className="reminder-pref-row">
+            <div className="reminder-pref-info">
+              <strong>今日快捷添加待看视频</strong>
+              <small>手动粘贴 B站或抖音地址。确认后同步名称、规范链接、用途和提醒时间。有已保存视频时保留入口。</small>
+              {videoShortcut.error && <small role="alert">本机设置无法保存，请检查存储权限。</small>}
+            </div>
+            <InlineToggle label="今日快捷添加待看视频" checked={videoShortcut.enabled} onChange={videoShortcut.update} />
           </div>
         </section>
       )}

@@ -31,7 +31,16 @@
   box-shadow: 0 12px 50px #0002;
   font-size: 14px;
 }
-.dialog::backdrop { background: #1116; }
+.videoDialog {
+  margin: auto;
+  width: min(452px, 92vw);
+  border: 0;
+  border-radius: 10px;
+  padding: 0;
+  max-height: 88vh;
+  white-space: normal;
+}
+.videoDialog::backdrop, .dialog::backdrop { background: #1116; }
 .dialog form { display: grid; gap: 14px; }
 .dialog label, .dialog footer { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .dialog label { justify-content: space-between; }

@@ -46,7 +46,7 @@ import {
 import { shiftLocalDateKey, toLocalDateKey } from "@/features/workspace/dateUtils"
 import { MEMORY_PROPOSALS_CHANGED_EVENT, type PendingMemoryProposal } from "@/features/workspace/followUpApi"
 import { useLocalNow } from "@/features/workspace/useLocalNow"
-import { LifeReview, useLifeDay } from "@/features/life/LifeTodos"
+import { LifeReview, LifeVideos, useLifeDay } from "@/features/life/LifeTodos"
 import { RUNTIME_WORK_CHANGED_EVENT } from "@/features/workspace/runtimeWorkApi"
 
 export function AiReviewPage() {
@@ -518,6 +518,7 @@ export function AiReviewPage() {
 
           <div className="review-card-scroll review-summary-scroll" aria-live="polite">
             {!unavailable && studyDay && lifeDate && <LifeReview review={review?.life} date={lifeDate} today={studyDay} />}
+            {lifeDate && <LifeVideos reviewDate={lifeDate} />}
             {loading && !review ? (
               <p className="today-empty">加载中…</p>
             ) : unavailable ? (

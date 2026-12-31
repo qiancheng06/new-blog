@@ -25,6 +25,8 @@ Tauri 的 NSIS 模板用产品名生成默认安装目录、卸载注册表项�
 
 ## 本地页面的权限
 
+- 本地 `main` 窗口可调用 `desktop_open_video_url({url})`。仅在用户点击「打开原视频」时请求系统浏览器打开原页面，Rust 复验 B站和抖音规范视频或短链 HTTPS 地址。拒绝凭据、非白名单域名、任意路径和跟踪参数。短链落地页由浏览器处理。命令不返回浏览器数据，不开放通用 URL、文件或命令执行接口，不改变 WebView 导航策略。
+
 - Windows 的本地 `main` 窗口启用网页剪贴板访问，供 Workspace 复制粘贴。Wry 在此 WebView 内自动允许 WebView2 的剪贴板读取请求，页面脚本可能无需再次询问即可读取剪贴板。权限按窗口生效，依赖下述本地导航、子帧和资源限制。未增加原生剪贴板命令或后台监听，具体操作仍受 WebView2 和系统策略约束。
 - 发布版关闭 WebView2 默认右键菜单，调试版保留原生菜单和 Inspect 入口。桌面壳不拦截 DOM `contextmenu`，页面自定义菜单由页面自行处理。
 - `main` 从配置创建，标题为 `Today`，无边框、带阴影、可调整大小，底色为 `#F2EDE4`。使用 [WebviewWindowBuilder](https://docs.rs/tauri/2.13.1/tauri/webview/struct.WebviewWindowBuilder.html) 在加载前注册导航、新窗口和下载策略。只接受 Windows 本地源 `http://tauri.localhost` 的 HTML 路由。禁用弹窗、默认脚本对话框和浏览器下载，页面使用自有对话框。

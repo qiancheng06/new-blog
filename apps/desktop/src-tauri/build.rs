@@ -8,6 +8,7 @@ fn main() {
         "desktop_unpair",
         "desktop_api_request",
         "desktop_maimemo_quick_refresh",
+        "desktop_open_video_url",
         "desktop_check_update",
         "desktop_download_and_install_update",
     ]);

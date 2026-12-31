@@ -40,6 +40,8 @@ Workspace 可观测面板只能展示只读状态和事件摘要；它不能修�
 
 ## 9. Windows 桌面端保持为最小权限客户端壳
 
+待看视频的外部打开限于本地 `main` 窗口的 `desktop_open_video_url`。命令只接受受限 HTTPS 视频地址，Rust 校验后交系统浏览器处理。保留 WebView 的导航限制与失败时手动复制路径，不授予通用打开权限。
+
 `apps/desktop/` 只承载桌面窗口与受保护的 Workspace HTTPS 入口，不复制 Persona 业务逻辑、数据库或 Vault，也不持有服务端密钥。新增 Tauri 命令、插件、文件系统/系统能力或凭据存储前，必须先说明必要性、数据流和最小权限，并更新对应安全与架构文档；不得以桌面壳绕过服务端 API 和鉴权边界。
 
 新增可观测能力优先记录在 `docs/01-workspace/`（展示面板）、`docs/04-application/`（只读查询出口）、`docs/05-infra/`（运行信号、日志、健康检查）中；跨域边界或不可违反约束变化再同步到 `docs/06-governance/`。

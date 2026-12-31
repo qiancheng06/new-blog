@@ -8,6 +8,8 @@ import { shiftLocalDateKey } from "../workspace/dateUtils"
 import type { DailyReviewData } from "../review/dailyReviewApi"
 import { confirmLifeTodo, lifeDay, lifeTitles } from "./lifeTodoApi"
 import styles from "./life.module.css"
+import { VideoInbox } from "./videos"
+import { videoApi } from "./videoApi"
 
 export function useLifeDay() {
   const { isDesktop } = useDesktopSession()
@@ -34,9 +36,9 @@ export function useLifeDay() {
   return isDesktop ? date : undefined
 }
 
-export function useLifeShortcut() {
+export function useLifeShortcut(kind: "shortcut" | "video" = "shortcut") {
   const { isDesktop, session } = useDesktopSession()
-  const key = isDesktop && session?.deviceId ? "today.life.shortcut." + session.deviceId : null
+  const key = isDesktop && session?.deviceId ? `today.life.${kind}.${session.deviceId}` : null
   const [enabled, setEnabled] = useState(false)
   const [error, setError] = useState(false)
   useEffect(() => {
@@ -53,6 +55,14 @@ export function useLifeShortcut() {
     } catch { setError(true) }
   }
   return { enabled, update, error }
+}
+
+export function LifeVideos({ reviewDate }: { reviewDate?: string }) {
+  const { session } = useDesktopSession()
+  const shortcut = useLifeShortcut("video")
+  if (!session?.paired) return null
+  return <VideoInbox key={session.deviceId} api={videoApi} date={reviewDate}
+    reviewOnly={Boolean(reviewDate)} shortcut={shortcut.enabled} />
 }
 
 export function LifeQuickAdd({ today, onSaved }: { today: string; onSaved: (message: string) => void }) {

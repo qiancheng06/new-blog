@@ -5,7 +5,7 @@ import { isReviewableText, unsafeDisplayText } from "../domain/event/visibility.
 import { query, queryOne, run, withImmediateTransaction } from "../infra/db/pool.js"
 
 const editable = {
-  title: z.string().trim().min(1).max(200).refine(s => isReviewableText(s) && !/https?:|[\x00-\x1f]/i.test(s)),
+  title: z.string().trim().min(1).max(200).refine(s => !/https?:|[\x00-\x1f]/i.test(s)),
   purpose: z.enum(["study", "leisure"]),
   remindAt: z.iso.datetime().nullable().transform(value => value && new Date(value).toISOString()),
 }
@@ -25,12 +25,12 @@ function identify({ platform, url }: z.infer<typeof draft>) {
   if (!parts) throw new VideoError()
   const host = parts[1].toLowerCase()
   const path = parts[2].replace(/\/$/, "")
-  if (host === (platform === "bilibili" ? "b23.tv" : "v.douyin.com") && /^\/[a-zA-Z0-9_-]+$/.test(path)) {
+  if (host === (platform === "bilibili" ? "b23.tv" : "v.douyin.com") && /^\/[a-zA-Z0-9_-]{1,80}$/.test(path)) {
     const canonical = "https://" + host + path
     return { url: canonical, videoKey: "short:" + canonical }
   }
   const base = "https://" + host + path
-  if (platform === "douyin" && host === "www.douyin.com" && /^\/video\/\d+$/.test(path)) {
+  if (platform === "douyin" && host === "www.douyin.com" && /^\/video\/[1-9]\d{0,19}$/.test(path)) {
     return { url: base, videoKey: "douyin:" + path.slice(7) }
   }
   const bv = /^\/video\/(BV[a-zA-Z0-9]{10})$/.exec(path)?.[1]
@@ -40,7 +40,7 @@ function identify({ platform, url }: z.infer<typeof draft>) {
   for (const key of ["p", "t"]) {
     const values = params.getAll(key)
     if (!values.length) continue
-    if (values.length !== 1 || !/^[1-9]\d*$/.test(values[0]) || !Number.isSafeInteger(Number(values[0]))) throw new VideoError()
+    if (values.length !== 1 || !/^[1-9]\d{0,8}$/.test(values[0])) throw new VideoError()
     if (key !== "p" || values[0] !== "1") keep.set(key, values[0])
   }
   return { url: base + (keep.size ? "?" + keep : ""), videoKey: "bilibili:" + bv + ":p" + (keep.get("p") ?? "1") }
@@ -64,12 +64,19 @@ function audit(id: string, revision: number) {
     metadata: { purpose: "life_video", visibility: "private" } }).id
 }
 
+function validateTitle(title: string, videoKey: string) {
+  // The default Douyin label contains the canonical public video ID, often 19 digits.
+  if (videoKey.startsWith("douyin:") && title === "抖音 · " + videoKey.slice(7)) return
+  if (!isReviewableText(title)) throw new VideoError()
+}
+
 export function saveVideo(input: unknown) {
   const parsed = draft.safeParse(input)
   if (!parsed.success) throw new VideoError()
   const { platform, title, purpose, remindAt } = parsed.data
   const { url, videoKey } = identify(parsed.data)
   if (unsafeDisplayText(url)) throw new VideoError()
+  validateTitle(title, videoKey)
   return withImmediateTransaction(() => {
     const existing = queryOne<VideoItem>(select + " WHERE video_key = ?", [videoKey])
     if (existing) return { item: existing, created: false }
@@ -89,6 +96,7 @@ export function updateVideo(id: string, input: unknown) {
     if (!item) throw new VideoError(404)
     if (patch.revision !== item.revision) throw new VideoError(409)
     const next = { ...item, ...patch }
+    validateTitle(next.title, item.videoKey)
     const reschedule = next.remindAt !== item.remindAt || next.status !== item.status
     if (!reschedule && next.title === item.title && next.purpose === item.purpose) return item
     const completedAt = next.status === "done" ? item.completedAt ?? new Date().toISOString() : null

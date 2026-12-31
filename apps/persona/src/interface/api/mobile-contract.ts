@@ -591,8 +591,10 @@ async function verifyLife(win: string, phone: string) {
   const savedShort = await request<Saved>(videos, { token: phone, body: short, expected: 201 })
   assert.equal(savedShort.item.videoKey, "short:https://v.douyin.com/AbC_9-")
   assert.deepEqual((await request<Saved>(videos, { token: win, body: short })).item, savedShort.item)
-  const dy = await request<Saved>(videos, { token: win, body: { ...short, url: "https://www.douyin.com/video/12345" }, expected: 201 })
-  assert.equal(dy.item.videoKey, "douyin:12345")
+  const dy = await request<Saved>(videos, { token: win, body: { ...short, title: "抖音 · 1234567890123456789",
+    url: "https://www.douyin.com/video/1234567890123456789" }, expected: 201 })
+  assert.equal(dy.item.videoKey, "douyin:1234567890123456789")
+  await request(videos, { token: win, body: { ...short, title: "敏感 1234567890123456789" }, expected: 400 })
   const patchPath = videos + "/" + item.id
   const patch = (revision: number, input: unknown, expected = 200) => request<{ item: VideoItem }>(patchPath,
     { token: phone, method: "PATCH", body: { revision, ...input as object }, expected })
